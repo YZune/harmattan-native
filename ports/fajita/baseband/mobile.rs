@@ -116,6 +116,10 @@ impl Client {
             if n != 1 {
                 return Err("mobile-peer");
             }
+            if let 200..=205 = b[0] {
+                io.report(format_args!("MOBILE bars={}\n", b[0] - 200))?;
+                continue;
+            }
             let event = match b[0] {
                 b'B' => "bus",
                 b'P' => "profile",

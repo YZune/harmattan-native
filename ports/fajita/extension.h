@@ -107,6 +107,10 @@ static void monitor_hardware(void) {
 #endif
 #elif defined(WCN739_DATA)
             say("WCN739 stage=data\n");
+#elif defined(WCN739_IMS)
+            say("WCN739 stage=ims\n");
+#elif defined(WCN739_VOICE)
+            say("WCN739 stage=voice\n");
 #elif defined(WCN739_ONLINE)
             say("WCN739 stage=online\n");
 #elif defined(WCN739_ACTIVATION)

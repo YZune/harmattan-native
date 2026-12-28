@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Bounded observation inside the paired 7.3.9 hardware loop. No worker,
-//! sleep or retries. Only the online and data images can request RF
+//! sleep or retries. Only the online, data and voice images can request RF
 //! online mode after confirming a ready primary USIM.
 #![cfg_attr(not(test), no_std)]
 
-#[cfg(any(test, data))]
+#[cfg(any(test, data, ims))]
 mod data;
+#[cfg(any(test, ims))]
+mod ims;
 #[cfg(not(test))]
 mod linux;
 #[cfg(mobile)]
@@ -14,6 +16,12 @@ mod qmi;
 mod qrtr;
 #[cfg(data)]
 mod rmnet;
+#[cfg(any(test, mobile, ims))]
+mod signal;
+#[cfg(any(test, voice))]
+mod voice;
+#[cfg(any(test, voice))]
+pub use voice::incoming;
 #[cfg(test)]
 mod tests;
 
@@ -33,6 +41,14 @@ const TIMEOUT_MS: i64 = 5_000;
 enum Channel {
     Registry,
     Status,
+    #[cfg(mobile)]
+    Signal,
+    #[cfg(ims)]
+    Ims,
+    #[cfg(ims)]
+    Bearer,
+    #[cfg(ims)]
+    Query,
 }
 
 trait Io {
@@ -79,8 +95,8 @@ enum Phase {
     Settle,
     Early,
     Query(Batch, usize, Address),
-    #[cfg(data)]
-    Data,
+    #[cfg(any(data, voice))]
+    Session,
     Late(bool),
     Watch,
     Stable,
@@ -89,6 +105,8 @@ enum Phase {
 
 struct Observer {
     inventory: Inventory,
+    #[cfg(ims)]
+    ims: ims::Observer,
     phase: Phase,
     origin: Option<(i64, u32)>,
     last: i64,
@@ -102,12 +120,16 @@ struct Observer {
     mode_allows_online: bool,
     #[cfg(data)]
     session: data::Session,
+    #[cfg(voice)]
+    session: voice::Session,
 }
 
 impl Observer {
     const fn new() -> Self {
         Self {
             inventory: Inventory::new(),
+            #[cfg(ims)]
+            ims: ims::Observer::new(),
             phase: Phase::Wait,
             origin: None,
             last: 0,
@@ -121,6 +143,8 @@ impl Observer {
             mode_allows_online: false,
             #[cfg(data)]
             session: data::Session::new(),
+            #[cfg(voice)]
+            session: voice::Session::new(),
         }
     }
 
@@ -143,8 +167,10 @@ impl Observer {
             return false;
         }
         if let Err(reason) = self.step(io, now, local, permit) {
-            #[cfg(data)]
+            #[cfg(any(data, voice))]
             self.session.abort(io, &self.inventory);
+            #[cfg(ims)]
+            self.ims.abort(io, &self.inventory);
             self.phase = Phase::Stopped;
             io.close(Channel::Status);
             io.close(Channel::Registry);
@@ -165,7 +191,7 @@ impl Observer {
         }
         self.last = now;
         let elapsed = now - start;
-        // DMS is used for provisioning. DPM is exclusive to the data image.
+        // DMS is used for provisioning. DPM is needed for packet bearers.
         let lookups = if self.activation() {
             &LOOKUPS[..]
         } else {
@@ -213,17 +239,25 @@ impl Observer {
         let mut ctrl = [0; 21];
         for _ in 0..32 {
             let Some((from, size)) = io.receive(Channel::Registry, &mut ctrl)? else {
+                #[cfg(ims)]
+                self.ims.poll(io, local, &self.inventory, elapsed)?;
                 match self.phase {
                     Phase::Listing(i) if pending.is_none() => {
                         if i + 1 < lookups.len() {
                             self.lookup(io, local, i + 1, elapsed)?;
                         } else {
                             for (name, service) in &lookups[1..] {
+                                #[cfg(ims)]
+                                if matches!(*service, 0x2f | 0x12) {
+                                    continue;
+                                }
                                 io.report(format_args!(
                                     "BASEBAND endpoint={name} versions={}\n",
                                     self.inventory.versions(*service)
                                 ))?;
                             }
+                            #[cfg(ims)]
+                            self.ims.start(io, local)?;
                             self.phase = if self.activation() {
                                 Phase::Early
                             } else {
@@ -261,8 +295,8 @@ impl Observer {
                         self.query(io, Batch::Snapshot, 0, elapsed, false)?;
                     }
                     Phase::Query(batch, i, peer) => self.reply(io, batch, i, peer, elapsed)?,
-                    #[cfg(data)]
-                    Phase::Data => {
+                    #[cfg(any(data, voice))]
+                    Phase::Session => {
                         if self.session.poll(io, &self.inventory, elapsed)? {
                             self.phase = Phase::Late(false);
                         }
@@ -271,6 +305,8 @@ impl Observer {
                         self.query(io, Batch::Late, 0, elapsed, locked)?
                     }
                     Phase::Watch if elapsed >= STABLE_MS => {
+                        #[cfg(ims)]
+                        self.ims.stop(io)?;
                         io.report(format_args!("BASEBAND stable=1\n"))?;
                         self.phase = Phase::Stable;
                     }
@@ -330,10 +366,10 @@ impl Observer {
             #[cfg(any(test, activation))]
             Batch::Before if !locked => Phase::Prepare,
             Batch::Before => return Err("guard"),
-            #[cfg(data)]
+            #[cfg(any(data, voice))]
             Batch::Snapshot if !locked => {
                 self.session.begin(io, &self.inventory, elapsed)?;
-                Phase::Data
+                Phase::Session
             }
             Batch::Snapshot if self.activation() => Phase::Late(locked),
             _ => {
@@ -412,9 +448,13 @@ impl Observer {
         } else {
             let result = online::result(packet).ok_or("online")?;
             io.report(format_args!("BASEBAND online={result}\n"))?;
-            #[cfg(data)]
+            #[cfg(any(data, voice))]
             {
                 self.session.online = result == "accepted";
+            }
+            #[cfg(ims)]
+            {
+                self.ims.online = result == "accepted";
             }
             if result == "pin-restricted" {
                 return Err("card");
@@ -438,7 +478,7 @@ impl Observer {
         };
         let read = batch.reads(self.activation())[i];
         let status = read.response(packet).ok_or("reply")?;
-        #[cfg(data)]
+        #[cfg(any(data, voice))]
         if batch == Batch::Snapshot {
             self.session.observe(&status);
         }

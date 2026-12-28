@@ -3,7 +3,7 @@
 use crate::{
     Result,
     data::{Lease, MUX},
-    linux::Line,
+    linux::{Line, sys_number},
 };
 use core::{
     ffi::{CStr, c_char},
@@ -25,7 +25,6 @@ const EXCLUSIVE: u16 = 0x600; // NLM_F_CREATE | NLM_F_EXCL
 
 unsafe extern "C" {
     fn open(path: *const c_char, flags: i32, ...) -> i32;
-    fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
     fn write(fd: i32, buf: *const u8, n: usize) -> isize;
     fn close(fd: i32) -> i32;
     fn fchmod(fd: i32, mode: u32) -> i32;
@@ -53,25 +52,6 @@ impl Drop for Fd {
             close(self.0);
         }
     }
-}
-
-fn sys_number(path: &CStr) -> Option<u64> {
-    let mut buf = [0; 24];
-    // SAFETY: static sysfs name, bounded local read.
-    let n = unsafe {
-        let fd = Fd(open(path.as_ptr(), CLOEXEC));
-        read(fd.0, buf.as_mut_ptr(), buf.len())
-    };
-    buf.get(..n as usize)
-        .and_then(|b| core::str::from_utf8(b).ok())
-        .and_then(|s| s.trim().parse().ok())
-}
-
-fn endpoint(path: &CStr) -> Result<u32> {
-    sys_number(path)
-        .filter(|id| (1..32).contains(id))
-        .map(|id| id as u32)
-        .ok_or("ipa-endpoint")
 }
 
 // RTNETLINK with one synchronous, bounded kernel ACK per mutation. Each
@@ -153,12 +133,6 @@ impl Link {
             pid: 0,
             since: 0,
         }
-    }
-    pub fn pipes() -> Result<[u32; 2]> {
-        Ok([
-            endpoint(c"/sys/class/net/rmnet_ipa0/device/modem/tx_endpoint_id")?,
-            endpoint(c"/sys/class/net/rmnet_ipa0/device/modem/rx_endpoint_id")?,
-        ])
     }
     // Read only the counters of our newly created link. Do not expose peer
     // addresses or traffic volumes to the host.

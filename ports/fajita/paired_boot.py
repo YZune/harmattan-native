@@ -166,7 +166,7 @@ class PairedPhone:
             require(panel_out == build/'status' and not live and not companion,
                     'dedicated WCN739 panel required')
         if host_mode in wcn739.POWER_LAUNCHES:
-            if host_mode in ('wcn-online', 'wcn-data', 'wcn-mobile'):
+            if host_mode.removeprefix('wcn-') in wcn739.ONLINE:
                 # One standalone boot. The exclusive image receipt below is
                 # still consumed before the first transfer.
                 require(receipt is None and preflight is None, 'unexpected online predecessor')
@@ -826,6 +826,10 @@ def main(argv=None):
                       dest='host_mode', help='one RAM boot with PR1.3 ICD2 and China Mobile data')
     host.add_argument('--wcn-data-once', action='store_const', const='wcn-data',
                       dest='host_mode', help='one direct RAM boot with CMNET IPv4 and fixed HTTPS checks')
+    host.add_argument('--wcn-ims-once', action='store_const', const='wcn-ims',
+                      dest='host_mode', help='serve one modem-requested IMS IPv6 bearer without dialing')
+    host.add_argument('--wcn-voice-once', action='store_const', const='wcn-voice',
+                      dest='host_mode', help='one RAM test call to China Mobile 10086')
     host.add_argument('--wcn-online-once', action='store_const', const='wcn-online',
                       dest='host_mode', help='one direct RAM boot with primary USIM and one RF online request')
     host.add_argument('--wcn-services-once', action='store_const', const='wcn-services',

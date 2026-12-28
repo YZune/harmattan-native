@@ -1088,7 +1088,7 @@ def check_timeline(session, info=None):
             started = received(b'MODEM started=1')
             ready = b'MODEM ready=1 ipa=1' + (b'' if driver else b' link_down=1')
             suffix = b'' if stage in wcn739.MODEM_ONLY else b' wlfw=1'
-            if stage == 'mobile':
+            if stage in wcn739.CELLULAR_WLAN:
                 suffix = b' wlfw=1 wlan_down=1'
                 loaded = [received(f'WLAN {event}={i}'.encode()) for i in range(1, 8)
                           for event in ('inserting', 'inserted')]

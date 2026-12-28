@@ -90,6 +90,12 @@
 #if defined(WCN739_MOBILE_LIVE) && (!defined(WCN739_MOBILE) || UI_SECONDS < 420 || UI_SECONDS > 1800)
 #error Interactive cellular data needs its own bounded mobile image
 #endif
+#if defined(WCN739_VOICE) && defined(WCN739_IMS)
+#error IMS observation cannot dial
+#endif
+#if defined(WCN739_VOICE) || defined(WCN739_IMS)
+#define WCN739_ONLINE 1
+#endif
 #ifdef WCN739_MOBILE
 #define WCN739_DATA 1
 #endif

@@ -30,7 +30,7 @@ def gles_env(scratch):
     return os.environ | {'FAJITA_GLES_OPS': str(path.resolve())}
 
 
-def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=False, data=False, mobile=False, live_ms=0):
+def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=False, data=False, voice=False, ims=False, mobile=False, live_ms=0):
     """Build from scratch. The link cache hashes this archive like any other input."""
     output = scratch/f'libfajita_{name}.a'
     env = gles_env(scratch) if name == 'gles' else None
@@ -43,6 +43,8 @@ def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=
                     *(['--target', target] if target else []),
                     *(['--cfg', 'activation'] if activation or online else []),
                     *(['--cfg', 'online'] if online else []),
+                    *(['--cfg', 'voice'] if voice else []),
+                    *(['--cfg', 'ims'] if ims else []),
                     *(['--cfg', 'data'] if data else []),
                     *(['--cfg', 'mobile'] if mobile else []),
                     *(['--cfg', 'mobile_live'] if live_ms else []),
@@ -492,9 +494,12 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             if source == 'hardware':
                 activation = '-DWCN739_ACTIVATION=1' in flags
                 cellular = '-DWCN739_DATA=1' in flags or '-DWCN739_MOBILE=1' in flags
-                online = cellular or '-DWCN739_ONLINE=1' in flags
+                voice = '-DWCN739_VOICE=1' in flags
+                ims = '-DWCN739_IMS=1' in flags
+                online = cellular or voice or ims or '-DWCN739_ONLINE=1' in flags
                 if activation or online or '-DWCN739_BASEBAND=1' in flags:
                     adapter = [rust_library(scratch, 'baseband', activation=activation, online=online, data=cellular,
+                                            voice=voice, ims=ims or voice,
                                             mobile='-DWCN739_MOBILE=1' in flags, live_ms=live_ms)]
                 elif any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
                     adapter = [rust_library(scratch, 'wcn739')]

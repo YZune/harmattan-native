@@ -50,7 +50,7 @@ impl Read {
 
     // Fixed status requests, each with a distinct transaction,
     // no arguments and no indication registration or subscription binding.
-    pub fn packet(self) -> [u8; 7] {
+    pub const fn packet(self) -> [u8; 7] {
         match self {
             // Get Operating Mode (0x002d) has no arguments.
             Self::ModeBefore => [0, 7, 0, 0x2d, 0, 0, 0],
@@ -100,7 +100,8 @@ impl Read {
     }
 }
 
-pub(super) type Fields<'a> = [Option<&'a [u8]>; 0x2c];
+pub(super) const FIELD_COUNT: usize = 0x2f;
+pub(super) type Fields<'a> = [Option<&'a [u8]>; FIELD_COUNT];
 
 pub(super) fn decode<'a>(packet: &'a [u8], request: &[u8]) -> Option<(u16, Fields<'a>)> {
     let (header, mut data) = packet.split_at_checked(7)?;
@@ -110,7 +111,7 @@ pub(super) fn decode<'a>(packet: &'a [u8], request: &[u8]) -> Option<(u16, Field
     }
     let mut seen = [false; 256];
     let mut result = None;
-    let mut fields = [None; 0x2c];
+    let mut fields = [None; FIELD_COUNT];
     while !data.is_empty() {
         let (h, tail) = data.split_at_checked(3)?;
         let (field, rest) = tail.split_at_checked(word(&h[1..])? as usize)?;
@@ -258,6 +259,7 @@ pub(super) fn rejection(code: u16) -> Label {
         3 => "internal",
         7 => "invalid-client",
         13 => "no-network",
+        14 => "call-failed",
         16 => "not-provisioned",
         17 => "missing-argument",
         23 => "device-in-use",
@@ -349,6 +351,30 @@ pub enum Status {
         sms_access: Label,
         voice_access: Label,
     },
+}
+
+#[cfg(any(test, data, voice, ims))]
+pub(super) fn eligible(s: &Status) -> u8 {
+    match s {
+        Status::Mode {
+            mode: "online",
+            restricted: "unknown" | "no",
+            reasons: None | Some(0),
+        } => 1,
+        Status::Cards {
+            states: ["ready", "" | "absent" | "error-no-atr"],
+            gw: ["first", "none"],
+        } => 2,
+        Status::Network {
+            state: "registered",
+            ps: "attached",
+            radio: "lte",
+            roaming: "no",
+            cmcc: Some("matched"),
+            ..
+        } => 4,
+        _ => 0,
+    }
 }
 
 // Offline reason is conditional on OFFLINE. A missing restriction TLV

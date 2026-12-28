@@ -71,6 +71,16 @@ N9 的 `csd` 插件依赖 Nokia ISI，6T 离线镜像没有这条传输链路。
 
 只有原版 ICD2 进程能创建数据上下文、设置 `cmnet` 并请求连接。[高权限 Rust 适配层](baseband/mobile.rs) 通过私有套接字接收固定请求，负责 WDS、RMNET、路由和 DNS。只有拿到真实地址并配置成功后，才通过 Connected 信号通知网卡和地址。N9 的上下线脚本需要执行路由命令并更新 dnsmasq。此处由适配层核对驱动已配置的网络，无需给 ICD2 分配网络管理权限。[离线蜂窝回放](#离线蜂窝注册)和底层 `data` 镜像仍可独立使用。
 
+### 信号格数
+
+蜂窝联网期间，独立的 [NAS 客户端](baseband/signal.rs) 约每 5 秒采样一次当前 LTE 小区的 RSRP，不占用 WDS 应答通道。PR1.3 提供五格信号，没有 LTE 分档。适配器从 −140 dBm 起显示一格，达到 −120、−110、−100 和 −90 dBm 时分别增加一格。缺失或无效的样本会清除读数。CSD 的 SignalBars、SignalBarsChanged 和 ContextKit 的 Cellular.SignalBars 使用同一份状态。一加 6T 真机报告五格，原版互联网连接页也显示五格图标。较低档位与边界变化目前仅经过主机测试。
+
+### 语音服务接口
+
+PR1.3 通过 org.freedesktop.Telepathy.Client.CallUi 启动 /usr/bin/call-ui。原版 ring 连接管理器调用 com.nokia.csd.Call，路径为 /com/nokia/csd/call。CreateWith 接受字符串和无符号标志，返回对象路径。Coming 和 Created 携带路径及字符串。com.nokia.csd.Call.Instance 上的 CallStatus 携带三个无符号整数。Answer 和 Release 不带参数，作用于指定通话实例。[单次试拨](hardware.zh-CN.md#中国移动试拨) 在这些接口下层执行，不能证明原版电话操作和双向音频已可用。
+
+Ring 预先创建 1 到 7 号通话对象。[来电适配器](baseband/voice.rs) 为每次单路语音来电分配一个新的实例。主机测试覆盖明确接听、拒接、挂断以及基带编号和对象槽位复用后旧请求失效。只有基带另行报告通话已激活，才认定接通。原版客户端尚未接到此适配器。无人值守镜像不会接听来电。
+
 ## 原版 WLAN 连接路径
 
 [配对联网测试](hardware.zh-CN.md#配对的-739-无线诊断)在 RAM 中调用 PR1.3 原版连接服务。它沿用离线诊断中的五个网络插件和九个策略插件，原版守护进程可以访问已注册的 WCN3990 和 `nl80211`。不安装 N9 校准程序，也不引入替代的认证服务。

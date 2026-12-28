@@ -61,6 +61,44 @@ Separate development runs exercised creating and deleting a disposable RAM profi
 
 Before the Settings changes, the default 600 s session on 23 December 2026 passed `--require-hardware --require-connection`. The original connection request took 7.795 s. The first matching lease and touch authorization arrived 173.463 s into the USB timeline. MCE entered standby 33.295 s later. All 46 consecutive lease samples over 452.318 s were valid and all five network checks matched on 5 GHz. The phone returned to fastboot after 647 s with unchanged slots and no recorded kernel errors. There were no physical contacts, screenshots or automated page visits. Host replay checked contacts on both sides of the authorization. This targeted check leaves hands-on interaction and full regression pending.
 
+## Recover a paired 6T from Qualcomm 900E
+
+After a paired RAM session breaks, keep USB connected and let the existing launcher finish its return checks. Preserve the private status and timeline. If fastboot is back, use the paired checks. Otherwise confirm in macOS System Information → USB that the same phone changed to Qualcomm `05c6:900e` on the same port at the time of the interruption. A QUSB_BULK label alone cannot identify it. Stop if uncertain, if another diagnostic device is attached, or if the product is 9008.
+
+**This command reboots the phone and discards volatile session state.** Use it only for authorized recovery of the identified 6T. [Qualcomm QDL](https://github.com/qualcomm/qdl/blob/7407ab71694647452020830864d830c61cd1201e/src/sahara.c) supports a standalone Sahara reset in crash mode. It needs no programmer, memory dump, partition write or slot change. Keep all output private. From the repository root on a Mac with the command line tools, Python 3.12, pkg-config, libusb, libxml2, Meson and Ninja, run once. The quickstart environment can supply Meson and Ninja.
+
+```sh
+python3.12 -B scripts/scratch.py run -- sh -ec '
+  export PATH="$PWD/extracted/quickstart/venv-cpython-312/bin:$PATH"
+  cd "$HARMATTAN_SCRATCH"
+  rev=7407ab71694647452020830864d830c61cd1201e
+  curl -fsSL "https://codeload.github.com/qualcomm/qdl/tar.gz/$rev" -o qdl.tar.gz
+  echo "324b0d8c0d5fdf5e9d080e02fbde4bddd2252a6df251a91f94573c93b9ab3821  qdl.tar.gz" | shasum -a 256 -c -
+  mkdir qdl
+  tar -xzf qdl.tar.gz -C qdl --strip-components=1
+  cd qdl
+  meson setup build -Dzip-container=disabled -Dtests=disabled -Dnbdkit=disabled -Dudev=disabled
+  ninja -C build qdl
+  python3.12 -B - << "PY"
+import subprocess
+qdl = "./build/qdl"
+rows = subprocess.check_output([qdl, "list"], text=True, timeout=6).splitlines()
+if len(rows) != 1 or not rows[0].startswith("05c6:900e\t"):
+    raise SystemExit("Stop: expected one Qualcomm 900E device")
+serial = rows[0].split("\t")[1].strip()
+args = [qdl, "reset"]
+if serial and serial.lower() not in ("n/a", "unknown", "-"):
+    args.append("--serial=" + serial)
+subprocess.run(args, check=True, timeout=32)
+PY
+'
+python3.12 -B scripts/scratch.py check
+```
+
+A successful reset should remove 900E. Wait for USB to enumerate again. For the installed [Mac companion](mac/README.md), verify that the paired connection authenticates, storage status returns and a fresh preview loads. On 28 December the 6T returned to the resident PR1.3 system in about 43 seconds and answered a second ping after the preview. If fastboot appears instead, check the paired model, battery and both slots. If neither returns, stop and retain the output. Do not replay the interrupted radio image automatically. The reset does not diagnose the crash or complete the interrupted test.
+
+To resume authorized RAM debugging from the installed desktop, enable control in the paired companion’s Screen view. Double-click the idle clock to wake, swipe in from the edge, then use the live preview to open Power → Enter fastboot. Read and confirm the prompt in the preview. Quit the companion after USB switches and before using the CLI. This path restored remote access for the next test. For desktop recovery alone, stop at the previous step.
+
 ## Paired 7.3.9 radio stages
 
 The [separate kernel](linux739.md#separate-739-radio-bundle) supports authorized daily use and diagnostics in temporary RAM sessions on the paired phone. Leave the normal kernel, resident desktop, old radio hold and USB networking policy in place. The modem can register with a cellular network even with its data link down. A crash may require manual recovery. Stop on any failure or missing evidence. Do not retry automatically.
@@ -74,6 +112,8 @@ Use the [desktop build](linux739.md#reproduce-offline) with an explicit radio bu
 | `baseband` | 300 | `--wcn-baseband-once` | Separate authorization for [read-only cellular observation](#read-only-cellular-observation). Same unattended power and monitoring requirements as `modem`. Keep the data link down. |
 | `activation` | 300 | `--wcn-activation-once` | Use the same unattended power checks for [one primary GW activation](#primary-gw-activation). Keep the data link down. |
 | `online` | 300 | `--wcn-online-once` | Explicitly authorized [direct RF online request](#direct-rf-online-request). One RAM boot without a separate preflight image. Keep the data link down. |
+| `ims` | 300 | `--wcn-ims-once` | Only for an explicit [IMS data observation](#ims-data-observation). One eligible IMS IPv6 request only. No separate preflight image or call. |
+| `voice` | 300 | `--wcn-voice-once` | One explicitly requested [10086 test call](#china-mobile-test-call). No separate preflight image. |
 | `data` | 300 | `--wcn-data-once` | One authorized [China Mobile IPv4 session](#china-mobile-ipv4) and two small HTTPS requests. No separate preflight image. |
 | `mobile` | 420–1800 | `--wcn-mobile-once` | [Interactive China Mobile desktop](#interactive-china-mobile-desktop), with no screen captures. |
 | `mobile` | 300 | `--wcn-mobile-once` | One paired [PR1.3 mobile data session](#mobile-data-through-icd2) with original Settings and Browser checks. |
@@ -151,11 +191,37 @@ The first NAS sample showed `searching`. After a single primary GW activation th
 
 Use only with authorization to enable RF and attempt operator registration. Build with `--wcn-739 online --session-seconds 300` as above. Pin `wcn739="online"` and `wifi_calibration_readonly=true` in the dedicated paired profile. Launch with `--wcn-online-once`, omitting both `--preflight` and `preflight_sha256`. The image consumes its own exclusive boot receipt. It reuses no earlier power receipt. Pairing, voltage, slot, USB, power and runtime checks still apply. Other stages retain their own authorization and prerequisites.
 
-Only `online` and `data` include the [Rust request](baseband/qmi.rs) to set [DMS operating mode](https://freedesktop.org/software/libqmi/libqmi-glib/latest/enum.DmsOperatingMode.html) to `online`. Keep the primary GW activation sequence and three DMS/NAS sample pairs. At about 60 seconds, recheck UIM for a single ready USIM selected as primary GW on the first logical card. Skip the transition if already online, if the mode is unknown or if the modem reports a hardware restriction or an offline fault. Neither role forces network selection or resets the modem. The `online` role keeps the data interface down. Allow 30 seconds for the single mode request without retry.
+The `online`, `ims`, `voice`, `data` and `mobile` images include the [Rust request](baseband/qmi.rs) to set [DMS operating mode](https://freedesktop.org/software/libqmi/libqmi-glib/latest/enum.DmsOperatingMode.html) to `online`. Keep the primary GW activation sequence and three DMS/NAS sample pairs. At about 60 seconds, recheck UIM for a single ready USIM selected as primary GW on the first logical card. Skip the transition if already online, if the mode is unknown or if the modem reports a hardware restriction or an offline fault. None forces network selection or resets the modem. The `online` role keeps the data interface down. Allow 30 seconds for the single mode request without retry.
 
 `online=accepted` records the command acknowledgment only. Compare `dms` / `dms_late` and `nas` / `nas_late` at 120 and 200 seconds for operating mode, registration, serving operator match, radio technology, roaming and domain attachment. Mobile data, SMS, calls and VoLTE need separate verification.
 
 **China Mobile LTE registration succeeded.** In one direct RAM boot the 30-second readings were `shutting-down` and `searching`. After primary GW activation, the USIM was confirmed ready at 60 seconds and the modem accepted one online request. Both the 120- and 200-second samples showed `online`, `registered`, `cmcc=matched`, LTE, no roaming and both circuit and packet domains attached. The previous USIM-only trial showed no registration at either point. The two samples cannot exclude interruptions in between. The data link stayed down. Both IMSA requests still returned `invalid-operation`, leaving IMS registration unknown.
+
+### IMS data observation
+
+The [Rust adapter](baseband/ims.rs) publishes IMS Data v1 (QRTR service 770) before RF online and checks visibility with a separate lookup. Only the same modem node can request service. For a normal `ims` IPv6 request, recheck online mode, a single ready primary USIM in the first slot, home China Mobile LTE registration and packet attachment. Allow one WDS connection. Only after receiving a usable IPv6 address, report success and indicate the address to the requester. Stop on a matching release or at the session limit. Leave default routes, DNS and persistent settings untouched. Keep addresses, profile numbers, handles and subscriber details out of logs. See [81voltd](https://manpages.debian.org/testing/81voltd/81voltd.1.en.html) and [libqmi IMSDCM](https://github.com/linux-mobile-broadband/libqmi/blob/main/data/qmi-service-imsdcm.json).
+
+Bind a separate [IMSA client](https://github.com/linux-mobile-broadband/libqmi/blob/main/data/qmi-service-imsa.json) to the default subscription (value 0) and query binding, registration and services on that same connection. Read registration, voice and SMS enablement with a separate IMS settings client. Retain the two unbound reads for comparison. Report settings, bearer setup and actual registration separately.
+
+**Interrupted paired observation.** The last USB milestone was the start of WLAN step 7. The six preceding insertions completed. The step marker precedes the last guard and the module syscall, so it cannot identify the failing instruction or prove that ath10k_snoc ran. The 4,021 ms radio window contained 51 samples with a longest gap of 101 ms, within the range of the four preceding completed boots. USB then enumerated in Qualcomm 900E diagnostic mode. No modem-ready, baseband listing or IMS Data publication was recorded. The session stopped without retry.
+
+After recovery, the isolated diagnostic image without WLAN observed one modem request for IMS IPv6 after online. This observation-only version returned not-supported by design. Both samples showed home China Mobile LTE registration. The unbound IMSA queries still returned `invalid-operation`. The phone returned to fastboot on schedule with A/B unchanged.
+
+**28 December IMS data run.** Relative to the online acknowledgment, USB received the modem request at about 1.66 s, successful WDS setup and IPv6 notification at 2.40 s (about 0.75 s after the request), and the WDS stop confirmation at 126.93 s. IMSA accepted the binding and returned the requested value of 1. Both bound and unbound registration and service queries returned `invalid-operation`. The IMS settings client accepted its binding but rejected the read. These results alone establish neither a network rejection nor a disabled service. Old records labelled the echoed 1 as `binding=primary`. This proves only a match. A [separate implementation](https://code.luxferre.top/luxferre/bananarchy/raw/commit/f4d3b660679218f64edc35ce3aff610d2de5178c/src/bananarchy-daemons/ims_qrtr.h) reports the same error on its IMS settings endpoint for nonzero bindings.
+
+**Default binding comparison.** With binding 0 the client reported `registering` over WWAN and enabled registration, voice and SMS. The unbound client in the same boot still returned `invalid-operation`. Both voice and SMS service status remained unknown. One sample cannot show the final outcome. The subsequent version opens fresh clients about 75, 105, 145 and 180 seconds after modem readiness. Record registration errors by hundreds range only, omitting the raw code and text. Report whether the WDS runtime settings indicate PCO, proxy address lists and the IM-CN flag without retaining addresses. A missing field does not establish absence of a service.
+
+**Repeated samples.** At about 15, 45, 85 and 120 seconds after the online acknowledgment, all four default-bound queries reported WWAN `registering`, no registration error code, and unknown voice and SMS availability. All four NAS samples reported the 3GPP voice domain. WDS reported PCO enabled and the IM-CN flag off. Field `0x2e`, interpreted as in the implementation above, contained an IPv6 P-CSCF proxy address. Release was confirmed about 124 seconds after setup. These observations verify address delivery and status queries. Proxy reachability, completed registration and the specific cause remain unresolved.
+
+### China Mobile test call
+
+Only the separate `voice` image contains the [Rust test dialer](baseband/voice.rs). It uses the [QMI Voice](https://github.com/linux-mobile-broadband/libqmi/blob/main/data/qmi-service-voice.json) v2 endpoint on instance zero. The isolated voice and IMS diagnostics omit WLAN firmware and modules. The mobile desktop still loads both by default. The call image also serves the IMS request described above while keeping the application processor’s IPA interface down.
+
+After the online request, require a ready primary USIM, home China Mobile LTE registration and both domains attached. Check the call list, then dial [10086](https://www.10086.cn/support/service/channel/10086/index.html) once if idle. Follow only the outgoing voice call ID returned by the modem. Request release after three seconds in conversation or at most 45 seconds without connection. Check that the call ended or disappeared. A dial acknowledgment alone fails acceptance. No redial, DTMF or automatic answer. The test records only state, call type, radio technology and bounded error labels. It does not establish audio, incoming calls, VoLTE or original Phone integration.
+
+**Before IMS data support.** China Mobile LTE registered. One dial request was accepted. The call stayed in origination on LTE with no observed alerting or conversation. Release was sent after 25.5 seconds, accepted and confirmed by the empty call list. The call test failed. The phone returned to fastboot with the slots unchanged. The firmware rejected IMSA registration and service queries as `invalid-operation`. A separate measured mobile run reported PS preferred, LTE and IMS voice support, the [3GPP voice domain](https://www.freedesktop.org/software/libqmi/libqmi-glib/latest/enum.NasLteVoiceDomain.html) and no GSM service at the sample. This does not prove IMS registration or a working fallback.
+
+**With an IMS IPv6 bearer.** On 28 December the second successful IMS bearer setup took about 0.81 s from request to notification. The idle check passed and the modem accepted one 10086 dial. It reported LTE origination with ordinary voice type. The first three NAS snapshots reported the 3GPP voice domain, the last was unknown, and none showed GSM service. About 34.7 s after dial acceptance the call disappeared, before the local 45 s cutoff. No alerting, conversation or local hangup was observed. The voice check failed. The IMS bearer stopped and late NAS again showed home China Mobile LTE. The call list alone cannot identify the release cause.
 
 ### China Mobile IPv4
 
@@ -184,6 +250,8 @@ The mobile image loads WLAN firmware and drivers by default. It adds the same at
 After registration, the [PR1.3 network stack](services.md#mobile-data-through-icd2) requests CMNET. The HTTPS checks still run independently. The original Internet applet and Browser are requested only after libconic reports the selected IAP. Inspect the two private frames for the selected connection and example.com content. A launch or a frame digest alone cannot establish that a page loaded. The test ends by requesting a disconnect and removing the link. The profile and DNS settings live only in RAM.
 
 **OnePlus 6T result with a China Mobile SIM.** The two private readbacks showed “China Mobile” with “Connected” and the example.com page text in the original Browser. The independent HTTPS checks passed with two-way traffic on `rmnet0`. During the first rendering run, releasing the libconic client left another application reference active and the data test timed out. With the ICD2 user disconnect, WDS stopped and the context was deleted. The WLAN driver remained loaded with the interface down. This 300-second RAM check requests one connection and disconnects about 33 seconds after the lease. It does not exercise physical taps, repeated dialing, Wi-Fi handoff, persistent operation, calls or SMS.
+
+**Signal and browser recheck.** Three measured sessions reported five LTE bars on the 6T. The first two browser frames, sampled 16 seconds after launch, still showed loading. With a 34-second wait, the original browser showed the page text, Settings showed Connected, and both independent HTTPS requests succeeded. Only the automated measurement window changed. Two of these sessions also queried the NAS voice domain and domain preference. Neither query changes the preference.
 
 ### Public web checks
 

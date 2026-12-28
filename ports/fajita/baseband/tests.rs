@@ -720,6 +720,7 @@ fn error_classes_are_bounded_even_for_vendor_values() {
         (3, "internal"),
         (7, "invalid-client"),
         (13, "no-network"),
+        (14, "call-failed"),
         (16, "not-provisioned"),
         (17, "missing-argument"),
         (23, "device-in-use"),
@@ -1020,4 +1021,179 @@ fn online_is_never_repeated() {
         let next = obs.last + 100;
         terminal(&mut obs, &mut io, next);
     }
+}
+
+#[derive(Default)]
+struct CallIo {
+    sent: Vec<Vec<u8>>,
+    replies: VecDeque<Vec<u8>>,
+    events: String,
+    closed: bool,
+}
+
+const VOICE_PEER: Address = Address {
+    node: REMOTE,
+    port: 17,
+};
+
+impl Io for CallIo {
+    fn send(&mut self, channel: Channel, to: Address, data: &[u8]) -> Result<()> {
+        assert_eq!((channel, to), (Channel::Status, VOICE_PEER));
+        assert!(!self.closed);
+        self.sent.push(data.to_vec());
+        Ok(())
+    }
+    fn receive(&mut self, channel: Channel, data: &mut [u8]) -> Result<Option<(Address, usize)>> {
+        assert_eq!(channel, Channel::Status);
+        Ok(self.replies.pop_front().map(|b| {
+            data[..b.len()].copy_from_slice(&b);
+            (VOICE_PEER, b.len())
+        }))
+    }
+    fn close(&mut self, channel: Channel) {
+        assert_eq!(channel, Channel::Status);
+        self.closed = true;
+    }
+    fn report(&mut self, text: fmt::Arguments<'_>) -> Result<()> {
+        self.events.write_fmt(text).unwrap();
+        Ok(())
+    }
+}
+
+fn voice_setup() -> (voice::Session, Inventory, CallIo) {
+    let mut i = Inventory::new();
+    for (service, version, port) in [(0x31, 0x201, 11), (9, 0x102, 16), (9, 2, 17)] {
+        let index = LOOKUPS.iter().position(|x| x.1 == service);
+        assert_eq!(
+            i.notice(LOCAL, index, NS, &notice(service, version, REMOTE, port)),
+            Some(false)
+        );
+        if port == 16 {
+            assert_eq!(i.voice(), Err("unselected"));
+        }
+    }
+    assert_eq!(i.target(9), Err("unselected"));
+    let mut session = voice::Session::new();
+    let mut io = CallIo::default();
+    session.online = true;
+    session.observe(&qmi::Status::Mode {
+        mode: "online",
+        restricted: "no",
+        reasons: None,
+    });
+    session.observe(&qmi::Status::Cards {
+        states: ["ready", "absent"],
+        gw: ["first", "none"],
+    });
+    for cs in ["detached", "attached"] {
+        session.observe(&qmi::Status::Network {
+            state: "registered",
+            cs,
+            ps: "attached",
+            radio: "lte",
+            roaming: "no",
+            cmcc: Some("matched"),
+        });
+        if cs == "detached" {
+            assert_eq!(session.begin(&mut io, &i, 0), Err("registration"));
+        }
+    }
+    session.begin(&mut io, &i, 0).unwrap();
+    assert_eq!(io.sent[0], [0, 1, 0, 0x2f, 0, 0, 0]);
+    (session, i, io)
+}
+
+#[test]
+fn voice_single_call_and_confirmed_release() {
+    let (mut s, i, mut io) = voice_setup();
+    for (now, msg, info) in [
+        (1, 0x2f, &[0][..]),
+        (2, 0x20, &[42]),
+        (3, 0x2f, &[1, 42, 3, 0, 1, 2, 0, 0]),
+        (3004, 0x2f, &[1, 42, 3, 0, 1, 2, 0, 0]),
+        (3005, 0x21, &[42]),
+        (3007, 0x2f, &[0]),
+    ] {
+        if now == 3004 || now == 3007 {
+            assert!(!s.poll(&mut io, &i, now - 1).unwrap());
+        }
+        io.replies.push_back(response(
+            io.sent.len() as u8,
+            msg,
+            &[OK, (0x10, info), (0x11, b"SECRET")],
+        ));
+        assert_eq!(s.poll(&mut io, &i, now), Ok(now == 3007));
+    }
+    assert_eq!(io.sent[1], b"\0\x02\0\x20\0\x08\0\x01\x05\x0010086");
+    assert_eq!(io.sent[4], [0, 5, 0, 0x21, 0, 4, 0, 1, 1, 0, 42]);
+    assert_eq!(io.sent.len(), 6);
+    assert!(io.closed);
+    assert_eq!(
+        io.events,
+        "VOICE idle=before\nVOICE dial=sent\nVOICE dial=accepted\nVOICE state=active mode=gsm type=voice\nVOICE hangup=sent\nVOICE hangup=accepted\nVOICE idle=after\n"
+    );
+}
+
+#[test]
+fn voice_does_not_disturb_other_calls_or_repeat() {
+    for info in [
+        &[1, 42, 2, 0, 2, 4, 0, 0][..],
+        &[1, 0],
+        &[2, 1, 9, 0, 1, 2, 0, 0, 1, 9, 0, 1, 2, 0, 0],
+    ] {
+        let (mut s, i, mut io) = voice_setup();
+        io.replies.push_back(response(1, 0x2f, &[OK, (0x10, info)]));
+        assert!(s.poll(&mut io, &i, 10).is_err());
+        s.abort(&mut io, &i);
+        assert_eq!(io.sent.len(), 1);
+    }
+    for unowned in [true, false] {
+        let (mut s, i, mut io) = voice_setup();
+        io.replies.push_back(response(1, 0x2f, &[OK]));
+        io.replies.push_back(response(2, 0x20, &[OK, (0x10, &[5])]));
+        for now in 1..=2 {
+            assert!(!s.poll(&mut io, &i, now).unwrap());
+        }
+        if unowned {
+            io.replies
+                .push_back(response(3, 0x2f, &[OK, (0x10, &[1, 5, 2, 0, 2, 2, 0, 0])]));
+        }
+        assert!(
+            s.poll(&mut io, &i, if unowned { 10 } else { 6000 })
+                .is_err()
+        );
+        s.abort(&mut io, &i);
+        assert_eq!(io.sent.iter().filter(|p| p[3] == 0x20).count(), 1);
+        assert_eq!(
+            io.sent.iter().filter(|p| p[3] == 0x21).count(),
+            usize::from(!unowned)
+        );
+    }
+}
+
+#[test]
+fn voice_waits_for_fallback_and_stops_once() {
+    let (mut s, i, mut io) = voice_setup();
+    io.replies.push_back(response(1, 0x2f, &[OK]));
+    io.replies.push_back(response(2, 0x20, &[OK, (0x10, &[5])]));
+    for now in 1..=2 {
+        assert!(!s.poll(&mut io, &i, now).unwrap());
+    }
+    for (tx, now) in (3..).zip((3..=46_003).step_by(1000)) {
+        if tx > 3 {
+            assert!(!s.poll(&mut io, &i, now - 1).unwrap());
+        }
+        io.replies
+            .push_back(response(tx, 0x2f, &[OK, (0x10, &[1, 5, 1, 2, 1, 4, 0, 0])]));
+        assert!(!s.poll(&mut io, &i, now).unwrap());
+        if io.sent.last().unwrap()[3] == 0x21 {
+            assert!(now >= 45_002);
+            break;
+        }
+    }
+    assert_eq!(io.sent.iter().filter(|p| p[3] == 0x20).count(), 1);
+    assert_eq!(io.sent.iter().filter(|p| p[3] == 0x21).count(), 1);
+    assert!(io.events.contains("state=originating mode=lte type=ip"));
+    s.abort(&mut io, &i);
+    assert_eq!(io.sent.iter().filter(|p| p[3] == 0x21).count(), 1);
 }

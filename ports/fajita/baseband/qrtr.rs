@@ -22,7 +22,9 @@ pub const LOOKUPS: &[(&str, u32)] = &[
     ("voice", 9),
     ("imsa", IMSA),
     ("dms", DMS),
-    #[cfg(data)]
+    #[cfg(ims)]
+    ("ims", 0x12),
+    #[cfg(any(data, ims))]
     ("dpm", 0x2f),
 ];
 
@@ -141,7 +143,16 @@ impl Inventory {
     // Never guess a subscription. Only an unambiguous v1, instance 0
     // can receive a status request. Other instances are inventory only.
     pub fn target(&self, service: u32) -> Result<Address, &'static str> {
-        let mut candidates = self.filter(service).filter(|e| e.instance == 1);
+        self.version(service, 1)
+    }
+
+    #[cfg(any(test, voice))]
+    pub fn voice(&self) -> Result<Address, &'static str> {
+        self.version(9, 2)
+    }
+
+    fn version(&self, service: u32, version: u32) -> Result<Address, &'static str> {
+        let mut candidates = self.filter(service).filter(|e| e.instance == version);
         let Some(first) = candidates.next() else {
             return Err(if self.filter(service).next().is_none() {
                 "missing"

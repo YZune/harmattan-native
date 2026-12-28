@@ -10,3 +10,12 @@ pub const EXTRA_MS: i64 = match i64::from_str_radix(env!("FAJITA_MOBILE_EXTRA_MS
 
 #[cfg(not(mobile_live))]
 pub const EXTRA_MS: i64 = 0;
+
+// Keep the measured browser open past a slow first HTTP response. Do
+// not move the late radio checks or shorten the interactive data window.
+#[cfg(any(data, mobile))]
+pub const PAGE_WAIT_MS: i64 = if cfg!(all(mobile, not(mobile_live))) {
+    18_000
+} else {
+    0
+};

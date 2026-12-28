@@ -61,6 +61,44 @@ PR1.3 的**互联网连接**设置和系统状态菜单共用 `icd2` 与 `wlanco
 
 本次「设置」适配之前，2026 年 12 月 23 日的默认 600 秒会话通过 `--require-hardware --require-connection`。原版服务从发起连接到确认成功用时 7.795 秒。USB 记录开始后第 173.463 秒收到首份匹配租约和允许触屏的通知，33.295 秒后 MCE 进入待机。连续 46 次租约采样均有效，覆盖 452.318 秒，五次网络核对均匹配指定的 5 GHz 网络。手机在 647 秒后返回 fastboot，双槽状态未变，未记录到内核错误。本轮没有实体触摸、截屏或自动访问网页。主机回放检查了允许触屏前后的输入处理。此次为专项验证，手指实操和完整回归仍待进行。
 
+## 从高通 900E 恢复配对的 6T
+
+配对的 RAM 会话中断时，保持 USB 连接，等原启动器完成返回检查，保留私有状态和时间线。如果已经返回 fastboot，直接走配对检查。否则在 macOS「系统信息 → USB」中核对同一端口的这台 6T 是否在中断时变为高通 `05c6:900e`。仅凭 QUSB_BULK 名称不能确认设备。身份不明、还有其他诊断设备或产品号为 9008 时停止。
+
+**此命令会重启手机，丢弃内存中的临时会话。** 仅用于已获授权且已确认身份的 6T 恢复。[高通 QDL](https://github.com/qualcomm/qdl/blob/7407ab71694647452020830864d830c61cd1201e/src/sahara.c) 支持在崩溃模式单独执行 Sahara 重启，无需上传刷写程序、读取内存转储、写分区或切换槽位。输出仅在本机保留。在装有命令行工具、Python 3.12、pkg-config、libusb、libxml2、Meson 和 Ninja 的 Mac 上，从仓库根目录执行一次。快速启动环境可提供 Meson 和 Ninja。
+
+```sh
+python3.12 -B scripts/scratch.py run -- sh -ec '
+  export PATH="$PWD/extracted/quickstart/venv-cpython-312/bin:$PATH"
+  cd "$HARMATTAN_SCRATCH"
+  rev=7407ab71694647452020830864d830c61cd1201e
+  curl -fsSL "https://codeload.github.com/qualcomm/qdl/tar.gz/$rev" -o qdl.tar.gz
+  echo "324b0d8c0d5fdf5e9d080e02fbde4bddd2252a6df251a91f94573c93b9ab3821  qdl.tar.gz" | shasum -a 256 -c -
+  mkdir qdl
+  tar -xzf qdl.tar.gz -C qdl --strip-components=1
+  cd qdl
+  meson setup build -Dzip-container=disabled -Dtests=disabled -Dnbdkit=disabled -Dudev=disabled
+  ninja -C build qdl
+  python3.12 -B - << "PY"
+import subprocess
+qdl = "./build/qdl"
+rows = subprocess.check_output([qdl, "list"], text=True, timeout=6).splitlines()
+if len(rows) != 1 or not rows[0].startswith("05c6:900e\t"):
+    raise SystemExit("Stop: expected one Qualcomm 900E device")
+serial = rows[0].split("\t")[1].strip()
+args = [qdl, "reset"]
+if serial and serial.lower() not in ("n/a", "unknown", "-"):
+    args.append("--serial=" + serial)
+subprocess.run(args, check=True, timeout=32)
+PY
+'
+python3.12 -B scripts/scratch.py check
+```
+
+重启后应看到 900E 消失，等待 USB 重新枚举。若回到带 [Mac 助手](mac/README.zh-CN.md)的常驻系统，核对配对认证、存储状态和最新投屏画面。12 月 28 日实测，6T 约 43 秒后回到常驻 PR1.3 系统，回读预览后再次 ping 成功。若返回 fastboot，核对配对机型、电量及两个槽位。两者均未返回时停止并保留记录。不要自动重跑中断的无线镜像。重启成功不能定位崩溃原因，也不能代替中断的测试。
+
+若还需继续已授权的 RAM 调试，可在配对助手的「屏幕」页开启「允许操控」。双击待机时钟唤醒，从画面边缘向内滑，按最新预览打开「电源管理 → 进入 fastboot」，核对提示后在画面上确认。待 USB 切换后退出助手，再运行命令行启动器。本次实测可通过这条路径恢复调试。若只需恢复常驻桌面，到上一步即可。
+
 ## 配对的 7.3.9 无线诊断
 
 [独立内核](linux739.zh-CN.md#独立的-739-无线内核包)用于配对手机上经授权的临时 RAM 交互调试和分阶段诊断。常规内核、常驻桌面、旧无线禁令和 USB 网络限制保持原状。即使数据接口关闭，基带仍可能自行注册蜂窝网络。崩溃后可能需要手动恢复。任何检查失败或证据缺失都应停止，禁止自动重试。
@@ -74,6 +112,8 @@ PR1.3 的**互联网连接**设置和系统状态菜单共用 `icd2` 与 `wlanco
 | `baseband` | 300 | `--wcn-baseband-once` | 单独授权[只读蜂窝观察](#只读蜂窝观察)。沿用 `modem` 的无人值守上电和监测要求，数据接口保持关闭。 |
 | `activation` | 300 | `--wcn-activation-once` | 在同一套无人值守上电检查下[激活主用 GW 会话](#激活主用-gw-会话)，只尝试一次，保持数据接口关闭。 |
 | `online` | 300 | `--wcn-online-once` | 明确授权后[直接请求射频在线](#直接请求射频在线)。单次 RAM 启动，不需要单独的预检镜像。数据接口保持关闭。 |
+| `ims` | 300 | `--wcn-ims-once` | 经授权[观察 IMS 数据请求](#ims-数据请求观察)。仅响应一次符合条件的 IMS IPv6 请求，无需单独预检，不拨号。 |
+| `voice` | 300 | `--wcn-voice-once` | 仅在明确要求时[试拨一次 10086](#中国移动试拨)。无需单独的预检镜像。 |
 | `data` | 300 | `--wcn-data-once` | 经授权建立一次[中国移动 IPv4 数据连接](#中国移动-ipv4)，发出两次小型 HTTPS 请求。无需单独的预检镜像。 |
 | `mobile` | 420–1800 | `--wcn-mobile-once` | [中国移动交互桌面](#中国移动交互桌面)，不回读画面。 |
 | `mobile` | 300 | `--wcn-mobile-once` | 在配对真机上进行一次 [PR1.3 蜂窝联网](#通过-icd2-使用蜂窝数据)，检查原版设置和浏览器。 |
@@ -151,11 +191,37 @@ PR1.3 的**互联网连接**设置和系统状态菜单共用 `icd2` 与 `wlanco
 
 仅用于已获准开启射频并尝试注册运营商网络的测试。按上表构建 `--wcn-739 online --session-seconds 300`，在独立的配对文件中指定 `wcn739="online"` 和 `wifi_calibration_readonly=true`。用 `--wcn-online-once` 启动，不传 `--preflight` 或 `preflight_sha256`。本镜像只消耗自己的一次性启动回执，不复用其他镜像的上电回执。配对、电压、双槽、USB、供电和运行监测不变。其他阶段继续使用各自的授权与前置检查。
 
-只有 `online` 和 `data` 镜像会编入这条 [Rust 请求](baseband/qmi.rs)将 [DMS 工作模式](https://freedesktop.org/software/libqmi/libqmi-glib/latest/enum.DmsOperatingMode.html)设为 `online`。沿用主用 GW 激活流程和三组 DMS/NAS 读数。约第 60 秒重新读取 UIM，确认第一项逻辑卡上唯一的 USIM 已就绪，并已选为主用 GW。若已在线、状态不明、明确报告硬件限制或离线故障，则跳过切换。两者都不强制选网或复位基带。`online` 单独测试时保持数据接口关闭。一次切换最多等待 30 秒，不重试。
+`online`、`ims`、`voice`、`data` 和 `mobile` 镜像会编入这条 [Rust 请求](baseband/qmi.rs)将 [DMS 工作模式](https://freedesktop.org/software/libqmi/libqmi-glib/latest/enum.DmsOperatingMode.html)设为 `online`。沿用主用 GW 激活流程和三组 DMS/NAS 读数。约第 60 秒重新读取 UIM，确认第一项逻辑卡上唯一的 USIM 已就绪，并已选为主用 GW。若已在线、状态不明、明确报告硬件限制或离线故障，则跳过切换。这些镜像均不强制选网或复位基带。`online` 单独测试时保持数据接口关闭。一次切换最多等待 30 秒，不重试。
 
 `online=accepted` 只表示该请求获接受。分别查看第 120、200 秒的 `dms` / `dms_late` 和 `nas` / `nas_late`。用注册状态、服务网络匹配、制式、漫游和两域附着判断结果。移动数据、短信、通话与 VoLTE 仍需独立验证。
 
 **中国移动 LTE 注册成功。** 在一次直接 RAM 启动中，第 30 秒仍为 `shutting-down` 和 `searching`。主用 GW 激活后，第 60 秒确认 USIM 就绪，基带接受一次在线请求。第 120 和 200 秒均为 `online`、`registered`、`cmcc=matched`、LTE、非漫游，电路域和分组域均已附着。上轮只激活 USIM 时，两个对应时间点均未注册。两次注册读数无法说明期间是否有过中断。数据接口保持关闭。两项 IMSA 请求仍返回 `invalid-operation`，IMS 注册状态未知。
+
+### IMS 数据请求观察
+
+[Rust 适配器](baseband/ims.rs) 在请求射频上线之前发布 IMS Data v1（QRTR 服务号 770），通过独立查询确认本机可见。只处理同一基带节点的请求。收到普通 `ims` IPv6 请求时，重新核对在线模式、唯一就绪的第一张主用 USIM、中国移动 LTE 本网注册和分组域附着。通过后限建一条 WDS 连接。只有取得可用 IPv6 地址后才回复成功，并把地址通知请求方。收到对应释放请求或到达会话期限即停止。不改默认路由、DNS 或持久配置，不记录地址、配置编号、连接标识或用户信息。协议参考 [81voltd](https://manpages.debian.org/testing/81voltd/81voltd.1.en.html) 和 [libqmi IMSDCM](https://github.com/linux-mobile-broadband/libqmi/blob/main/data/qmi-service-imsdcm.json)。
+
+使用独立的 [IMSA 客户端](https://github.com/linux-mobile-broadband/libqmi/blob/main/data/qmi-service-imsa.json)绑定默认订阅（值 0），在同一连接查询绑定、注册和服务状态。另用 IMS 设置客户端读取注册、语音和短信开关。保留原先未绑定的两次状态读取作对照。开关、数据连接和实际注册分别记录。
+
+**真机观察中断。** USB 最后一条进度为 WLAN 第 7 步开始，前 6 个模块均已完成加载。该标记在最后的状态检查和加载模块的系统调用之前发出，不能定位故障指令，也无法证明执行到了 ath10k_snoc。无线就绪窗口为 4,021 毫秒，含 51 个样本，最长间隔 101 毫秒，均在之前四次完整启动的范围内。随后 USB 枚举为高通 900E 诊断模式。没有收到基带就绪、服务枚举或 IMS Data 发布记录。
+
+恢复后，在不加载 WLAN 的独立诊断镜像上，基带上线后主动请求一次 IMS IPv6 连接。该观察版按设计回复不支持。两次中国移动 LTE 采样均为本网注册，未绑定的 IMSA 查询仍返回 `invalid-operation`。手机按时回到 fastboot，A/B 不变。
+
+**12 月 28 日的 IMS 数据实测。** 在线请求获准后约 1.66 秒收到基带请求，约 2.40 秒完成 WDS 建链和 IPv6 地址通知。两者相隔约 0.75 秒，时间取自 USB 接收记录。约 126.93 秒时确认 WDS 已停止。IMSA 绑定成功，读回的绑定值与请求值 1 一致。绑定前后两种客户端的注册和服务查询均返回 `invalid-operation`，IMS 设置客户端也接受绑定但拒绝读取。不能仅凭这些返回值判断网络拒绝注册或服务开关关闭。旧记录把读回的 1 标为 `binding=primary`，实际只能证明请求值和回读值一致。[另一份实现](https://code.luxferre.top/luxferre/bananarchy/raw/commit/f4d3b660679218f64edc35ce3aff610d2de5178c/src/bananarchy-daemons/ims_qrtr.h)记录了 IMS 设置端点在非零绑定值下也会遇到同一错误。
+
+**默认绑定的对照结果。** 改用值 0 后，在同一轮测试中，绑定的客户端读到蜂窝网络 `registering` 和注册、语音、短信三个开关开启，未绑定的客户端仍返回 `invalid-operation`。此时语音和短信服务均为未知。单次采样不能确认最终注册结果。后续版本在基带就绪后约 75、105、145 和 180 秒分别建立临时客户端采样，记录注册错误码的百位范围，不记录原始错误码或错误文本。WDS 的运行时设置只报告 PCO、代理地址列表和 IM-CN 标志的有无或未知，不保留代理地址。未返回某个字段不能证明网络没有提供该服务。
+
+**连续采样。** 在射频上线获准后约 15、45、85 和 120 秒，四次默认绑定查询均返回蜂窝网络 `registering`，无注册错误码，语音与短信服务状态均未知。四次 NAS 语音域采样都是 3GPP。WDS 返回 PCO 标志开启、IM-CN 标志关闭，按上述实现对字段 `0x2e` 的解释，存在 IPv6 P-CSCF 代理地址。建链约 124 秒后确认释放。这里验证了基带获取地址和查询状态的路径，仍未验证代理可达、注册完成或具体失败原因。
+
+### 中国移动试拨
+
+只有独立的 `voice` 镜像编入 [Rust 试拨程序](baseband/voice.rs)，使用实例 0 上的 [QMI Voice](https://github.com/linux-mobile-broadband/libqmi/blob/main/data/qmi-service-voice.json) v2 端点。独立的语音和 IMS 诊断不加载 WLAN 固件和模块。蜂窝联网桌面仍默认加载两者。试拨版也会响应上面的 IMS 数据请求，应用侧 IPA 网络接口保持关闭。
+
+射频上线后，要求主用 USIM 就绪、已注册中国移动本地 LTE 网络、电路域和分组域均已附着。先读取通话列表，仅在空闲时拨一次 [10086](https://www.10086.cn/support/service/channel/10086/index.html)。只跟踪基带为本次呼出返回的语音通话编号。接通约 3 秒或最多等待 45 秒仍未接通时请求挂断，随后核对这通电话已结束或从列表消失。仅有拨号应答不能通过验收。不重拨、不发送按键、不自动接听。只记录状态、通话类型、无线制式和限定的错误类别。此项不能证明音频、来电、VoLTE 或原版电话应用已可用。
+
+**未接入 IMS 数据服务时的试拨。** 已注册中国移动 LTE。基带接受了一次拨号，始终报告 LTE 呼出中，未观察到振铃或接通。约 25.5 秒后发送挂断，基带接受，随后确认通话列表已空。本次通话验收失败。手机返回 fastboot，两个启动槽未变。IMSA 注册和服务查询均被拒绝，原因为 `invalid-operation`。另一次蜂窝联网测试中，语音偏好为分组域优先，LTE 和 IMS 语音支持位均为是，[语音域为 3GPP](https://www.freedesktop.org/software/libqmi/libqmi-glib/latest/enum.NasLteVoiceDomain.html)，采样时 GSM 无服务。不能据此确认 IMS 已注册或语音回落可用。
+
+**接入 IMS IPv6 后的试拨。** 12 月 28 日第二次成功建链，从基带请求到通知地址约 0.81 秒。确认空闲后基带接受了一次 10086 拨号，只观察到普通语音类型的 LTE 呼出。四次 NAS 采样中，前三次语音域为 3GPP，最后一次未知，均未观察到 GSM 服务。拨号获准约 34.7 秒后，通话已从列表消失，早于本地 45 秒上限。未观察到振铃、接通或本地主动挂断。语音验收失败。IMS 连接随后已释放，后期采样再次确认中国移动 LTE 本网注册。仅凭通话列表无法确定释放原因。
 
 ### 中国移动 IPv4
 
@@ -184,6 +250,8 @@ PR1.3 的**互联网连接**设置和系统状态菜单共用 `icd2` 与 `wlanco
 注册成功后由 [PR1.3 网络服务](services.zh-CN.md#通过-icd2-使用蜂窝数据) 请求 CMNET。两次 HTTPS 检查仍独立执行。只有 libconic 确认目标接入点已连通，才请求打开原版互联网设置和浏览器。检查两张私有画面，核实设置显示的连接和 example.com 正文。进程已启动或画面摘要匹配都不足以证明网页加载成功。测试最后请求断开并移除链路。接入点和 DNS 设置仅保存在 RAM 中。
 
 **一加 6T 中国移动实测。** 两张私有回读画面分别显示原版设置中的「China Mobile」「Connected」和原版浏览器里的 example.com 正文。独立的两次 HTTPS 检查通过，`rmnet0` 有双向流量。首次显示网页时，释放 libconic 客户端后仍有其他应用引用，测试超时。改用 ICD2 用户断开请求后，WDS 已停止，上下文已删除。WLAN 驱动保持加载，接口未启用。这是 300 秒的临时 RAM 测试，连接一次，拿到地址约 33 秒后请求断开。尚未验证手动触控、重复拨号、与 WLAN 切换、常驻联网、通话和短信。
+
+**信号和浏览器复测。** 6T 的三次自动测量均报告五格 LTE 信号。前两次在浏览器启动 16 秒后采样，画面仍在加载。等待 34 秒后，原版浏览器显示网页正文，设置显示已连接，两次独立 HTTPS 请求也均成功。只调整了自动测量窗口。其中两次还读取了 NAS 语音域和语音偏好，没有改写设置。
 
 ### 公网检查
 

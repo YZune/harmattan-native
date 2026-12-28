@@ -6,7 +6,7 @@ from image import require
 RMNET_SIZE = 38536
 RMNET_SHA256 = '9c5a5e36c05681bf1c36db9e7520f4be527889f041c57129236aac93a4100810'
 DATA = ('data', 'mobile')
-ONLINE = ('online', *DATA)
+ONLINE = ('online', 'voice', 'ims', *DATA)
 PROVISIONING = ('activation', *ONLINE)
 OBSERVERS = ('baseband', *PROVISIONING)
 MODEM_ONLY = ('modem', *OBSERVERS)
@@ -21,10 +21,11 @@ SETTINGS_MIN = 420
 LOCAL = ('services', 'driver')
 DIRECT = ('host-driver', 'station')
 DRIVERS = ('driver', *DIRECT)
-# Mobile shares the WLAN module/firmware set. It has no station,
+# The mobile desktop shares the WLAN module/firmware set. It has no station,
 # association, credentials or wlancond permission.
-WLAN_MODULES = (*DRIVERS, 'mobile')
-FIRMWARE = (*LOCAL, *DIRECT, 'mobile')
+CELLULAR_WLAN = ('mobile',)
+WLAN_MODULES = (*DRIVERS, *CELLULAR_WLAN)
+FIRMWARE = (*LOCAL, *DIRECT, *CELLULAR_WLAN)
 WITH_PREFLIGHT = ('modem', 'baseband', 'activation', *LOCAL)
 POWERED = (*MODEM_ONLY, *LOCAL, *DIRECT)
 POWER_LAUNCHES = tuple('wcn-'+stage for stage in POWERED)

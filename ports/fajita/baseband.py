@@ -8,7 +8,7 @@ ENDPOINTS = ('uim', 'nas', 'wda', 'wds', 'wms', 'voice', 'imsa')
 CARD_ERROR = r'unknown|power-down|poll|no-atr|parity|possibly-removed|technical|other'
 CARD = rf'absent|present|error(?:-(?:{CARD_ERROR}))?|unknown|initializing|ready|pin|puk|blocked|personalized|illegal'
 REJECTION = (r'malformed|internal|no-network|not-provisioned|device-unsupported|pin-restricted|uim-uninitialized|'
-             r'general|device-not-ready|network-not-ready|invalid-command|information-unavailable|access-denied|'
+             r'call-failed|general|device-not-ready|network-not-ready|invalid-command|information-unavailable|access-denied|'
              r'incompatible-state|not-supported|no-sim|other')
 GW_REJECTION = (REJECTION + r'|invalid-client|missing-argument|device-in-use|network-unsupported|invalid-service|'
                 r'authentication-failed|invalid-argument|no-entry|session-inactive|session-invalid|session-ownership|'
@@ -58,18 +58,23 @@ DATA = ('data=begin', 'data=dpm', 'data=qmap4', 'data=mux', 'data=ipv4', 'data=s
         'data=traffic tx=1 rx=1', 'data=stopped link_down=1')
 
 
-def check_data(text, result):
+def check_home(result):
     require(result['online'] == 'accepted' and result['dms'].get('mode') == 'online'
             and result['dms'].get('restricted') in ('unknown', 'no') and result['dms_late'].get('mode') == 'online'
             and result['uim'].get('gw_secondary') == 'none'
-            and result['uim'].get('gw_primary') == 'first' and result['uim']['cards'][0] == 'ready'
-            and all(result['endpoints'][k].count('1/0') == 1 for k in ('dpm', 'wda', 'wds')),
-            'missing primary data client')
+            and result['uim'].get('gw_primary') == 'first' and result['uim']['cards'][0] == 'ready',
+            'missing primary online USIM')
     for key in ('nas', 'nas_late'):
         network = result[key]
         require(network.get('state') == 'registered' and network.get('ps') == 'attached'
                 and network['radio'] == 'lte' and network['roaming'] == 'no' and network.get('cmcc') == 'matched',
                 'missing home CMCC LTE registration')
+
+
+def check_data(text, result):
+    check_home(result)
+    require(all(result['endpoints'][k].count('1/0') == 1 for k in ('dpm', 'wda', 'wds')),
+            'missing primary data client')
     before, _, rest = text.partition('\nBASEBAND data=up dns=1 route=1\n')
     during, _, after = rest.partition('\nBASEBAND data=stopped link_down=1\n')
     up = 'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=0'
@@ -235,6 +240,77 @@ def check_live(data, received, samples, *, activation=False, rf=False, online=Fa
             'missing live baseband coverage')
 
 
+def check_ims(text):
+    events = re.findall(r'^IMSD (.*)$', text, re.M)
+    rejected = rf'rejected cause=(?:{GW_REJECTION})'
+    flag = r'(?:yes|no|unknown)'
+    allowed = (
+        r'local=1|request=(?:ims-v4|ims-v6|other|stop|auxiliary)',
+        rf'pco={flag} proxy4={flag} proxy6={flag} imcn={flag}',
+        r'code=(?:absent|zero|[1-6]xx|other)',
+        rf'domain=(?:none|ims|cdma|3gpp|unknown) lte={flag} ims={flag} gsm=(?:none|available|limited|power-save|unknown)',
+        rf'pdn=(?:begin|dpm|qmap4|mux|ipv6|started|ineligible|up|stopped|no-address|{rejected})',
+        rf'(?:bind|settings-bind)=(?:accepted|{rejected})',
+        rf'binding=(?:default|primary|unknown|{rejected})',
+        rf'settings=(?:unavailable|{rejected}|ok registration={flag} voice={flag} sms={flag})',
+        *(rf'{key}=(?:ok {pattern}|{rejected})' for key, _, pattern in READS[2:]),
+    )
+    require(len(events) == text.count('IMSD ') and events[:1] == ['published=1']
+            and events[-1:] == ['stopped=1'] and events.count('local=1') == 1
+            and all(any(re.fullmatch(pattern, e) for pattern in allowed) for e in events[1:-1]),
+            'invalid IMS data observation')
+    require(text.index('\nIMSD published=1\n') < text.index('\nIMSD local=1\n') <
+            text.index('\nBASEBAND snapshot=1\n') < text.index('\nIMSD stopped=1\n') <
+            text.index('\nBASEBAND stable=1\n'), 'incomplete IMS data window')
+    pdn = [e[4:] for e in events if e.startswith('pdn=')]
+    if pdn:
+        stages = ['begin', 'dpm', 'qmap4', 'mux', 'ipv6', 'started']
+        require('request=ims-v6' in events and events.index('request=ims-v6') < events.index('pdn='+pdn[0])
+                and (pdn == ['ineligible'] or
+                     (pdn[:6] == stages and len(pdn) == 8 and pdn[6] in ('up', 'no-address') and pdn[7] == 'stopped') or
+                     (pdn[-1].startswith('rejected ') and 2 <= len(pdn) <= 6 and pdn[:-1] == stages[:len(pdn)-1]) or
+                     (pdn[:6] == stages and len(pdn) == 8 and pdn[6].startswith('rejected ') and pdn[7] == 'stopped')),
+                'incomplete IMS PDN or release')
+    result = dict(ipv4=events.count('request=ims-v4'), ipv6=events.count('request=ims-v6'))
+    if pdn:
+        result.update(connected='up' in pdn, released='stopped' in pdn)
+    queries = [e for e in events if e.split('=')[0] in
+               ('bind', 'binding', 'registration', 'services', 'settings-bind', 'settings')]
+    if queries:
+        keys = [e.split('=')[0] for e in queries]
+        blocks = [a+b for a in ([], ['bind', 'binding', 'registration', 'services'])
+                  for b in (['settings-bind', 'settings'], ['settings'])]
+        require(any(keys == block*n for block in blocks for n in range(1, 5)), 'incomplete IMS status')
+        result.update(queries=queries)
+    return result
+
+
+def check_voice(text):
+    events = re.findall(r'^VOICE (.*)$', text, re.M)
+    if (events[:3] == ['idle=before', 'dial=sent', 'dial=accepted'] and events[-1:] == ['idle=after']
+            and 'hangup=sent' not in events and not any(e.startswith('state=active ') for e in events)):
+        raise ValueError('10086 ended before conversation without a local hangup')
+    require(len(events) == text.count('VOICE ') and events[:3] == ['idle=before', 'dial=sent', 'dial=accepted'] and
+            events[-1:] == ['idle=after'] and events.count('hangup=sent') == 1,
+            'missing voice call or release')
+    end = events.index('hangup=sent')
+    require(events[end+1:end+2] == ['hangup=accepted'], 'hangup was not accepted')
+    states = []
+    for index, event in enumerate(events[3:-1], 3):
+        if index in (end, end+1):
+            continue
+        match = re.fullmatch(r'state=(unknown|originating|starting|alerting|setup|pre-alerting|active|held|'
+                             r'disconnecting|ended) mode=(unknown|cdma|gsm|umts|lte)(?: type=(?:ip|voice))?', event)
+        require(match, 'invalid voice event')
+        if index < end and match[1] == 'active':
+            states.append(match[2])
+    require(states, '10086 did not reach conversation state')
+    require(text.index('\nBASEBAND snapshot=1\n') < text.index('\nVOICE idle=before\n') <
+            text.index('\nVOICE idle=after\n') < text.index('\nBASEBAND complete=1 '),
+            'voice events outside snapshot window')
+    return dict(active=True, radio=states[-1], released=True)
+
+
 def check_mobile(text, *, interactive=False):
     # Keep the bearer proof separate from the independent HTTPS client.
     # Status and registration reads can be repeated by PR1.3 on startup.
@@ -254,6 +330,15 @@ def check_mobile(text, *, interactive=False):
     discovery = {'sim', 'mce', 'scan', 'iap'}
     optional = discovery | {'registration', 'sim-status', 'parameter', 'updated', 'icd-status',
                             'dialog-response', 'properties', 'libconic-down'}
+    optional.update(f'bars={n}' for n in range(6))
+    radio = [e for e in events if e.startswith(('domain=', 'preference='))]
+    if radio:
+        require(not interactive and len(radio) == 2 and re.fullmatch(
+            r'domain=(none|ims|cdma|3gpp|unknown) lte=(yes|no|unknown) ims=(yes|no|unknown) '
+            r'gsm=(none|limited|available|power-save|unknown)', radio[0]) and re.fullmatch(
+            r'preference=(cs-only|ps-only|cs-preferred|ps-preferred|unknown)', radio[1]),
+            'invalid NAS voice snapshot')
+        optional.update(radio)
     require(len(events) == text.count('MOBILE ') and
             tuple(e for e in events if e not in optional) == milestones, 'incomplete original mobile service cycle')
     require(all(events.count(e) == 1 and events.index('icd2') < events.index(e) < events.index('request')

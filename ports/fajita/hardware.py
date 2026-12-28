@@ -645,8 +645,12 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             (b'WCN739 stage=data\n' in init) == (stage == 'data') and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1\n' in service) == (stage in wcn739.DATA) and
             ('bin/cmnet-web' in tree.rows) == (stage in wcn739.DATA) and
+            (b'WCN739 stage=ims\n' in init) == (stage == 'ims') and
+            (b'IMSD published=1\n' in service) == (stage in ('ims', 'voice')) and
+            (b'WCN739 stage=voice\n' in init) == (stage == 'voice') and
+            (b'VOICE dial=sent\n' in service) == (stage == 'voice') and
             (b'WCN739 stage=online\n' in init) == (stage == 'online') and
-            (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1\n' in service) == (stage == 'online') and
+            (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1\n' in service) == (stage in ('online', 'voice', 'ims')) and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1\n' in service) ==
             (stage == 'activation' and bool(info.get('baseband_rf'))) and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1\n' in service) ==
@@ -675,10 +679,10 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
                 all(key in service for key in (b'/boot/modem_fs1', b'/boot/modem_fs2', b'/boot/modem_fsg',
                     b'/boot/modem_fsc', b'/sys/class/block', b'/bin/rmtfs', b'MODEM start_errno='))
                 and all((key in service) == local for key in (b'MODEM confirm=volume-keys', b'/dev/input/gpio-keys'))
-                and (b'MODEM ready=1 ipa=1 link_down=1 wlfw=1' in service) == (stage in ('services', 'mobile'))
-                and (b'wlfw=1 wlan_down=1' in service) == (stage == 'mobile')
-                and all((key in service) == (stage == 'services') for key in (b'MODEM requested=local',
-                    b'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 wlfw=1'))
+                and (b'MODEM ready=1 ipa=1 link_down=1 wlfw=1' in service) == (stage in ('services', *wcn739.CELLULAR_WLAN))
+                and (b'wlfw=1 wlan_down=1' in service) == (stage in wcn739.CELLULAR_WLAN)
+                and (b'MODEM requested=local' in service) == (stage == 'services')
+                and (b'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 wlfw=1' in service) == (stage == 'services')
                 and all(key in init for key in (b'WCN739 settings=1', b'GLES swaps=10 '))
                 and (b'MODEM awaiting=host' in init) == (not on_device and (stage in wcn739.MODEM_ONLY or stage in wcn739.DIRECT))
                 and (b'MODEM confirmed=volume-keys' in init) == local
@@ -1310,7 +1314,7 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
     local = mode == 'services'
     dedicated = mode in wcn739.POWERED
     if dedicated:
-        if mode == 'mobile':
+        if mode in wcn739.CELLULAR_WLAN:
             steps = [f'WLAN {event}={i}' for i in range(1, len(wcn739.WLAN)+1) for event in ('inserting', 'inserted')]
             require(re.findall(r'^WLAN.*$', text, re.M) == steps and
                     text.index('\nMODEM started=1\n') < text.index('\nWLAN inserting=1\n') <
@@ -1321,7 +1325,7 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
         require((seconds == wcn739.STAGES[mode] or live) and '\nPACK ready\nWCN739 stage='+mode+'\n' in text
                 and not re.search(r'^(?:MODEM_TEST |WIFI|USB_NET|Early return:|EXIT hardware=)', text, re.M),
                 'missing or mixed WCN739 service banner')
-        require(mode == 'mobile' or not re.search(r'^WLAN', text, re.M), 'unexpected WLAN activity')
+        require(mode in wcn739.CELLULAR_WLAN or not re.search(r'^WLAN', text, re.M), 'unexpected WLAN activity')
         before = text.partition('\nMODEM host_check=1\n')[0]
         require(all(s in before for s in ('\nEXIT music-check=0\n', '\nCONTROLS ready=1\n',
                 '\nDSP running=1 card=1 control=1 pd=1 tftp=1\n', '\nWM observer=1 composite=0.4\n',
@@ -1360,11 +1364,11 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
             request = ['MODEM confirm=volume-keys', 'MODEM confirmed=volume-keys',
                        'MODEM host_check=1', 'MODEM requested=local']
         endpoint = ' wlfw=1' if mode in ('host-wlfw', 'services') else ''
-        if mode == 'mobile':
+        if mode in wcn739.CELLULAR_WLAN:
             endpoint = ' wlfw=1 wlan_down=1'
         expected = ['MODEM deferred=1', *request, modem, 'MODEM calibration_ram=1 driver=1',
                     ipa, 'MODEM services=1 recovery=disabled', 'MODEM start_errno=0', 'MODEM started=1',
-                    *(['DRIVER group=wifi count=7 errno=0'] if mode == 'mobile' else []),
+                    *(['DRIVER group=wifi count=7 errno=0'] if mode in wcn739.CELLULAR_WLAN else []),
                     'MODEM ready=1 ipa=1 link_down=1'+endpoint]
         sample = r'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1'+endpoint+r' ms=(\d+)'
         if mode in wcn739.DATA:
@@ -1382,13 +1386,24 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
     result = dict(modem_check=mode, modem_powered=dedicated or mode in POWER_CHECKS, modem_observed_ms=times[-1])
     if mode in wcn739.OBSERVERS:
         import baseband
+        result['baseband'] = baseband.observation(text, causes=causes, gw=gw, activation=mode in wcn739.PROVISIONING,
+                                                   rf=rf, online=mode in wcn739.ONLINE, data=mode in wcn739.DATA,
+                                                   mobile=mode in wcn739.CELLULAR_WLAN)
+        if mode in ('ims', 'voice'):
+            baseband.check_home(result['baseband'])
+            result['ims'] = baseband.check_ims(text)
+        else:
+            require('\nIMSD ' not in text, 'unexpected IMS data events')
+        if mode == 'voice':
+            require(result['baseband']['endpoints']['voice'].count('2/0') == 1 and
+                    result['baseband']['nas'].get('cs') == 'attached', 'missing primary voice service')
+            result['voice'] = baseband.check_voice(text)
+        else:
+            require('\nVOICE ' not in text, 'unexpected voice events')
         if mode == 'mobile':
             result['mobile'] = baseband.check_mobile(text, interactive=live) | dict(wlan_loaded=True, wlan_down=True)
         else:
             require('\nMOBILE ' not in text, 'unexpected mobile service events')
-        result['baseband'] = baseband.observation(text, causes=causes, gw=gw, activation=mode in wcn739.PROVISIONING,
-                                                   rf=rf, online=mode in wcn739.ONLINE, data=mode in wcn739.DATA,
-                                                   mobile=mode == 'mobile')
     else:
         require('BASEBAND' not in text, 'unrequested baseband observation')
     return result

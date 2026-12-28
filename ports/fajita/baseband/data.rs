@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! One IPv4 PDN. QMI layouts follow libqmi's qmi-service-{dpm,wda,wds}.json.
+//! One PDN per image. QMI layouts follow libqmi's qmi-service-{dpm,wda,wds}.json.
 //! DPM and WDA refer to embedded interface 1. Keep the WDS QRTR socket
 //! alive from Bind Mux Data Port through Stop Network.
-use crate::{
-    Result,
-    qmi::{Fields, Status},
-};
+#[cfg(any(test, data))]
+use crate::Result;
+#[cfg(test)]
+use crate::qmi;
+#[cfg(any(test, data))]
+use crate::qmi::{Fields, Status, eligible};
 
 pub const MUX: u8 = 1;
 const EMBEDDED: &[u8] = &[4, 0, 0, 0, 1, 0, 0, 0];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Op {
+pub(super) enum Op {
     Open,
     Format,
     Bind,
@@ -21,7 +23,7 @@ enum Op {
     Stop,
 }
 
-struct Request {
+pub(super) struct Request {
     bytes: crate::Buffer<80>,
     used: usize,
 }
@@ -33,13 +35,29 @@ impl Request {
         self.used += 3 + value.len();
         self.bytes.0[i + 3..self.used].copy_from_slice(value);
     }
-    fn packet(&self) -> &[u8] {
+    pub(super) fn packet(&self) -> &[u8] {
         &self.bytes.0[..self.used]
     }
 }
 
 impl Op {
+    pub(super) fn service(self) -> u32 {
+        match self {
+            Self::Open => 0x2f,
+            Self::Format => 0x1a,
+            _ => 1,
+        }
+    }
+    #[cfg(any(test, data))]
     fn request(self, pipes: [u32; 2], handle: u32) -> Request {
+        self.packet_for(pipes, handle, false, None)
+    }
+    #[cfg(any(test, ims))]
+    pub(super) fn ims(self, pipes: [u32; 2], handle: u32, profile: Option<u8>) -> Request {
+        self.packet_for(pipes, handle, true, profile)
+    }
+    fn packet_for(self, pipes: [u32; 2], handle: u32, ims: bool, profile: Option<u8>) -> Request {
+        let family = if ims { 6 } else { 4 };
         let (id, msg) = match self {
             Self::Open => (14, 0x20),
             Self::Format => (15, 0x20),
@@ -80,13 +98,17 @@ impl Op {
                 r.tlv(0x10, EMBEDDED);
                 r.tlv(0x11, &[MUX]);
             }
-            Self::Family => r.tlv(1, &[4]),
+            Self::Family => r.tlv(1, &[family]),
             Self::Start => {
-                r.tlv(0x14, b"cmnet");
-                r.tlv(0x19, &[4]);
+                r.tlv(0x14, if ims { b"ims" } else { b"cmnet" });
+                r.tlv(0x19, &[family]);
+                if let Some(index) = profile {
+                    r.tlv(0x31, &[index]);
+                }
             }
-            // DNS, IP address, MTU and family. No credentials, APN or profile readback.
-            Self::Settings => r.tlv(0x10, &0xa110u32.to_le_bytes()),
+            // CMNET needs DNS and MTU. IMS requests P-CSCF availability and
+            // IM-CN instead. Neither reads back credentials, APN or profiles.
+            Self::Settings => r.tlv(0x10, &(if ims { 0x18d00u32 } else { 0xa110 }).to_le_bytes()),
             Self::Stop => r.tlv(1, &handle.to_le_bytes()),
         }
         r.bytes.0[5] = (r.used - 7) as u8;
@@ -94,10 +116,11 @@ impl Op {
     }
 }
 
-fn number(bytes: Option<&[u8]>) -> Option<u32> {
+pub(super) fn number(bytes: Option<&[u8]>) -> Option<u32> {
     Some(u32::from_le_bytes(bytes?.try_into().ok()?))
 }
 
+#[cfg(any(test, data))]
 #[derive(Debug, PartialEq, Eq)]
 pub struct Lease {
     pub ip: [u8; 4],
@@ -105,6 +128,7 @@ pub struct Lease {
     pub mtu: u32,
 }
 
+#[cfg(any(test, data))]
 fn address(bytes: Option<&[u8]>) -> Option<[u8; 4]> {
     match number(bytes)?.to_be_bytes() {
         [0 | 127 | 224..=255, ..] | [169, 254, ..] => None,
@@ -114,9 +138,12 @@ fn address(bytes: Option<&[u8]>) -> Option<[u8; 4]> {
 
 // Linux ipa_endpoint.h fixes IPA_MTU at ETH_DATA_LEN. rmnet_vnd_change_mtu
 // reserves both the MAP header and the MAPv4 uplink checksum header.
+#[cfg(any(test, data))]
 const IPA_MTU: u32 = 1500;
+#[cfg(any(test, data))]
 const RMNET_MTU: u32 = IPA_MTU - 4 - 4;
 
+#[cfg(any(test, data))]
 fn settings(f: &Fields<'_>) -> Result<Lease> {
     if f[0x2b].is_some_and(|v| v != [4]) {
         return Err("family");
@@ -138,29 +165,6 @@ fn settings(f: &Fields<'_>) -> Result<Lease> {
     })
 }
 
-fn eligible(s: &Status) -> u8 {
-    match s {
-        Status::Mode {
-            mode: "online",
-            restricted: "unknown" | "no",
-            reasons: None | Some(0),
-        } => 1,
-        Status::Cards {
-            states: ["ready", "" | "absent" | "error-no-atr"],
-            gw: ["first", "none"],
-        } => 2,
-        Status::Network {
-            state: "registered",
-            ps: "attached",
-            radio: "lte",
-            roaming: "no",
-            cmcc: Some("matched"),
-            ..
-        } => 4,
-        _ => 0,
-    }
-}
-
 #[cfg(data)]
 pub use live::Session;
 
@@ -178,6 +182,8 @@ mod live {
         deadline: i64,
         #[cfg(mobile)]
         client: crate::mobile::Client,
+        #[cfg(mobile)]
+        signal: crate::signal::Monitor,
         link: Link,
         web: u8,
         web_done: bool,
@@ -195,6 +201,8 @@ mod live {
                 deadline: 0,
                 #[cfg(mobile)]
                 client: crate::mobile::Client::new(),
+                #[cfg(mobile)]
+                signal: crate::signal::Monitor::new(),
                 link: Link::new(),
                 web: 0,
                 web_done: false,
@@ -205,14 +213,6 @@ mod live {
             self.observed |= eligible(s);
         }
 
-        fn service(&self) -> u32 {
-            match self.op {
-                Op::Open => 0x2f,
-                Op::Format => 0x1a,
-                _ => 1,
-            }
-        }
-
         fn send(
             &mut self,
             io: &mut impl Io,
@@ -221,7 +221,7 @@ mod live {
             op: Op,
         ) -> Result<()> {
             self.op = op;
-            let to = inventory.target(self.service())?;
+            let to = inventory.target(self.op.service())?;
             let packet = op.request(self.pipes, self.handle);
             self.deadline = now + if op == Op::Start { 30000 } else { 10000 };
             io.send(Channel::Status, to, packet.packet())
@@ -231,7 +231,7 @@ mod live {
             if !self.online || self.observed != 7 {
                 return Err("registration");
             }
-            self.pipes = Link::pipes()?;
+            self.pipes = crate::linux::pipes()?;
             io.report(format_args!("BASEBAND data=begin\n"))?;
             #[cfg(mobile)]
             {
@@ -248,7 +248,10 @@ mod live {
                 let _ = self.send(io, inventory, 0, Op::Stop);
             }
             #[cfg(mobile)]
-            self.client.close();
+            {
+                self.client.close();
+                io.close(Channel::Signal);
+            }
             let _ = self.link.clear();
             self.handle = 0;
         }
@@ -259,6 +262,13 @@ mod live {
             }
             #[cfg(mobile)]
             {
+                if !self.client.release {
+                    if let Some(bars) = self.signal.poll(io, inventory, now) {
+                        self.client.notify(&[b'S', bars])?;
+                    }
+                } else {
+                    io.close(Channel::Signal);
+                }
                 let pending = !self.client.requested;
                 self.client.read(io)?;
                 if pending {
@@ -302,13 +312,13 @@ mod live {
                 return Ok(false);
             }
             let mut bytes = Buffer([0; 4097]);
-            let peer = inventory.target(self.service())?;
+            let peer = inventory.target(self.op.service())?;
             let Some(packet) = receive(io, peer, &mut bytes)? else {
                 return Ok(false);
             };
             if packet.len() >= 7
                 && packet[0] == 4
-                && self.service() == 1
+                && self.op.service() == 1
                 && u16::from_le_bytes([packet[5], packet[6]]) as usize == packet.len() - 7
             {
                 // Unsolicited WDS indications cannot advance this exchange.
@@ -361,7 +371,8 @@ mod live {
                     io.report(format_args!("BASEBAND data=up dns=1 route=1\n"))?;
                     self.link.probe(1)?;
                     self.web = 1;
-                    self.deadline = (now + 45000).min(187000) + crate::EXTRA_MS;
+                    self.deadline =
+                        (now + 45000 + crate::timing::PAGE_WAIT_MS).min(187000) + crate::EXTRA_MS;
                     return Ok(false);
                 }
                 Op::Stop => {
@@ -435,7 +446,7 @@ mod tests {
             };
             assert_eq!(eligible(&s) == 4, roaming == "no");
         }
-        let mut f: Fields = [None; 0x2c];
+        let mut f: Fields = [None; qmi::FIELD_COUNT];
         f[0x1e] = Some(&[7, 2, 1, 10]);
         f[0x15] = Some(&[0; 4]);
         assert!(settings(&f).is_err());

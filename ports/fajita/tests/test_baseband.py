@@ -253,6 +253,47 @@ class Baseband(unittest.TestCase):
             self.assertRaises(ValueError, check, text.replace(old, new))
         self.assertRaises(ValueError, hardware.check_modem_report, text, 'online', 300, rf=True, **CURRENT)
 
+    def test_ims_requests_are_private_and_optional(self):
+        text = ('\nIMSD published=1\nIMSD local=1\nBASEBAND snapshot=1\n'
+                'IMSD stopped=1\nBASEBAND stable=1\n')
+        self.assertEqual(baseband.check_ims(text), dict(ipv4=0, ipv6=0))
+        active = text.replace('IMSD stopped', 'IMSD request=ims-v6\nIMSD stopped')
+        self.assertEqual(baseband.check_ims(active), dict(ipv4=0, ipv6=1))
+        for old, new in [('ims-v6', 'private'), ('local=1', 'local=0'), ('stopped=1', 'request=other')]:
+            self.assertRaises(ValueError, baseband.check_ims, active.replace(old, new))
+
+    def test_ims_bearer_lifetime(self):
+        steps = 'begin dpm qmap4 mux ipv6 started up stopped'.split()
+        text = ('\nIMSD published=1\nIMSD local=1\nIMSD request=ims-v6\n' +
+                ''.join('IMSD pdn='+s+'\n' for s in steps[:-1]) +
+                'IMSD bind=accepted\nIMSD binding=default\n'
+                'IMSD registration=ok state=registered access=wwan\n'
+                'IMSD services=ok sms=available voice=available sms_access=wwan voice_access=wwan\n'
+                'IMSD settings-bind=accepted\nIMSD settings=ok registration=yes voice=yes sms=yes\n'
+                'IMSD domain=ims lte=yes ims=yes gsm=none\nBASEBAND snapshot=1\n'
+                'IMSD pdn=stopped\nIMSD stopped=1\nBASEBAND stable=1\n')
+        ims = baseband.check_ims(text)
+        self.assertEqual(ims['ipv6'], 1)
+        self.assertTrue(ims['connected'] and ims['released'])
+        self.assertIn('registration=ok state=registered access=wwan', ims['queries'])
+        for old, new in [('request=ims-v6', 'request=other'), ('voice=yes', 'voice=secret'),
+                         ('pdn=up', 'pdn=up address=secret'), ('pdn=mux', 'pdn=qmap4'),
+                         ('pdn=stopped', 'request=stop'), ('access=wwan', 'access=private')]:
+            self.assertRaises(ValueError, baseband.check_ims, text.replace(old, new))
+
+    def test_one_voice_call(self):
+        text = ('\nBASEBAND snapshot=1\nVOICE idle=before\nVOICE dial=sent\nVOICE dial=accepted\n'
+                'VOICE state=originating mode=lte\nVOICE state=active mode=gsm\nVOICE hangup=sent\n'
+                'VOICE hangup=accepted\nVOICE idle=after\nBASEBAND complete=1 queries=9\n')
+        self.assertEqual(baseband.check_voice(text)['radio'], 'gsm')
+        lost = text.replace('VOICE state=active mode=gsm\nVOICE hangup=sent\nVOICE hangup=accepted\n', '')
+        with self.assertRaisesRegex(ValueError, 'ended before conversation'):
+            baseband.check_voice(lost)
+        for old, new in [('active', 'alerting'), ('idle=after', 'idle=before'),
+                         ('dial=sent', 'dial=sent\nVOICE dial=sent'), ('mode=gsm', 'mode=gsm secret'),
+                         ('hangup=accepted', 'rejected=other')]:
+            self.assertRaises(ValueError, baseband.check_voice, text.replace(old, new))
+
     def test_mobile_radio(self):
         steps = ''.join(f'WLAN inserting={n}\nWLAN inserted={n}\n' for n in range(1, 8))
         text = self.data_report().replace('stage=data', 'stage=mobile').replace(
@@ -283,6 +324,12 @@ class Baseband(unittest.TestCase):
                  "BASEBAND data=stopped link_down=1", "MOBILE disconnected", "MOBILE deleted"]
         text = '\n'+'\n'.join(lines)+'\n'
         self.assertTrue(baseband.check_mobile(text)['libconic'])
+        self.assertTrue(baseband.check_mobile(text+'MOBILE bars=5\n')['libconic'])
+        self.assertRaises(ValueError, baseband.check_mobile, text+'MOBILE bars=6\n')
+        radio = 'MOBILE domain=3gpp lte=no ims=yes gsm=power-save\nMOBILE preference=cs-only\n'
+        self.assertTrue(baseband.check_mobile(text+radio)['libconic'])
+        self.assertRaises(ValueError, baseband.check_mobile, text+radio+radio)
+        self.assertRaises(ValueError, baseband.check_mobile, text+radio.replace('3gpp', 'raw'))
         live = text
         for item in ('settings', 'browser-open', 'browser-sample', 'properties'):
             live = live.replace('MOBILE '+item+'\n', '')

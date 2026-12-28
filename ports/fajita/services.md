@@ -71,6 +71,16 @@ The launcher permits the original `conndlgs` for this image so the GPRS plugin c
 
 Only the original ICD2 process may create a context, set the `cmnet` APN and request a connection. The [privileged Rust adapter](baseband/mobile.rs) receives a fixed request over a private socket. It owns WDS, RMNET, the route and DNS. Only a successful lease can produce the Connected signal with the interface and addresses. The N9 up/down hooks expect permission to run route tools and update dnsmasq. Here the equivalent hooks check the driver's configuration without giving ICD2 network administration rights. The [offline cellular replay](#offline-cellular-registration) and the low-level `data` image remain separate.
 
+### Signal bars
+
+During a live session a separate [NAS client](baseband/signal.rs) samples the serving LTE RSRP about every five seconds without consuming WDS replies. PR1.3 has five bars and no LTE scale. The adapter uses one bar from −140 dBm and adds a bar at −120, −110, −100 and −90 dBm. Missing or invalid samples clear the reading. The same state feeds CSD SignalBars, SignalBarsChanged and ContextKit Cellular.SignalBars. The paired 6T reported five bars and the original Internet connection page showed the five-bar icon. Lower levels and transitions have host coverage only.
+
+### Voice service boundary
+
+PR1.3 starts /usr/bin/call-ui as org.freedesktop.Telepathy.Client.CallUi. The original ring connection manager uses com.nokia.csd.Call at /com/nokia/csd/call. CreateWith takes a string and unsigned flags and returns an object path. Coming and Created carry a path and string. CallStatus carries three unsigned integers on com.nokia.csd.Call.Instance. Answer and Release target that instance without arguments. The [one-call test](hardware.md#china-mobile-test-call) works below these interfaces. It cannot demonstrate original Phone operation or two-way audio.
+
+Ring pre-creates slots 1 through 7. The [incoming call adapter](baseband/voice.rs) assigns a fresh instance to each single incoming voice offer. Its host tests cover explicit answer, reject, release and stale actions after both modem ID and slot reuse. A conversation requires a separate active state from the modem. The original client is not connected to this adapter yet. No unattended image answers a call.
+
 ## Original WLAN station
 
 The [paired station](hardware.md#paired-739-radio-stages) is a temporary client of the PR1.3 stack. Its inputs are the same five network and nine policy plugins as the offline diagnostic. The registered WCN3990 and its `nl80211` interface are visible to the daemons. The test does not install an N9 calibration program or supply a replacement supplicant.

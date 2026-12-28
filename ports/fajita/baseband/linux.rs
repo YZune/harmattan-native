@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! AArch64 Linux/musl ABI. Only two nonblocking AF_QIPCRTR datagram
+//! AArch64 Linux/musl ABI. Nonblocking AF_QIPCRTR datagram
 //! sockets and the existing hardware event pipe are used here.
 use crate::{Address, Channel, Io, Observer, Result};
 use core::fmt::{self, Write};
@@ -70,7 +70,8 @@ impl Write for Line {
     }
 }
 
-struct Sockets([i32; 2]);
+const CHANNELS: usize = 2 + cfg!(mobile) as usize + 3 * cfg!(ims) as usize;
+struct Sockets([i32; CHANNELS]);
 
 impl Io for Sockets {
     fn send(&mut self, channel: Channel, to: Address, data: &[u8]) -> Result<()> {
@@ -153,7 +154,7 @@ impl Io for Sockets {
 /// remains open until fault or process exit to catch endpoint changes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baseband_tick(now: i64, local: u32, permit: i32) -> i32 {
-    static mut STATE: (Observer, Sockets) = (Observer::new(), Sockets([-1; 2]));
+    static mut STATE: (Observer, Sockets) = (Observer::new(), Sockets([-1; CHANNELS]));
     // SAFETY: exclusive access follows from the hardware loop contract.
     let (observer, sockets) = unsafe { &mut *(&raw mut STATE) };
     i32::from(observer.tick(sockets, now, local, permit))
@@ -163,4 +164,47 @@ pub unsafe extern "C" fn baseband_tick(now: i64, local: u32, permit: i32) -> i32
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     // SAFETY: abort this process. PID 1 treats any exit as a radio fault.
     unsafe { abort() }
+}
+
+#[cfg(any(ims, data))]
+pub use ipa::*;
+#[cfg(any(ims, data))]
+mod ipa {
+    use crate::Result;
+    use core::ffi::{CStr, c_char};
+    unsafe extern "C" {
+        fn open(path: *const c_char, flags: i32, ...) -> i32;
+        fn read(fd: i32, buf: *mut u8, n: usize) -> isize;
+        fn close(fd: i32) -> i32;
+    }
+    pub fn sys_number(path: &CStr) -> Option<u64> {
+        let mut buf = [0; 24];
+        // SAFETY: static sysfs name, bounded local read.
+        let n = unsafe {
+            let fd = open(path.as_ptr(), 0x80000);
+            if fd < 0 {
+                return None;
+            }
+            let size = read(fd, buf.as_mut_ptr(), buf.len());
+            close(fd);
+            size
+        };
+        buf.get(..n as usize)
+            .and_then(|b| core::str::from_utf8(b).ok())
+            .and_then(|s| s.trim().parse().ok())
+    }
+
+    fn endpoint(path: &CStr) -> Result<u32> {
+        sys_number(path)
+            .filter(|id| (1..32).contains(id))
+            .map(|id| id as u32)
+            .ok_or("ipa-endpoint")
+    }
+
+    pub fn pipes() -> Result<[u32; 2]> {
+        Ok([
+            endpoint(c"/sys/class/net/rmnet_ipa0/device/modem/tx_endpoint_id")?,
+            endpoint(c"/sys/class/net/rmnet_ipa0/device/modem/rx_endpoint_id")?,
+        ])
+    }
 }

@@ -8,14 +8,14 @@ use core::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use crate::timing::EXTRA_MS;
+use crate::timing::{EXTRA_MS, PAGE_WAIT_MS};
 
 const IAP: Text = c"fajita-ram-cmnet";
 // GPRS compares the IAP with SIM.Identity. Neither value is a subscriber ID.
 const CARD: Text = c"cmnet-ram";
 const CTX: Text = c"com.nokia.csd.GPRS.Context";
 const PATH: Text = c"/com/nokia/csd/gprs/context1";
-const STATE: State = State {
+const INITIAL: State = State {
     card: Card::Ready,
     network: Some(crate::Registration::Home),
     bars: 0,
@@ -429,6 +429,7 @@ enum Phase {
 }
 
 struct Adapter {
+    state: State,
     pid: i32,
     phase: Phase,
     ready: bool,
@@ -528,7 +529,7 @@ impl Adapter {
                     report(b'W')
                 }
             }
-            return bus.send(m.handle(bus, STATE)?);
+            return bus.send(m.handle(bus, self.state)?);
         }
         let ours = unsafe { cellular_sender_pid(dbus_message_get_sender(m.0)) } == self.pid as u32;
         if identity {
@@ -543,7 +544,7 @@ impl Adapter {
                 self.ready = true;
                 report(b'G')
             }
-            return bus.send(m.handle(bus, STATE)?);
+            return bus.send(m.handle(bus, self.state)?);
         }
         if !ours {
             return bus.send(m.error(c"org.freedesktop.DBus.Error.AccessDenied")?);
@@ -610,7 +611,20 @@ impl Adapter {
         if n < 0 {
             return Ok(());
         }
-        if n == 8 && self.phase == Phase::Opening {
+        if n == 2 && bytes[0] == b'S' && bytes[1] <= 5 {
+            let old = self.state;
+            self.state.bars = bytes[1];
+            // Do not republish the entire provider: packet data is independent.
+            unsafe {
+                if self.state.bars == 0 {
+                    context_provider_set_null(KEYS[4].as_ptr());
+                } else {
+                    context_provider_set_integer(KEYS[4].as_ptr(), self.state.bars.into());
+                }
+            }
+            bus.changed(old, self.state)?;
+            report(200 + self.state.bars);
+        } else if n == 8 && self.phase == Phase::Opening {
             let ip = crate::address(bytes[..4].try_into().unwrap());
             let dns = crate::address(bytes[4..8].try_into().unwrap());
             let fields = [
@@ -714,7 +728,7 @@ impl Apps {
                 ])?;
                 report(b'Q');
             }
-            3 if elapsed >= 26_000_000 => {
+            3 if elapsed >= (26_000 + PAGE_WAIT_MS) * 1000 => {
                 mark(c"/tmp/mobile-page")?;
                 report(b'H')
             }
@@ -739,7 +753,7 @@ fn serve() -> Result<()> {
         false,
     )?;
     unsafe { dbus_connection_flush(bus.0) }
-    provider.publish(STATE);
+    provider.publish(INITIAL);
     profile()?;
     let pid = unsafe { fork() };
     if pid == 0 {
@@ -756,6 +770,7 @@ fn serve() -> Result<()> {
     }
     report(b'I');
     let mut driver = Adapter {
+        state: INITIAL,
         pid,
         phase: Phase::Idle,
         ready: false,
@@ -808,7 +823,7 @@ fn serve() -> Result<()> {
         }
         let now = unsafe { g_get_monotonic_time() };
         if driver.ready && !announced && now - start >= 750_000 {
-            bus.changed(State::EMPTY, STATE)?;
+            bus.changed(State::EMPTY, driver.state)?;
             bus.send(Message::signal(GPRS_PATH, GPRS, c"Available")?)?;
             bus.send(Message::signal(GPRS_PATH, GPRS, c"Attached")?)?;
             announced = true;
@@ -846,7 +861,7 @@ fn serve() -> Result<()> {
         }
         if driver.phase == Phase::Up
             && !stopping
-            && now - driver.up_at >= (33_000 + EXTRA_MS) * 1000
+            && now - driver.up_at >= (33_000 + PAGE_WAIT_MS + EXTRA_MS) * 1000
         {
             stopping = true;
             STOPPING.store(true, Ordering::Relaxed);
