@@ -38,7 +38,7 @@ static int flags_match(const char *path, unsigned mask, unsigned expected) {
     return !errno && !*end && value <= UINT32_MAX && (value & mask) == expected ? 1 : -1;
 }
 
-#ifdef WCN739_DATA
+#ifdef WCN739_RMNET
 extern int baseband_link_up(void);
 #endif
 
@@ -46,7 +46,7 @@ static int ipa_link(void) {
     if (access("/sys/class/net/rmnet_ipa0", F_OK))
         return errno == ENOENT ? 0 : -1;
     unsigned expected = 0;
-#ifdef WCN739_DATA
+#ifdef WCN739_RMNET
     expected = baseband_link_up() ? IFF_UP : 0;
 #endif
     return flags_match(IPA_DEVICE "/net/rmnet_ipa0/flags", IFF_UP, expected);
@@ -492,7 +492,7 @@ static int advance_radio(long now, int quiet, pid_t pd, pid_t tftp, int report) 
             state.link = MODEM_READY;
         }
         if (now >= next) {
-#ifdef WCN739_DATA
+#ifdef WCN739_RMNET
             dprintf(1, "MODEM monitor running=1 rmtfs=1 ipa=1 link_down=%d" MODEM_ENDPOINT " ms=%ld\n",
                     !baseband_link_up(), now - since);
 #else

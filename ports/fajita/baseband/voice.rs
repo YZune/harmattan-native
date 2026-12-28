@@ -8,6 +8,8 @@ use crate::{
     receive,
 };
 
+// Voice v2 Indication Register: call notifications for this client only.
+const NOTIFY: [u8; 11] = [0, 0, 0, 3, 0, 4, 0, 0x13, 1, 0, 1];
 const DIAL: [u8; 15] = [
     0, 0, 0, 0x20, 0, 8, 0, 1, 5, 0, b'1', b'0', b'0', b'8', b'6',
 ];
@@ -77,6 +79,7 @@ fn calls(info: Option<&[u8]>) -> Result<impl Iterator<Item = Call> + '_> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Step {
+    Notify,
     Idle,
     Dial,
     Observe,
@@ -96,6 +99,7 @@ pub struct Session {
     deadline: i64,
     end_at: i64,
     active: bool,
+    reason: Option<&'static str>,
 }
 
 impl Session {
@@ -112,6 +116,7 @@ impl Session {
             deadline: 0,
             end_at: 0,
             active: false,
+            reason: None,
         }
     }
 
@@ -127,12 +132,13 @@ impl Session {
             return Err("registration");
         }
         self.peer = Some(inventory.voice()?);
-        self.send(io, Step::Idle, now)
+        self.send(io, Step::Notify, now)
     }
 
     fn send(&mut self, io: &mut impl Io, step: Step, now: i64) -> Result<()> {
         self.txn = self.txn.checked_add(1).ok_or("voice-txn")?;
         let bytes: &[u8] = match step {
+            Step::Notify => &numbered(NOTIFY, self.txn),
             Step::Idle | Step::Observe | Step::Release => &numbered(LIST, self.txn),
             Step::Dial => &numbered(DIAL, self.txn),
             Step::Hangup => &control(0x21, self.id.ok_or("voice-id")?, self.txn),
@@ -156,6 +162,9 @@ impl Session {
     fn released(&mut self, io: &mut impl Io) -> Result<bool> {
         self.id = None;
         io.close(Channel::Status);
+        if let Some(reason) = self.reason {
+            io.report(format_args!("VOICE end={reason}\n"))?;
+        }
         io.report(format_args!("VOICE idle=after\n"))?;
         Ok(true)
     }
@@ -177,15 +186,28 @@ impl Session {
         // All Call Status indications may be interleaved. Confirm state with a
         // fresh, transaction-matched snapshot even when indications are absent.
         if packet.first() == Some(&4) {
+            if let Some(id) = self.id {
+                self.reason = self.reason.or_else(|| end_indication(packet, id));
+            }
             return Ok(false);
         }
         let msg = match self.step {
+            Step::Notify => 3,
             Step::Dial => 0x20,
             Step::Hangup => 0x21,
             _ => 0x2f,
         };
         let [lo, hi] = self.txn.to_le_bytes();
         let (error, fields) = qmi::decode(packet, &[0, lo, hi, msg, 0]).ok_or("voice-reply")?;
+        if self.step == Step::Notify {
+            // Optional on older modems. Always confirm the call list before dialing.
+            io.report(format_args!(
+                "VOICE notifications={}\n",
+                if error == 0 { "enabled" } else { "unavailable" }
+            ))?;
+            self.send(io, Step::Idle, now)?;
+            return Ok(false);
+        }
         if error != 0 {
             io.report(format_args!("VOICE rejected={}\n", qmi::rejection(error)))?;
             if self.id.is_some() {
@@ -197,6 +219,7 @@ impl Session {
         self.deadline = 0;
         let info = fields[0x10];
         match self.step {
+            Step::Notify => return Err("voice-step"),
             Step::Idle => {
                 if calls(info)?.any(|c| c.state != 9) {
                     return Err("voice-busy");
@@ -217,6 +240,9 @@ impl Session {
                 self.send(io, Step::Observe, now)?;
             }
             Step::Observe | Step::Release => {
+                if let Some(id) = self.id {
+                    self.reason = self.reason.or_else(|| end_reason(fields[0x18]?, id));
+                }
                 let Some(call) = calls(info)?.find(|c| Some(c.id) == self.id) else {
                     return self.released(io);
                 };
@@ -262,6 +288,50 @@ impl Session {
         }
         Ok(false)
     }
+}
+
+// QMI Voice v2, All Call Status 0x14 / Get All Call Info 0x18.
+// Decode only the reason for our own outgoing call. No remote numbers,
+// modem strings or vendor-specific raw codes enter the report.
+fn end_reason(field: &[u8], id: u8) -> Option<&'static str> {
+    let (&count, bytes) = field.split_first()?;
+    if bytes.len() != usize::from(count) * 3 {
+        return None;
+    }
+    let mut matches = bytes.chunks_exact(3).filter(|v| v[0] == id);
+    let rec = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    Some(match u16::from_le_bytes([rec[1], rec[2]]) {
+        21 | 106 | 108 | 223 | 236 => "no-service",
+        25 | 145 | 156 => "normal",
+        29 => "local",
+        146 => "busy",
+        147 | 148 => "no-answer",
+        144 | 149 | 167 => "rejected",
+        157..=164 => "capacity",
+        186 | 222 | 226 => "timer",
+        225 | 228..=233 => "radio",
+        304 => "ip-unavailable",
+        305 => "ip-timeout",
+        309 => "ip-forbidden",
+        300..=316 => "ip-other",
+        _ => "other",
+    })
+}
+fn end_indication(pkt: &[u8], id: u8) -> Option<&'static str> {
+    let (h, body) = pkt.split_at_checked(7)?;
+    if h[0] != 4 || h[3..5] != [0x2e, 0] || u16::from_le_bytes([h[5], h[6]]) as usize != body.len()
+    {
+        return None;
+    }
+    let f = qmi::fields(body)?;
+    let call = calls(f[1]).ok()?.find(|c| c.id == id)?;
+    if call.direction != 1 || call.state != 9 || !matches!(call.kind, 0 | 2) {
+        return None;
+    }
+    end_reason(f[0x14]?, id)
 }
 
 fn numbered<const N: usize>(mut packet: [u8; N], txn: u16) -> [u8; N] {

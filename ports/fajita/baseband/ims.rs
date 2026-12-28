@@ -230,6 +230,164 @@ fn format_ok(fields: &qmi::Fields<'_>) -> bool {
         && number(fields[0x12]) == Some(8)
         && number(fields[0x13]) == Some(8)
 }
+// WDS Get Packet Service Status and Get Packet Statistics on the same
+// IPv6 client as Start Network. These are bearer counters, not SIP traces.
+// Each transaction is unique, including after a delayed response.
+const FLOW_MS: [i64; 6] = [0, 4_000, 14_000, 34_000, 74_000, 115_000];
+
+fn flow_request(index: usize, stats: bool) -> [u8; 14] {
+    let txn = 40 + index as u8 * 2 + u8::from(stats);
+    [
+        0,
+        txn,
+        0,
+        if stats { 0x24 } else { 0x22 },
+        0,
+        if stats { 7 } else { 0 },
+        0,
+        1,
+        4,
+        0,
+        0xcf,
+        3,
+        0,
+        0,
+    ]
+}
+
+fn connection(field: Option<&[u8]>) -> &'static str {
+    match field {
+        Some([1]) => "down",
+        Some([2]) => "up",
+        Some([3]) => "suspended",
+        Some([4]) => "authenticating",
+        _ => "unknown",
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Counts([Option<u64>; 8]);
+impl Counts {
+    fn parse(f: &qmi::Fields<'_>) -> Self {
+        let small = |i: usize| {
+            crate::data::number(f[i])
+                .filter(|&n| n != u32::MAX)
+                .map(u64::from)
+        };
+        let large = |i: usize| {
+            f[i].and_then(|v| v.try_into().ok())
+                .map(u64::from_le_bytes)
+                .filter(|&n| n != u64::MAX)
+        };
+        Self([
+            small(0x10),
+            small(0x11),
+            large(0x19),
+            large(0x1a),
+            small(0x12),
+            small(0x13),
+            small(0x1d),
+            small(0x1e),
+        ])
+    }
+    fn change(&self, previous: Option<&Self>, i: usize) -> &'static str {
+        let Some(n) = self.0[i] else { return "unknown" };
+        match previous.and_then(|old| old.0[i]) {
+            Some(p) if n < p => "reset",
+            Some(p) if n > p => "grew",
+            Some(_) => "same",
+            None if n > 0 => "nonzero",
+            None => "zero",
+        }
+    }
+}
+
+#[cfg(ims)]
+struct Traffic {
+    since: i64,
+    index: usize,
+    stats: bool,
+    pending: bool,
+    expires: i64,
+    state: &'static str,
+    last: Option<Counts>,
+}
+#[cfg(ims)]
+impl Traffic {
+    const fn new() -> Self {
+        Self {
+            since: 0,
+            index: 0,
+            stats: false,
+            pending: false,
+            expires: 0,
+            state: "unknown",
+            last: None,
+        }
+    }
+    fn sample(
+        &mut self,
+        io: &mut impl crate::Io,
+        peer: crate::Address,
+        now: i64,
+        buf: &mut crate::Buffer<4097>,
+    ) -> Result<()> {
+        use crate::Channel::Bearer;
+        let Some(&offset) = FLOW_MS.get(self.index) else {
+            return Ok(());
+        };
+        let request = flow_request(self.index, self.stats);
+        if !self.pending {
+            if now < self.since + offset || now >= 184_000 {
+                return Ok(());
+            }
+            io.send(Bearer, peer, &request[..if self.stats { 14 } else { 7 }])?;
+            self.pending = true;
+            self.expires = now + 2500;
+            return Ok(());
+        }
+        let mut counts = None;
+        let mut outcome = "timeout";
+        if let Some(packet) = live::read(io, Bearer, peer, buf)? {
+            if delayed_flow(packet, request[1]) {
+                return Ok(());
+            }
+            let (err, f) = qmi::decode(packet, &request).ok_or("ims-flow")?;
+            if err == 0 {
+                if self.stats {
+                    counts = Some(Counts::parse(&f));
+                } else {
+                    self.state = connection(f[1]);
+                }
+                outcome = "ok";
+            } else {
+                outcome = qmi::rejection(err);
+            }
+        } else if now < self.expires {
+            return Ok(());
+        }
+        self.pending = false;
+        if !self.stats {
+            self.stats = true;
+            return Ok(());
+        }
+        let next = counts.unwrap_or_default();
+        let at = |i| next.change(self.last.as_ref(), i);
+        io.report(format_args!("IMSD flow={} status={outcome} tx={} rx={} txb={} rxb={} txerr={} rxerr={} txdrop={} rxdrop={}\n",
+            self.state,at(0),at(1),at(2),at(3),at(4),at(5),at(6),at(7)))?;
+        self.last = counts;
+        self.index += 1;
+        self.stats = false;
+        self.state = "unknown";
+        Ok(())
+    }
+}
+
+// A stop request takes precedence over a pending statistics reply.
+fn delayed_flow(packet: &[u8], before: u8) -> bool {
+    matches!(packet,[2,txn,0,op,0,_,_,..] if (40..before).contains(txn)
+        && *txn<40+2*FLOW_MS.len() as u8 && *op==if txn%2==0{0x22}else{0x24})
+}
 #[cfg(ims)]
 pub use live::Observer;
 
@@ -268,13 +426,15 @@ mod live {
         handle: u32,
         deadline: i64,
         close: Option<[u8; 4]>,
+        link: crate::rmnet::Link,
+        traffic: Traffic,
         round: usize,
         nas_index: usize,
         query: usize,
         due: i64,
         sent: bool,
     }
-    fn read<'a>(
+    pub(super) fn read<'a>(
         io: &mut impl Io,
         channel: Channel,
         peer: Address,
@@ -304,6 +464,8 @@ mod live {
                 handle: 0,
                 deadline: 0,
                 close: None,
+                link: crate::rmnet::Link::new(),
+                traffic: Traffic::new(),
                 round: 0,
                 nas_index: 0,
                 query: 0,
@@ -451,6 +613,13 @@ mod live {
             if self.handle != 0 {
                 self.send(io, inv, now, Phase::Wds(Op::Stop))
             } else {
+                let traffic = (self.traffic.since != 0)
+                    .then(|| self.link.traffic())
+                    .transpose()?;
+                self.link.clear()?;
+                if let Some((tx, rx)) = traffic {
+                    io.report(format_args!("IMSD link=down tx={tx} rx={rx}\n"))?;
+                }
                 io.close(Channel::Bearer);
                 self.phase = Phase::Done;
                 Ok(())
@@ -463,6 +632,7 @@ mod live {
             }
             let op = match self.phase {
                 Phase::Active if now >= 187000 => return self.finish(io, inv, now),
+                Phase::Active => return self.traffic.sample(io, inv.target(1)?, now, &mut b),
                 Phase::Guard(i) => {
                     let r = CHECK[i];
                     let Some(pkt) = read(io, Channel::Bearer, inv.target(r.service())?, &mut b)?
@@ -493,6 +663,9 @@ mod live {
             };
             let owner = self.owner.as_ref().ok_or("ims-owner")?;
             let req = op.ims(self.pipes, self.handle, owner.start.profile);
+            if op == Op::Stop && delayed_flow(pkt, u8::MAX) {
+                return Ok(());
+            }
             let (err, f) = qmi::decode(pkt, req.packet()).ok_or("ims-wds")?;
             if err != 0 {
                 io.report(format_args!(
@@ -511,6 +684,7 @@ mod live {
                     if !format_ok(&f) {
                         return Err("ims-format");
                     }
+                    self.link.create()?;
                     ("qmap4", Op::Bind)
                 }
                 Op::Bind => ("mux", Op::Family),
@@ -534,6 +708,10 @@ mod live {
                         io.report(format_args!("IMSD pdn=no-address\n"))?;
                         return self.finish(io, inv, now);
                     };
+                    // Forward the assigned address only after IPA and the
+                    // matching QMAP mux are up. No IP route or resolver here.
+                    self.link.up(crate::data::RMNET_MTU)?;
+                    io.report(format_args!("IMSD link=up\n"))?;
                     io.send(
                         PORT,
                         owner.peer,
@@ -544,6 +722,7 @@ mod live {
                         owner.peer,
                         Message::activated(owner.header, owner.start, Some(ip)).packet(),
                     )?;
+                    self.traffic.since = now;
                     self.phase = Phase::Active;
                     return io.report(format_args!("IMSD pdn=up\n"));
                 }
@@ -552,8 +731,8 @@ mod live {
                     if let Some(header) = self.close.take() {
                         io.send(PORT, owner.peer, Message::closed(header).packet())?;
                     }
-                    io.report(format_args!("IMSD pdn=stopped\n"))?;
-                    return self.finish(io, inv, now);
+                    self.finish(io, inv, now)?;
+                    return io.report(format_args!("IMSD pdn=stopped\n"));
                 }
             };
             io.report(format_args!("IMSD pdn={label}\n"))?;
@@ -563,6 +742,7 @@ mod live {
             if self.handle != 0 && self.phase != Phase::Wds(Op::Stop) {
                 let _ = self.finish(io, inv, 0);
             }
+            let _ = self.link.clear();
             for ch in [PORT, Channel::Query, Channel::Bearer] {
                 io.close(ch);
             }
@@ -726,4 +906,37 @@ fn primary_packet_and_wds() {
     assert_eq!(servers(Some(&[1, 1, 2, 3, 4]), 16), "unknown");
     assert_eq!(code_class(Some(&[0x98, 1])), "4xx");
     assert_eq!(code_class(Some(&[1])), "absent");
+}
+
+#[test]
+fn wds_counters_distinguish_absence_and_reset() {
+    assert_eq!(connection(Some(&[2])), "up");
+    assert_eq!(connection(Some(&[3])), "suspended");
+    assert_eq!(connection(None), "unknown");
+    assert_eq!(&flow_request(0, false)[..7], &[0, 40, 0, 0x22, 0, 0, 0]);
+    assert_eq!(
+        &flow_request(1, true),
+        &[0, 43, 0, 0x24, 0, 7, 0, 1, 4, 0, 207, 3, 0, 0]
+    );
+    let mut f: qmi::Fields = [None; qmi::FIELD_COUNT];
+    f[16] = Some(&[0; 4]);
+    f[17] = Some(&[1, 0, 0, 0]);
+    f[0x19] = Some(&[0xff; 8]);
+    f[0x1a] = Some(&[0, 0, 0, 0, 1, 0, 0, 0]);
+    let first = Counts::parse(&f);
+    for (i, expected) in ["zero", "nonzero", "unknown", "nonzero", "unknown"]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(first.change(None, i), *expected);
+    }
+    f[16] = Some(&[2, 0, 0, 0]);
+    f[17] = Some(&[0; 4]);
+    let next = Counts::parse(&f);
+    assert_eq!(next.change(Some(&first), 0), "grew");
+    assert_eq!(next.change(Some(&first), 1), "reset");
+    assert_eq!(next.change(Some(&first), 3), "same");
+    assert!(delayed_flow(&[2, 41, 0, 36, 0, 0, 0], 42));
+    assert!(!delayed_flow(&[2, 41, 0, 36, 0, 0, 0], 41));
+    assert!(!delayed_flow(&[2, 20, 0, 33, 0, 0, 0], 255));
 }

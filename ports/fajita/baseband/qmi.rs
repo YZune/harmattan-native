@@ -104,13 +104,22 @@ pub(super) const FIELD_COUNT: usize = 0x2f;
 pub(super) type Fields<'a> = [Option<&'a [u8]>; FIELD_COUNT];
 
 pub(super) fn decode<'a>(packet: &'a [u8], request: &[u8]) -> Option<(u16, Fields<'a>)> {
-    let (header, mut data) = packet.split_at_checked(7)?;
+    let (header, data) = packet.split_at_checked(7)?;
     if header[0] != 2 || header[1..5] != request[1..5] || word(&header[5..])? as usize != data.len()
     {
         return None;
     }
+    let fields = fields(data)?;
+    let error = match fields[2]? {
+        [0, 0, 0, 0] => 0,
+        [1, 0, a, b] if a | b != 0 => u16::from_le_bytes([*a, *b]),
+        _ => return None,
+    };
+    Some((error, fields))
+}
+
+pub(super) fn fields(mut data: &[u8]) -> Option<Fields<'_>> {
     let mut seen = [false; 256];
-    let mut result = None;
     let mut fields = [None; FIELD_COUNT];
     while !data.is_empty() {
         let (h, tail) = data.split_at_checked(3)?;
@@ -120,18 +129,11 @@ pub(super) fn decode<'a>(packet: &'a [u8], request: &[u8]) -> Option<(u16, Field
         if core::mem::replace(&mut seen[tag], true) {
             return None;
         }
-        if tag == 2 {
-            result = match field {
-                [0, 0, 0, 0] => Some(0),
-                [1, 0, a, b] if a | b != 0 => Some(u16::from_le_bytes([*a, *b])),
-                _ => return None,
-            };
-        } else if let Some(entry) = fields.get_mut(tag) {
+        if let Some(entry) = fields.get_mut(tag) {
             *entry = Some(field);
         }
     }
-    let error = result?;
-    Some((error, fields))
+    Some(fields)
 }
 
 #[cfg(any(test, activation))]

@@ -99,6 +99,9 @@
 #ifdef WCN739_MOBILE
 #define WCN739_DATA 1
 #endif
+#if defined(WCN739_DATA) || defined(WCN739_VOICE) || defined(WCN739_IMS)
+#define WCN739_RMNET 1
+#endif
 #ifdef WCN739_DATA
 #ifdef WCN739_ONLINE
 #error Select one cellular diagnostic image

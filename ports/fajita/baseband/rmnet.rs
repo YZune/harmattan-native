@@ -1,16 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! AArch64 Linux/musl bindings for the data-only RAM image. No shell or DHCP.
-use crate::{
-    Result,
-    data::{Lease, MUX},
-    linux::{Line, sys_number},
-};
+//! AArch64 Linux/musl bindings for dedicated cellular RAM images. No shell or DHCP.
+use crate::{Result, data::MUX, linux::sys_number};
+#[cfg(data)]
+use crate::{data::Lease, linux::Line};
 use core::{
     ffi::{CStr, c_char},
-    fmt::Write,
-    ptr,
     sync::atomic::{AtomicBool, Ordering},
 };
+#[cfg(data)]
+use core::{fmt::Write, ptr};
 
 static UP: AtomicBool = AtomicBool::new(false);
 #[unsafe(no_mangle)]
@@ -19,21 +17,25 @@ pub extern "C" fn baseband_link_up() -> i32 {
 }
 
 const CLOEXEC: i32 = 0x80000;
+#[cfg(data)]
 const DNS: &CStr = c"/etc/resolv.conf";
 const CHILD: &CStr = c"rmnet0";
 const EXCLUSIVE: u16 = 0x600; // NLM_F_CREATE | NLM_F_EXCL
 
 unsafe extern "C" {
-    fn open(path: *const c_char, flags: i32, ...) -> i32;
-    fn write(fd: i32, buf: *const u8, n: usize) -> isize;
-    fn close(fd: i32) -> i32;
-    fn fchmod(fd: i32, mode: u32) -> i32;
     fn socket(domain: i32, kind: i32, proto: i32) -> i32;
     fn connect(fd: i32, addr: *const u32, len: u32) -> i32;
     fn send(fd: i32, buf: *const u8, n: usize, flags: i32) -> isize;
     fn recv(fd: i32, buf: *mut u8, n: usize, flags: i32) -> isize;
     fn poll(pfd: *mut i32, count: usize, ms: i32) -> i32;
     fn if_nametoindex(name: *const c_char) -> u32;
+    fn close(fd: i32) -> i32;
+}
+#[cfg(data)]
+unsafe extern "C" {
+    fn open(path: *const c_char, flags: i32, ...) -> i32;
+    fn write(fd: i32, buf: *const u8, n: usize) -> isize;
+    fn fchmod(fd: i32, mode: u32) -> i32;
     fn unlink(path: *const c_char) -> i32;
     fn fork() -> i32;
     fn setgroups(n: usize, groups: *const u32) -> i32;
@@ -120,8 +122,11 @@ impl Message {
 pub struct Link {
     parent: u32,
     child: u32,
+    #[cfg(data)]
     resolver: bool,
+    #[cfg(data)]
     pid: i32,
+    #[cfg(data)]
     pub since: i64,
 }
 impl Link {
@@ -129,8 +134,11 @@ impl Link {
         Self {
             parent: 0,
             child: 0,
+            #[cfg(data)]
             resolver: false,
+            #[cfg(data)]
             pid: 0,
+            #[cfg(data)]
             since: 0,
         }
     }
@@ -169,14 +177,18 @@ impl Link {
         Ok(())
     }
 
-    pub fn configure(&mut self, lease: Lease, now: i64) -> Result<()> {
+    pub fn up(&mut self, mtu: u32) -> Result<()> {
         Message::state(self.parent, true).ack("ipa-up")?;
         UP.store(true, Ordering::Relaxed);
-        self.since = now;
         let mut link = Message::state(self.child, false);
-        link.attr(4, &lease.mtu.to_le_bytes());
+        link.attr(4, &mtu.to_le_bytes());
         link.ack("rmnet-mtu")?;
-        Message::state(self.child, true).ack("rmnet-up")?;
+        Message::state(self.child, true).ack("rmnet-up")
+    }
+    #[cfg(data)]
+    pub fn configure(&mut self, lease: Lease, now: i64) -> Result<()> {
+        self.up(lease.mtu)?;
+        self.since = now;
         let mut addr = Message::new(20, EXCLUSIVE, 8);
         addr.bytes[16..18].copy_from_slice(&[2, 32]);
         addr.set(20, self.child);
@@ -212,6 +224,7 @@ impl Link {
         Ok(())
     }
 
+    #[cfg(data)]
     pub fn probe(&mut self, site: u8) -> Result<()> {
         let path = c"/bin/cmnet-web".as_ptr();
         let args = [
@@ -236,6 +249,7 @@ impl Link {
         }
         Ok(())
     }
+    #[cfg(data)]
     pub fn wait(&mut self) -> Result<Option<u8>> {
         if self.pid <= 0 {
             return Ok(None);
@@ -253,7 +267,9 @@ impl Link {
         Ok(Some((status >> 8) as u8))
     }
     pub fn clear(&mut self) -> Result<()> {
+        #[cfg(data)]
         let mut clean = true;
+        #[cfg(data)]
         // SAFETY: positive unreaped child PID and exclusively created file.
         unsafe {
             if self.pid > 0 {
@@ -277,6 +293,7 @@ impl Link {
             del.ack("rmnet-delete")?;
             self.child = 0;
         }
+        #[cfg(data)]
         if !clean {
             return Err("dns-remove");
         }

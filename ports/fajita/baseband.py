@@ -244,7 +244,11 @@ def check_ims(text):
     events = re.findall(r'^IMSD (.*)$', text, re.M)
     rejected = rf'rejected cause=(?:{GW_REJECTION})'
     flag = r'(?:yes|no|unknown)'
+    delta = r'(?:unknown|zero|nonzero|same|grew|reset)'
     allowed = (
+        r'link=up|link=down tx=[01] rx=[01]',
+        rf'flow=(?:up|down|suspended|authenticating|unknown) status=(?:ok|timeout|{GW_REJECTION}) '
+        rf'tx={delta} rx={delta} txb={delta} rxb={delta} txerr={delta} rxerr={delta} txdrop={delta} rxdrop={delta}',
         r'local=1|request=(?:ims-v4|ims-v6|other|stop|auxiliary)',
         rf'pco={flag} proxy4={flag} proxy6={flag} imcn={flag}',
         r'code=(?:absent|zero|[1-6]xx|other)',
@@ -274,6 +278,25 @@ def check_ims(text):
     result = dict(ipv4=events.count('request=ims-v4'), ipv6=events.count('request=ims-v6'))
     if pdn:
         result.update(connected='up' in pdn, released='stopped' in pdn)
+    link = [e for e in events if e.startswith('link=')]
+    live = 'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=0'
+    if link:
+        require(len(link) == 2 and link[0] == 'link=up' and link[1].startswith('link=down ')
+                and 'up' in pdn and events.index(link[0]) < events.index('pdn=up') <
+                events.index(link[1]) < events.index('pdn=stopped'), 'wrong IMS interface lifetime')
+        before, _, rest = text.partition('\nIMSD link=up\n')
+        during, _, after = rest.partition('\nIMSD link=down ')
+        require(live not in before + after and live in during and 'MODEM monitor ' in after and
+                'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1' not in during, 'wrong IMS link window')
+        result['interface'] = link[1]
+    else:
+        require(live not in text, 'unexpected IMS link')
+    flow = [i for i, e in enumerate(events) if e.startswith('flow=')]
+    if flow:
+        require(len(flow) <= 6 and 'pdn=up' in events and 'pdn=stopped' in events and
+                events.index('pdn=up') < flow[0] <= flow[-1] < events.index('pdn=stopped'),
+                'IMS counters outside bearer lifetime')
+        result['flow'] = [events[i] for i in flow]
     queries = [e for e in events if e.split('=')[0] in
                ('bind', 'binding', 'registration', 'services', 'settings-bind', 'settings')]
     if queries:
@@ -287,28 +310,39 @@ def check_ims(text):
 
 def check_voice(text):
     events = re.findall(r'^VOICE (.*)$', text, re.M)
+    require(len(events) == text.count('VOICE '), 'invalid voice events')
+    details = {}
+    if events[:1] in (['notifications=enabled'], ['notifications=unavailable']):
+        details['notifications'] = events.pop(0).split('=')[1]
+    if len(events) >= 2 and events[-2].startswith('end='):
+        require(re.fullmatch(r'end=(?:no-service|normal|local|busy|no-answer|rejected|capacity|timer|radio|'
+                             r'ip-unavailable|ip-timeout|ip-forbidden|ip-other|other)', events[-2]),
+                'invalid voice end reason')
+        details['end'] = events.pop(-2).split('=')[1]
     if (events[:3] == ['idle=before', 'dial=sent', 'dial=accepted'] and events[-1:] == ['idle=after']
             and 'hangup=sent' not in events and not any(e.startswith('state=active ') for e in events)):
         raise ValueError('10086 ended before conversation without a local hangup')
-    require(len(events) == text.count('VOICE ') and events[:3] == ['idle=before', 'dial=sent', 'dial=accepted'] and
+    require(events[:3] == ['idle=before', 'dial=sent', 'dial=accepted'] and
             events[-1:] == ['idle=after'] and events.count('hangup=sent') == 1,
             'missing voice call or release')
     end = events.index('hangup=sent')
     require(events[end+1:end+2] == ['hangup=accepted'], 'hangup was not accepted')
-    states = []
+    active = None
     for index, event in enumerate(events[3:-1], 3):
         if index in (end, end+1):
             continue
         match = re.fullmatch(r'state=(unknown|originating|starting|alerting|setup|pre-alerting|active|held|'
-                             r'disconnecting|ended) mode=(unknown|cdma|gsm|umts|lte)(?: type=(?:ip|voice))?', event)
+                             r'disconnecting|ended) mode=(unknown|cdma|gsm|umts|lte)(?: type=(ip|voice))?', event)
         require(match, 'invalid voice event')
         if index < end and match[1] == 'active':
-            states.append(match[2])
-    require(states, '10086 did not reach conversation state')
+            active = match
+    require(active, '10086 did not reach conversation state')
     require(text.index('\nBASEBAND snapshot=1\n') < text.index('\nVOICE idle=before\n') <
             text.index('\nVOICE idle=after\n') < text.index('\nBASEBAND complete=1 '),
             'voice events outside snapshot window')
-    return dict(active=True, radio=states[-1], released=True)
+    if active[3]:
+        details['type'] = active[3]
+    return dict(active=True, radio=active[2], released=True, **details)
 
 
 def check_mobile(text, *, interactive=False):

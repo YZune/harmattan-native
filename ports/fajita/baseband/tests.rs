@@ -1099,7 +1099,10 @@ fn voice_setup() -> (voice::Session, Inventory, CallIo) {
         }
     }
     session.begin(&mut io, &i, 0).unwrap();
-    assert_eq!(io.sent[0], [0, 1, 0, 0x2f, 0, 0, 0]);
+    assert_eq!(io.sent[0], [0, 1, 0, 3, 0, 4, 0, 0x13, 1, 0, 1]);
+    io.replies.push_back(response(1, 3, &[OK]));
+    assert!(!session.poll(&mut io, &i, 0).unwrap());
+    assert_eq!(io.sent[1], [0, 2, 0, 0x2f, 0, 0, 0]);
     (session, i, io)
 }
 
@@ -1124,14 +1127,54 @@ fn voice_single_call_and_confirmed_release() {
         ));
         assert_eq!(s.poll(&mut io, &i, now), Ok(now == 3007));
     }
-    assert_eq!(io.sent[1], b"\0\x02\0\x20\0\x08\0\x01\x05\x0010086");
-    assert_eq!(io.sent[4], [0, 5, 0, 0x21, 0, 4, 0, 1, 1, 0, 42]);
-    assert_eq!(io.sent.len(), 6);
+    assert_eq!(io.sent[2], b"\0\x03\0\x20\0\x08\0\x01\x05\x0010086");
+    assert_eq!(io.sent[5], [0, 6, 0, 0x21, 0, 4, 0, 1, 1, 0, 42]);
+    assert_eq!(io.sent.len(), 7);
     assert!(io.closed);
     assert_eq!(
         io.events,
-        "VOICE idle=before\nVOICE dial=sent\nVOICE dial=accepted\nVOICE state=active mode=gsm type=voice\nVOICE hangup=sent\nVOICE hangup=accepted\nVOICE idle=after\n"
+        "VOICE notifications=enabled\nVOICE idle=before\nVOICE dial=sent\nVOICE dial=accepted\nVOICE state=active mode=gsm type=voice\nVOICE hangup=sent\nVOICE hangup=accepted\nVOICE idle=after\n"
     );
+}
+
+#[test]
+fn voice_lte_ip_waits_for_conversation_and_checks_local_release() {
+    let (mut s, inv, mut io) = voice_setup();
+    io.replies.push_back(response(2, 0x2f, &[OK]));
+    io.replies.push_back(response(3, 0x20, &[OK, (0x10, &[7])]));
+    for now in 1..=2 {
+        assert_eq!(s.poll(&mut io, &inv, now), Ok(false));
+    }
+    // Originating and alerting can last longer than the conversation timer.
+    for (now, state) in [(3, 1), (3000, 5), (4500, 3), (7499, 3), (7800, 3)] {
+        if now > 3 {
+            assert_eq!(s.poll(&mut io, &inv, now - 1), Ok(false));
+        }
+        assert_eq!(io.sent.last().unwrap()[3], 0x2f);
+        io.replies.push_back(response(
+            io.sent.len() as u8,
+            0x2f,
+            &[OK, (0x10, &[1, 7, state, 2, 1, 4, 0, 0])],
+        ));
+        assert_eq!(s.poll(&mut io, &inv, now), Ok(false));
+        assert_eq!(io.sent.last().unwrap()[3] == 0x21, now == 7800);
+    }
+    io.replies.push_back(response(9, 0x21, &[OK, (0x10, &[7])]));
+    assert_eq!(s.poll(&mut io, &inv, 7801), Ok(false));
+    assert_eq!(s.poll(&mut io, &inv, 7802), Ok(false));
+    io.replies.push_back(response(
+        10,
+        0x2f,
+        &[OK, (0x10, &[0]), (0x18, &[1, 7, 29, 0])],
+    ));
+    assert_eq!(s.poll(&mut io, &inv, 7803), Ok(true));
+    assert!(io.closed);
+    assert!(io.events.ends_with(concat!(
+        "VOICE state=originating mode=lte type=ip\n",
+        "VOICE state=alerting mode=lte type=ip\n",
+        "VOICE state=active mode=lte type=ip\n",
+        "VOICE hangup=sent\nVOICE hangup=accepted\nVOICE end=local\nVOICE idle=after\n"
+    )));
 }
 
 #[test]
@@ -1142,21 +1185,21 @@ fn voice_does_not_disturb_other_calls_or_repeat() {
         &[2, 1, 9, 0, 1, 2, 0, 0, 1, 9, 0, 1, 2, 0, 0],
     ] {
         let (mut s, i, mut io) = voice_setup();
-        io.replies.push_back(response(1, 0x2f, &[OK, (0x10, info)]));
+        io.replies.push_back(response(2, 0x2f, &[OK, (0x10, info)]));
         assert!(s.poll(&mut io, &i, 10).is_err());
         s.abort(&mut io, &i);
-        assert_eq!(io.sent.len(), 1);
+        assert_eq!(io.sent.len(), 2);
     }
     for unowned in [true, false] {
         let (mut s, i, mut io) = voice_setup();
-        io.replies.push_back(response(1, 0x2f, &[OK]));
-        io.replies.push_back(response(2, 0x20, &[OK, (0x10, &[5])]));
+        io.replies.push_back(response(2, 0x2f, &[OK]));
+        io.replies.push_back(response(3, 0x20, &[OK, (0x10, &[5])]));
         for now in 1..=2 {
             assert!(!s.poll(&mut io, &i, now).unwrap());
         }
         if unowned {
             io.replies
-                .push_back(response(3, 0x2f, &[OK, (0x10, &[1, 5, 2, 0, 2, 2, 0, 0])]));
+                .push_back(response(4, 0x2f, &[OK, (0x10, &[1, 5, 2, 0, 2, 2, 0, 0])]));
         }
         assert!(
             s.poll(&mut io, &i, if unowned { 10 } else { 6000 })
@@ -1174,13 +1217,13 @@ fn voice_does_not_disturb_other_calls_or_repeat() {
 #[test]
 fn voice_waits_for_fallback_and_stops_once() {
     let (mut s, i, mut io) = voice_setup();
-    io.replies.push_back(response(1, 0x2f, &[OK]));
-    io.replies.push_back(response(2, 0x20, &[OK, (0x10, &[5])]));
+    io.replies.push_back(response(2, 0x2f, &[OK]));
+    io.replies.push_back(response(3, 0x20, &[OK, (0x10, &[5])]));
     for now in 1..=2 {
         assert!(!s.poll(&mut io, &i, now).unwrap());
     }
-    for (tx, now) in (3..).zip((3..=46_003).step_by(1000)) {
-        if tx > 3 {
+    for (tx, now) in (4..).zip((3..=46_003).step_by(1000)) {
+        if tx > 4 {
             assert!(!s.poll(&mut io, &i, now - 1).unwrap());
         }
         io.replies
@@ -1196,4 +1239,36 @@ fn voice_waits_for_fallback_and_stops_once() {
     assert!(io.events.contains("state=originating mode=lte type=ip"));
     s.abort(&mut io, &i);
     assert_eq!(io.sent.iter().filter(|p| p[3] == 0x21).count(), 1);
+}
+
+#[test]
+fn release_notification_is_scoped_to_our_call() {
+    let (mut s, inv, mut io) = voice_setup();
+    io.replies.push_back(response(2, 0x2f, &[OK]));
+    io.replies.push_back(response(3, 0x20, &[OK, (0x10, &[5])]));
+    let mut end = response(
+        0,
+        0x2e,
+        &[
+            (1, &[1, 5, 9, 0, 1, 4, 0, 0]),
+            (0x10, b"SECRET"),
+            (0x14, &[2, 3, 25, 0, 5, 49, 1]),
+        ],
+    );
+    end[0] = 4;
+    let mut incoming = end.clone();
+    incoming[14] = 2;
+    let mut other = end.clone();
+    other[11] = 7;
+    io.replies
+        .extend([incoming, other, end, response(4, 0x2f, &[OK])]);
+    for now in 1..=6 {
+        assert_eq!(s.poll(&mut io, &inv, now), Ok(now == 6));
+    }
+    assert!(
+        io.events
+            .ends_with("VOICE end=ip-timeout\nVOICE idle=after\n")
+    );
+    assert!(!io.events.contains("SECRET"));
+    assert_eq!(io.sent.len(), 4);
 }

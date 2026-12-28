@@ -101,7 +101,7 @@ def groups(wifi, modem_check=None, *, wcd_common=False):
     result = {'common': COMMON, 'audio': audio}
     if wifi or modem_check:
         result.update(modem=MODEM, ipa=IPA)
-    if modem_check in wcn739.DATA:
+    if modem_check in wcn739.RMNET_STAGES:
         result['ipa'] = [*IPA, 'rmnet']
     if modem_check in wcn739.WLAN_MODULES:
         require(not wifi and wcd_common, 'WCN739 needs the 7.3.9 module order')
@@ -789,7 +789,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             (b'MODEM host_check=1' in init) == (host_power or (powered and not wdriver)) and
             (b'MODEM ready=1 ipa=1 link_down=1' in service) == (power and not old_power and not wdriver) and
             ((b'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=' +
-              (b'%d ' if stage in wcn739.DATA else b'1 ')) in service) == (power and not old_power and not wdriver) and
+              (b'%d ' if stage in wcn739.RMNET_STAGES else b'1 ')) in service) == (power and not old_power and not wdriver) and
             (not check or (not standalone and ('MODEM_TEST mode='+check+'\n').encode() in init and
                            b'/bin/wpa_supplicant' not in service and
                            b'MODEM running=1 rmtfs=1 interface=1' not in service and
@@ -1371,7 +1371,7 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
                     *(['DRIVER group=wifi count=7 errno=0'] if mode in wcn739.CELLULAR_WLAN else []),
                     'MODEM ready=1 ipa=1 link_down=1'+endpoint]
         sample = r'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1'+endpoint+r' ms=(\d+)'
-        if mode in wcn739.DATA:
+        if mode in wcn739.RMNET_STAGES:
             sample = sample.replace('link_down=1', 'link_down=[01]')
         minimum = 120000 if local else (seconds-60)*1000 if mode in HOST_CHECKS or dedicated else 30000
     require(events[:len(expected)] == expected and

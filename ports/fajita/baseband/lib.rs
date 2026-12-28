@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Bounded observation inside the paired 7.3.9 hardware loop. No worker,
-//! sleep or retries. Only the online, data and voice images can request RF
+//! sleep or retries. Only the online, data, IMS and voice images can request RF
 //! online mode after confirming a ready primary USIM.
 #![cfg_attr(not(test), no_std)]
 
@@ -14,7 +14,7 @@ mod linux;
 mod mobile;
 mod qmi;
 mod qrtr;
-#[cfg(data)]
+#[cfg(any(data, ims))]
 mod rmnet;
 #[cfg(any(test, mobile, ims))]
 mod signal;

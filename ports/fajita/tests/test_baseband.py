@@ -275,6 +275,22 @@ class Baseband(unittest.TestCase):
         ims = baseband.check_ims(text)
         self.assertEqual(ims['ipv6'], 1)
         self.assertTrue(ims['connected'] and ims['released'])
+        row = ('IMSD flow=up status=ok tx=grew rx=same txb=grew rxb=same '
+               'txerr=zero rxerr=unknown txdrop=reset rxdrop=nonzero\n')
+        sampled = text.replace('IMSD pdn=stopped', row*6+'IMSD pdn=stopped')
+        up = 'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=0 ms=70000\n'
+        down = 'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 ms=200000\n'
+        active = sampled.replace('IMSD pdn=up\n', 'IMSD link=up\nIMSD pdn=up\n'+up).replace(
+            'IMSD pdn=stopped\n', 'IMSD link=down tx=0 rx=1\nIMSD pdn=stopped\n'+down)
+        self.assertIn('interface', baseband.check_ims(active))
+        for wrong in [active.replace(up, down), active.replace('link=up', 'link=down'),
+                      active.replace(down, up), sampled+up, active.replace('rx=1', 'rx=123')]:
+            self.assertRaises(ValueError, baseband.check_ims, wrong)
+        self.assertEqual(len(baseband.check_ims(sampled)['flow']), 6)
+        self.assertRaises(ValueError, baseband.check_ims, sampled.replace('tx=grew', 'tx=123'))
+        for place in ['IMSD pdn=up', 'IMSD stopped=1']:
+            self.assertRaises(ValueError, baseband.check_ims, text.replace(place, row+place))
+        self.assertRaises(ValueError, baseband.check_ims, sampled.replace(row, row*2))
         self.assertIn('registration=ok state=registered access=wwan', ims['queries'])
         for old, new in [('request=ims-v6', 'request=other'), ('voice=yes', 'voice=secret'),
                          ('pdn=up', 'pdn=up address=secret'), ('pdn=mux', 'pdn=qmap4'),
@@ -286,6 +302,16 @@ class Baseband(unittest.TestCase):
                 'VOICE state=originating mode=lte\nVOICE state=active mode=gsm\nVOICE hangup=sent\n'
                 'VOICE hangup=accepted\nVOICE idle=after\nBASEBAND complete=1 queries=9\n')
         self.assertEqual(baseband.check_voice(text)['radio'], 'gsm')
+        with_end = text.replace('VOICE idle=before', 'VOICE notifications=enabled\nVOICE idle=before').replace(
+            'VOICE idle=after', 'VOICE end=local\nVOICE idle=after')
+        self.assertEqual(baseband.check_voice(with_end),
+                         dict(active=True, radio='gsm', released=True, notifications='enabled', end='local'))
+        ip = with_end.replace('originating mode=lte', 'originating mode=lte type=voice').replace(
+            'active mode=gsm', 'active mode=lte type=ip')
+        self.assertEqual(baseband.check_voice(ip)['type'], 'ip')
+        self.assertRaises(ValueError, baseband.check_voice, ip.replace('type=ip', 'type=private'))
+        self.assertRaises(ValueError, baseband.check_voice, ip.replace('state=active', 'state=alerting'))
+        self.assertRaises(ValueError, baseband.check_voice, with_end.replace('end=local', 'end=private'))
         lost = text.replace('VOICE state=active mode=gsm\nVOICE hangup=sent\nVOICE hangup=accepted\n', '')
         with self.assertRaisesRegex(ValueError, 'ended before conversation'):
             baseband.check_voice(lost)

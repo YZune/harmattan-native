@@ -6,6 +6,7 @@ from image import require
 RMNET_SIZE = 38536
 RMNET_SHA256 = '9c5a5e36c05681bf1c36db9e7520f4be527889f041c57129236aac93a4100810'
 DATA = ('data', 'mobile')
+RMNET_STAGES = ('ims', 'voice', *DATA)
 ONLINE = ('online', 'voice', 'ims', *DATA)
 PROVISIONING = ('activation', *ONLINE)
 OBSERVERS = ('baseband', *PROVISIONING)

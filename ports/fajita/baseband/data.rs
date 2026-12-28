@@ -138,10 +138,8 @@ fn address(bytes: Option<&[u8]>) -> Option<[u8; 4]> {
 
 // Linux ipa_endpoint.h fixes IPA_MTU at ETH_DATA_LEN. rmnet_vnd_change_mtu
 // reserves both the MAP header and the MAPv4 uplink checksum header.
-#[cfg(any(test, data))]
 const IPA_MTU: u32 = 1500;
-#[cfg(any(test, data))]
-const RMNET_MTU: u32 = IPA_MTU - 4 - 4;
+pub(super) const RMNET_MTU: u32 = IPA_MTU - 4 - 4;
 
 #[cfg(any(test, data))]
 fn settings(f: &Fields<'_>) -> Result<Lease> {
