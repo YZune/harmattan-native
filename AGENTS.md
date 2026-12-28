@@ -19,6 +19,12 @@
 - Use Python 3.12+. For behavior changes, run relevant unit tests before the [source check](README.md#check-the-source-offline). For docs alone, the source check suffices. The checker reads the Git **index**. Stage only intended changes, review staged and unstaged diffs and run `git diff --cached --check`.
 - Check changed images with `verify.py`, supplying the original filesystem when available. Report host tests, native execution and hands-on tests separately. Panel reports alone cannot confirm visibility or human touch.
 
+## Prioritize the 6T and share code incrementally
+
+- Keep the ports in one repository. Use the OnePlus 6T (`fajita`) as the reference device and prioritize its day-to-day functionality, reliability and performance. Use the OnePlus Ace 3 (`astonc`) to check which interfaces work across devices. Record acceptance separately for each phone. The device authorization rules below still apply.
+- Put new shared PR1.3 file and service definitions in `core/pr13/`, reusable Linux adapters in `adapters/` and host utilities in `tools/host/`. Keep board drivers, calibration and hardware startup order in `ports/<codename>/`. Each port supplies its capabilities and parameters. Shared modules must be testable without the port directories.
+- Keep refactoring close to the feature being changed. Leave stable code in place until another port needs it or duplication makes fixes harder. Revisit [phase 3, sharing the system session](docs/layering.md#phase-3--share-the-system-session), when the 6T service startup order settles, the Ace 3 needs services such as the lock screen or keyboard, or both ports start implementing the same service. Verify the original callers and data flow for each service you extract.
+
 ## Preserve the original N9 experience
 
 - Keep Harmattan PR1.3 visuals, motion and interactions faithful to the N9. For ports and Rust refactors, trace the [original service and data flow](ports/fajita/services.md#work-up-from-the-device). Limit hardware changes to kernel drivers and user-space device adapters by default. For a missing interface, document why the caller needs it and implement only what it needs.
