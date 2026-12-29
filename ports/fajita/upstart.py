@@ -19,6 +19,16 @@ SERVICES = {
     'xsession/smartsearch': ('SmartSearch', '/usr/bin/smartsearch'),
     'xsession/feedengine': ('FeedEngine', '/usr/bin/feedengine'),
 }
+# The first eight-service format remains readable for retained captures.
+HANDOFF = {
+    'dbus': ('SystemBus', '/bin/dbus-daemon'),
+    'gconfd': SERVICES['gconfd'],
+    'xsession/dbus': ('SessionBus', '/bin/dbus-daemon'),
+    'dsme': ('StateBus', '/sbin/dsme-server'),
+    'mce': ('Display', '/sbin/mce'),
+    'sensord': ('SensorService', '/usr/sbin/sensord'),
+    **SERVICES,
+}
 LOAD = 'xsession/group-load-launcher'
 NETWORK = 'xsession/group-nw-apps'
 ROOT = 'etc/board-jobs/'
@@ -29,11 +39,72 @@ COMMON = 'console output\nenv PATH=/sbin:/usr/sbin:/usr/bin:/bin\n'
 def select(retail):
     for path, (source, _) in EXECUTABLES.items():
         retail.include('/'+source, path, executable=True)
-    for path in original.INPUTS:
-        retail.include('/'+path)
+    for path in original.INPUTS | original.SYSTEM_INPUTS:
+        if path != 'etc/init/xsession/dbus.conf':  # Already selected by xsession.
+            retail.include('/'+path)
 
 
-def projection(tree):
+def system_jobs(result, job):
+    """Keep the retail control flow where the corresponding board prerequisite exists."""
+    for name, command in (
+        ('dbus', '/usr/bin/dbus-daemon --system --nofork'),
+        ('xsession/dbus', 'dbus-daemon --session --nofork --print-address=5 --print-pid=6'),
+        ('dsme', '/sbin/dsme -p /lib/dsme/libstartup.so'),
+        ('mce', '/sbin/mce --force-syslog'),
+        ('sensord', '/usr/sbin/sensord'),
+    ):
+        data = job(name)
+        require(command in data, 'unexpected retail service '+name)
+        lifecycle = [s for s in original.lines(data)
+                     if s.startswith(('stop on ', 'respawn', 'nice ', 'oom '))]
+        require(sum(s.startswith('stop on ') for s in lifecycle) == 1 and
+                ('respawn' in lifecycle) == (name != 'dsme'), 'changed job lifecycle '+name)
+        # The N9 uses a device reboot with these two unlimited restart rules.
+        # Bound them in RAM, and keep only the last oom assignment.
+        if name.endswith('dbus'):
+            lifecycle[lifecycle.index('respawn limit 0 0')] = 'respawn limit 3 300'
+            if name == 'xsession/dbus':
+                lifecycle.remove('oom -9')
+        result[name] = COMMON+'\n'.join(lifecycle)+'\nexec /init '+HANDOFF[name][1]+'\n'
+    require('start dbus' in job('group-dbus') and 'start xsession/dbus' in job('xsession/group-desktop') and
+            'start on runlevel [2345]' in job('group-dsme') and 'start dsme' in job('group-dsme') and
+            'start on started stserver-normal' in job('group-mce') and
+            job('group-mce').index('start mce') < job('group-mce').index('start sensord'),
+            'changed group prerequisites')
+    # dbus.conf waits for the socket before start(8) returns. No reboot on timeout.
+    result['dbus'] += ('post-start script\n'
+                       '  for i in 1 2 3 4 5; do\n'
+                       '    [ -S /var/run/dbus/system_bus_socket ] && exit 0\n'
+                       '    /bin/busybox sleep 1\n  done\n  exit 1\nend script\n')
+    # Keep the session job responsible for publishing and removing its address.
+    # The daemon writes both values on the original descriptors. The board
+    # validates them independently before it launches any session client.
+    result['xsession/dbus'] += (
+        'post-start script\n'
+        '  for attempt in 1 2 3 4 5; do\n'
+        '    if [ -s /tmp/dbus-info-address ] && [ -s /tmp/dbus-info-pid ]; then\n'
+        '      read address < /tmp/dbus-info-address || true\n'
+        '      read pid < /tmp/dbus-info-pid || true\n'
+        '      [ -n "$address" ] && [ -n "$pid" ] || exit 1\n'
+        '      /bin/busybox rm -f /tmp/session_bus_address.user\n'
+        '      set -C\n'
+        '      echo "export DBUS_SESSION_BUS_ADDRESS=$address" > /tmp/session_bus_address.user\n'
+        '      exit 0\n    fi\n    /bin/busybox sleep 1\n  done\n  exit 1\nend script\n'
+        'post-stop exec /bin/busybox rm -f /tmp/session_bus_address.user /tmp/dbus-info-address /tmp/dbus-info-pid\n')
+    result['group-dbus'] = (COMMON+'start on runlevel [25]\nstop on core_shutdown\n'
+                            'post-start script\n  start dbus\n  start gconfd\nend script\n')
+    result['xsession'] = COMMON+'start on fajita-session-requested\nstop on core_shutdown\n'
+    result['xsession/group-desktop'] = (COMMON+'start on started xsession\nstop on stopping xsession\n'
+                                        'post-start exec /sbin/start xsession/dbus\n')
+    result['group-dsme'] = (COMMON+'start on runlevel [2345] and fajita-mode-ready\nstop on dsme_shutdown\n'
+                            'post-start exec /sbin/start dsme\n')
+    result['group-mce'] = (COMMON+'start on started group-dsme and fajita-sensors-ready\nstop on core_shutdown\n'
+                           'post-start script\n  start mce\n  start sensord\nend script\n')
+    for name in (LOAD, NETWORK):
+        result[name] = result[name].replace('start on started xsession', 'start on fajita-home-started')
+
+
+def projection(tree, *, system=False):
     def job(name):
         return tree.resolve(original.PREFIX+name+'.conf').decode()
 
@@ -63,26 +134,30 @@ def projection(tree):
     result[LOAD] = (trigger+'task\nexec /'+original.LAUNCHER+' 0 1 xsession '+
                     ' '.join(n.split('/')[1] for n in sequence)+'\n')
     result[NETWORK] = trigger+'post-start exec /sbin/start xsession/feedengine\n'
+    if system:
+        system_jobs(result, job)
     mandatory = {line.strip() for line in tree.resolve('etc/init.conf').decode().splitlines()}
     selected = ['mandatorybinary /sbin/initctl', 'mandatorybinary /usr/lib/gconf2/gconfd-2',
                 'mandatory /etc/init/xsession/load-launcher.sh']
+    if system:
+        selected += ['mandatorybinary /sbin/mce', 'mandatorybinary /usr/sbin/sensord']
     selected += ['mandatory /etc/init/'+n+'.conf' for n in result]
     manifest = [line for line in selected if line in mandatory]
-    require(len(manifest) == 8, 'unexpected mandatory list')
+    require(len(manifest) == (18 if system else 8), 'unexpected mandatory list')
     return {ROOT+name+'.conf': value.encode() for name, value in result.items()} | {
         'etc/board-init.conf': ('\n'.join(manifest)+'\n').encode()}
 
 
-def install(tree):
+def install(tree, *, system=True):
     for alias in ('start', 'stop'):
         tree.link('sbin/'+alias, '/sbin/initctl', relative=True)
-    for path, value in projection(tree).items():
+    for path, value in projection(tree, system=system).items():
         tree.file(path, value)
 
 
 def check_mode(meta):
     hw = meta.get('hardware') or {}
-    require(meta.get('upstart') is True and meta.get('mode') == 'ui-check' and
+    require((meta.get('upstart') is True or meta.get('upstart') == 'system') and meta.get('mode') == 'ui-check' and
             meta.get('probe') == ('media' if 'pr13_layer' in meta else 'history') and
             meta.get('kernel_release') == linux739.RELEASE and
             hw.get('wifi') is False and hw.get('desktop') and hw.get('mcompositor') and
@@ -103,14 +178,16 @@ def verify(tree, meta):
     for path, (source, digest) in EXECUTABLES.items():
         require(tree.rows[path].mode == 0o100755 and sha(tree.resolve(path)) == digest and
                 meta['sources'][path] == dict(source='/'+source, sha256=digest), 'wrong Upstart program '+path)
-    for path, digest in original.INPUTS.items():
+    system = meta['upstart'] == 'system'
+    require((b'fajita-sensors-ready' in tree.resolve('init')) == system, 'wrong Upstart job generation')
+    for path, digest in (original.INPUTS | (original.SYSTEM_INPUTS if system else {})).items():
         require(sha(tree.resolve(path)) == digest and
                 meta['sources'].get(path) == dict(source='/'+path, sha256=digest), 'wrong Upstart input '+path)
-    check_jobs(tree)
+    check_jobs(tree, system=system)
 
 
-def check_jobs(tree):
-    active = projection(tree)
+def check_jobs(tree, *, system=False):
+    active = projection(tree, system=system)
     for alias in ('sbin/start', 'sbin/stop'):
         require(alias in tree.rows and tree.rows[alias].mode == 0o120777 and
                 tree.target(alias) == 'sbin/initctl', 'unbound initctl alias')
@@ -123,6 +200,7 @@ def check_jobs(tree):
 
 
 GROUPS = ('group-dbus', 'xsession', LOAD, NETWORK)
+SYSTEM_GROUPS = (*GROUPS, 'group-dsme', 'group-mce', 'xsession/group-desktop')
 BUS_NAMES = {
     'gconfd': 'system org.gnome.GConf',
     'xsession/tracker-miner': 'session org.freedesktop.Tracker1.Miner.Files',
@@ -135,6 +213,9 @@ BUS_NAMES = {
 
 def receipt(text, meta):
     """Match initctl's view, kernel namespace IDs, mappings and the two bus observers."""
+    if meta.get('upstart') != 'system':
+        require(not re.search(r'^(?:SESSION (?:published|cleared)|DSME peer|SENSOR input)=', text, re.M),
+                'unexpected system handoff')
     if 'upstart' not in meta:
         require(not re.search(r'^(UP |(?:PROCESS|OWNER) Upstart)', text, re.M), 'unexpected Upstart session')
         return
@@ -156,15 +237,37 @@ def receipt(text, meta):
     init = process('Upstart', '/sbin/init', 0, r'libnih\.so\.1')
     require(init == process('UpstartBus', '/sbin/init', 0, r'libnih-dbus\.so\.1'),
             'inconsistent init mappings')
-    seen = [init, process('SystemBus', '/bin/dbus-daemon', 1000), process('SessionBus', '/bin/dbus-daemon', 1000)]
+    system = meta['upstart'] == 'system'
+    services = HANDOFF if system else SERVICES
+    groups = SYSTEM_GROUPS if system else GROUPS
+    routes = BUS_NAMES | {'dsme': 'system com.nokia.dsme', 'mce': 'system com.nokia.mce',
+                          'sensord': 'system com.nokia.SensorService'}
+    modules = {'dbus': r'libexpat\.so', 'xsession/dbus': r'libexpat\.so',
+               'dsme': r'/lib/dsme/dbusproxy\.so', 'mce': r'/usr/lib/mce/modules/libdisplay\.so',
+               'sensord': r'libsensorfw\.so\.1'}
+    seen = [init]
+    if not system:
+        seen.extend(process(role, '/bin/dbus-daemon', 1000) for role in ('SystemBus', 'SessionBus'))
     owners = {}
-    for name, (role, program) in SERVICES.items():
-        outer = process(role, program, 1000)
+    for name, (role, program) in services.items():
+        pid = process(role, program, 1000, modules.get(name, r'[^ ]+'))
+        if name in routes:
+            once('BUS '+routes[name]+' ', f'pid={pid} other=0')
+        row = once('UP owner=session job='+name+' ', rf'outer=(\d+) inner=(\d+) parent={init}')
+        outer, inner = int(row[1]), int(row[2])
+        require(outer > 1 and pid == (inner if system else outer), 'wrong PID view '+name)
         seen.append(outer)
-        if name in BUS_NAMES:
-            once('BUS '+BUS_NAMES[name]+' ', f'pid={outer} other=0')
-        row = once('UP owner=session job='+name+' ', rf'outer={outer} inner=(\d+) parent={init}')
-        owners[name] = outer, int(row[1])
+        owners[name] = outer, inner
+    if system:
+        once('SESSION published=', f"{owners['xsession/dbus'][1]} address=1")
+        once('DSME peer=', f"{owners['dsme'][1]} uid=1000 gid=1000")
+        once('Heartbeat pid=', str(owners['dsme'][1]))
+        once('SESSION cleared=', '1')
+        once('SENSOR ready=', r'1 wait=\d+')
+        accel = once('DSP accelerometer=', r'input([0-9]|1[0-5])/event\1')
+        once('SENSOR input=', f'{accel[1]} poll=1')
+        order = [owners[name][1] for name in list(HANDOFF)[:6]]
+        require(order == sorted(order), 'wrong system start order')
     require(len(set(seen)) == len(seen) and len({i for _, i in owners.values()}) == len(owners) and
             min(i for _, i in owners.values()) > 1, 'duplicate or invalid service owner')
     launcher = [owners[name][1] for name in list(SERVICES)[1:-1]]
@@ -188,15 +291,20 @@ def receipt(text, meta):
             if name == 'manual':
                 recovery['start'] = (None, state)
             recovery[name] = (f'UP clipboard={step} outer={outer} inner={inner}', state)
-    blocks = ('before', 'level', 'system', 'home', 'session', 'final', *recovery, 'stop', 'shutdown', 'stopped')
+    early = ('request', 'buses', 'mode', 'dsme', 'samples', 'devices') if system else ()
+    power = ('power',) if system else ()
+    blocks = ('before', 'level', 'system', *early, 'home', 'session', 'final', *recovery,
+              'stop', 'shutdown', *power, 'stopped')
+    counts = dict(before=0, system=2 if system else 1, buses=3, dsme=4, devices=6,
+                  session=len(owners), final=len(owners), stopped=0)
     expected, offset = [], 0
     for phase in blocks:
         if phase == 'home' and meta['probe'] == 'media':
             from core.pr13.media_actions import mounts
             expected.append(f'UP media={len(mounts(True))} ro=1')
-        if phase in ('before', 'system', 'session', 'final', 'stopped'):
+        if phase in counts:
             expected.append(f'UP init={phase} outer={init} inner=1 parent=1')
-            active = {'gconfd'} if phase == 'system' else set(owners) if phase in ('session', 'final') else set()
+            active = set(list(owners)[:counts[phase]])
             for name, (outer, inner) in owners.items():
                 if name in active:
                     expected.append(f'UP owner={phase} job={name} outer={outer} inner={inner} parent={init}')
@@ -211,17 +319,19 @@ def receipt(text, meta):
         if phase in recovery:
             require(lines == [recovery[phase][1]], 'unconfirmed clipboard recovery '+phase)
             continue
-        if phase in ('level', 'home', 'stop', 'shutdown'):
+        if phase not in counts:
             require(lines == (['xsession stop/waiting'] if phase == 'stop' else []), 'unexpected '+phase+' output')
             continue
         states = {line.partition(' ')[0]: line.partition(' ')[2] for line in lines}
-        require(len(states) == len(lines) and states.keys() == owners.keys() | set(GROUPS), 'unexpected active job')
+        require(len(states) == len(lines) and states.keys() == owners.keys() | set(groups), 'unexpected active job')
         for name, state in states.items():
             wanted = 'stop/waiting'
             if name in active:
                 wanted = 'start/running, process '+str(owners[name][1])
-            elif (name == 'group-dbus' and active) or (name in ('xsession', NETWORK) and
-                                                       phase in ('session', 'final')):
+            elif ((name == 'group-dbus' and active) or
+                  (name in ('xsession', 'xsession/group-desktop') and 'xsession/dbus' in active) or
+                  (name == 'group-dsme' and 'dsme' in active) or (name == 'group-mce' and 'mce' in active) or
+                  (name in ('xsession', NETWORK) and phase in ('session', 'final'))):
                 wanted = 'start/running'
             elif name == LOAD and phase == 'session' and re.fullmatch(r'start/running, process \d+', state):
                 require(1 < int(state.split()[-1]) < launcher[0], 'invalid load-launcher PID')
@@ -230,13 +340,17 @@ def receipt(text, meta):
     require(re.findall('^UP .*$', text, re.M) == expected and not re.search('^EXIT Upstart', text, re.M),
             'incomplete Upstart lifecycle')
     once('END status=', r'0 .+')
-    points = ('[OK] PR1.3 system bus rc=0', 'UP init=before ', 'UP end=system', 'SESSION_BUS=PASS',
+    start = (('UP init=before ', 'UP end=system', '[OK] PR1.3 system bus rc=0', 'UP control=request ',
+              'UP end=buses', 'SESSION published=', 'SESSION_BUS=PASS', 'DSP accelerometer=', 'SENSOR ready=1 ', 'UP control=mode ',
+              'UP end=dsme', 'DSME peer=', 'Heartbeat pid=', 'SENSOR input=', 'UP control=samples ', 'UP end=devices')
+             if system else ('[OK] PR1.3 system bus rc=0', 'UP init=before ', 'UP end=system', 'SESSION_BUS=PASS'))
+    points = (*start,
               'UP control=home ', 'UP end=session', 'XSESSION ready=1 ',
-              'UP init=final ', 'UP end=stopped',
+              'UP init=final ', 'UP end=stopped', *(('SESSION cleared=1',) if system else ()),
               'VIEWER_EXIT=finished')
     order = [text.find(point) for point in points]
     require(min(order) >= 0 and order == sorted(order), 'wrong Upstart handoff order')
-    return dict(guest_pid=1, services=list(owners), jobs_stopped=len(owners)+len(GROUPS),
+    return dict(guest_pid=1, services=list(owners), jobs_stopped=len(owners)+len(groups),
                 clipboard_recovery=bool(recovery), media_binds=meta.get('probe') == 'media')
 
 
@@ -265,7 +379,7 @@ def trace(rootfs, out):
         text = data.decode('utf-8')
         refs = list(original.edges(text))
         edges.extend((name, action, target) for action, target in refs)
-        role = 'service' if name in SERVICES else 'group' if name in (LOAD, NETWORK, 'group-dbus', 'xsession') else 'excluded'
+        role = 'service' if name in HANDOFF else 'group' if name in SYSTEM_GROUPS else 'excluded'
         variables = sorted(set(re.findall(r'\$\{?([A-Z][A-Z0-9_]+)', '\n'.join(original.lines(text)))))
         jobs.append((name, queues[path], role, sha(data), ' '.join(variables)))
     for script in (original.RC, original.FIFO):

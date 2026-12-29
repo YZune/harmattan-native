@@ -41,7 +41,7 @@ static int vt = -1;
 #if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE_LIVE) || (defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP))
 /* The extended session preserves every USB prefix and ten-second lease. */
 static char report[131072];
-#elif defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
+#elif defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(PR13_UPSTART)
 static char report[65536];
 #else
 static char report[49152];
@@ -111,7 +111,14 @@ static void flush_storage(void) {
     sync();
 }
 #endif
+#ifdef PR13_UPSTART
+static int up_worker;
+#endif
 static void reboot_loader(void) {
+#ifdef PR13_UPSTART
+    if (up_worker)
+        _exit(0); /* Only the board PID 1 or its independent timer reboots. */
+#endif
 #ifdef INSTALLED_DESKTOP
     flush_storage();
 #endif
@@ -373,11 +380,38 @@ static int user_service(int argc, char **argv) {
     for (int i = 0; i < UP_COUNT; ++i) {
         if (strcmp(up_names[i], job) || strcmp(up_programs[i], argv[1]))
             continue;
+        if (!strcmp(job, "xsession/dbus") &&
+            (!up_output("/tmp/dbus-info-address", 5) || !up_output("/tmp/dbus-info-pid", 6)))
+            return 125;
+        if (!strcmp(job, "mce") && !mode_namespace())
+            return 125;
         as_user();
         base_environment();
         session_environment();
         setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1);
-        setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
+        if (!strcmp(job, "dbus")) {
+            execl(argv[1], argv[1], "--system", "--nofork", (char *)NULL);
+            return 127;
+        }
+        if (strcmp(job, "gconfd"))
+            setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
+        if (!strcmp(job, "xsession/dbus")) {
+            execl(argv[1], argv[1], "--session", "--nofork", "--print-address=5", "--print-pid=6", (char *)NULL);
+            return 127;
+        }
+        if (!strcmp(job, "dsme")) {
+            if (!up_connect() || setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-peer.so", 1) ||
+                setenv("BOOTSTATE", "USER", 1) || setenv("DSME_INIT", "1", 1))
+                return 125;
+            execl(argv[1], argv[1], DSME_ARGUMENTS, (char *)NULL);
+            return 127;
+        }
+        if (!strcmp(job, "mce")) {
+            if (setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-input.so", 1))
+                return 125;
+            execl(argv[1], argv[1], "--force-stderr", "--quiet", (char *)NULL);
+            return 127;
+        }
         session_client(argv[1]);
         execl(argv[1], argv[1], (char *)NULL);
         return 127;
@@ -779,6 +813,13 @@ int main(void) {
         if (sampled && !finish_at && !started) {
             if (hardware_service > 0) {
                 int complete = sensors_ready();
+#ifdef PR13_UPSTART
+                if (complete < 0) {
+                    say("Early return: missing initial sensor data\n");
+                    finish_at = ms() + 2700;
+                    continue;
+                }
+#endif
 #ifdef WCN739_DAILY
                 extern unsigned char fajita_startup_step(unsigned char *, _Bool, _Bool);
                 static unsigned char startup_state;
@@ -877,6 +918,10 @@ int main(void) {
 #endif
             if (up_pid > 1 && !up_shutdown(recovery))
                 say("UP shutdown=failed\n");
+            else if (up_pid > 1)
+                say("SESSION cleared=%d\n", access("/tmp/session_bus_address.user", F_OK) && errno == ENOENT &&
+                    access("/tmp/dbus-info-address", F_OK) && errno == ENOENT &&
+                    access("/tmp/dbus-info-pid", F_OK) && errno == ENOENT);
 #endif
             say("VIEWER_EXIT=finished\n");
 #ifdef WITH_USB

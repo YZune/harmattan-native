@@ -22,6 +22,16 @@ INPUTS = {
     'etc/init/gconfd.conf': '0b6f7386d3c56b19c6222554c759936d0e709322d21d8a81be40a8ba09e526ae',
     'etc/init/group-dbus.conf': '5cd0de1055dd11238a3020ff774bb5a7bed36055e4b332433658d0cd8dce4ca5',
 }
+SYSTEM_INPUTS = {
+    'etc/init/dbus.conf': '1b0702e43dd50bf7e2f70e1d65fd91f4ac9f0850dce428a0e2d9f4e7329b1658',
+    'etc/init/dsme.conf': '147980f5138b6730d36d9aad4fd4e75bd8f1ac4b285d4543f48b3bad108a6554',
+    'etc/init/group-dsme.conf': 'e9e9950912f88d54a4c41e4274effb319c4fd142e6aa0c30b714c713745a078b',
+    'etc/init/group-mce.conf': 'cb2160de3165c4e0fc7de6a175ccabd8cd09ae408d0a117e2529b1ddd19875eb',
+    'etc/init/mce.conf': '38874b0b02ba5916da60fcc487335ddf5e253855f4c2a97cec10f2ca900e7170',
+    'etc/init/sensord.conf': '40b6f29c496b1ee67b82b658b888c137c0f5f5d36f9699b3af730a9320b4cc95',
+    'etc/init/xsession/dbus.conf': '0a0e860e312bea78477764f10308708ae322680ee13ff8b514b3eba49c28b373',
+    'etc/init/xsession/group-desktop.conf': '092122c75268adcf9f3f7467800bedbfd0116c2d267edd8632cba617bae5da7f',
+}
 
 def lines(text):
     for line in text.replace('\\\n', ' ').splitlines():

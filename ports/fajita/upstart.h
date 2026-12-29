@@ -1,13 +1,14 @@
-/* Paired RAM only. The outer init keeps hardware, USB, power and the deadline.
- * The original ARM init and its private control clients share their own PID,
- * mount and UTS namespaces. The offline session shares abstract AF_UNIX
- * addresses (notably the SmartSearch listener) with ordinary applications. */
+/* Paired RAM only. The board PID 1 keeps return and deadline authority.
+ * All D-Bus peers share the original init's PID namespace. Only the board
+ * session worker retains the hardware mounts and the outer proc descriptor. */
 #ifdef PR13_UPSTART
 #if !defined(UI_CHECK) || !defined(FAJITA_LINUX_739) || defined(WITH_RESIDENT) || defined(WITH_WIFI) || \
     (!defined(PROBE_HISTORY) && !defined(PROBE_MEDIA))
 #error Upstart requires a dedicated offline 7.3.9 session
 #endif
+#include <sys/un.h>
 static pid_t up_pid;
+static int up_proc = -1;
 static unsigned char up_stack[65536] __attribute__((aligned(16)));
 static const char *const up_programs[] = {UPSTART_PROGRAMS};
 static const char *const up_names[] = {UPSTART_NAMES};
@@ -18,14 +19,14 @@ static int up_bind(const char *src, const char *dst) {
            !mount(NULL, dst, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL);
 }
 
-#ifdef PR13_MEDIA
-#include <sys/statvfs.h>
-/* Only these subtrees receive late file binds from load-pack. The guest
- * becomes a slave before installing any mounts of its own. */
+/* One-way propagation for the accelerometer interval and, for media
+ * only, the original read-only entry points. */
 static int up_share_tree(const char *dir) {
     return !mount(dir, dir, NULL, MS_BIND, NULL) && !mount(NULL, dir, NULL, MS_SHARED, NULL);
 }
 
+#ifdef PR13_MEDIA
+#include <sys/statvfs.h>
 static int up_media(void) {
     const char *paths[] = {PR13_ENTRIES};
     size_t count = sizeof paths / sizeof *paths;
@@ -33,7 +34,7 @@ static int up_media(void) {
         char path[256];
         struct stat a, b;
         struct statvfs fs;
-        int n = snprintf(path, sizeof path, "/proc/%d/root%s", up_pid, paths[i]);
+        int n = snprintf(path, sizeof path, "/proc/1/root%s", paths[i]);
         if (n <= 0 || n >= (int)sizeof path || stat(paths[i], &a) || stat(path, &b) ||
             !S_ISREG(b.st_mode) || !b.st_size || a.st_ino != b.st_ino || a.st_dev != b.st_dev ||
             statvfs(path, &fs) || !(fs.f_flag & ST_RDONLY))
@@ -42,16 +43,16 @@ static int up_media(void) {
     say("UP media=%zu ro=1\n", count);
     return 1;
 }
-#define UP_PROPAGATION MS_SLAVE
-#else
-#define UP_PROPAGATION MS_PRIVATE
 #endif
 
 static int up_child(void *unused) {
     (void)unused;
-    if (getpid() != 1 || mount(NULL, "/", NULL, UP_PROPAGATION|MS_REC, NULL) ||
+    if (getpid() != 1 || mount(NULL, "/", NULL, MS_SLAVE|MS_REC, NULL) ||
         mount("proc", "/proc", "proc", MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL) ||
-        mount("tmpfs", "/sys", "tmpfs", MS_NOSUID|MS_NODEV|MS_NOEXEC|MS_RDONLY, "size=4k") ||
+        mount("tmpfs", "/sys", "tmpfs", MS_NOSUID|MS_NODEV|MS_NOEXEC, "size=4k") ||
+        mkdir("/sys/class", 0755) || mkdir("/sys/class/backlight", 0755) ||
+        symlink("/run/up-input", "/sys/class/input") ||
+        mount(NULL, "/sys", NULL, MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC|MS_RDONLY, NULL) ||
         !up_bind("/etc/board-jobs", "/etc/init") || !up_bind("/etc/board-init.conf", "/etc/init.conf"))
         return 71;
     int shm = open("/dev/shm", O_DIRECTORY|O_RDONLY|O_CLOEXEC);
@@ -61,6 +62,7 @@ static int up_child(void *unused) {
         mknod("/dev/null", S_IFCHR|0666, makedev(1,3)) || mknod("/dev/zero", S_IFCHR|0666, makedev(1,5)) ||
         mknod("/dev/random", S_IFCHR|0666, makedev(1,8)) || mknod("/dev/urandom", S_IFCHR|0666, makedev(1,9)) ||
         chmod("/dev/null", 0666) || chmod("/dev/zero", 0666) || mkdir("/dev/shm", 01777) ||
+        mkdir("/dev/input", 0755) || mknod("/dev/fb0", S_IFREG|0600, 0) ||
         mount(shared, "/dev/shm", NULL, MS_BIND, NULL))
         return 72;
     close(shm);
@@ -82,56 +84,41 @@ static int up_child(void *unused) {
     return 74;
 }
 
-/* Only call initctl with boot-owned literal arguments. Enter from a disposable
- * child so the USB supervisor never changes its own namespaces or identity. */
-int up_ctl(const char *what, char *const argv[]) {
+/* Use the original control client and its abstract socket in the same PID view. */
+int up_ctl(const char *what, char *const argv[], char *buf, size_t size) {
     int out = open("/run/bootctl", O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW, 0600);
-    if (out < 0)
-        return 0;
+    if (out < 0 || size < 2)
+        return -1;
     unlink("/run/bootctl");
     pid_t p = fork();
     if (!p) {
-        alarm(4);
+        alarm(6);
         if (dup2(out, 1) < 0 || dup2(out, 2) < 0 || syscall(SYS_close_range, 3u, ~0u, 0))
             _exit(80);
-        const char *ns[] = {"pid", "mnt"};
-        for (unsigned i = 0; i < sizeof ns / sizeof *ns; ++i) {
-            char path[72];
-            snprintf(path, sizeof path, "/proc/%d/ns/%s", up_pid, ns[i]);
-            int fd = open(path, O_RDONLY|O_CLOEXEC);
-            if (fd < 0 || setns(fd, 0))
-                _exit(81+i);
-            close(fd);
-        }
-        pid_t task = fork();
-        if (!task) {
-            alarm(3);
-            clearenv();
-            setenv("PATH", "/sbin:/usr/sbin:/usr/bin:/bin", 1);
-            setenv("LANG", "C", 1);
-            execv(argv[0], argv);
-            _exit(84);
-        }
-        int status;
-        if (task < 1 || waitpid(task, &status, 0) != task || !WIFEXITED(status))
-            _exit(85);
-        _exit(WEXITSTATUS(status));
+        clearenv();
+        setenv("PATH", "/sbin:/usr/sbin:/usr/bin:/bin", 1);
+        setenv("LANG", "C", 1);
+        execv(argv[0], argv);
+        _exit(84);
     }
     int status;
     int code = p > 1 && waitpid(p, &status, 0) == p && WIFEXITED(status) ? WEXITSTATUS(status) : 86;
-    char buf[1400] = {0};
-    ssize_t n = pread(out, buf, sizeof buf - 1, 0);
+    ssize_t n = pread(out, buf, size - 1, 0);
     close(out);
-    say("UP control=%s rc=%d\n%sUP end=%s\n", what, code, buf, what);
-    return code == 0 && n >= 0 && n < (ssize_t)sizeof buf - 1;
+    buf[n > 0 ? n : 0] = 0;
+    if (what)
+        say("UP control=%s rc=%d\n%sUP end=%s\n", what, code, buf, what);
+    return code == 0 && n >= 0 && n < (ssize_t)size - 1 ? (int)n : -1;
 }
 
 /* /proc enumeration and the synchronous Rust observer share this ABI. */
 struct up_owner { int outer, inner; };
 struct up_snapshot { struct up_owner rows[UP_COUNT+1]; };
-_Static_assert(UP_COUNT == 8, "Upstart PID table size");
+_Static_assert(UP_COUNT == 13, "Upstart PID table size");
 static pid_t up_owners[UP_COUNT];
-extern int up_boot(void), up_session(void), up_shutdown(int);
+extern int up_boot(void), up_desktop(void), up_mode(void), up_sensors(void), up_session(void), up_shutdown(int);
+extern int up_bus_slot(const void *, size_t);
+extern int up_session_info(int, const char *, const char *, const char *);
 extern int up_record(struct up_snapshot *, size_t, int, int, const void *, size_t);
 
 /* An offline recovery diagnostic. Pin the task before checking its executable.
@@ -155,9 +142,13 @@ void up_probe(size_t slot, const struct up_owner *owner) {
 }
 
 int up_scan(struct up_snapshot *s) {
-    DIR *dir = opendir("/proc");
-    if (!dir)
+    int base = openat(up_proc, ".", O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    DIR *dir = base < 0 ? NULL : fdopendir(base);
+    if (!dir) {
+        if (base >= 0)
+            close(base);
         return 0;
+    }
     struct dirent *entry;
     int ok = 1;
     while (ok && (entry = readdir(dir))) {
@@ -165,16 +156,28 @@ int up_scan(struct up_snapshot *s) {
         if (pid < 2)
             continue;
         char path[64], exe[160];
-        snprintf(path, sizeof path, "/proc/%d/exe", pid);
-        ssize_t n = readlink(path, exe, sizeof exe - 1);
+        snprintf(path, sizeof path, "%d/exe", pid);
+        ssize_t n = readlinkat(base, path, exe, sizeof exe - 1);
         if (n <= 0)
             continue;
         exe[n] = 0;
         for (int i = 0; i <= UP_COUNT; ++i) {
             if (strcmp(exe, i == UP_COUNT ? "/sbin/init" : up_programs[i]))
                 continue;
-            snprintf(path, sizeof path, "/proc/%d/status", pid);
-            int fd = open(path, O_RDONLY|O_CLOEXEC);
+            if (!strcmp(exe, "/bin/dbus-daemon")) {
+                char cmd[256];
+                snprintf(path, sizeof path, "%d/cmdline", pid);
+                int fd = openat(base, path, O_RDONLY|O_CLOEXEC);
+                if (fd < 0)
+                    return closedir(dir), 0;
+                n = read(fd, cmd, sizeof cmd);
+                close(fd);
+                i = n > 0 ? up_bus_slot(cmd, n) : -1;
+                if (i < 0)
+                    return closedir(dir), 0;
+            }
+            snprintf(path, sizeof path, "%d/status", pid);
+            int fd = openat(base, path, O_RDONLY|O_CLOEXEC);
             if (fd < 0)
                 continue;
             char data[4096];
@@ -191,7 +194,7 @@ int up_scan(struct up_snapshot *s) {
 void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
     say("UP init=%s outer=%d inner=%d parent=1\n", phase, s->rows[UP_COUNT].outer, s->rows[UP_COUNT].inner);
     for (size_t i = 0; i < count; ++i) {
-        up_owners[i] = s->rows[i].outer;
+        up_owners[i] = s->rows[i].inner;
         say("UP owner=%s job=%s outer=%d inner=%d parent=%d\n", phase, up_names[i],
             s->rows[i].outer, s->rows[i].inner, up_pid);
     }
@@ -202,8 +205,89 @@ void up_wait(unsigned delay) {
     usleep(delay * 1000);
 }
 
-int up_spawn(void) {
-    if ((mkdir("/dev/shm", 01777) && errno != EEXIST) || chmod("/dev/shm", 01777))
+/* Bind only the two real board devices, after their first samples. */
+static int up_sample_device(const char *path, const char *node) {
+    struct stat info;
+    return !stat(path, &info) && S_ISCHR(info.st_mode) &&
+           !mknod(node, S_IFCHR|0400, info.st_rdev) && !chown(node, 0, 1000) && !chmod(node, 0440);
+}
+
+extern int up_input(const void *, size_t);
+static int up_sample_devices(void) {
+    char link[64], node[80], dir[80], src[96], dst[96], guest[112];
+    ssize_t n = readlink(ACCEL_DEVICE, link, sizeof link);
+    int index = n > 0 ? up_input(link, n) : -1;
+    if (index < 0)
+        return 0;
+    snprintf(node, sizeof node, "/proc/1/root/dev/input/event%d", index);
+    snprintf(dir, sizeof dir, "/run/up-input/input%d", index);
+    snprintf(src, sizeof src, "/sys/class/input/input%d/poll", index);
+    snprintf(dst, sizeof dst, "%s/poll", dir);
+    snprintf(guest, sizeof guest, "/proc/1/root%s", dst);
+    struct stat a, b;
+    if (!up_sample_device(APDS_NODE, "/proc/1/root" APDS_NODE) ||
+        !up_sample_device(ACCEL_DEVICE, node) || mkdir(dir, 0755) ||
+        mknod(dst, S_IFREG|0600, 0) || mount(src, dst, NULL, MS_BIND, NULL) ||
+        stat(src, &a) || stat(guest, &b) || a.st_dev != b.st_dev || a.st_ino != b.st_ino)
+        return 0;
+    say("SENSOR input=%d poll=1\n", index);
+    return 1;
+}
+
+static const struct sockaddr_un pulse_address = {.sun_family = AF_UNIX, .sun_path = "/run/up-pulse"};
+
+static int up_connect(void) {
+    int fd = socket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0);
+    return fd > 1 && !connect(fd, (const struct sockaddr *)&pulse_address, sizeof pulse_address) &&
+           dup2(fd, 0) == 0 && dup2(fd, 1) == 1 && !close(fd);
+}
+
+extern int up_peer(int, int, unsigned, unsigned);
+static int up_heartbeat(void) {
+    int fd = socket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return 0;
+    struct pollfd event = {.fd = fd, .events = POLLIN};
+    if (!bind(fd, (const struct sockaddr *)&pulse_address, sizeof pulse_address) &&
+        !chown(pulse_address.sun_path, 0, 1000) && !chmod(pulse_address.sun_path, 0620) &&
+        !listen(fd, 1) && up_mode() && poll(&event, 1, 500) == 1)
+        pulse_pair[0] = accept4(fd, NULL, NULL, SOCK_CLOEXEC|SOCK_NONBLOCK);
+    close(fd);
+    unlink(pulse_address.sun_path);
+    struct ucred peer;
+    socklen_t len = sizeof peer;
+    if (pulse_pair[0] < 0 || getsockopt(pulse_pair[0], SOL_SOCKET, SO_PEERCRED, &peer, &len) ||
+        len != sizeof peer || !up_peer(up_owners[3], peer.pid, peer.uid, peer.gid))
+        return 0;
+    heartbeat = peer.pid;
+    say("DSME peer=%d uid=%u gid=%u\n", peer.pid, peer.uid, peer.gid);
+    return 1;
+}
+
+static int up_output(const char *path, int target) {
+    int fd = open(path, O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC, 0644);
+    if (fd < 0 || dup2(fd, target) != target || fcntl(target, F_SETFD, 0))
+        return 0;
+    if (fd != target)
+        close(fd);
+    return 1;
+}
+
+static int up_published(pid_t pid) {
+    char number[32], address[128], published[192];
+    if (get("/tmp/dbus-info-pid", number, sizeof number) ||
+        get("/tmp/dbus-info-address", address, sizeof address) ||
+        get("/tmp/session_bus_address.user", published, sizeof published) ||
+        !up_session_info(pid, number, address, published) ||
+        setenv("DBUS_SESSION_BUS_ADDRESS", address, 1) || setenv("DBUS_SESSION_BUS_PID", number, 1))
+        return 0;
+    say("SESSION published=%d address=1\n", pid);
+    return 1;
+}
+
+static int up_spawn(void) {
+    if (mkdir("/run/up-input", 0755) || !up_share_tree("/run/up-input") ||
+        (mkdir("/dev/shm", 01777) && errno != EEXIST) || chmod("/dev/shm", 01777))
         return 0;
 #ifdef PR13_MEDIA
     if (!up_share_tree("/usr") || !up_share_tree("/etc"))
@@ -221,6 +305,24 @@ int up_spawn(void) {
         return 0;
     process_report(up_pid, "Upstart", "libnih.so.1");
     process_report(up_pid, "UpstartBus", "libnih-dbus.so.1");
-    return 1;
+
+    /* setns affects future children only. A peer outside the bus namespace
+     * would be reported as PID zero by SO_PEERCRED. Keep both proc views. */
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/ns/pid", up_pid);
+    up_proc = open("/proc", O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    int ns = open(path, O_RDONLY|O_CLOEXEC);
+    if (up_proc < 0 || ns < 0 || setns(ns, CLONE_NEWPID))
+        reboot_loader();
+    close(ns);
+    pid_t worker = fork();
+    if (worker) {
+        if (worker > 1)
+            while (waitpid(worker, NULL, 0) < 0 && errno == EINTR) {}
+        reboot_loader();
+    }
+    up_worker = 1;
+    return !unshare(CLONE_NEWNS) &&
+           !mount("proc", "/proc", "proc", MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL);
 }
 #endif

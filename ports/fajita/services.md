@@ -332,7 +332,7 @@ The 30-minute interactive image and the resident candidate and its RAM rehearsal
 
 ## Session services
 
-The following description covers the default boot. The [phase 3 experiment](upstart.md) uses retail Upstart for GConf and seven session services on dedicated offline RAM replays.
+The following description covers the default boot. The [phase 3 experiment](upstart.md) uses retail Upstart for the system and session buses, GConf, the five-module DSME server, MCE, sensord and seven session services on dedicated offline RAM replays. The board supplies the heartbeat and device interfaces.
 
 The [input list](xsession.py) pins the PR1.3 jobs under `/etc/init/xsession`, their original binaries, the local contacts plugins and the CommHistory activation files. PID 1 exports the session bus PID and address and writes `/tmp/session_bus_address.user`. After launching Home it starts the [offline subset](xsession.h) of `group-load-launcher` in job order as UID 1000. The miner, OHM agent, contactsd and smartsearch retain nice level 5. PID 1 monitors exits directly. The RAM system omits Upstart's load-based spacing, respawn and reboot policies.
 

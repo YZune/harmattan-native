@@ -810,7 +810,7 @@ def assemble(args):
         if desktop_check or apps_check:
             report['workload'] = True
     if boot_jobs:
-        report['upstart'] = True
+        report['upstart'] = 'system'
     if layer:
         report['pr13_layer'] = layer_info
     report['kernel_release'] = release
@@ -838,7 +838,7 @@ def main(argv=None):
                         help='use the host xz command for a faster, slightly larger XZ image')
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
-    parser.add_argument('--pr13-upstart', action='store_true', help='run the reviewed session jobs with retail Upstart')
+    parser.add_argument('--pr13-upstart', action='store_true', help='run the reviewed system and session jobs with retail Upstart')
     parser.add_argument('--pr13-media', action='store_true', help='bind original PR1.3 media actions from the RAM layer')
     parser.add_argument('--pr13-layer', type=Path, metavar='FILE',
                         help='mount a private, byte-exact retail image in offline RAM only')

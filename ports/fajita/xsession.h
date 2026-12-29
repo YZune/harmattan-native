@@ -23,11 +23,11 @@ static void start_session_jobs(void) {
         say("UP session=failed\n");
         return;
     }
-    pid_t *targets[] = {&config_pid, &miner, &session_agent, &contactsd, &history,
+    pid_t *targets[] = {&miner, &session_agent, &contactsd, &history,
                         &clipboard, &smartsearch, &feedengine};
-    _Static_assert(sizeof targets / sizeof *targets == UP_COUNT, "Upstart service observers");
-    for (int i = 0; i < UP_COUNT; ++i)
-        *targets[i] = up_owners[i];
+    _Static_assert(sizeof targets / sizeof *targets == UP_COUNT-6, "Upstart service observers");
+    for (int i = 0; i < UP_COUNT-6; ++i)
+        *targets[i] = up_owners[6+i];
 #else
     /* The original miner owns the Files service on the session bus.
      * MyDocs is ready before discovery. Only Gallery and Office replays seed it. */
@@ -69,9 +69,7 @@ static void report_session_jobs(void) {
 }
 
 static void poll_session_jobs(void) {
-#ifdef PR13_UPSTART
-    child_status(&up_pid, "Upstart");
-#else
+#ifndef PR13_UPSTART
     child_status(&miner, "tracker-miner-fs");
     child_status(&session_agent, "ohm-session-agent");
     child_status(&contactsd, "contactsd");

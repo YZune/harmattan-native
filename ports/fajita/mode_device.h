@@ -5,6 +5,9 @@
 #include "accel_sample.h"
 #include <poll.h>
 #define DSME_PROGRAM "/sbin/dsme-server"
+#define DSME_ARGUMENTS "-l", "stderr", "-v", "3", "-p", "/lib/dsme/heartbeat.so", \
+    "-p", "/lib/dsme/dbusproxy.so", "-p", "/lib/dsme/state.so", \
+    "-p", "/lib/dsme/iphb.so", "-p", "/lib/dsme/dbusautoconnector.so"
 #define MCE_PROGRAM "/sbin/mce"
 #include "mode_evdev.h"
 #include "mode_heartbeat.h"
@@ -55,6 +58,10 @@ static int sensors_ready(void) {
     if (accel >= 0)
         close(accel);
     say("SENSOR ready=%d wait=%ld\n", ready, ms() - start);
+#ifdef PR13_UPSTART
+    if (!ready)
+        return -1;
+#endif
     return 1;
 }
 
@@ -92,7 +99,14 @@ static int panel_namespace(void) {
 static int mode_namespace(void) {
     char pid[24];
     snprintf(pid, sizeof pid, "%d\n", (int)getpid());
-    return mode_property("/run/mode-pid", pid, 0) && panel_namespace() &&
+#ifdef PR13_UPSTART
+    if (!mode_property("/run/mode-next", pid, 0) || rename("/run/mode-next", "/run/mode-pid"))
+        return 0;
+#else
+    if (!mode_property("/run/mode-pid", pid, 0))
+        return 0;
+#endif
+    return panel_namespace() &&
            !mount(MODE_INPUT, "/dev/input", NULL, MS_BIND, NULL) &&
            !mount(MODE_LIGHT "/blank", "/dev/fb0", NULL, MS_BIND, NULL);
 }

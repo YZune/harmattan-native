@@ -4,9 +4,55 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-const SERVICES: usize = 8;
+const SERVICES: usize = 13;
 const INIT: usize = SERVICES;
-const CLIPBOARD: usize = 5;
+const CLIPBOARD: usize = 10;
+
+// SO_PEERCRED, GetConnectionUnixProcessID and all desktop clients must
+// share the PID namespace of the two supervised dbus-daemon instances.
+fn bus_slot(command: &[u8]) -> i32 {
+    match command {
+        b"/bin/dbus-daemon\0--system\0--nofork\0" => 0,
+        b"/bin/dbus-daemon\0--session\0--nofork\0--print-address=5\0--print-pid=6\0" => 2,
+        _ => -1,
+    }
+}
+
+// sensor_dsp creates this symlink only after matching inputN/eventN and
+// the evdev name. The PR1.3 InputDevAdaptor scans indices 0 through 15.
+fn input_number(link: &[u8]) -> i32 {
+    match link.strip_prefix(b"/dev/input/event") {
+        Some([d @ b'0'..=b'9']) => (d - b'0') as i32,
+        Some([b'1', d @ b'0'..=b'5']) => 10 + (d - b'0') as i32,
+        _ => -1,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn up_peer(expected: i32, peer: i32, uid: u32, gid: u32) -> i32 {
+    (expected > 1 && peer == expected && uid == 1000 && gid == 1000) as i32
+}
+
+fn publication(pid: i32, number: &[u8], address: &[u8], export: &[u8]) -> bool {
+    export.strip_prefix(b"export DBUS_SESSION_BUS_ADDRESS=") == Some(address)
+        && session_info(pid, number, address)
+}
+
+fn session_info(pid: i32, pid_file: &[u8], address: &[u8]) -> bool {
+    let Some(name) = address.strip_prefix(b"unix:path=/tmp/bus") else {
+        return false;
+    };
+    let valid = name.is_empty()
+        || name
+            .strip_prefix(b",guid=")
+            .is_some_and(|id| id.len() == 32 && id.iter().all(|v| v.is_ascii_hexdigit()));
+    valid
+        && pid > 1
+        && core::str::from_utf8(pid_file)
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            == Some(pid)
+}
 
 #[derive(Clone, Copy, Default, Eq, PartialEq, Debug)]
 #[repr(C)]
@@ -94,6 +140,31 @@ fn changed(before: &Snapshot, after: &Snapshot, stopped: bool) -> bool {
         }
 }
 
+// The task list can change between readlink(exe) and reading status. A
+// forked child also retains its parent's executable until exec. Discard
+// the whole inconsistent view and stay within the original poll budget.
+fn sample(
+    polls: u32,
+    mut scan: impl FnMut(&mut Snapshot) -> bool,
+    ready: impl Fn(&Snapshot) -> bool,
+    mut wait: impl FnMut(),
+) -> Option<Snapshot> {
+    for _ in 0..polls {
+        let mut rows = Snapshot::default();
+        if scan(&mut rows) && ready(&rows) {
+            return Some(rows);
+        }
+        wait();
+    }
+    None
+}
+
+// A live main process can still be in post-start. The parent group
+// waits for the service's readiness script before reporting running.
+fn running(group: &[u8], status: &[u8]) -> bool {
+    status.strip_prefix(group) == Some(b" start/running\n")
+}
+
 #[cfg(not(test))]
 mod native {
     use super::*;
@@ -103,13 +174,45 @@ mod native {
     };
 
     unsafe extern "C" {
-        fn up_spawn() -> i32;
-        fn up_ctl(label: *const c_char, args: *const *const c_char) -> i32;
+
+        fn up_ctl(
+            label: *const c_char,
+            args: *const *const c_char,
+            out: *mut u8,
+            len: usize,
+        ) -> i32;
         fn up_scan(rows: &mut Snapshot) -> i32;
         fn up_report(label: *const c_char, rows: &Snapshot, count: usize);
         fn up_wait(ms: u32);
         fn up_fault(pid: i32) -> i32;
         fn up_probe(slot: usize, row: &Owner);
+    }
+
+    // SAFETY: both callers supply bounded live buffers for this call only.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn up_bus_slot(data: *const u8, len: usize) -> i32 {
+        bus_slot(unsafe { core::slice::from_raw_parts(data, len) })
+    }
+
+    // SAFETY: the caller supplies the exact number of bytes read by readlink.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn up_input(data: *const u8, len: usize) -> i32 {
+        input_number(unsafe { core::slice::from_raw_parts(data, len) })
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn up_session_info(
+        pid: i32,
+        number: *const c_char,
+        address: *const c_char,
+        published: *const c_char,
+    ) -> i32 {
+        publication(
+            pid,
+            unsafe { CStr::from_ptr(number) }.to_bytes(),
+            unsafe { CStr::from_ptr(address) }.to_bytes(),
+            unsafe { CStr::from_ptr(published) }.to_bytes(),
+        ) as i32
     }
 
     // SAFETY: up_scan passes its unique snapshot and a live /proc status buffer.
@@ -128,28 +231,55 @@ mod native {
     }
 
     fn control(label: &CStr, args: &[&CStr]) -> bool {
-        let mut argv = [ptr::null(); 6];
+        let mut argv = [ptr::null(); 7];
         argv[0] = c"/sbin/initctl".as_ptr();
         for (slot, arg) in argv[1..].iter_mut().zip(args) {
             *slot = arg.as_ptr();
         }
-        // SAFETY: only fixed NUL-terminated command arguments, borrowed until waitpid.
-        args.len() <= 4 && unsafe { up_ctl(label.as_ptr(), argv.as_ptr()) == 1 }
+        let mut out = [0u8; 1400];
+        // SAFETY: fixed NUL-terminated arguments and a live output buffer until waitpid.
+        args.len() <= 5
+            && unsafe { up_ctl(label.as_ptr(), argv.as_ptr(), out.as_mut_ptr(), out.len()) >= 0 }
+    }
+
+    fn group_ready(count: usize) -> bool {
+        let group = match count {
+            2 => c"group-dbus",
+            3 => c"xsession/group-desktop",
+            4 => c"group-dsme",
+            6 => c"group-mce",
+            _ => return true,
+        };
+        let args = [
+            c"/sbin/initctl".as_ptr(),
+            c"status".as_ptr(),
+            group.as_ptr(),
+            ptr::null(),
+        ];
+        let mut response = [0u8; 192];
+        // SAFETY: no trace label for a transient status. The final list is captured separately.
+        let len = unsafe {
+            up_ctl(
+                ptr::null(),
+                args.as_ptr(),
+                response.as_mut_ptr(),
+                response.len(),
+            )
+        };
+        len > 0 && running(group.to_bytes(), &response[..len as usize])
     }
 
     fn observe(label: &CStr, count: usize, polls: u32) -> bool {
-        for _ in 0..polls {
-            let mut rows = Snapshot::default();
+        if let Some(rows) = sample(
+            polls,
             // SAFETY: synchronous iteration, up_scan holds no pointer after return.
-            if unsafe { up_scan(&mut rows) } != 1 {
-                break;
-            }
-            if rows.ready(count) {
-                // SAFETY: up_report only reads the counted prefix and init record.
-                unsafe { up_report(label.as_ptr(), &rows, count) };
-                return control(label, &[c"list"]);
-            }
-            unsafe { up_wait(50) };
+            |rows| unsafe { up_scan(rows) == 1 },
+            |rows| rows.ready(count) && group_ready(count),
+            || unsafe { up_wait(50) },
+        ) {
+            // SAFETY: up_report only reads the counted prefix and init record.
+            unsafe { up_report(label.as_ptr(), &rows, count) };
+            return control(label, &[c"list"]);
         }
         control(c"missing", &[c"list"]);
         false
@@ -157,14 +287,38 @@ mod native {
 
     #[unsafe(no_mangle)]
     extern "C" fn up_boot() -> i32 {
-        // SAFETY: only called once by the outer supervisor, after its bus probe.
-        (unsafe { up_spawn() } == 1
-            && observe(c"before", 0, 30)
+        // A partial "and" match can hold its first event until the second
+        // prerequisite. Release the producer and verify the resulting jobs.
+        (observe(c"before", 0, 30)
             && control(
                 c"level",
-                &[c"emit", c"runlevel", c"RUNLEVEL=2", c"PREVLEVEL=N"],
+                &[
+                    c"emit",
+                    c"--no-wait",
+                    c"runlevel",
+                    c"RUNLEVEL=2",
+                    c"PREVLEVEL=N",
+                ],
             )
-            && observe(c"system", 1, 30)) as i32
+            && observe(c"system", 2, 110)) as i32
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn up_desktop() -> i32 {
+        (control(c"request", &[c"emit", c"fajita-session-requested"]) && observe(c"buses", 3, 110))
+            as i32
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn up_mode() -> i32 {
+        (control(c"mode", &[c"emit", c"--no-wait", c"fajita-mode-ready"])
+            && observe(c"dsme", 4, 30)) as i32
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn up_sensors() -> i32 {
+        (control(c"samples", &[c"emit", c"fajita-sensors-ready"]) && observe(c"devices", 6, 30))
+            as i32
     }
 
     #[unsafe(no_mangle)]
@@ -185,23 +339,20 @@ mod native {
                 if !control(c"start", &[c"start", c"xsession/clipboard"]) {
                     return false;
                 }
-            } else if unsafe { up_fault(before.owners[CLIPBOARD].outer) } != 1 {
+            } else if unsafe { up_fault(before.owners[CLIPBOARD].inner) } != 1 {
                 return false;
             }
-            let mut after = Snapshot::default();
-            for _ in 0..30 {
-                unsafe { up_wait(25) };
-                after = Snapshot::default();
-                if unsafe { up_scan(&mut after) } != 1 {
-                    return false;
-                }
-                if changed(&before, &after, i == 3) {
-                    break;
-                }
-            }
-            if !changed(&before, &after, i == 3) {
+            let Some(after) = sample(
+                30,
+                |rows| unsafe {
+                    up_wait(25);
+                    up_scan(rows) == 1
+                },
+                |rows| changed(&before, rows, i == 3),
+                || {},
+            ) else {
                 return false;
-            }
+            };
             // Wait out the exec handoff. A restart in progress must not pass as stopped.
             unsafe { up_wait(150) };
             unsafe { up_probe(i, &after.owners[CLIPBOARD]) };
@@ -219,7 +370,8 @@ mod native {
         let tested = stable && (replay == 0 || recovery());
         let stopped = control(c"stop", &[c"stop", c"xsession"]);
         let down = control(c"shutdown", &[c"emit", c"core_shutdown"]);
-        (observe(c"stopped", 0, 40) && tested && stopped && down) as i32
+        let power = control(c"power", &[c"emit", c"dsme_shutdown"]);
+        (observe(c"stopped", 0, 40) && tested && stopped && down && power) as i32
     }
 }
 
@@ -237,6 +389,90 @@ mod tests {
     use super::*;
     const INIT_STATUS: &[u8] = b"Name:\tinit\nPPid:\t1\nNSpid:\t34\t1\n";
     const GCONF: &[u8] = b"PPid:\t34\nNSpid:\t88\t5\n";
+
+    #[test]
+    fn distinguish_the_same_binary_and_authenticate_the_address() {
+        let published = b"export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus";
+        assert!(publication(5, b"5", b"unix:path=/tmp/bus", published));
+        assert!(!publication(5, b"5", b"unix:path=/tmp/bus", b"stale"));
+        assert_eq!(bus_slot(b"/bin/dbus-daemon\0--system\0--nofork\0"), 0);
+        assert_eq!(
+            bus_slot(b"/bin/dbus-daemon\0--session\0--nofork\0--print-address=5\0--print-pid=6\0"),
+            2
+        );
+        assert_eq!(bus_slot(b"/bin/dbus-daemon\0--system\0--fork\0"), -1);
+        assert!(session_info(
+            23,
+            b"23",
+            b"unix:path=/tmp/bus,guid=0123456789abcdef0123456789abcdef"
+        ));
+        assert!(!session_info(23, b"24", b"unix:path=/tmp/bus"));
+        assert!(!session_info(23, b"23", b"unix:path=/tmp/bus-extra"));
+        assert!(!session_info(23, b"23", b"unix:path=/tmp/bus,guid=123"));
+    }
+
+    #[test]
+    fn discard_inconsistent_scans_within_the_same_deadline() {
+        let mut calls = 0;
+        let mut waits = 0;
+        let result = sample(
+            3,
+            |rows| {
+                calls += 1;
+                assert!(rows.insert(INIT, 34, 34, INIT_STATUS));
+                if calls == 1 {
+                    assert!(rows.insert(0, 88, 34, GCONF));
+                    return false;
+                }
+                if calls == 2 {
+                    return true;
+                }
+                rows.insert(0, 88, 34, GCONF)
+            },
+            |rows| rows.ready(1),
+            || waits += 1,
+        );
+        assert!(result.is_some());
+        assert_eq!((calls, waits), (3, 2));
+        assert!(sample(2, |_| false, |_| true, || waits += 1).is_none());
+        assert_eq!(waits, 4);
+    }
+
+    #[test]
+    fn require_completed_post_start() {
+        let group = b"xsession/group-desktop";
+        assert!(running(group, b"xsession/group-desktop start/running\n"));
+        assert!(!running(
+            group,
+            b"xsession/group-desktop start/post-start, (post-start) process 14\n"
+        ));
+        assert!(!running(group, b"xsession/dbus start/running\n"));
+        assert!(!running(group, b"xsession/group-desktop stop/waiting\n"));
+    }
+
+    #[test]
+    fn only_original_sensorfw_input_numbers() {
+        assert_eq!(input_number(b"/dev/input/event0"), 0);
+        assert_eq!(input_number(b"/dev/input/event15"), 15);
+        for link in [
+            &b"/dev/input/event16"[..],
+            b"/dev/input/event01",
+            b"/dev/input/event1\n",
+            b"/dev/input/event",
+            b"event1",
+        ] {
+            assert_eq!(input_number(link), -1);
+        }
+    }
+
+    #[test]
+    fn only_the_supervised_user_can_answer() {
+        assert_eq!(up_peer(7, 7, 1000, 1000), 1);
+        assert_eq!(up_peer(7, 8, 1000, 1000), 0);
+        assert_eq!(up_peer(7, 7, 0, 1000), 0);
+        assert_eq!(up_peer(7, 7, 1000, 0), 0);
+        assert_eq!(up_peer(0, 0, 1000, 1000), 0);
+    }
 
     #[test]
     fn two_views() {

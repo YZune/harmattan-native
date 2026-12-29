@@ -556,26 +556,39 @@ static void report_sound(void) {
 static int start_buses(void) {
     if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1))
         return 0;
+#ifdef PR13_UPSTART
+    if (!up_spawn() || !up_boot())
+        return 0;
+    system_bus_pid = up_owners[0];
+    config_pid = up_owners[1];
+#else
     system_bus_pid = launch("/tmp/system-bus.log", (char *[]){"/bin/dbus-daemon", "--system", "--nofork", NULL});
+#endif
     if (!bus_ready(&system_bus_pid, "SystemBus", "/var/run/dbus/system_bus_socket") ||
         !run("PR1.3 system bus", (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus",
              "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames", NULL}, "org.freedesktop.DBus"))
         return 0;
-#ifdef PR13_UPSTART
-    if (!up_boot())
-        return 0;
-    config_pid = up_owners[0];
-#else
+#ifndef PR13_UPSTART
     config_pid = launch("/tmp/gconf.log", (char *[]){"/usr/lib/gconf2/gconfd-2", NULL});
 #endif
     if (config_pid <= 1 || setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
         return 0;
+#ifdef PR13_UPSTART
+    if (!up_desktop())
+        return 0;
+    session_bus_pid = up_owners[2];
+#else
     session_bus_pid = launch("/tmp/session-bus.log", (char *[]){"/bin/dbus-daemon", "--session", "--nofork", NULL});
     char pid[24];
     snprintf(pid, sizeof pid, "%d", session_bus_pid);
+#endif
     return bus_ready(&session_bus_pid, "SessionBus", "/tmp/bus") &&
+#ifdef PR13_UPSTART
+        up_published(session_bus_pid) &&
+#else
         !setenv("DBUS_SESSION_BUS_PID", pid, 1) &&
         mode_property("/tmp/session_bus_address.user", "export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\n", 0) &&
+#endif
         run("PR1.3 qdbus ListNames", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus",
             "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames", NULL}, "org.freedesktop.DBus");
 }
@@ -793,21 +806,27 @@ static void start_view(void) {
         return;
 #ifdef SYSTEM_UI
 #ifdef WITH_RETAIL_UI
-    if (!mode_devices() ||
-        socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pulse_pair))
+    if (!mode_devices())
+        return;
+#ifdef PR13_UPSTART
+    if (!up_heartbeat())
         return;
     pulse_start = pulses.last = ms();
-    heartbeat = launch("/tmp/dsme.log", (char *[]){DSME_PROGRAM, "-l", "stderr", "-v", "3",
-        "-p", "/lib/dsme/heartbeat.so",
-        "-p", "/lib/dsme/dbusproxy.so", "-p", "/lib/dsme/state.so",
-        "-p", "/lib/dsme/iphb.so", "-p", "/lib/dsme/dbusautoconnector.so", NULL});
+#else
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pulse_pair))
+        return;
+    pulse_start = pulses.last = ms();
+    heartbeat = launch("/tmp/dsme.log", (char *[]){DSME_PROGRAM, DSME_ARGUMENTS, NULL});
     close(pulse_pair[1]);
+#endif
 #else
     heartbeat = launch("/tmp/heartbeat.log", (char *[]){"/bin/heartbeat", 0});
 #endif
     for (int i = 0; i < 25 && access("/dev/shm/iphb", F_OK); i++)
         usleep(20000);
+#ifndef PR13_UPSTART
     child_status(&heartbeat, "Heartbeat");
+#endif
     if (heartbeat <= 0 || access("/dev/shm/iphb", F_OK))
         return;
     say("Heartbeat pid=%d\n", heartbeat);
@@ -828,6 +847,12 @@ static void start_view(void) {
     if (pipe2(wlan_request, O_CLOEXEC | O_NONBLOCK))
         return;
 #endif
+#ifdef PR13_UPSTART
+    if (!up_sample_devices() || !up_sensors())
+        return;
+    mce_pid = up_owners[4];
+    sensor_pid = up_owners[5];
+#else
     mce_pid = launch("/tmp/mce.log", (char *[]){MCE_PROGRAM, "--force-stderr", "--quiet", NULL});
 #ifdef WCN739_RESIDENT
     close(wlan_request[1]);
@@ -838,6 +863,7 @@ static void start_view(void) {
     sensor_pid = launch("/tmp/sensord.log", (char *[]){"/usr/sbin/sensord", NULL});
     if (sensor_pid <= 0)
         return;
+#endif
     screen_service = launch("/tmp/lock-peer.log", (char *[]){"/bin/screen-service", 0});
     close(mode_status[1]);
     mode_status[1] = -1;
@@ -1057,8 +1083,10 @@ static void start_view(void) {
         close(card_pair[0]);
     /* qmkeyd2 opens the keypad on demand when the original volume
      * extension subscribes. Inspect it only once sysuid is running. */
+#ifndef PR13_UPSTART
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
+#endif
     child_status(&timed_pid, "timed");
     process_report(timed_pid, "TimeService", "libtimed.so.0");
     process_report(timed_pid, "TimeDevice", "libfajita-time-device.so");
@@ -1088,7 +1116,9 @@ static void start_view(void) {
     process_report(mce_pid, "Inactivity", "/usr/lib/mce/modules/libinactivity.so");
     process_report(mce_pid, "Ambient", "/usr/lib/mce/modules/libfilter-brightness-als.so");
     process_report(mce_pid, "Proximity", "/usr/lib/mce/modules/libproximity.so");
+#ifndef PR13_UPSTART
     child_status(&sensor_pid, "sensord");
+#endif
     process_report(sensor_pid, "SensorService", "libsensorfw.so.1");
     sensor_observer = launch(SENSOR_LOG, (char *[]){"/bin/sensor-check", SENSOR_WINDOW, NULL});
     if (sensor_observer > 0)
@@ -1189,12 +1219,16 @@ static void check_view(void) {
     child_status(&power_provider, "Power context");
     child_status(&battery_hal, "battery-hal");
     child_status(&battery_addon, "hald-addon-bme");
+#ifndef PR13_UPSTART
     child_status(&system_bus_pid, "SystemBus");
     child_status(&session_bus_pid, "SessionBus");
+#endif
 #ifdef WITH_FEEDBACK
     poll_feedback();
 #endif
+#ifndef PR13_UPSTART
     child_status(&sensor_pid, "sensord");
+#endif
     pid_t observing = sensor_observer;
     child_status(&sensor_observer, "sensor-check");
     if (sensor_output) {
@@ -1267,8 +1301,10 @@ static void check_view(void) {
 #ifdef PROBE_CELLULAR
     child_status(&cellular_pid, "cellular");
 #endif
+#ifndef PR13_UPSTART
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
+#endif
     child_status(&timed_pid, "timed");
 #if defined(HOT_KERNEL) || defined(HOT_DISPLAY)
     if (bridge > 0 && !module_trials()) {

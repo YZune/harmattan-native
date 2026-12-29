@@ -10,7 +10,7 @@ Run from the repository root. Set `ROOTFS` to the locked N9 retail ext4 and `PRI
 python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 ```
 
-`jobs.tsv` records the SHA-256, review group, variables and role of all 147 jobs. `edges.tsv` contains 370 static references from job conditions, commands, runlevels, load lists and two helper scripts. It keeps condition expressions intact and distinguishes direct calls, possible variable expansions and runtime enumeration. Branch decisions and readiness still require runtime evidence. The experiment projects eight services and four group or session jobs. The other 135 carry the label `excluded` only for this Upstart projection. Check outer launches and on-demand activation separately.
+`jobs.tsv` records the SHA-256, review group, variables and role of all 147 jobs. `edges.tsv` contains 370 static references from job conditions, commands, runlevels, load lists and two helper scripts. It keeps condition expressions intact and distinguishes direct calls, possible variable expansions and runtime enumeration. Branch decisions and readiness still require runtime evidence. The experiment projects 13 services and seven group or session jobs. The other 127 carry the label `excluded` only for this Upstart projection. Check outer launches and on-demand activation separately.
 
 | Retail path | Dependencies and 6T boundary |
 | --- | --- |
@@ -24,14 +24,25 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 
 Investigate the first missing prerequisite before downstream timeouts. The experiment excludes retail wipe, flash, device lock, network, reboot and persistent first-use writes. It never manufactures BME, unlock, network or system-complete events.
 
-## First handoff
+## System and session jobs
 
-This is an explicit offline 7.3.9 RAM replay. Ordinary desktop, installed and other board paths retain their existing startup.
+Only the two paired offline Linux 7.3.9 RAM replays below select this path. Ordinary builds, installed systems and other boards retain their existing startup.
 
-1. The outer 6T PID 1 owns power, USB, volatile filesystems, hardware, deadlines and bootloader return. After the system bus passes `ListNames`, it creates private PID, mount and UTS namespaces. The original ARM32 `/sbin/init` runs as inner PID 1. Each of `initctl`, libnih, libnih-dbus and `load-launcher.sh` is checked against its retail source. Both original D-Bus daemons remain outside so process ID queries can see both sets of clients. The desktop and services share the offline network namespace to preserve SmartSearch's abstract Unix socket.
-2. The [builder](upstart.py) projects 12 adapted jobs and eight applicable mandatory checks into a read-only guest `/etc/init` and `/etc/init.conf`. The retail volume remains unchanged. Keep job names, stop conditions, priority, normal exits and `respawn limit 3 300`. Omit the device reboot directive on failure. The 6T launches fixed job and program pairs, clears supplementary groups and switches to UID/GID 1000. Aegis sessions and authorization remain separate work.
-3. `initctl emit runlevel RUNLEVEL=2 PREVLEVEL=N` triggers `group-dbus`, which starts GConf through retail `start`. The outer supervisor then starts the session bus and desktop. After Home launches, the board event `fajita-home-started` starts an `xsession` job representing this session's lifetime. Its `started` event releases two groups. The retail load script starts the file miner, OHM session agent, contactsd, commhistoryd, clipboard and SmartSearch in order. Only the offline FeedEngine runs from the network applications group. This mode removes the corresponding direct launches and child reaping.
-4. The [Rust supervisor](upstart/lib.rs) checks parentage, PID translations and unique ownership. The [C bindings](upstart.h) handle namespaces, mounts, processes, descriptors and system calls. Host verification cross-checks `initctl list`, programs, modules, identities, bus names and the existing UI acceptance checks. At teardown `stop xsession` triggers the session jobs' original stop conditions and `core_shutdown` stops GConf. All jobs must return to the waiting state.
+The board PID 1 prepares the volatile filesystems and keeps the independent deadline and bootloader return. It starts the original ARM32 `/sbin/init` as PID 1 in private PID, mount and UTS namespaces **before** either D-Bus daemon starts. The desktop worker joins the guest PID namespace with its own hardware mounts. Both buses, the desktop and the supervised jobs can now resolve one another's process IDs. A client outside a daemon's PID namespace could otherwise appear as PID zero. The worker retains an outer proc descriptor for the ownership check. The offline network namespace and volatile `/dev/shm` remain shared.
+
+The [builder](upstart.py) checks the original jobs, init, initctl, libnih, libnih-dbus and load script against the locked N9 volume. It mounts 20 adapted jobs and 18 applicable mandatory checks read-only over the guest's `/etc/init` and `/etc/init.conf`. Upstart runs each job through a fixed job and program pair. The adapter clears supplementary groups, switches to UID/GID 1000 and replaces itself with the retail process. The main service is a direct child of retail init. Original binaries, media and the retail volume stay unchanged.
+
+| Trigger | What runs | Board boundary |
+| --- | --- | --- |
+| `runlevel RUNLEVEL=2 PREVLEVEL=N` | `group-dbus` starts `dbus`, waits for its socket and starts `gconfd`. | The board checks the socket owner and calls `ListNames` before requesting a session. |
+| `fajita-session-requested` | `started xsession` starts `xsession/group-desktop` and then `xsession/dbus`. | The daemon writes its address and PID to descriptors 5 and 6. Its job publishes `/tmp/session_bus_address.user`. Check the address, PID, export and live bus before launching clients. |
+| Runlevel and `fajita-mode-ready` | `group-dsme` starts `dsme` with `BOOTSTATE=USER` and `DSME_INIT=1`. | Keep the retail `dsme-server` with heartbeat, dbusproxy, state, iphb and dbusautoconnector. The 6T supplies the heartbeat through a one-use Unix socket. Match its peer PID, UID and GID before the first pulse. The N9 hardware watchdog supervisor and power modules remain excluded. |
+| `started group-dsme` and `fajita-sensors-ready` | `group-mce` starts `mce` then `sensord` after the IP heartbeat socket, policy launch and timed launch. | Require actual light, proximity and acceleration samples. Map the APDS node and the matched evdev `eventN` and `inputN/poll` interval. Only the interval receives a sysfs bind. MCE keeps the private input streams and RAM backlight controls. |
+| `fajita-home-started` | The original load script starts the file miner, OHM session agent, contactsd, commhistoryd, clipboard and SmartSearch in order. The network applications group starts only the offline FeedEngine. | The display, compositor, keyboard and Home still use the board path. Waiting for Home prevents the earlier session bus from releasing these jobs prematurely. |
+
+The [Rust observer](upstart/lib.rs) checks the PID translation, parent, daemon arguments, session publication, input index, heartbeat peer and group readiness. The [C bindings](upstart.h) handle namespaces, device nodes, mounts, file descriptors and process calls. Host verification matches the observed IDs to `initctl`, process mappings, D-Bus owners and the existing application checks. Both daemons use a bounded three restarts per 300 seconds in RAM. Keep the original MCE and sensord restart limits, and DSME's absence of automatic respawn. Omit whole-device reboot on failure. Aegis, battery startup, flash checks and full X-session prerequisites remain separate work.
+
+At shutdown `stop xsession` releases the session jobs and removes all three published bus files. `core_shutdown` stops GConf and sensord. `dsme_shutdown` stops DSME and the system bus, whose `stopping dbus` event stops MCE. Require all 20 jobs waiting and no managed service processes remaining.
 
 ## Build and verify
 
@@ -42,9 +53,9 @@ Use the [paired 6T workflow](README.md) with one of these option sets on the off
 | Local contacts, communications history and fault recovery | `--offline --replay-739 history --pr13-upstart` |
 | Gallery, audio and playlist | `--offline --replay-739 media --pr13-layer "$PRIVATE/retail.z" --pr13-upstart` |
 
-Check the source and image with `verify.py "$RUN" --rootfs "$ROOTFS" --check-shader`. Use a fresh private per-image profile with the same model, USB identity and expected slots. Pin the new image and hardware digests. Set both `ui_check` and `upstart` to true and include `pr13_sha256` for media. Run paired preflight and boot once with `--ui-check-once`. After return add `--capture "$RUN/status" --require-hardware --probe history` or the matching `--probe media` to the verification command. Check the paired return and both slots separately. To use the default path, choose the retained ordinary offline build and its matching profile.
+Check the source and image with `verify.py "$RUN" --rootfs "$ROOTFS" --check-shader`. Use a fresh private per-image profile with the same model, USB identity and expected slots. Pin the new image and hardware digests. Set `ui_check` to `true` and `upstart` to `"system"`. Include `pr13_sha256` for media. Retained eight-service builds use `upstart` set to `true`. The profiles are generation specific. Run paired preflight and boot once with `--ui-check-once`. After return add `--capture "$RUN/status" --require-hardware --probe history` or the matching `--probe media` to the verification command. Check the paired return and both slots separately. To use the default path, choose the retained ordinary offline build and its matching profile.
 
-Require job lists before startup, at system readiness, at session readiness, at the end of the replay and after shutdown. The history replay only tests abnormal clipboard exits after the UI replay completes normally and the synthetic history writer exits successfully. A kernel process descriptor selects this session's clipboard instance. Never signal processes by name. Media uses orderly shutdown only. All changes stay in temporary RAM and preserve the retail applications and assets.
+Require eight `initctl list` snapshots. Expect 0, 2, 3, 4, 6, 13, 13 and 0 managed services before startup, after the system bus and GConf, after the session bus, after DSME, after MCE and sensord, after Home, at replay completion and after shutdown. The history replay only tests abnormal clipboard exits after the UI replay completes normally and the synthetic history writer exits successfully. A kernel process descriptor selects this session's clipboard instance. Never signal processes by name. Media uses orderly shutdown only. All changes stay in temporary RAM and preserve the retail applications and assets.
 
 ## Diagnostic evidence
 
@@ -53,7 +64,29 @@ Require job lists before startup, at system readiness, at session readiness, at 
 - Display exit and the end record can arrive in either order. History uses the final Home frame and successful bridge and writer exits to begin the recovery check. Host verification independently requires a successful end record.
 - The phase 2 read-only volume arrives after system bus startup. Only media marks the outer `/usr` and `/etc` as shared mounts. The guest receives file binds through one-way propagation. Check each device number, inode, nonempty file and read-only flag. Guest job and device mounts cannot propagate back.
 
-## Targeted 6T acceptance on 29 December 2026
+### System handoff diagnostics
+
+- A synchronous runlevel request timed out with a second prerequisite still pending. Emit the runlevel and mode events with `--no-wait` and check the resulting groups through retail `initctl`. A separate early return showed the session daemon running its `post-start` script. Wait for the group to reach `start/running` before reading the exported address.
+- Giving sensord only the board alias caused the Qt sensor check to exit at acceleration startup. The messaging replay showed the landscape compose view and missed the read notification. Exposing the matched evdev number and poll attribute restored the 270° desktop and the original unread-to-read interaction without changing taps or thresholds.
+- Another history run completed the UI sequence but failed the service check. The snapshot stopped while the load script had only started the miner and FeedEngine was running. All 13 owners were present at teardown. A scan can span a fork or exec. Discard inconsistent samples as a whole within the existing poll budget. A partial list, a persistent duplicate or a wrong parent still fails verification.
+
+## Targeted 6T acceptance for the system handoff on 29 December 2026
+
+Both dedicated offline RAM replays passed targeted service checks within the L3 scope. Each build matched its own independent `--compare-with` rebuild. Both passed `verify.py` with the N9 filesystem, shader checks and hardware captures. Each run verified the 13 direct service children, the two PID views, the bus publication and removal, sensor samples and 20 stopped jobs. Both returned automatically with unchanged A/B state and no reported kernel errors.
+
+| Replay | Boot bytes | Welcome after Home launch | DSME replies / pulses | Readbacks | Return time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Communications history | 59,621,376 | 6,044 ms | 10 / 10 | 22 | 160 s |
+| Read-only volume and media | 59,637,760 | 6,039 ms | 9 / 9 | 15 | 227 s |
+
+- History passed all 17 window observations with synthetic data, including contact renames, read notifications and cleanup. Clipboard respawned three times, stopped at the fourth failure and restarted through retail `initctl`. Neither bus nor any device service was deliberately killed.
+- The full volume mounted read-only in 80,717 ms. All 11 service-side mounts matched. One Gallery instance opened two photos and one Music instance played a track, both items in a playlist and the track again. All five actions returned to Home.
+- The host suite ran 965 tests with three expected private-input skips. All 48 targeted tests using local originals and eight Rust tests passed. The verifier rejected ten altered copies of each new report in memory. The previous two Upstart captures and the phase 2 media capture still verify.
+- A separate comparison with Upstart disabled matched the media build from `c818728` byte for byte. Comparing the same build to the earlier phase 2 image showed a change in `/init` only. Retain both results. Hands-on display and touch, the full L4 matrix, installed use and whole-bus failure recovery remain untested here.
+
+## Earlier eight-service replay on 29 December 2026
+
+Commit `c818728` ran both buses and the three device services outside Upstart. Keep these captures as the baseline for that generation.
 
 Both final images matched independent `--compare-with` rebuilds and passed original-file, shader and hardware capture checks in `verify.py`. Retail Upstart managed eight services in each run. All 12 jobs returned to waiting on shutdown. Both had zero reported kernel errors and returned automatically with both A/B slots unchanged.
 
@@ -68,4 +101,4 @@ Both final images matched independent `--compare-with` rebuilds and passed origi
 
 ## Next handoff
 
-The existing path still manages both buses, DSME, MCE, sensors, Xorg, compositor, Home, keyboard and feedback. Check on-demand activation and cross-namespace identities on both buses before moving more groups against real device readiness. Retain the default boot and all unexpected exits. The full path to `INIT_DONE`, device lock, first use and charging while off each need separate acceptance.
+The board still manages Xorg, compositor, Home, keyboard and feedback. Extend `xsession/group-desktop` as each real prerequisite becomes available. Check activation and restart of dependent clients on both buses before expanding beyond the isolated replays. Retain the default boot and all unexpected exits. The full path to `INIT_DONE`, device lock, first use and charging while off each need separate acceptance.
