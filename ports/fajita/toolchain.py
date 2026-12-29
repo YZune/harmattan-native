@@ -202,19 +202,24 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         import launcher
         # The booster loads Qt before dispatch. Select the default device
         # query once from the whole image, independently of its clients.
-        position = []
-        if launcher.no_position_device(tree):
-            obj = scratch/'position.o'
+        trace = '-DPR13_UPSTART=1' in flags and '-DPROBE_MEDIA=1' in flags
+        positioning = launcher.no_position_device(tree)
+        objects = []
+        for name, selected in (('position', positioning), ('gallery', trace)):
+            if not selected:
+                continue
+            obj = scratch/(name+'.o')
             subprocess.run([rustc(), '--edition=2024', '--target', EGL_TARGET, '--crate-type=lib',
                             '--emit=obj', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s', '-Crelocation-model=pic',
                             '--remap-path-prefix='+str(SRC)+'=ports/fajita',
-                            SRC/'position.rs', '-o', obj], check=True)
-            position.append(obj)
+                            SRC/(name+'.rs'), '-o', obj], check=True)
+            objects.append(obj)
         compile_one(launcher.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
-                    '-Wl,-soname,libfajita-session.so', *flags, SRC/'launcher-compat.c', *position,
+                    '-Wl,-soname,libfajita-session.so', *flags, SRC/'launcher-compat.c', *objects,
+                    *(libraries('lib/librt.so.1') if trace else []),
                     *libraries('lib/libcreds.so.2', 'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
-        require((launcher.POSITION_FACTORY in tree.resolve(launcher.ADAPTER)) == bool(position),
+        require((launcher.POSITION_FACTORY in tree.resolve(launcher.ADAPTER)) == positioning,
                 'unexpected Qt default positioning adapter')
         import xsession
         compile_one(xsession.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
@@ -405,9 +410,12 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         *libraries(*libs, 'lib/libcellular-qt.so.1', 'lib/libcontextprovider.so.0',
                                    'lib/libcontextsubscriber.so.0', 'lib/libdbus-1.so.3', 'lib/libQtDBus.so.4',
                                    'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        if trace:
+            bus_flags.append('-DGALLERY_TRACE=1')
         obj = qt_object(touch_sysroot, 'bus-check', '-fno-pie', '-fno-use-cxa-atexit',
                         '-isystem', inc/'dbus-1.0', *bus_flags)
         compile_one('bin/bus-check', *arm32, obj,
+                    *(libraries('lib/librt.so.1') if trace else []),
                     *(libraries('lib/libnl.so.1', 'lib/libcontextsubscriber.so.0')
                       if '-DPROBE_CONNECTIVITY=1' in bus_flags else
                       libraries('lib/libcontextsubscriber.so.0') if '-DWCN739_SETTINGS_CHECK=1' in bus_flags else []),
@@ -464,7 +472,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             import upstart
             if '-DPR13_MEDIA=1' in flags:
                 opts = (*opts, media_entries())
-            slots = upstart.OHM | upstart.FEEDBACK | upstart.ANIMATION
+            slots = upstart.FIFO_JOBS | upstart.FEEDBACK | upstart.ANIMATION
             enabled = [n not in upstart.FEEDBACK or '-DWITH_FEEDBACK=1' in flags for n in slots]
             opts = (*opts, '-DUPSTART_NAMES='+','.join(
                 f'"{n}"' if on else '""' for n, on in zip(slots, enabled, strict=True)),

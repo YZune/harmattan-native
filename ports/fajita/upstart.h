@@ -152,10 +152,11 @@ int up_ctl(const char *what, char *const argv[], char *buf, size_t size, int *ch
 /* /proc enumeration and the synchronous Rust observer share this ABI. */
 struct up_owner { int outer, inner; };
 struct up_snapshot { struct up_owner rows[UP_COUNT+1]; };
-_Static_assert(UP_COUNT == 28, "Upstart PID table size");
+_Static_assert(UP_COUNT == 29, "Upstart PID table size");
 static pid_t up_owners[UP_COUNT];
 static struct up_snapshot up_live;
 extern int up_boot(void), up_desktop(void), up_mode(void), up_sensors(void), up_session(void), up_shutdown(int);
+extern int up_fifo_reader(const void *, size_t);
 extern int up_bus_slot(const void *, size_t);
 extern int up_session_info(int, const char *, const char *, const char *);
 extern int up_record(struct up_snapshot *, size_t, int, int, const void *, size_t, int);
@@ -332,6 +333,16 @@ void up_player(const struct up_snapshot *s) {
     timed_pid = s->rows[UP_TIMED].inner;
     context_pid = s->rows[UP_CONTEXT].inner;
     key_pid = s->rows[UP_KEYS].inner;
+    int reader = s->rows[UP_FIFO].inner;
+    char input[64];
+    struct stat pipe, actual;
+    snprintf(input, sizeof input, "/proc/%d/fd/0", reader);
+    if (!lstat("/var/run/upstart.fifo", &pipe) && S_ISFIFO(pipe.st_mode) && !pipe.st_uid &&
+        pipe.st_gid == 1000 && (pipe.st_mode & 07777) == 0620 && !stat(input, &actual) &&
+        pipe.st_dev == actual.st_dev && pipe.st_ino == actual.st_ino)
+        mpi_reader = reader;
+    say("FIFO reader=%d pipe=%d\n", reader, mpi_reader == reader);
+    process_report(reader, "StartupFifo", "libc.so.6");
     const struct up_owner *p = &s->rows[UP_PLAYER];
     say("DESK player outer=%d inner=%d parent=%d\n", p->outer, p->inner, up_pid);
 }
@@ -363,17 +374,21 @@ int up_scan(struct up_snapshot *s) {
         for (int i = 0; i <= UP_COUNT; ++i) {
             if (strcmp(exe, i == UP_COUNT ? "/sbin/init" : up_programs[i]))
                 continue;
-            if (!strcmp(exe, "/bin/dbus-daemon")) {
+            if (i == UP_FIFO || !strcmp(exe, "/bin/dbus-daemon")) {
                 char cmd[256];
                 snprintf(path, sizeof path, "%d/cmdline", pid);
                 int fd = openat(base, path, O_RDONLY|O_CLOEXEC);
-                if (fd < 0)
-                    return closedir(dir), 0;
-                n = read(fd, cmd, sizeof cmd);
-                close(fd);
-                i = n > 0 ? up_bus_slot(cmd, n) : -1;
-                if (i < 0)
-                    return closedir(dir), 0;
+                n = fd < 0 ? -1 : read(fd, cmd, sizeof cmd);
+                if (fd >= 0)
+                    close(fd);
+                if (i == UP_FIFO) {
+                    if (n <= 0 || !up_fifo_reader(cmd, n))
+                        break;
+                } else {
+                    i = n > 0 ? up_bus_slot(cmd, n) : -1;
+                    if (i < 0)
+                        return closedir(dir), 0;
+                }
             }
             snprintf(path, sizeof path, "%d/status", pid);
             int fd = openat(base, path, O_RDONLY|O_CLOEXEC);

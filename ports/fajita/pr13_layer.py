@@ -147,6 +147,80 @@ def receipt(text, meta):
     return int(match[3])
 
 
+def gallery_dispatch(text, *, traced):
+    """Separate cold requests from an ownership change or death before registration."""
+    import launcher
+    slot = launcher.ALL_APPS.index('usr/bin/gallery')+1
+    apps = re.findall(rf'^BOOST app={slot} pid=(\d+)$', text, re.M)
+    owners = re.findall(r'^OWNER Gallery pid=(\d+) uid=1000 gid=1000$', text, re.M)
+    invokes = re.findall(r'^GALLERY invoke=(\d+) peer=(\d+) code=(\d+) ms=(\d+)$', text, re.M)
+    names = re.findall(r'^GALLERY name=(\d+) peer=(\d+) code=(\d+) ms=(\d+)$', text, re.M)
+    deaths = re.findall(r'^GALLERY (reap|signal)=(\d+) peer=(\d+) code=(\d+) ms=(\d+)$', text, re.M)
+    if len(apps) > 1:
+        first = apps[0]
+        status = [int(code) if kind == 'reap' else -int(code)
+                  for kind, pid, _, code, _ in deaths if pid == first]
+        gains = [int(name) for pid, name, event, _ in names if pid == first and event in ('1', '3')]
+        raise ValueError(f'Gallery dispatched {len(apps)} times, first exit {status or "unobserved"}, '
+                         f'first names {gains or "unobserved"}')
+    require(len(apps) == 1 and apps == owners, 'wrong Gallery cold launch or owner')
+    if not traced:
+        return
+    gallery, = apps
+    stamps = re.findall(r'^GALLERY (watch|trigger|done)=(\d+) ms=(\d+)$', text, re.M)
+    require(len(stamps) == 4 and stamps[0][0] == 'watch' and int(stamps[0][1]) > 1 and
+            [(tag, code) for tag, code, _ in stamps[1:]] == [('trigger', '0'), ('trigger', '1'), ('done', '1')] and
+            re.findall(r'^EXIT GalleryWatch=(.*)$', text, re.M) == ['0'] and
+            len(re.findall(r'^GALLERY ', text, re.M)) == 4+len(invokes)+len(names)+len(deaths),
+            'missing or unexpected Gallery observations')
+    watch, cold, warm, done = [int(at) for _, _, at in stamps]
+    require(len(invokes) == 1 and invokes[0][0] == gallery and invokes[0][2] == '1' and
+            re.findall(r'^BOOST invoker=(\d+) pid='+gallery+'$', text, re.M) == [invokes[0][1]],
+            'wrong Gallery activation route')
+    launcher = re.findall(r'^LAUNCHER pid=(\d+) ready=1$', text, re.M)
+    require(len(launcher) == 1 and all(peer == launcher[0] and pid != gallery for _, pid, peer, _, _ in deaths),
+            'Gallery exited or wrong launcher parent')
+    require([(pid, name, event) for pid, name, event, _ in names] == [(gallery, '2', '1'), (gallery, '1', '1')],
+            'Gallery names changed, missing or owned by another process')
+    invoked = int(invokes[0][3])
+    app, interface = [int(at) for _, _, _, at in names]
+    require(0 < watch <= cold <= invoked <= app <= interface < warm <= done,
+            'Gallery activated before trigger or during reuse')
+    order = ('MEDIA action=0', 'GALLERY watch=', '[OK] Media default rc=0', 'GALLERY trigger=0 ',
+             '[OK] Media open rc=0', 'GALLERY invoke=', 'GALLERY name=', 'WM media=photo ',
+             'MEDIA action=1', 'GALLERY trigger=1 ', 'EXIT GalleryWatch=0', 'GALLERY done=1 ',
+             'WM media=next_photo ', 'MEDIA action=2')
+    points = [text.find(key) for key in order]
+    require(min(points) >= 0 and points == sorted(points), 'out of order Gallery trace')
+    return dict(invoker_ms=invoked-cold, application_ms=app-cold, interface_ms=interface-cold)
+
+
+def gallery_windows(text, events):
+    """Join both image readbacks and swipe origins to one mapped Gallery window."""
+    shots = re.findall(r'^UI_TEST image=\d+ label=(photo|next_photo) front=gallery window=([0-9a-f]+) ', text, re.M)
+    leaves = re.findall(r'^WM leave=gallery id=([0-9a-f]+) mapped=1$', text, re.M)
+    require(len(leaves) == 2 and leaves[0] == leaves[1] and
+            shots == [('photo', leaves[0]), ('next_photo', leaves[0])], 'Gallery window changed between photos')
+    window = int(leaves[0], 16)
+    # ui_check.h and windows.h number MEDIA and GALLERY_APP in this replay.
+    actions = [e for e in events if e['kind'] == 'step' and e['action'] == 11]
+    require(len(actions) == 5 and window, 'missing media trigger trace')
+    photo = [e for e in events if actions[0]['seq'] < e['seq'] < actions[2]['seq']]
+    changes = [e for e in photo if e['kind'] in ('map', 'unmap', 'destroy') and e['window'] == window]
+    require([e['kind'] for e in changes] == ['map'], 'Gallery window was replaced or unmapped')
+    require(changes[0]['seq'] < actions[1]['seq'], 'late Gallery map')
+    times = []
+    for trigger, following in zip(actions[:2], actions[1:3], strict=True):
+        interval = [e for e in photo if trigger['seq'] < e['seq'] < following['seq']]
+        front = [e for e in interval if e['kind'] == 'front' and e['role'] == 8]
+        steps = [e for e in interval if e['kind'] == 'step']
+        require(len(front) == 1 and front[0]['window'] == window and steps and
+                steps[0]['action'] == 0 and steps[0]['window'] == window and front[0]['seq'] < steps[0]['seq'],
+                'wrong Gallery foreground transition')
+        times.append(front[0]['us']-trigger['us'])
+    return times
+
+
 def check_actions(text):
     """Tie every lca-tool result to the service owner, window and stock renderer."""
     require(re.findall(r'^MEDIA action=(.*)$', text, re.M) == ['0', '1', '2', '3', '4'],

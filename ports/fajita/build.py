@@ -664,7 +664,7 @@ def assemble(args):
                 wcn_station.install(tree, web=network, resident=resident_mode)
             desktop.install(tree, music=apps_check)
             if boot_jobs:
-                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True)
+                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True, fifo=True)
             if probe == 'media':
                 tree.file('etc/MediaTest.m3u', desktop.MEDIA_LIST)
             if resident_mode:
@@ -819,7 +819,7 @@ def assemble(args):
         if desktop_check or apps_check:
             report['workload'] = True
     if boot_jobs:
-        report['upstart'] = 'ohm-graphics' if graphics_recovery else 'ohm-recovery' if policy_recovery else 'ohm'
+        report['upstart'] = 'fifo-graphics' if graphics_recovery else 'fifo-recovery' if policy_recovery else 'fifo'
     if layer:
         report['pr13_layer'] = layer_info
     report['kernel_release'] = release

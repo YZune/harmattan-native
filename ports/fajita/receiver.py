@@ -128,9 +128,9 @@ def wide_ui_report(manifest):
         return probe in (None, 'wallpaper')
     # The eight-service build used 48 KiB. Later PR13_UPSTART images use 64 KiB.
     generation = manifest['upstart']
-    if generation in ('recovery', 'policy-recovery', 'ohm-graphics', 'ohm-recovery'):
+    if generation in ('recovery', 'policy-recovery', 'ohm-graphics', 'ohm-recovery', 'fifo-graphics', 'fifo-recovery'):
         return probe == 'keyboard'
-    if generation in ('shell', 'policy', 'ohm'):
+    if generation in ('shell', 'policy', 'ohm', 'fifo'):
         return probe in ('history', 'media', 'keyboard', 'feedback')
     return (generation in ('system', 'desktop') and
             (probe in ('history', 'media') or (generation == 'desktop' and probe == 'keyboard')))

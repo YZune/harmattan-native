@@ -1,19 +1,30 @@
 /* Follow the PR1.3 group-desktop jobs,
  * using the offline desktop's service readiness in place of CELLUI_READY.
  * Signal 10 belongs to the separate PIN spinner and is never sent here. */
+#ifndef PR13_UPSTART
 static int mpi_fifo = -1;
+#endif
 static long mpi_start, mpi_home, mpi_welcome, mpi_stop;
 static int mpi_end, mpi_eos, mpi_error;
 
 #ifdef PR13_UPSTART
-static int mpi_handle = -1;
+static int mpi_handle = -1, mpi_reader;
+extern int up_video_end(int, int, const void *, size_t);
 extern int up_ohm_poll(int);
 #endif
 static void start_indicator(void) {
+#ifdef PR13_UPSTART
+    /* Leave both ends to the PR1.3 player and its original shell reader. */
+    if (mkfifo("/var/run/upstart.fifo", 0600) || chown("/var/run/upstart.fifo", 0, 1000) ||
+        chmod("/var/run/upstart.fifo", 0620))
+        return;
+    if (start_renderer(1)) {
+#else
     if (mkfifo("/var/run/upstart.fifo", 0600) || chown("/var/run/upstart.fifo", 1000, 1000))
         return;
     mpi_fifo = open("/var/run/upstart.fifo", O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
     if (mpi_fifo >= 0 && start_renderer(1)) {
+#endif
 #ifdef PR13_UPSTART
         mpi_handle = syscall(SYS_pidfd_open, mpi_pid, 0);
         if (mpi_handle < 0)
@@ -206,12 +217,27 @@ static void poll_indicator(void) {
         process_report(mpi_pid, "StartupMP3", "libgstnokiamp3dec.so");
         process_report(mpi_pid, "StartupSound", "libgstpulse.so");
     }
+#ifdef PR13_UPSTART
+    if (mpi_reader > 1 && mpi_welcome && !mpi_end) {
+        int fd = open("/run/up-video", O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        if (fd >= 0) {
+            char data[256];
+            ssize_t n = read(fd, data, sizeof data);
+            close(fd);
+            if (n > 0 && up_video_end(mpi_reader, mpi_pid, data, n)) {
+                mpi_end = 1;
+                say("FIFO VIDEO_END=%d player=%d\n", mpi_reader, mpi_pid);
+            }
+        }
+    }
+#else
     if (mpi_fifo >= 0 && !mpi_end) {
         char buf[128];
         ssize_t n = read(mpi_fifo, buf, sizeof buf);
         if (n >= 9 && !memcmp(buf, "VIDEO_END", 9))
             mpi_end = 1;
     }
+#endif
     if (mpi_pid > 1 && !mpi_stop && (mpi_end || now - mpi_start >= 17500)) {
         mpi_stop = now;
 #ifdef PR13_UPSTART
@@ -232,8 +258,10 @@ static void poll_indicator(void) {
     if (mpi_pid > 1)
         return;
     done = 1;
+#ifndef PR13_UPSTART
     if (mpi_fifo >= 0)
         close(mpi_fifo);
+#endif
     /* The audio monitor must observe the real end of the player even
      * when the diagnostic still has to reconnect graphics clients. */
     int fd = open("/tmp/mpi-done", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);

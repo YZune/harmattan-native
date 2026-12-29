@@ -25,8 +25,8 @@ static void start_session_jobs(void) {
     }
     pid_t *targets[] = {&miner, &session_agent, &contactsd, &history,
                         &clipboard, &smartsearch, &feedengine};
-    _Static_assert(sizeof targets / sizeof *targets == UP_IMM-UP_HOME-1, "Upstart service observers");
-    for (int i = 0; i < UP_IMM-UP_HOME-1; ++i)
+    _Static_assert(sizeof targets / sizeof *targets == UP_FIFO-UP_HOME-1, "Upstart service observers");
+    for (int i = 0; i < UP_FIFO-UP_HOME-1; ++i)
         *targets[i] = up_owners[UP_HOME+1+i];
 #else
     /* The original miner owns the Files service on the session bus.

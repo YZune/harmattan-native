@@ -369,12 +369,13 @@ class SourceOnly(unittest.TestCase):
     def test_scanout_model(self):
         self.run_bridge_model('--skip', 'input::')
 
-    def test_default_position_source(self):
+    def test_booster_adapters(self):
         with tempfile.TemporaryDirectory() as tmp:
-            exe = Path(tmp)/'position'
-            subprocess.run([toolchain.rustc(), '--edition=2024', '--test', '-Dwarnings',
-                            SRC/'position.rs', '-o', exe], check=True)
-            subprocess.run([exe], check=True)
+            for name in ('position', 'gallery'):
+                exe = Path(tmp)/name
+                subprocess.run([toolchain.rustc(), '--edition=2024', '--test', '-Dwarnings',
+                                SRC/(name+'.rs'), '-o', exe], check=True)
+                subprocess.run([exe], check=True)
 
     def test_touch_model(self):
         self.run_bridge_model('input::')

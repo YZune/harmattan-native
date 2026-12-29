@@ -18,10 +18,17 @@ def meta():
                 hardware=dict(desktop=True, mcompositor=True, wifi=False))
 
 
-def source(system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False):
+def source(system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False):
     tree = Tree()
     mandatory = ['mandatorybinary /sbin/initctl', 'mandatorybinary /usr/lib/gconf2/gconfd-2',
                  'mandatory /etc/init/xsession/load-launcher.sh']
+    if fifo:
+        mandatory.extend(('mandatory /etc/init/xsession/fifo-to-initctl.conf', 'mandatory /'+stock.FIFO))
+        tree.file('etc/init/xsession/fifo-to-initctl.conf', b'stop on stopping xsession\nrespawn\n'
+                  b'respawn limit 3 300\noom -3\nexec /etc/init/xsession/fifo-to-initctl.sh\n')
+        tree.file('etc/init/xsession/ui-startup/start-celluid.conf', b'start on VIDEO_END\n')
+        tree.file(board.ROOT+board.FIFO_SCRIPT, b'reader', 0o755)
+        tree.link('usr/bin/cut', '/bin/busybox')
     if ohm:
         mandatory.extend(('mandatorybinary /usr/sbin/ohmd', 'mandatory /etc/init/ohmd.conf'))
         tree.file('etc/init/ohmd.conf', b'stop on stopping dbus\nrespawn\nrespawn limit 3 300\nreboot\noom -10\n'
@@ -56,7 +63,7 @@ def source(system=False, desktop=False, shell=False, haptics=False, policy=False
         tree.file('etc/init/group-mce.conf', b'start on started stserver-normal\nstart mce\nstart ohmd\nstart sensord\n')
         tree.file('etc/init/xsession/group-desktop.conf',
                   b'start on XSESSION_DEFAULT_STARTING\nstop on stopping xsession\nstart xsession/dbus\n'
-                  b'start --no-wait xsession/mprogressindicator || true\nstart xsession/timed || true\n'
+                  b'start --no-wait xsession/mprogressindicator || true\nstart --no-wait xsession/fifo-to-initctl\nstart xsession/timed || true\n'
                   b'start xsession/mthemedaemon || true\nstart xsession/policy-cfd || true\n'
                   b'start xsession/applauncherd PAR1=--boot-mode || true\nstart xsession/mcompositor || true\n'
                   b'sleep 1\nstart xsession/sysuid || true\nstart xsession/qmkeyd || true\nsleep 1\nstart xsession/mpi-animation || true\n'
@@ -106,23 +113,28 @@ def source(system=False, desktop=False, shell=False, haptics=False, policy=False
             stop = 'stopping xsession' if name == board.CONTEXT else 'core_shutdown'
             text = f'stop on {stop}\nrespawn\nrespawn limit 3 300\nreboot\noom -2\n{entry}\n'
             tree.file('etc/init/'+name+'.conf', text.encode())
-    board.install(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm)
+    board.install(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo)
     return tree
 
 
 def example(history=True, system=False, desktop=False, *, shell=False, haptics=False, policy=False, rejoin=False,
-            media=True, ohm=False, service_recovery=False):
+            media=True, ohm=False, service_recovery=False, fifo=False):
     services = board.DESKTOP if desktop else board.HANDOFF if system else board.SERVICES
     group_names = board.DESKTOP_GROUPS if desktop else board.SYSTEM_GROUPS if system else board.GROUPS
     if shell:
-        services = (board.OHM if ohm else board.POLICY if policy else board.SHELL) | (board.FEEDBACK if haptics else {})
+        services = (board.FIFO_JOBS if fifo else board.OHM if ohm else board.POLICY if policy else board.SHELL) | (board.FEEDBACK if haptics else {})
         group_names = (*board.SHELL_GROUPS, board.PLAYER, board.PLAYER_RESULT)
+        if fifo:
+            group_names += (board.VIDEO_END,)
     rows = []
     wm, ime = 'xsession/mcompositor', 'xsession/meego-im-uiserver'
     replacements = {wm: (105, 62), ime: (107, 64)} if rejoin else {}
 
     def inner(job):
-        return 7+list(services).index(job)
+        pid = 7+list(services).index(job)
+        if fifo and job == board.FIFO:
+            return 15
+        return pid + (fifo and pid >= 15)
 
     def process(role, path, pid, module='lib', uid=1000):
         rows.append(f'PROCESS {role} {path} pid={pid} QtGui=0 {module}=1 emulation=0')
@@ -142,7 +154,7 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
         lines = []
         for index, name in enumerate(services):
             if index < count:
-                outer, pid = 30+index, 7+index
+                outer, pid = 30+index, inner(name)
                 if phase == 'final' and name in replacements:
                     outer, pid = replacements[name]
                 rows.append(f'UP owner={phase} job={name} outer={outer} inner={pid} parent=18')
@@ -208,6 +220,8 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
             dispatch(ime, 'ui')
             rows.append(f'LAUNCHER pid={inner(board.APP_LAUNCHER)} ready=1')
             dispatch('xsession/mthome', 'ui', 1)
+            if fifo:
+                rows.append('FIFO reader=15 pipe=1')
             rows.append('DESK player outer=100 inner=60 parent=18')
             ctl('player', ['xsession/mprogressindicator start/running, process 60'])
             rows.extend(['[OK] Desktop Home launch rc=0', f"X pid=10 Home pid={inner('xsession/mthome')} bridge pid=56",
@@ -261,7 +275,9 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
             if policy:
                 for name, module in ((board.TIMED, 'libtimed.so.0'), (board.CONTEXT, 'libcontextprovider.so.0'),
                                      (board.KEYS, 'libQtNetwork.so.4')):
-                    modules.insert(inner(name)-7, module)
+                    modules.insert(list(services).index(name), module)
+                if fifo:
+                    modules.insert(list(services).index(board.FIFO), 'libc.so.6')
                 names[board.CONTEXT] = 'system com.nokia.policy.pcfd'
                 process('TimeDevice', '/usr/bin/timed', inner(board.TIMED), 'libfajita-time-device.so')
                 rows.extend(['[OK] PR1.3 timed owner rc=0', str(inner(board.TIMED)), 'POLICY input=1 manager=1 context=1'])
@@ -274,14 +290,17 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
         if not rejoin:
             process('KeyboardRaster', '/usr/bin/meego-im-uiserver', inner(ime), 'libfajita-raster.so')
     for index, (name, (role, path)) in enumerate(services.items()):
-        pid = (7 if system else 30)+index
+        pid = inner(name) if system else 30+index
         if rejoin and name == ime:
             continue
-        process(role, path, pid, modules[index] if index < len(modules) else 'lib')
+        process(role, path, pid, modules[index] if index < len(modules) else 'lib', 0 if name == board.FIFO else 1000)
         if name in names:
             rows.append(f'BUS {names[name]} pid={pid} other=0')
     rows.append('XSESSION ready=1 mute=0 imports=0 recover=1 text=7 media=2')
     if shell:
+        if fifo:
+            rows.append('FIFO VIDEO_END=15 player=60')
+            running.append(board.VIDEO_END)
         rows.extend(['DESK stopped ok=1 gone=1 requested=1', 'MPI reaped=1'])
     if rejoin:
         process('AppGLHub', '/bin/app-gles-hub', 54, 'ld-musl-aarch64.so.1')
@@ -410,6 +429,34 @@ class Upstart(unittest.TestCase):
                 self.assertIn(old, text)
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     board.receipt(text.replace(old, 'missing'), candidate)
+
+    def test_fifo_lifecycle_and_handoff(self):
+        options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True)
+        tree = source(**options)
+        active = board.projection(tree, **options)
+        self.assertIn(b'start --no-wait xsession/mprogressindicator\n  start --no-wait xsession/fifo-to-initctl\n'
+                      b'  start xsession/timed', active[board.ROOT+'xsession/group-desktop.conf'])
+        self.assertIn(b'stop on stopping xsession\nrespawn\nrespawn limit 3 300\noom -3\nexec /'+stock.FIFO.encode(),
+                      active[board.ROOT+board.FIFO+'.conf'])
+        self.assertNotIn(board.ROOT+'xsession/ui-startup/start-celluid.conf', active)
+        self.assertIn(b'start on VIDEO_END', active[board.ROOT+board.VIDEO_END+'.conf'])
+        for probe, haptics in (('keyboard', False), ('feedback', True)):
+            candidate = meta() | dict(upstart='fifo', probe=probe)
+            text = example(False, **options, haptics=haptics, media=False)
+            result = board.receipt(text, candidate)
+            self.assertEqual(len(result['services']), 28 if haptics else 25)
+            self.assertEqual(result['jobs_stopped'], 43 if haptics else 40)
+            for noise in ('FIFO early=1', 'GALLERY watch=2 ms=42', 'EXIT GalleryWatch=0'):
+                with self.assertRaises(ValueError):
+                    board.receipt(text+noise+'\n', candidate)
+            with self.assertRaises(ValueError):
+                board.receipt(text, candidate | dict(upstart='ohm'))
+            for old in ('FIFO reader=15 pipe=1', 'FIFO VIDEO_END=15 player=60', 'OWNER StartupFifo',
+                        'UP owner=final job=xsession/fifo-to-initctl', 'fajita-video-end start/running',
+                        'xsession/fifo-to-initctl start/running, process 15'):
+                self.assertIn(old, text)
+                with self.subTest(old=old), self.assertRaises(ValueError):
+                    board.receipt(text.replace(old, 'missing', 1), candidate)
 
     def test_original_subscribers_must_receive_both_presses(self):
         def sample(phase, peer):
@@ -572,7 +619,9 @@ class Upstart(unittest.TestCase):
                                    ('shell', ('history', 'media', 'keyboard', 'feedback')),
                                    ('policy', ('history', 'media', 'keyboard', 'feedback')), ('recovery', ('keyboard',)),
                                    ('policy-recovery', ('keyboard',)), ('ohm', ('keyboard', 'history', 'media', 'feedback')),
-                                   ('ohm-graphics', ('keyboard',)), ('ohm-recovery', ('keyboard',))]:
+                                   ('ohm-graphics', ('keyboard',)), ('ohm-recovery', ('keyboard',)),
+                                   ('fifo', ('keyboard', 'media', 'history', 'feedback')),
+                                   ('fifo-graphics', ('keyboard',)), ('fifo-recovery', ('keyboard',))]:
             for probe in probes:
                 self.assertTrue(receiver.wide_ui_report(meta() | dict(upstart=generation, probe=probe)))
         for mode in board.RECOVERY_MODES:
@@ -881,8 +930,10 @@ class Upstart(unittest.TestCase):
                 jobs = list(csv.DictReader(stream, delimiter='\t'))
             self.assertEqual(len(jobs), 147)
             self.assertEqual({j['job'] for j in jobs if j['projection'] != 'excluded'},
-                             set(board.OHM | board.FEEDBACK | board.ANIMATION) | set(board.SHELL_GROUPS))
+                             set(board.FIFO_JOBS | board.FEEDBACK | board.ANIMATION) | set(board.SHELL_GROUPS))
             data = (output/'edges.tsv').read_text()
             self.assertIn('xsession\tpossible emit\tXSESSION_DEFAULT_STARTING\n', data)
             self.assertIn('xsession/init-done\temit\tINIT_DONE\n', data)
             self.assertEqual(data.count('\tload\t'), 22)
+            self.assertEqual([line for line in data.splitlines() if line.endswith('\tstart on\tVIDEO_END')],
+                             ['xsession/ui-startup/start-celluid\tstart on\tVIDEO_END'])

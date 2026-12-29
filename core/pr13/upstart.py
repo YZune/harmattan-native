@@ -61,6 +61,11 @@ OHM_INPUTS = {
     OHM_PLUGIN: '903f691b415975546016301c8c8eaa7fa8a9943feefd043c07a37e583eb7e856',
     'etc/init/ohmd.conf': '5af1a1f56a0cae85d4ac0645bcaf9ebccc3dacb7c8c37a9afb648b4a56db2b80',
 }
+FIFO_INPUTS = {
+    PREFIX+'xsession/fifo-to-initctl.conf': '04c62d90afa27a54cc479540721db7e65347df47006c98713b8d46ae38165cdf',
+    PREFIX+'xsession/ui-startup/start-celluid.conf': 'bd98c416529a9b2563944fd1331d60bef7c7960574dbae7f5becd4d229dcd22a',
+}
+FIFO_SHA256 = 'a75b7ab9f0d98be9a4444d338487a913a0a7b1840d4df1db0f12f0f9dd22d4c6'
 FEEDBACK_INPUTS = {
     'etc/init/xsession/immvibed.conf': '765c1357df55690642390f50dd58e77fa35009c8d3f6ae7360840c9005f4480e',
     'etc/init/xsession/ngfd.conf': '25cec0d3bd054914ab5ed5b3f9c1910ddd74535d53aed413b2f21313d6fc9685',

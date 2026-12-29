@@ -30,6 +30,35 @@ static void media_tracks(void) {
     closedir(handles);
 }
 
+#ifdef PR13_UPSTART
+static pid_t gallery_watch;
+static void gallery_begin(void) {
+    char ready[32];
+    gallery_watch = launch("/tmp/gallery-watch.log", (char *[]){"/bin/bus-check", "gallery", NULL});
+    for (int tries = 0; gallery_watch > 1 && tries < 100; ++tries) {
+        if (!get("/tmp/gallery-watch.log", ready, sizeof ready) && !strcmp(ready, "observing")) {
+            say("GALLERY watch=%d ms=%ld\n", gallery_watch, ms());
+            return;
+        }
+        usleep(10000);
+    }
+    say("GALLERY watch=0 ms=%ld\n", ms());
+}
+
+static void gallery_end(void) {
+    int done = open("/run/gallery-done", O_CREAT | O_WRONLY | O_CLOEXEC | O_EXCL, 0600);
+    if (done >= 0)
+        close(done);
+    for (int tries = 0; gallery_watch > 1 && tries < 100; ++tries) {
+        child_status(&gallery_watch, "GalleryWatch");
+        if (gallery_watch > 1)
+            usleep(10000);
+    }
+    launch_check();
+    say("GALLERY done=%d ms=%ld\n", gallery_watch == -1, ms());
+}
+#endif
+
 static void poll_media(void) {
     media_tracks();
     static const struct {
@@ -46,12 +75,24 @@ static void poll_media(void) {
         char service[96];
         snprintf(service, sizeof service, "com.nokia.maemo.meegotouch.%s", items[i].service);
         say("MEDIA action=%zu\n", i);
+#ifdef PR13_UPSTART
+        if (!i)
+            gallery_begin();
+#endif
         run("Media default", (char *[]){"/usr/bin/lca-tool", "--file", "--printdefault", items[i].path, NULL}, NULL);
+#ifdef PR13_UPSTART
+        if (i < 2)
+            say("GALLERY trigger=%zu ms=%ld\n", i, ms());
+#endif
         run("Media open", (char *[]){"/usr/bin/lca-tool", "--file", "--triggerdefault", items[i].path, NULL}, NULL);
         run("Media owner", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
             "org.freedesktop.DBus.GetConnectionUnixProcessID", service, NULL}, NULL);
-        if (i == 1)
+        if (i == 1) {
             boosted("/usr/bin/gallery", "Gallery", "libgallerycore.so");
+#ifdef PR13_UPSTART
+            gallery_end();
+#endif
+        }
         if (i == 3) {
             boosted("/usr/bin/music-suite", "Music", "libqmafw");
             process_report(renderer, "MediaPlayer", "libqmafw-gst-renderer-plugin.so");

@@ -156,8 +156,66 @@ static bool owners(QDBusConnection connection, QDBusConnectionInterface *other,
     return good;
 }
 
+#ifdef GALLERY_TRACE
+#include "gallery_trace.h"
+
+/* Subscribe before even asking lca-tool for a default. Only the bus
+ * daemon's public ownership signals for these two fixed names qualify. */
+static int gallery_watch() {
+    const char *names[] = {"com.nokia.maemo.meegotouch.GalleryInterface", "com.nokia.Gallery"};
+    DBusConnection *bus = dbus_bus_get_private(DBUS_BUS_SESSION, NULL);
+    QDBusConnectionInterface *info = QDBusConnection::sessionBus().interface();
+    if (!bus || !info)
+        return 1;
+    DBusError error = DBUS_ERROR_INIT;
+    for (int i = 0; i < 2; i++) {
+        QByteArray rule("type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',"
+                        "path='/org/freedesktop/DBus',member='NameOwnerChanged',arg0='");
+        dbus_bus_add_match(bus, (rule+names[i]+"'").constData(), &error);
+        if (dbus_error_is_set(&error) || dbus_bus_name_has_owner(bus, names[i], &error) || dbus_error_is_set(&error))
+            return 2;
+    }
+    puts("observing");
+    fflush(stdout);
+    bool done = false;
+    do {
+        done = access("/run/gallery-done", F_OK) == 0;
+        /* A synchronous query on the listener orders the last signal
+         * ahead of the final drain, even if it is still on the wire. */
+        if (done && (!dbus_bus_name_has_owner(bus, names[0], &error) || dbus_error_is_set(&error)))
+            return 3;
+        if (!dbus_connection_read_write(bus, done ? 0 : 20))
+            return 4;
+        while (DBusMessage *m = dbus_connection_pop_message(bus)) {
+            if (dbus_message_is_signal(m, DBUS_INTERFACE_DBUS, "NameOwnerChanged") &&
+                dbus_message_has_sender(m, DBUS_SERVICE_DBUS)) {
+                const char *name, *old, *owner;
+                if (!dbus_message_get_args(m, NULL, DBUS_TYPE_STRING, &name, DBUS_TYPE_STRING, &old,
+                                            DBUS_TYPE_STRING, &owner, DBUS_TYPE_INVALID))
+                    return 5;
+                for (int i = 0; i < 2; ++i)
+                    if (!strcmp(name, names[i])) {
+                        uint pid = *owner ? info->servicePid(QLatin1String(owner)).value() : 0;
+                        gallery_trace("name", pid, i+1, (*old ? 2 : 0) + (*owner ? 1 : 0));
+                    }
+            }
+            dbus_message_unref(m);
+        }
+    } while (!done);
+    dbus_connection_close(bus);
+    dbus_connection_unref(bus);
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+#ifdef GALLERY_TRACE
+    if (argc == 2 && getuid() == 1000 && !strcmp(argv[1], "gallery")) {
+        alarm(40);
+        return gallery_watch();
+    }
+#endif
 #ifdef WCN739_SETTINGS_CHECK
     if (argc == 3 && getuid() == 1000 && QLatin1String("wcn-status") == QString::fromLatin1(argv[1])) {
         ContextProperty state("Internet.NetworkState"), type("Internet.NetworkType"), radio("System.WlanEnabled");

@@ -24,6 +24,46 @@ extern int prctl(int, ...);
 static creds_t session;
 static pid_t recipient;
 static int application;
+#if defined(PR13_UPSTART) && defined(PROBE_MEDIA)
+#include <sys/wait.h>
+#include "gallery_trace.h"
+static pid_t gallery_peer;
+extern int gallery_route(const void *, size_t);
+
+/* Only inspect the two fixed endings of the verified retail invoker ABI.
+ * An unknown or unavailable argument vector is a distinct observation. */
+static void gallery_invocation(void) {
+    char file[64], args[512];
+    snprintf(file, sizeof file, "/proc/%d/cmdline", gallery_peer);
+    int fd = open(file, O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd < 0 ? -1 : read(fd, args, sizeof args);
+    if (fd >= 0)
+        close(fd);
+    int route = n > 0 && n < (ssize_t)sizeof args ? gallery_route(args, n) : 0;
+    gallery_trace("invoke", getpid(), gallery_peer, route);
+}
+
+/* Observe the launcher's own reap, including deaths before the first
+ * D-Bus connection. Do not consume a child or change its wait status. */
+static pid_t (*retail_waitpid)(pid_t, int *, int);
+__attribute__((constructor)) static void gallery_wait_init(void) {
+    retail_waitpid = dlsym(RTLD_NEXT, "waitpid");
+}
+pid_t waitpid(pid_t child, int *status, int flags) {
+    int local = 0;
+    int *result = status ? status : &local;
+    pid_t reaped = retail_waitpid(child, result, flags);
+    int saved = errno;
+    if (reaped > 1 && !application) {
+        if (WIFEXITED(*result))
+            gallery_trace("reap", reaped, getpid(), WEXITSTATUS(*result));
+        else if (WIFSIGNALED(*result))
+            gallery_trace("signal", reaped, getpid(), WTERMSIG(*result));
+    }
+    errno = saved;
+    return reaped;
+}
+#endif
 #ifdef WITH_CAMERA
 /* The Qt booster may have preloaded GStreamer before dispatch. */
 void *gst_element_factory_make(const char *name, const char *id) {
@@ -142,6 +182,9 @@ creds_t creds_getpeer(int fd) {
         return NULL;
     }
     recipient = getpid();
+#if defined(PR13_UPSTART) && defined(PROBE_MEDIA)
+    gallery_peer = peer.pid;
+#endif
     audit("invoker", peer.pid);
     return session;
 }
@@ -200,6 +243,10 @@ long creds_confine2(const char *path, int flags, const creds_t grant) {
     application = id;
     session = NULL;
     audit("app", id);
+#if defined(PR13_UPSTART) && defined(PROBE_MEDIA)
+    if (id == GALLERY)
+        gallery_invocation();
+#endif
 #ifdef PROBE_DRIVE_CLEAN
     if (id == 30) {
         char marker[64];

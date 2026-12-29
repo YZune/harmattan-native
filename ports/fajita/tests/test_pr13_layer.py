@@ -139,6 +139,55 @@ class Pages(unittest.TestCase):
 
 
 class Dispatch(unittest.TestCase):
+    def test_same_window_on_both_media_actions(self):
+        text = ('UI_TEST image=4 label=photo front=gallery window=a3 lock=0\nWM leave=gallery id=a3 mapped=1\n'
+                'UI_TEST image=6 label=next_photo front=gallery window=a3 lock=0\nWM leave=gallery id=a3 mapped=1\n')
+        events = [dict(kind='step', action=11), dict(kind='front', role=8, window=0xa3),
+                  dict(kind='map', window=0xa3), dict(kind='step', action=0, window=0xa3),
+                  dict(kind='front', role=1, window=0x91), dict(kind='step', action=11),
+                  dict(kind='front', role=8, window=0xa3), dict(kind='step', action=0, window=0xa3),
+                  *[dict(kind='step', action=11) for _ in range(3)]]
+        events = [e | dict(seq=i, us=100*i) for i, e in enumerate(events)]
+        self.assertEqual(board.gallery_windows(text, events), [100, 100])
+        for index, change in ((2, dict(kind='unmap')), (4, dict(kind='destroy', window=0xa3)),
+                              (6, dict(window=1)), (6, dict(role=1)), (7, dict(action=7)), (7, dict(window=1))):
+            with self.assertRaises(ValueError):
+                board.gallery_windows(text, events[:index]+[events[index] | change]+events[index+1:])
+        with self.assertRaises(ValueError):
+            board.gallery_windows(text.replace('window=a3', 'window=a4', 1), events)
+
+    def test_gallery_dispatch_and_ownership_history(self):
+        text = ('LAUNCHER pid=12 ready=1\nGALLERY reap=15 peer=12 code=143 ms=15\n'
+                'MEDIA action=0\nGALLERY watch=50 ms=40\n[OK] Media default rc=0\n'
+                'GALLERY trigger=0 ms=50\n[OK] Media open rc=0\n'
+                'BOOST invoker=51 pid=21\nBOOST app=7 pid=21\nGALLERY invoke=21 peer=51 code=1 ms=65\n'
+                'GALLERY name=21 peer=2 code=1 ms=80\nGALLERY name=21 peer=1 code=1 ms=110\n'
+                'WM media=photo pid=21\nMEDIA action=1\nGALLERY trigger=1 ms=900\n'
+                'OWNER Gallery pid=21 uid=1000 gid=1000\nEXIT GalleryWatch=0\nGALLERY done=1 ms=950\n'
+                'WM media=next_photo pid=21\nMEDIA action=2\n')
+        self.assertEqual(board.gallery_dispatch(text, traced=True),
+                         dict(invoker_ms=15, application_ms=30, interface_ms=60))
+        for before, after in [('watch=50', 'watch=0'), ('EXIT GalleryWatch=0', 'EXIT GalleryWatch=3'),
+                              ('trigger=1', 'trigger=0'), ('peer=51', 'peer=52'), ('ms=65', 'ms=49'),
+                              ('code=1 ms=65', 'code=2 ms=65'), ('reap=15', 'reap=21'), ('peer=12', 'peer=2'),
+                              ('name=21', 'name=22'), ('peer=2 code=1', 'peer=1 code=1'),
+                              ('peer=1 code=1', 'peer=1 code=3'), ('ms=110', 'ms=940'),
+                              ('done=1', 'done=0'), ('app=7', 'app=8'), ('Gallery pid=21', 'Gallery pid=22')]:
+            self.assertIn(before, text)
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                board.gallery_dispatch(text.replace(before, after, 1), traced=True)
+        prefix = 'BOOST invoker=48 pid=20\nBOOST app=7 pid=20\n'
+        legacy = 'BOOST invoker=51 pid=21\nBOOST app=7 pid=21\nOWNER Gallery pid=21 uid=1000 gid=1000\n'
+        board.gallery_dispatch(legacy, traced=False)
+        with self.assertRaisesRegex(ValueError, 'first exit unobserved'):
+            board.gallery_dispatch(prefix+legacy, traced=False)
+        death = 'GALLERY invoke=20 peer=48 code=1 ms=52\nGALLERY reap=20 peer=12 code=73 ms=57\n'
+        with self.assertRaisesRegex(ValueError, 'first exit .-11'):
+            fatal = death.replace('reap=', 'signal=').replace('code=73', 'code=11')
+            board.gallery_dispatch(text.replace('BOOST invoker=51', prefix+fatal+'BOOST invoker=51'), traced=True)
+        with self.assertRaisesRegex(ValueError, 'first exit .*73'):
+            board.gallery_dispatch(text.replace('BOOST invoker=51', prefix+death+'BOOST invoker=51'), traced=True)
+
     def test_dispatch_proof(self):
         text = ''.join(f'OWNER {role} pid={pid} uid=1000 gid=1000\n' for role, pid in
                        [('Gallery', 21), ('Music', 22), ('MediaPlayer', 23), ('Parser', 23)])

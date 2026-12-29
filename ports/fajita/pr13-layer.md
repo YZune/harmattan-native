@@ -87,4 +87,14 @@ Both runs produced 15 readbacks, five default actions and five swipe returns to 
 
 **Acceptance scope.** This offline RAM diagnostic leaves L4, human visibility, real touch and listening checks pending. Evidence covers these two photos, local MP3s and the relative M3U. The other formats represented by the 48 resolved keys still need samples. External URLs, network streams and installed images remain untested. The usual 22 replays and independent Power check remain unchanged.
 
+## Distinguish Gallery activation from reuse
+
+The [Upstart replay](upstart.md) with `upstart=fifo` retains the five actions and all image and timing checks. For the two photos it also checks the following sequence.
+
+1. Before the first `--printdefault`, an ARM32 [observer](bus-check.cpp) subscribes to the bus daemon's public `NameOwnerChanged` signals for `com.nokia.Gallery` and `com.nokia.maemo.meegotouch.GalleryInterface`. Both names must be free. The observer resolves new unique owners without activating an application. It never reads photo content or message bodies from applications.
+2. The board records a monotonic timestamp just before each `--triggerdefault`. The [launcher binding](launcher-compat.c) checks the already authenticated invoker. [Rust](gallery.rs) classifies its argument suffix as Gallery service, plain Gallery or unknown. Only numeric observations leave the adapter. The original launcher still reaps its own children. Record normal exits and terminating signals separately.
+3. [Verification](pr13_layer.py) joins the cold request to the booster, the two name acquisitions in order, the owner replies, the actual Gallery module and both foreground windows. Require one `-service` dispatch, no loss or transfer of a name and no second activation at the warm open. The listener drains its queue after the second owner reply. Name timestamps measure observed ownership changes. Individual D-Bus method calls are outside the trace.
+
+The older two-dispatch failure has no first-child status. Rechecking it must still fail. Controlled experiments and normal replays are recorded [separately](upstart.md). The trace is confined to the paired offline Upstart media image.
+
 **Next steps.** Derive each batch of providers, entries and related files from the full inventory. Check data dependencies such as libmagic alongside ELF, D-Bus and Tracker. Evaluate loading groups of private-only paths read-only and measure their individual latency and memory. Keep the complete original as the reference and the daily path unchanged. Then follow [phase 3](../../docs/pr13-port-plan.md) for retail events and startup ownership. Leave untested jobs unclassified.

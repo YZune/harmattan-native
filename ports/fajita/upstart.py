@@ -73,6 +73,10 @@ OHM = {
     'ohmd': ('Policy', '/usr/sbin/ohmd'),
     **dict(list(POLICY.items())[6:]),
 }
+FIFO = 'xsession/fifo-to-initctl'
+FIFO_SCRIPT = FIFO+'.sh'
+FIFO_JOBS = OHM | {FIFO: ('StartupFifo', '/bin/busybox')}
+VIDEO_END = 'fajita-video-end'
 KEY_CLIENT = 'usr/lib/libfajita-qmkeys.so'
 OHM_EVENT = 'usr/lib/libfajita-ohm-event.so'
 FEEDBACK = {
@@ -90,6 +94,9 @@ COMMON = 'console output\nenv PATH=/sbin:/usr/sbin:/usr/bin:/bin\n'
 
 
 def select(retail):
+    retail.include('/'+original.FIFO, ROOT+FIFO_SCRIPT, executable=True)
+    for path in original.FIFO_INPUTS:
+        retail.include('/'+path)
     for path, (source, _) in EXECUTABLES.items():
         retail.include('/'+source, path, executable=True)
     # Startup audio already selects the player, wave and welcome inputs.
@@ -215,7 +222,24 @@ def shell_jobs(result, job, haptics, policy):
                         '  exec /init --signal "$4"\nend script\n')
 
 
-def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False):
+def fifo_jobs(result, job):
+    # The board pre-creates the pipe with group write access. Keep the
+    # reader's command, parent and restart policy, omit chmod a+w.
+    lines = list(original.lines(job(FIFO)))
+    lifecycle = ['stop on stopping xsession', 'respawn', 'respawn limit 3 300', 'oom -3']
+    command = 'exec /'+original.FIFO
+    require([line for line in lines if line in lifecycle] == lifecycle and command in lines and
+            'start on VIDEO_END' in original.lines(job('xsession/ui-startup/start-celluid')),
+            'changed retail FIFO lifecycle')
+    result[FIFO] = COMMON+'\n'.join([*lifecycle, command, ''])
+    # Observe the real event without starting the runlevel-2 cellular chain.
+    # Record the two live Upstart PIDs before the board stops the movie.
+    result[VIDEO_END] = (COMMON+'start on VIDEO_END\nstop on stopping xsession\npost-start script\n'
+                         '  initctl status '+FIFO+' > /run/up-video\n'
+                         '  initctl status '+PLAYER+' >> /run/up-video\nend script\n')
+
+
+def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False, fifo=False):
     """Use the retail X session events without pretending the SGX or cellular stack ran."""
     for name, (_, program) in GRAPHICS.items():
         source = job(name)
@@ -265,6 +289,9 @@ def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False):
     if shell:
         shell_jobs(result, job, haptics, policy)
         commands.append('start --no-wait xsession/mprogressindicator || true')
+        if fifo:
+            fifo_jobs(result, job)
+            commands.append('start --no-wait '+FIFO)
         if policy:
             commands.append('start xsession/timed || true')
         commands.append('start xsession/mthemedaemon || true')
@@ -302,7 +329,7 @@ def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False):
         result[name] = result[name].replace('start on fajita-home-started', 'start on GROUP_DESKTOP_DONE')
 
 
-def projection(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False):
+def projection(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False):
     def job(name):
         return tree.resolve(original.PREFIX+name+'.conf').decode()
 
@@ -334,11 +361,12 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
     result[NETWORK] = trigger+'post-start exec /sbin/start xsession/feedengine\n'
     if system:
         system_jobs(result, job, ohm)
+    require(not fifo or ohm, 'FIFO requires the OHM generation')
     require(not ohm or policy, 'OHM requires the policy jobs')
     require((not shell or desktop) and (not (haptics or policy) or shell), 'wrong shell generation')
     if desktop:
         require(system, 'desktop requires the system service generation')
-        desktop_jobs(result, job, shell=shell, haptics=haptics, policy=policy)
+        desktop_jobs(result, job, shell=shell, haptics=haptics, policy=policy, fifo=fifo)
     if ohm:
         # Cold boot receives ohm-running from libohm_upstart, independently
         # of the later load-launcher session agent. No board event fallback.
@@ -358,25 +386,28 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
         selected += ['mandatorybinary '+POLICY[n][1] for n in (TIMED, KEYS)]
     if ohm:
         selected.append('mandatorybinary /usr/sbin/ohmd')
+    if fifo:
+        selected.append('mandatory /'+original.FIFO)
     selected += ['mandatory /etc/init/'+n+'.conf' for n in result]
     manifest = [line for line in selected if line in mandatory]
-    require(len(manifest) == (37 if ohm else 35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
+    require(len(manifest) == (39 if fifo else 37 if ohm else 35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
     return {ROOT+name+'.conf': value.encode() for name, value in result.items()} | {
         'etc/board-init.conf': ('\n'.join(manifest)+'\n').encode()}
 
 
-def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False, ohm=False):
+def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False):
     for alias in ('start', 'stop'):
         tree.link('sbin/'+alias, '/sbin/initctl', relative=True)
-    for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm).items():
+    for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo).items():
         tree.file(path, value)
 
 
-OHM_MODES = ('ohm', 'ohm-graphics', 'ohm-recovery')
-GRAPHICS_RECOVERY = ('recovery', 'ohm-graphics')
-SERVICE_RECOVERY = ('policy-recovery', 'ohm-recovery')
+FIFO_MODES = ('fifo', 'fifo-graphics', 'fifo-recovery')
+OHM_MODES = ('ohm', 'ohm-graphics', 'ohm-recovery', *FIFO_MODES)
+GRAPHICS_RECOVERY = ('recovery', 'ohm-graphics', 'fifo-graphics')
+SERVICE_RECOVERY = ('policy-recovery', 'ohm-recovery', 'fifo-recovery')
 RECOVERY_MODES = (*GRAPHICS_RECOVERY, *SERVICE_RECOVERY)
-POLICY_MODES = ('policy', 'ohm', *RECOVERY_MODES)
+POLICY_MODES = ('policy', 'ohm', 'fifo', *RECOVERY_MODES)
 SHELL_MODES = ('shell', *POLICY_MODES)
 GENERATIONS = ('system', 'desktop', *SHELL_MODES)
 
@@ -410,7 +441,10 @@ def verify(tree, meta):
                                                        'etc/board-init.conf', ROOT.rstrip('/'))) and
             (b'/sbin/initctl' in tree.resolve('init')) == enabled,
             'unexpected Upstart bootstrap')
+    fifo = meta.get('upstart') in FIFO_MODES
     ohm = meta.get('upstart') in OHM_MODES
+    require((ROOT+FIFO_SCRIPT in tree.rows) == fifo and (b'/run/up-video' in tree.resolve('init')) == fifo,
+            'wrong FIFO generation')
     require((KEY_CLIENT in tree.rows) == ohm and (b'/usr/lib/libfajita-qmkeys.so' in tree.resolve('init')) == ohm,
             'wrong key client generation')
     require((original.OHM_PLUGIN in tree.rows) == ohm and (OHM_EVENT in tree.rows) == ohm and
@@ -419,6 +453,14 @@ def verify(tree, meta):
     if not enabled:
         return
     check_mode(meta)
+    if fifo:
+        import launcher
+        trace = meta.get('probe') == 'media'
+        require(not trace or meta.get('trace_version') == 2, 'Gallery replay needs an X window trace')
+        require(all((key in tree.resolve(path)) == trace for path, key in (
+                ('init', b'GALLERY trigger='), ('bin/bus-check', b'/run/gallery-done'),
+                ('bin/bus-check', b'NameOwnerChanged'), (launcher.ADAPTER, b'gallery_route'),
+                (launcher.ADAPTER, b'GALLERY %s='))), 'wrong Gallery activation observer')
     require((b'POLICY restarted=' in tree.resolve('init')) == (meta['upstart'] in SERVICE_RECOVERY),
             'unexpected policy fault injection')
     if ohm:
@@ -429,9 +471,9 @@ def verify(tree, meta):
                 'missing private OHM event transport')
         client = tree.resolve(KEY_CLIENT)
         require(client.startswith(b'\x7fELF\x01') and b'/tmp/qmkeyd' in client and
-                b'MeeGo::QmKeysPrivate' in client and (b'KEYLINK ' in client) == (meta['upstart'] == 'ohm-recovery'),
+                b'MeeGo::QmKeysPrivate' in client and (b'KEYLINK ' in client) == (meta['upstart'] in SERVICE_RECOVERY),
                 'wrong Qt key client adapter')
-    history = meta['upstart'] in ('policy', 'ohm') and meta['probe'] == 'history'
+    history = meta['upstart'] in ('policy', 'ohm', 'fifo') and meta['probe'] == 'history'
     require((b'/proc/self/fd/%d/cpu%d/cpu_capacity' in tree.resolve('init')) == history and
             (b'WM sample=' in tree.resolve('bin/xbridge')) == history,
             'unexpected history CPU or X observation adapter')
@@ -461,21 +503,30 @@ def verify(tree, meta):
             inputs |= original.POLICY_INPUTS
         if ohm:
             inputs |= original.OHM_INPUTS
+        if fifo:
+            inputs |= original.FIFO_INPUTS
+            require(meta['sources'].get(ROOT+FIFO_SCRIPT) ==
+                    dict(source='/'+original.FIFO, sha256=original.FIFO_SHA256), 'wrong FIFO reader provenance')
         if haptics:
             inputs |= original.FEEDBACK_INPUTS
     for path, digest in inputs.items():
         require(sha(tree.resolve(path)) == digest and
                 meta['sources'].get(path) == dict(source='/'+path, sha256=digest), 'wrong Upstart input '+path)
-    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm)
+    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo)
 
 
-def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False):
-    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm)
+def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False):
+    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo)
     for alias in ('sbin/start', 'sbin/stop'):
         require(alias in tree.rows and tree.rows[alias].mode == 0o120777 and
                 tree.target(alias) == 'sbin/initctl', 'unbound initctl alias')
     directories = {ROOT.rstrip('/'), ROOT+'xsession'}
     expected = directories | {ROOT+'xsession/load-launcher.sh'} | {p for p in active if p.startswith(ROOT)}
+    if fifo:
+        expected.add(ROOT+FIFO_SCRIPT)
+        require(tree.rows[ROOT+FIFO_SCRIPT].mode == 0o100755 and
+                sha(tree.resolve(ROOT+FIFO_SCRIPT)) == original.FIFO_SHA256 and
+                tree.target('usr/bin/cut') == 'bin/busybox', 'unbound FIFO reader')
     require({p for p in tree.rows if p.startswith(ROOT) or p == ROOT.rstrip('/')} == expected and
             all(tree.rows[p].mode == 0o40755 for p in directories), 'unexpected active Upstart input')
     for path, value in active.items():
@@ -636,8 +687,13 @@ def desktop_service_report(text, verified):
 
 def receipt(text, meta):
     """Match initctl's view, kernel namespace IDs, mappings and the two bus observers."""
+    fifo = meta.get('upstart') in FIFO_MODES
     ohm = meta.get('upstart') in OHM_MODES
     policy_test = meta.get('upstart') in SERVICE_RECOVERY
+    expected_fifo = ['reader', 'VIDEO_END'] if fifo else []
+    require(re.findall(r'^FIFO ([^=\n]*)', text, re.M) == expected_fifo, 'unexpected FIFO trace')
+    if not fifo or meta.get('probe') != 'media':
+        require(not re.search(r'^(?:GALLERY |EXIT GalleryWatch=)', text, re.M), 'unexpected Gallery trace')
     if not ohm:
         require(not re.search(r'^(?:OHM (?:peer|forwarded)=|PROCESS OHM(?:Startup|Transport) )', text, re.M),
                 'unexpected OHM event transport')
@@ -684,13 +740,15 @@ def receipt(text, meta):
     services = DESKTOP if desktop else HANDOFF if system else SERVICES
     groups = DESKTOP_GROUPS if desktop else SYSTEM_GROUPS if system else GROUPS
     if shell:
-        services = (OHM if ohm else POLICY if policy else SHELL) | (FEEDBACK if haptics else {})
+        services = (FIFO_JOBS if fifo else OHM if ohm else POLICY if policy else SHELL) | (FEEDBACK if haptics else {})
         groups = (*SHELL_GROUPS, PLAYER, PLAYER_RESULT)
+        if fifo:
+            groups += (VIDEO_END,)
     routes = BUS_NAMES | {'ohmd': 'system org.freedesktop.ohm', CONTEXT: 'system com.nokia.policy.pcfd',
                           'dsme': 'system com.nokia.dsme', 'mce': 'system com.nokia.mce',
                           'sensord': 'system com.nokia.SensorService',
                           'xsession/mcompositor': 'session org.maemo.mcompositor.context'}
-    modules = {'ohmd': r'libohm_resource\.so', 'dbus': r'libexpat\.so', 'xsession/dbus': r'libexpat\.so',
+    modules = {FIFO: r'libc\.so\.6', 'ohmd': r'libohm_resource\.so', 'dbus': r'libexpat\.so', 'xsession/dbus': r'libexpat\.so',
                'dsme': r'/lib/dsme/dbusproxy\.so', 'mce': r'/usr/lib/mce/modules/libdisplay\.so',
                'sensord': r'libsensorfw\.so\.1', 'xomap': r'dummy_drv\.so',
                'xsession/mcompositor': r'libmcompositor\.so\.1',
@@ -707,7 +765,7 @@ def receipt(text, meta):
     for name, (role, program) in services.items():
         if rejoin and role == 'Keyboard':
             role = 'InitialKeyboard'
-        pid = process(role, program, 1000, modules.get(name, r'[^ ]+'))
+        pid = process(role, program, 0 if name == FIFO else 1000, modules.get(name, r'[^ ]+'))
         if name in routes:
             once('BUS '+routes[name]+' ', f'pid={pid} other=0')
         row = once('UP owner=session job='+name+' ', rf'outer=(\d+) inner=(\d+) parent={init}')
@@ -765,6 +823,14 @@ def receipt(text, meta):
         require(int(row[1]) > 1 and int(row[1]) not in seen and player not in {i for _, i in owners.values()},
                 'invalid player identity')
         seen.append(int(row[1]))
+        if fifo:
+            reader = owners[FIFO][1]
+            once('FIFO reader=', f'{reader} pipe=1')
+            once('FIFO VIDEO_END=', f'{reader} player={player}')
+            require(owners['ohmd'][1] < reader < owners[TIMED][1] and
+                    text.find('DESK job='+PLAYER+' ') < text.find('FIFO reader=') < text.find('UP end=player') and
+                    text.find('MPI welcome=1 ') < text.find('FIFO VIDEO_END=') < text.find('DESK stopped '),
+                    'wrong FIFO event order')
         once('MPI start=', rf'{player} renderer=\d+')
         once('DESK stopped ', 'ok=1 gone=1 requested=1')
         once('MPI reaped=', '1')
@@ -918,6 +984,10 @@ def receipt(text, meta):
             elif shell and name == PLAYER and phase == 'session':
                 require(state in ('stop/waiting', 'start/running, process '+str(player)), 'wrong animation owner')
                 continue
+            elif fifo and name == VIDEO_END and phase in ('session', 'final'):
+                require(state == ('start/running' if phase == 'final' or states[PLAYER] == 'stop/waiting'
+                                  else 'stop/waiting'), 'wrong VIDEO_END state')
+                continue
             elif ((shell and name in SIGNALS and phase in ('session', 'final')) or
                   (name == 'group-dbus' and active) or
                   (name == 'group-x' and 'xomap' in active) or
@@ -997,7 +1067,7 @@ def trace(rootfs, out):
         text = data.decode('utf-8')
         refs = list(original.edges(text))
         edges.extend((name, action, target) for action, target in refs)
-        role = 'service' if name in OHM | FEEDBACK | ANIMATION else 'group' if name in SHELL_GROUPS else 'excluded'
+        role = 'service' if name in FIFO_JOBS | FEEDBACK | ANIMATION else 'group' if name in SHELL_GROUPS else 'excluded'
         variables = sorted(set(re.findall(r'\$\{?([A-Z][A-Z0-9_]+)', '\n'.join(original.lines(text)))))
         jobs.append((name, queues[path], role, sha(data), ' '.join(variables)))
     for script in (original.RC, original.FIFO):

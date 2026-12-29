@@ -4,7 +4,7 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-const SERVICES: usize = 28;
+const SERVICES: usize = 29;
 const INIT: usize = SERVICES;
 const CLIPBOARD: usize = 21;
 const XORG: i32 = 3;
@@ -18,8 +18,9 @@ const SYSTEM_UI: i32 = 13;
 const KEYS: i32 = 14;
 const KEYBOARD: i32 = 15;
 const HOME: i32 = 16;
-const FEEDBACK: core::ops::RangeInclusive<i32> = 24..=26;
-const PLAYER: i32 = 27;
+const FIFO: usize = 24;
+const FEEDBACK: core::ops::RangeInclusive<i32> = 25..=27;
+const PLAYER: i32 = 28;
 
 // Only jobs needing a handoff receive a log and their own board channels.
 // No display controller, render node, USB or physical input descriptors.
@@ -260,6 +261,7 @@ impl Snapshot {
         self.owners[INIT].inner == 1
             && self.owners[..=HOME as usize].iter().all(|r| r.inner > 1)
             && self.owners[HOME as usize].inner == home
+            && self.owners[FIFO].inner > 1
             && self.owners[PLAYER as usize].inner > 1
     }
 
@@ -321,6 +323,30 @@ fn replacement(before: &Snapshot, after: &Snapshot, wm: Option<i32>, ime: i32) -
             *row == before.owners[i]
         }
     })
+}
+
+// Other BusyBox instances include the shell jobs and the service sleeps.
+// Only this exact script has the reader slot.
+fn fifo_reader(command: &[u8]) -> bool {
+    command == b"/bin/sh\0/etc/init/xsession/fifo-to-initctl.sh\0"
+}
+
+// The event job records two initctl status lines. A partial write, a stale
+// PID or another job must never complete the welcome animation.
+fn video_end(reader: i32, player: i32, receipt: &[u8]) -> bool {
+    let mut lines = receipt.split_inclusive(|c| *c == b'\n');
+    reader > 1
+        && player > 1
+        && reader != player
+        && lines
+            .next()
+            .and_then(|line| main_pid(b"xsession/fifo-to-initctl", line))
+            == Some(reader)
+        && lines
+            .next()
+            .and_then(|line| main_pid(b"xsession/mprogressindicator", line))
+            == Some(player)
+        && lines.next().is_none()
 }
 
 fn main_pid(group: &[u8], status: &[u8]) -> Option<i32> {
@@ -423,6 +449,25 @@ mod native {
     }
 
     // SAFETY: both callers supply bounded live buffers for this call only.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn up_fifo_reader(data: *const u8, len: usize) -> i32 {
+        // SAFETY: /proc command bytes belong to the synchronous caller.
+        fifo_reader(unsafe { core::slice::from_raw_parts(data, len) }) as i32
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn up_video_end(
+        reader: i32,
+        player: i32,
+        data: *const u8,
+        len: usize,
+    ) -> i32 {
+        // SAFETY: only the bytes returned by the receipt read are passed.
+        video_end(reader, player, unsafe {
+            core::slice::from_raw_parts(data, len)
+        }) as i32
+    }
+
     #[unsafe(no_mangle)]
     unsafe extern "C" fn up_bus_slot(data: *const u8, len: usize) -> i32 {
         bus_slot(unsafe { core::slice::from_raw_parts(data, len) })
@@ -975,6 +1020,28 @@ mod tests {
     }
 
     #[test]
+    fn only_the_current_fifo_and_player_can_end_the_movie() {
+        assert!(fifo_reader(
+            b"/bin/sh\0/etc/init/xsession/fifo-to-initctl.sh\0"
+        ));
+        assert!(!fifo_reader(
+            b"/bin/sh\0/etc/init/xsession/load-launcher.sh\0"
+        ));
+        assert!(!fifo_reader(
+            b"/bin/sh\0/etc/init/xsession/fifo-to-initctl.sh\0extra\0"
+        ));
+        let ok = b"xsession/fifo-to-initctl start/running, process 21\nxsession/mprogressindicator start/running, process 22\n";
+        assert!(video_end(21, 22, ok));
+        for n in 0..ok.len() {
+            assert!(!video_end(21, 22, &ok[..n]));
+        }
+        assert!(!video_end(20, 22, ok));
+        assert!(!video_end(21, 23, ok));
+        assert!(!video_end(22, 21, ok));
+        assert!(!video_end(21, 22, &[&ok[..], b"\n"].concat()));
+    }
+
+    #[test]
     fn player_is_a_required_child_until_home_and_must_leave_by_final() {
         assert_eq!(launcher_main(GCONF, 5), Some(true));
         assert_eq!(launcher_main(GCONF, 6), Some(false));
@@ -984,7 +1051,7 @@ mod tests {
             outer: 34,
             inner: 1,
         };
-        for i in 0..24 {
+        for i in 0..=FIFO {
             s.owners[i] = Owner {
                 outer: 100 + i as i32,
                 inner: 10 + i as i32,
@@ -995,13 +1062,17 @@ mod tests {
             outer: 89,
             inner: 8,
         };
+        let reader = s.owners[FIFO];
+        s.owners[FIFO] = Owner::default();
+        assert!(!s.playing(26));
+        s.owners[FIFO] = reader;
         assert!(s.playing(26));
         assert!(!s.playing(25));
-        assert!(s.matches(24, true));
-        assert!(!s.matches(27, true));
-        assert!(!s.ready(24));
+        assert!(s.matches(FIFO + 1, true));
+        assert!(!s.matches(PLAYER as usize, true));
+        assert!(!s.ready(FIFO + 1));
         s.owners[PLAYER as usize] = Owner::default();
-        assert!(s.ready(24));
+        assert!(s.ready(FIFO + 1));
     }
 
     #[test]
@@ -1080,7 +1151,7 @@ mod tests {
             [4, 3, 1, 2]
         );
         for slot in 0..SERVICES as i32 {
-            let allowed = matches!(slot, 3 | 9 | 11..=13 | 15 | 16 | 24..=27);
+            let allowed = matches!(slot, 3 | 9 | 11..=13 | 15 | 16 | 25..=28);
             assert_eq!(up_client(slot, slot as u8, 15, 0, 0), i32::from(allowed));
             assert_eq!(up_client(slot, slot as u8 + 1, 15, 0, 0), 0);
             assert_eq!(up_client(slot, slot as u8, 1, 0, 0), 0);

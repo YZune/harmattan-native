@@ -1418,8 +1418,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                    else None)
         result['ui_trace'] = replay_trace.check(session, text, version=meta['trace_version'], retain=events,
                                                 restart=restart)
-        if meta.get('upstart') in ('policy', 'ohm') and meta.get('probe') == 'history':
+        if meta.get('upstart') in ('policy', 'ohm', 'fifo') and meta.get('probe') == 'history':
             upstart.check_phone_handoff(text, events)
+        if meta.get('upstart') == 'fifo' and meta.get('probe') == 'media':
+            gallery = result['retail_ui']['media']['gallery']
+            gallery['foreground_us'] = pr13_layer.gallery_windows(text, events)
         if check_queue:
             linux739.check_read_queue(events)
     else:

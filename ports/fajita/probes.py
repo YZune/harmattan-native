@@ -646,6 +646,10 @@ def check_session(session, text, meta):
                 'Office'+title.removesuffix('Viewer'): ('usr/bin/office-tools', library),
             }))
     launcher = ui.launcher.check_runtime(text, meta)
+    if name == 'media':
+        import pr13_layer
+        import upstart
+        activation = pr13_layer.gallery_dispatch(text, traced=meta.get('upstart') in upstart.FIFO_MODES)
     launches = launcher['launches']
     if name == 'wallpaper':
         # DCP may boost an additional settings page in a separate process.
@@ -791,8 +795,9 @@ def check_session(session, text, meta):
                 'frozen Camera preview')
         result['capture'] = capture
     if name == 'media':
-        import pr13_layer
         result['media'] = pr13_layer.check_actions(text)
+        if activation:
+            result['media']['gallery'] = activation
     if name in probe_groups.OFFLINE_ICD:
         result['connectivity'] = connectivity.check_runtime(text, name)
     if name == 'raster':
