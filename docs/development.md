@@ -120,6 +120,16 @@ python3.12 -B ports/fajita/check_gles.py --plan-739
 
 Replace `test_drive.py` with the relevant [test module](architecture.md#find-the-right-change). The second command lists device checks without contacting a phone. [Extended graphics tests](../ports/fajita/gles.md#edit-and-check) additionally need the `aarch64-unknown-linux-musl` and `armv7-unknown-linux-gnueabihf` Rust targets. Run `python3.14 -B scripts/doctor.py graphics` to check for both target libraries. [X11 stress tests](../ports/fajita/README.md#validation) have separate dependencies.
 
+### Linux USB selection fixture
+
+```sh
+python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_start.py' -k LinuxUSBSelection -v
+```
+
+The [fixture](../ports/fajita/tests/test_start.py) models discovery separately from opening a port. Group each `tty` under its USB device before comparing vendor ID, product ID, product name and serial with the expected parent. In either enumeration order only `ttyStatus` belongs to the matching device. A wrong parent or a match without a serial child yields no port, even if another device has one. Two distinct matches are ambiguous and must stop selection, as in [the receiver](../ports/fajita/receiver.py).
+
+All identifiers are invented. The test reads no sysfs entries and opens no ports. It leaves the macOS requirement, pairing, slot checks and boot sequence unchanged.
+
 ## Check build tools
 
 After [setting up the local tools](build-from-scratch.md#build-with-one-entry-point), use `scripts/fajita.py doctor` with `--tools` and `--inputs` to select them. The standalone checks below still use environment variables. The desktop check asks Bison to parse the `%code requires` syntax used by Mesa. If the system version is too old, install Bison 3.8.2 in the build environment and keep that environment active.
