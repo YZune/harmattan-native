@@ -332,6 +332,44 @@ class QuickStart(unittest.TestCase):
         self.assertNotIn('RAM_VERIFIED', self.out.getvalue())
 
 
+def linux_status_port(parents, expected):
+    """Offline model of the receiver's selection rule, using invented Linux attributes."""
+    ports = {name for attributes, children in parents
+             if all(attributes.get(key) == value for key, value in expected.items())
+             for subsystem, name in children if subsystem == 'tty'}
+    if len(ports) > 1:
+        raise ValueError('ambiguous USB status interface')
+    return next(iter(ports), None)
+
+
+class LinuxUSBSelection(unittest.TestCase):
+    """A synthetic USB parent and its (subsystem, name) children. No host discovery."""
+
+    expected = dict(idVendor='demo-vendor', idProduct='demo-product', product='demo-status', serial='demo-a')
+    unrelated = (dict(expected, serial='demo-b'), [('tty', 'ttyOther')])
+
+    def test_one_tty_under_the_matching_parent_in_either_order(self):
+        target = (self.expected, [('input', 'eventDemo'), ('tty', 'ttyStatus')])
+        for tree in ([self.unrelated, target], [target, self.unrelated]):
+            self.assertEqual(linux_status_port(tree, self.expected), 'ttyStatus')
+
+    def test_wrong_parent(self):
+        for field in self.expected:
+            with self.subTest(field=field):
+                wrong = dict(self.expected, **{field: 'different'})
+                self.assertIsNone(linux_status_port([(wrong, [('tty', 'ttyStatus')])], self.expected))
+
+    def test_matching_parent_without_tty_cannot_borrow_one(self):
+        for children in ([], [('input', 'eventDemo')]):
+            tree = [(self.expected, children), self.unrelated]
+            self.assertIsNone(linux_status_port(tree, self.expected))
+
+    def test_two_matching_ports_are_ambiguous(self):
+        tree = [(self.expected, [('tty', 'ttyStatus'), ('tty', 'ttySecond')])]
+        with self.assertRaisesRegex(ValueError, 'ambiguous USB'):
+            linux_status_port(tree, self.expected)
+
+
 class Phone(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(evidence_directory())).resolve()
