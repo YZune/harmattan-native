@@ -120,6 +120,16 @@ python3.12 -B ports/fajita/check_gles.py --plan-739
 
 将 `test_drive.py` 换为相关的[测试模块](architecture.zh-CN.md#如何定位修改点)。第二条命令仅列出真机检查计划，不接触手机。[扩展图形测试](../ports/fajita/gles.zh-CN.md#日常修改与检查)另需 Rust 的 `aarch64-unknown-linux-musl` 和 `armv7-unknown-linux-gnueabihf` 目标库。用 `python3.14 -B scripts/doctor.py graphics` 检查这两个目标库。[X11 压力测试](../ports/fajita/README.zh-CN.md#验证)另有依赖。
 
+### Linux USB 串口选择样例
+
+```sh
+python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_start.py' -k LinuxUSBSelection -v
+```
+
+[测试样例](../ports/fajita/tests/test_start.py)把查找串口和打开串口分开。先将每个 `tty` 归到所属的 USB 设备，再核对父设备的厂商 ID、产品 ID、产品名和序列号。无论枚举顺序如何，只有 `ttyStatus` 属于目标设备。父设备不符或目标设备没有串口子设备时，即使其他设备有串口，也不返回任何端口。匹配到两个不同端口时，和[接收器](../ports/fajita/receiver.py)一样，必须停止选择。
+
+样例中的标识全部虚构。测试不读取 sysfs，也不打开串口。macOS 平台限制、配对、双槽检查和启动流程均保持不变。
+
 ## 检查构建工具
 
 按[统一入口指南](build-from-scratch.zh-CN.md#使用统一入口构建)准备本地工具后，可用 `scripts/fajita.py doctor` 加上 `--tools` 和 `--inputs` 选择工作目录，下方独立检查仍支持环境变量。桌面检查会让 Bison 解析 Mesa 所需的 `%code requires` 语法。若系统版本过旧，请在构建用的虚拟环境中安装 Bison 3.8.2，并保持该环境激活。
