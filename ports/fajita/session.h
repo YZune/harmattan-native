@@ -187,6 +187,44 @@ static void report_boost_cgroups(void) {
         count_cgroup_pids("ui"), count_cgroup_pids("apps"));
 }
 #endif
+#ifdef WITH_RETAIL_UI
+static void session_client(const char *path) {
+    if (!strcmp(path, "/usr/bin/smartsearch")) {
+        /* load-launcher spaces out the stock jobs. Wait in this
+         * child for the original miner's first pass on a fresh home. */
+        for (int i = 0; i < 250; ++i) {
+            if (!access("/home/user/.cache/tracker/first-index.txt", R_OK) &&
+                !access("/home/user/.cache/tracker/miner-applications-locale.txt", R_OK))
+                break;
+            usleep(20000);
+        }
+    }
+    if ((!strcmp(path, "/usr/bin/contactsd")
+#ifdef PROBE_HISTORY
+         || !strcmp(path, "/bin/history-check")
+#endif
+        ) &&
+        (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-contactsd.so", 1)))
+        _exit(125);
+#ifdef PROBE_OFFICE
+    if (!strcmp(path, "/usr/lib/tracker/tracker-miner-fs") && !seed_documents())
+        _exit(124);
+#endif
+#ifdef PROBE_MEDIA
+    if (!strcmp(path, "/usr/lib/tracker/tracker-miner-fs") && !seed_playlist())
+        _exit(124);
+#endif
+#ifdef PROBE_VIDEO
+    if (!strcmp(path, "/usr/lib/tracker/tracker-miner-fs") && !seed_videos())
+        _exit(124);
+#endif
+#if defined(DESKTOP_CHECK) || defined(PROBE_SHARE) || defined(PROBE_MEDIA)
+    if (!strcmp(path, "/usr/lib/tracker/tracker-miner-fs") && !seed_pictures())
+        _exit(124);
+#endif
+}
+#endif
+
 static pid_t launch(const char *name, char *const args[]) {
     int f = open(name, O_WRONLY | O_CLOEXEC | O_TRUNC | O_CREAT, 0600);
     if (f < 0)
@@ -311,39 +349,7 @@ static pid_t launch(const char *name, char *const args[]) {
              !strcmp(args[0], "/usr/bin/smartsearch") || !strcmp(args[0], "/usr/bin/feedengine") ||
              !strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs")) && setpriority(PRIO_PROCESS, 0, 5))
             _exit(125);
-        if (!strcmp(args[0], "/usr/bin/smartsearch")) {
-            /* load-launcher spaces out the stock jobs. Wait in this
-             * child for the original miner's first pass on a fresh home. */
-            for (int i = 0; i < 250; ++i) {
-                if (!access("/home/user/.cache/tracker/first-index.txt", R_OK) &&
-                    !access("/home/user/.cache/tracker/miner-applications-locale.txt", R_OK))
-                    break;
-                usleep(20000);
-            }
-        }
-        if ((!strcmp(args[0], "/usr/bin/contactsd")
-#ifdef PROBE_HISTORY
-             || !strcmp(args[0], "/bin/history-check")
-#endif
-            ) &&
-            (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-contactsd.so", 1)))
-            _exit(125);
-#ifdef PROBE_OFFICE
-        if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_documents())
-            _exit(124);
-#endif
-#ifdef PROBE_MEDIA
-        if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_playlist())
-            _exit(124);
-#endif
-#ifdef PROBE_VIDEO
-        if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_videos())
-            _exit(124);
-#endif
-#if defined(DESKTOP_CHECK) || defined(PROBE_SHARE) || defined(PROBE_MEDIA)
-        if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_pictures())
-            _exit(124);
-#endif
+        session_client(args[0]);
         if (!strcmp(args[0], "/usr/bin/meegotouchhome")) {
             if (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-paint.so" RASTER_EXTRA
                                            " /usr/lib/fajita-app-gl/libGLESv2.so", 1) ||
@@ -490,6 +496,7 @@ static void report_history_clients(void) {
 #endif
 #ifdef WITH_RETAIL_UI
 #include "sysuid.h"
+#include "upstart.h"
 #include "xsession.h"
 #include "search_peer.h"
 #if defined(PROBE_CONNECTIVITY) || defined(WCN739_DRIVER) || defined(WCN739_MOBILE)
@@ -554,7 +561,13 @@ static int start_buses(void) {
         !run("PR1.3 system bus", (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus",
              "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames", NULL}, "org.freedesktop.DBus"))
         return 0;
+#ifdef PR13_UPSTART
+    if (!up_boot())
+        return 0;
+    config_pid = up_owners[0];
+#else
     config_pid = launch("/tmp/gconf.log", (char *[]){"/usr/lib/gconf2/gconfd-2", NULL});
+#endif
     if (config_pid <= 1 || setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
         return 0;
     session_bus_pid = launch("/tmp/session-bus.log", (char *[]){"/bin/dbus-daemon", "--session", "--nofork", NULL});
@@ -657,7 +670,9 @@ static void start_view(void) {
     }
 #endif
 #ifdef WITH_RETAIL_UI
+#ifndef PR13_UPSTART
     child_status(&config_pid, "gconf");
+#endif
     process_report(config_pid, "GConf", "libgconf-2.so");
 #else
     pid_t config = launch("/tmp/gconf.log", (char *[]){"/usr/lib/gconf2/gconfd-2", 0});
@@ -1016,7 +1031,9 @@ static void start_view(void) {
         return;
     }
 #endif
+#ifndef PR13_UPSTART
     start_session_jobs();
+#endif
 #endif
 #ifdef WITH_MCOMPOSITOR
     process_report(xpid, "XServer", "dummy_drv.so");
@@ -1090,6 +1107,9 @@ static void start_view(void) {
         !prepare_pid("/var/run/icd2.pid"))
         say("MOBILE pid-file-error\n");
 #endif
+#ifdef PR13_UPSTART
+    start_session_jobs();
+#endif
     run("PR1.3 bus owners", (char *[]){"/bin/bus-check", NULL}, "BUSES distinct=1");
 #ifdef PROBE_CELLULAR
     run("PR1.3 cellular before", (char *[]){"/bin/cellular", "before", NULL}, "CELL before ");
@@ -1097,8 +1117,12 @@ static void start_view(void) {
 #ifdef PROBE_CONNECTIVITY
     run("PR1.3 ICD before", (char *[]){"/bin/bus-check", "before", NULL}, "ICD before active=0");
 #endif
-    for (int i = 0; i < 250 && smartsearch > 1 && !search_index_ready(); ++i)
+    for (int i = 0; i < 250 && smartsearch > 1 && !search_index_ready(); ++i) {
+#ifdef PR13_UPSTART
+        poll_indicator();
+#endif
         usleep(20000);
+    }
     report_session_jobs();
     report_search_peer(smartsearch, "startup");
     poll_policy();
@@ -1233,7 +1257,9 @@ static void check_view(void) {
         process_report(sensor_pid, "SensorPose", "/usr/lib/sensord/liborientationsensor.so");
         process_report(sensor_pid, "SensorContext", "/usr/lib/sensord/libcontextsensor.so");
     }
+#ifndef PR13_UPSTART
     child_status(&config_pid, "gconf");
+#endif
     child_status(&mapper, "mapper");
 #ifdef PROBE_CONNECTIVITY
     child_status(&icd_pid, "icd2");

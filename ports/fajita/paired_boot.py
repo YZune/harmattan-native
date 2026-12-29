@@ -593,6 +593,9 @@ def check_expired_scan(profile, meta, folder, preflight):
 
 def check_target(profile, meta, *, panel=False):
     validate_profile(profile)
+    require(('upstart' in profile) == ('upstart' in meta) and
+            ('upstart' not in meta or (panel and profile['upstart'] is True and meta['upstart'] is True)),
+            'unpaired Upstart experiment')
     require(('pr13_sha256' in profile) == ('pr13_layer' in meta), 'unpaired PR1.3 layer')
     if 'pr13_layer' in meta:
         import pr13_layer

@@ -438,10 +438,23 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
     # PID 1 uses the same process placement and weights as the display governor.
     # Its static link discards unrelated sections, including the display ABI.
     scanout = rust_library(scratch, 'scanout')
+
+    def media_entries():
+        from core.pr13.media_actions import mounts
+        return '-DPR13_ENTRIES='+','.join(f'"/{path}"' for path in mounts('-DPROBE_MEDIA=1' in flags))
+
     for source, dest in native:
         opts = init_flags if dest == 'init' else ()
+        native_libs = [scanout] if dest == 'init' else []
+        if dest == 'init' and '-DPR13_UPSTART=1' in flags:
+            native_libs.append(rust_library(scratch, 'upstart'))
+            import upstart
+            if '-DPR13_MEDIA=1' in flags:
+                opts = (*opts, media_entries())
+            opts = (*opts, '-DUPSTART_NAMES='+','.join(f'"{name}"' for name in upstart.SERVICES),
+                    '-DUPSTART_PROGRAMS='+','.join(f'"{p}"' for _, p in upstart.SERVICES.values()))
         compile_one(dest, *arm64, *flags, *opts, '-static', '-Wl,--gc-sections,-s', start, init,
-                    SRC/source, *([scanout] if dest == 'init' else []), musl/'lib'/'libc.a', builtins, fini)
+                    SRC/source, *native_libs, musl/'lib'/'libc.a', builtins, fini)
     if '-DWITH_HARDWARE=1' in flags:
         kernels = ['scale']
         if '-DWITH_RETAIL_UI=1' in flags:
@@ -537,9 +550,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 if any(f.startswith('-DPR13_LAYER_SECONDS=') for f in flags):
                     adapter = [rust_library(scratch, 'retail_layer')]
                     if '-DPR13_MEDIA=1' in flags:
-                        from core.pr13.media_actions import mounts
-                        entries = mounts('-DPROBE_MEDIA=1' in flags)
-                        opts.append('-DPR13_ENTRIES='+','.join(f'"/{path}"' for path in entries))
+                        opts.append(media_entries())
                 from retail_ui import desktop_files
                 from startup_audio import DECODER
                 if '-DWCN739_MOBILE=1' in flags:

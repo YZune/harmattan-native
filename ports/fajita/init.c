@@ -211,6 +211,9 @@ static void as_user(void) {
     if (setgroups(0, NULL) || setgid(1000) || setuid(1000) || getuid() != 1000)
         _exit(126);
 }
+#ifdef PR13_UPSTART
+static void poll_indicator(void);
+#endif
 static int run(const char *tag, char *const argv[], const char *expected) {
     int f = open("/tmp/out", O_CREAT | O_TRUNC | O_RDWR | O_CLOEXEC, 0600);
     if (f < 0)
@@ -242,6 +245,9 @@ static int run(const char *tag, char *const argv[], const char *expected) {
     }
     long end = ms() + 9000;
     while (1) {
+#ifdef PR13_UPSTART
+        poll_indicator();
+#endif
         int r = waitpid(p, &status, WNOHANG);
         if (r == p)
             break;
@@ -332,9 +338,60 @@ static int cgroup_ready;
 #else
 #define MAX_IDLE_SECONDS 0
 #endif
+static void base_environment(void) {
+    clearenv();
+    setenv("USER", "user", 1);
+    setenv("LOGNAME", "user", 1);
+    setenv("HOME", "/home/user", 1);
+#ifdef WITH_HARDWARE
+    setenv("PULSE_RUNTIME_PATH", "/run/pulse", 1);
+    setenv("PULSE_STATE_PATH", "/run/pulse", 1);
+    setenv("PULSE_COOKIE", "/run/pulse/cookie", 1);
+    setenv("PULSE_SERVER", "unix:/run/pulse/native", 1);
+#ifdef WITH_RETAIL_UI
+    /* Repeated external scanner launches can stall a boosted applet.
+     * Let GStreamer register the pinned plugins in process. */
+    setenv("GST_REGISTRY_FORK", "no", 1);
+    setenv("GST_REGISTRY", "/home/user/.cache/registry.arm.bin", 1);
+    setenv("GST_PLUGIN_SCANNER", "/usr/lib/gstreamer-0.10/gst-plugin-scanner", 1);
+#endif
+#endif
+    setenv("TMPDIR", "/tmp", 1);
+    setenv("PATH", "/bin", 1);
+    setenv("LC_ALL", "C", 1);
+#ifndef WITH_RETAIL_UI
+    setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
+    setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/tmp/unused-system", 1);
+#endif
+}
+
+#ifdef PR13_UPSTART
+static int user_service(int argc, char **argv) {
+    const char *job = getenv("UPSTART_JOB");
+    if (argc != 2 || getuid() || getppid() != 1 || !job)
+        return 2;
+    for (int i = 0; i < UP_COUNT; ++i) {
+        if (strcmp(up_names[i], job) || strcmp(up_programs[i], argv[1]))
+            continue;
+        as_user();
+        base_environment();
+        session_environment();
+        setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1);
+        setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
+        session_client(argv[1]);
+        execl(argv[1], argv[1], (char *)NULL);
+        return 127;
+    }
+    return 2;
+}
+int main(int argc, char **argv) {
+    if (getpid() != 1)
+        return user_service(argc, argv);
+#else
 int main(void) {
     if (getpid() != 1)
         return 2;
+#endif
     long start = ms();
 #ifdef INSTALLED_DESKTOP
     /* The installed system has no session deadline. Require independent
@@ -507,30 +564,7 @@ int main(void) {
     /* Keep the text report in RAM and on the paired USB link. */
     say("BOOT_LOGO graphics=%d\n", startup_graphics());
 #endif
-    clearenv();
-    setenv("USER", "user", 1);
-    setenv("LOGNAME", "user", 1);
-    setenv("HOME", "/home/user", 1);
-#ifdef WITH_HARDWARE
-    setenv("PULSE_RUNTIME_PATH", "/run/pulse", 1);
-    setenv("PULSE_STATE_PATH", "/run/pulse", 1);
-    setenv("PULSE_COOKIE", "/run/pulse/cookie", 1);
-    setenv("PULSE_SERVER", "unix:/run/pulse/native", 1);
-#ifdef WITH_RETAIL_UI
-    /* Repeated external scanner launches can stall a boosted applet.
-     * Let GStreamer register the pinned plugins in process. */
-    setenv("GST_REGISTRY_FORK", "no", 1);
-    setenv("GST_REGISTRY", "/home/user/.cache/registry.arm.bin", 1);
-    setenv("GST_PLUGIN_SCANNER", "/usr/lib/gstreamer-0.10/gst-plugin-scanner", 1);
-#endif
-#endif
-    setenv("TMPDIR", "/tmp", 1);
-    setenv("PATH", "/bin", 1);
-    setenv("LC_ALL", "C", 1);
-#ifndef WITH_RETAIL_UI
-    setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
-    setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/tmp/unused-system", 1);
-#endif
+    base_environment();
 #ifdef USB_GADGET
     if (gadget())
         say("configfs error %s\n", strerror(errno));
@@ -829,6 +863,20 @@ int main(void) {
             power_sample(1);
 #ifdef WITH_PERFORMANCE
             performance_end();
+#endif
+#ifdef PR13_UPSTART
+#ifdef PROBE_HISTORY
+            for (int i = 0; i < 20 && bridge > 1; ++i) {
+                usleep(10000);
+                poll_display_exit();
+            }
+            int recovery = strstr(report, "\nEXIT bridge=0\n") && strstr(report, "\nEXIT history-check=0\n") &&
+                           strstr(report, "label=final_home front=home ");
+#else
+            int recovery = 0;
+#endif
+            if (up_pid > 1 && !up_shutdown(recovery))
+                say("UP shutdown=failed\n");
 #endif
             say("VIEWER_EXIT=finished\n");
 #ifdef WITH_USB

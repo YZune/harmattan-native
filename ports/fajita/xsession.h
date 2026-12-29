@@ -12,6 +12,23 @@ static pid_t music_index;
 #endif
 
 static void start_session_jobs(void) {
+#ifdef PR13_UPSTART
+#ifdef PR13_MEDIA
+    if (!up_media()) {
+        say("UP media=failed\n");
+        return;
+    }
+#endif
+    if (!up_session()) {
+        say("UP session=failed\n");
+        return;
+    }
+    pid_t *targets[] = {&config_pid, &miner, &session_agent, &contactsd, &history,
+                        &clipboard, &smartsearch, &feedengine};
+    _Static_assert(sizeof targets / sizeof *targets == UP_COUNT, "Upstart service observers");
+    for (int i = 0; i < UP_COUNT; ++i)
+        *targets[i] = up_owners[i];
+#else
     /* The original miner owns the Files service on the session bus.
      * MyDocs is ready before discovery. Only Gallery and Office replays seed it. */
     miner = launch("/tmp/miner.log", (char *[]){"/usr/lib/tracker/tracker-miner-fs", NULL});
@@ -26,6 +43,7 @@ static void start_session_jobs(void) {
     smartsearch = launch("/tmp/smartsearch.log", (char *[]){"/usr/bin/smartsearch", NULL});
     /* Offline member of group-nw-apps. Do not start the radio jobs. */
     feedengine = launch("/tmp/feedengine.log", (char *[]){"/usr/bin/feedengine", NULL});
+#endif
 }
 
 static void report_session_jobs(void) {
@@ -51,6 +69,9 @@ static void report_session_jobs(void) {
 }
 
 static void poll_session_jobs(void) {
+#ifdef PR13_UPSTART
+    child_status(&up_pid, "Upstart");
+#else
     child_status(&miner, "tracker-miner-fs");
     child_status(&session_agent, "ohm-session-agent");
     child_status(&contactsd, "contactsd");
@@ -58,6 +79,7 @@ static void poll_session_jobs(void) {
     child_status(&clipboard, "clipboard");
     child_status(&smartsearch, "smartsearch");
     child_status(&feedengine, "feedengine");
+#endif
 #ifdef PROBE_HISTORY
     child_status(&history_check, "history-check");
 #endif

@@ -332,6 +332,8 @@ The 30-minute interactive image and the resident candidate and its RAM rehearsal
 
 ## Session services
 
+The following description covers the default boot. The [phase 3 experiment](upstart.md) uses retail Upstart for GConf and seven session services on dedicated offline RAM replays.
+
 The [input list](xsession.py) pins the PR1.3 jobs under `/etc/init/xsession`, their original binaries, the local contacts plugins and the CommHistory activation files. PID 1 exports the session bus PID and address and writes `/tmp/session_bus_address.user`. After launching Home it starts the [offline subset](xsession.h) of `group-load-launcher` in job order as UID 1000. The miner, OHM agent, contactsd and smartsearch retain nice level 5. PID 1 monitors exits directly. The RAM system omits Upstart's load-based spacing, respawn and reboot policies.
 
 * **Playback** — After the file miner, `ohm-session-agent` owns `org.freedesktop.ohm_session_agent` on the session bus and announces the session to OHM on the system bus. The same `ohmd` loads `libohm_media.so` and provides `org.maemo.Playback.Manager` on the session bus. The [observer](session_bus.h) subscribes before calling `GetMute` and checks the separate Boolean `Mute` signal from that owner.

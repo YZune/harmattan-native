@@ -191,6 +191,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     init = tree.resolve('init')
     import pr13_layer
     pr13_layer.verify(folder, tree, meta)
+    import upstart
+    upstart.verify(tree, meta)
     appgles.verify_reference(tree, meta)
     import hot_time
     hot_time.verify(tree, meta, folder)
@@ -1244,6 +1246,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     text = report.decode(errors='replace')
     import pr13_layer
     pr13_layer.receipt(text, meta)
+    import upstart
+    upstart_info = upstart.receipt(text, meta)
     require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'wrong panel run')
     if meta['mode'] == 'ui-check':
         check_ui_report_space(report, limit)
@@ -1383,6 +1387,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = retail_ui.feedback.enabled(meta)
         result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics)
+        if upstart_info is not None:
+            result['retail_ui']['upstart'] = upstart_info
         retail_ui.xsession.check_search_peer(text, query=meta.get('probe') == 'search')
         result['retail_ui']['xsession'] = retail_ui.xsession.check_runtime(
             text, replay=bool(meta.get('desktop_check')), history=meta.get('probe') == 'history')

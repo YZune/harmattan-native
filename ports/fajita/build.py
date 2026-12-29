@@ -265,6 +265,13 @@ def assemble(args):
         require(retail_mode and args.panel_usb and args.chinese and not
                 (ui_check or probe or performance or resident_mode or args.storage_survey),
                 'use a separate paired offline desktop for manual feedback')
+    boot_jobs = getattr(args, 'pr13_upstart', False)
+    if boot_jobs:
+        import upstart
+        require(args.offline and retail_mode and args.panel_usb and probe in ('history', 'media') and
+                not any((resident_mode, args.storage_survey, companion, performance, manual_feedback, ui_check,
+                         retina, wcn, getattr(args, 'camera', None), getattr(args, 'install_plan', None))),
+                '--pr13-upstart requires an isolated offline history or media replay')
     layer = getattr(args, 'pr13_layer', None)
     media = getattr(args, 'pr13_media', False) or probe == 'media'
     require(not media or layer, 'media projection requires --pr13-layer')
@@ -431,6 +438,8 @@ def assemble(args):
         require(getattr(args, 'boot_audit', False) and args.system_ui and args.panel_usb,
                 'rescue copy needs a dedicated paired boot audit')
         flags.append('-DWITH_RESCUE_COPY=1')
+    if boot_jobs:
+        flags.append('-DPR13_UPSTART=1')
     if layer:
         flags.append(f'-DPR13_LAYER_SECONDS={pr13_layer.SECONDS}')
         if media:
@@ -589,6 +598,8 @@ def assemble(args):
             if probe == 'wlancond':
                 connectivity.install_control(tree, bundle.parent/'obj')
             xsession.select(retail)
+            if boot_jobs:
+                upstart.select(retail)
             checks = probe_groups.members(probe)
             if 'office' in checks:
                 for name, data in office.samples().items():
@@ -643,6 +654,8 @@ def assemble(args):
             if wcn == 'station':
                 wcn_station.install(tree, web=network, resident=resident_mode)
             desktop.install(tree, music=apps_check)
+            if boot_jobs:
+                upstart.install(tree)
             if probe == 'media':
                 tree.file('etc/MediaTest.m3u', desktop.MEDIA_LIST)
             if resident_mode:
@@ -796,6 +809,8 @@ def assemble(args):
             report['threads'] = True
         if desktop_check or apps_check:
             report['workload'] = True
+    if boot_jobs:
+        report['upstart'] = True
     if layer:
         report['pr13_layer'] = layer_info
     report['kernel_release'] = release
@@ -823,6 +838,7 @@ def main(argv=None):
                         help='use the host xz command for a faster, slightly larger XZ image')
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
+    parser.add_argument('--pr13-upstart', action='store_true', help='run the reviewed session jobs with retail Upstart')
     parser.add_argument('--pr13-media', action='store_true', help='bind original PR1.3 media actions from the RAM layer')
     parser.add_argument('--pr13-layer', type=Path, metavar='FILE',
                         help='mount a private, byte-exact retail image in offline RAM only')

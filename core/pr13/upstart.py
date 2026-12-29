@@ -1,0 +1,83 @@
+"""Read Harmattan job declarations and script references without executing shell."""
+import re
+
+from tools.host.checks import require
+
+PREFIX = 'etc/init/'
+LAUNCHER = PREFIX+'xsession/load-launcher.sh'
+FIFO = PREFIX+'xsession/fifo-to-initctl.sh'
+RC = 'etc/init.d/rcS'
+
+
+EXECUTABLES = {
+    'sbin/init': ('sbin/init', 'ba1d79c403103d84c379b232e51ca9d0b9de3346b88e5e4b657919eead987d7c'),
+    'sbin/initctl': ('sbin/initctl', '1fa047621dadce499670ec2d51a8bad5ba8f0911347b88201b4762ea15d2b597'),
+    'lib/libnih.so.1': ('lib/libnih.so.1.0.0', '363cce477af5e068c7007cac5264ab561dfadbf9d9440bd353c3d1e65b2f7fed'),
+    'lib/libnih-dbus.so.1': ('lib/libnih-dbus.so.1.0.0', '2aaf4456846a080637287b7456ffbfd8f7bef8c5fe2604d3c1aabd1fc70509c5'),
+    LAUNCHER: (LAUNCHER, '71834005edc769dced59848e74498edcf821cccbbe8a03efc0b904a4fef844d9'),
+}
+INPUTS = {
+    'etc/init/xsession.conf': '4fa1dbfb31f30b9c441105b08586c1e9e238d31b4b8536b6873ee0e1c4765027',
+    'etc/init.conf': '1b74657ce77cee67c38cb9e4de0523fe480b3a20bc874e1bec4065341b11e9e3',
+    'etc/init/gconfd.conf': '0b6f7386d3c56b19c6222554c759936d0e709322d21d8a81be40a8ba09e526ae',
+    'etc/init/group-dbus.conf': '5cd0de1055dd11238a3020ff774bb5a7bed36055e4b332433658d0cd8dce4ca5',
+}
+
+def lines(text):
+    for line in text.replace('\\\n', ' ').splitlines():
+        line = re.split(r'(?:^|\s)#', line, maxsplit=1)[0].strip()
+        if line:
+            yield ' '.join(line.split())
+
+
+def load_order(text):
+    command, = [s for s in lines(text) if s.startswith('/'+LAUNCHER+' ')]
+    path, high, count, prefix, *names = command.split()
+    require((path, high, count, prefix) == ('/'+LAUNCHER, '0', '1', 'xsession') and
+            names and len(names) == len(set(names)) and all(re.fullmatch('[a-z0-9-]+', n) for n in names),
+            'unexpected retail load launcher')
+    return tuple(prefix+'/'+name for name in names)
+
+
+def edges(text):
+    """Reference graph only. Keep condition expressions and unresolved variables visible."""
+    variables = {}
+    for line in lines(text):
+        if m := re.fullmatch(r'([A-Z_]+)=["\']?([A-Z_0-9]+)["\']?', line):
+            variables.setdefault(m[1], []).append(m[2])
+        if m := re.fullmatch(r'(start on|stop on) (.+)', line):
+            yield m.groups()
+        elif line in ('/'+RC, 'exec /'+FIFO):
+            yield 'script', line.removeprefix('exec ')
+        elif line.startswith('/sbin/telinit '):
+            yield 'runlevel', line.split()[1]
+            for value in variables.get('RUNLEVEL', []):
+                yield 'possible runlevel', value
+        elif line.removeprefix('exec ').startswith('/'+LAUNCHER+' '):
+            if line.startswith('/'+LAUNCHER+' 0 1 xsession '):
+                for name in load_order(text):
+                    yield 'load', name
+            else:
+                yield 'dynamic', line
+        else:
+            for match in re.finditer(r'(?:^|; |&& |\|\| |then |exec )(?:/sbin/)?(?:initctl (?:--quiet )?)?'
+                                     r'(start|stop|emit) (?:--no-wait )?["\']?([A-Za-z0-9_$./-]+)', line):
+                action, dest = match.groups()
+                if dest.startswith('$'):
+                    yield 'dynamic '+action, dest
+                    for value in variables.get(dest[1:], []):
+                        yield 'possible '+action, value
+                else:
+                    yield action, dest
+
+
+def script_edges(path, text):
+    if path == FIFO:
+        # The original reader only relays this case arm. Emergency-call
+        # commands pause/resume tasks separately and are not FIFO events.
+        cases, = [s[:-1].split(' | ') for s in lines(text) if s.startswith('VIDEO_END | ') and s.endswith(')')]
+        require('initctl emit --no-wait "$a"' in text and
+                all(re.fullmatch('[A-Z_]+', s) for s in cases), 'unknown FIFO contract')
+        for event in cases:
+            yield 'fifo emit', event
+    yield from edges(text)
