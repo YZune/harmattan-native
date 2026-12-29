@@ -1,0 +1,90 @@
+# Carrying the complete PR1.3 filesystem in OnePlus 6T RAM
+
+[简体中文](pr13-layer.zh-CN.md) · [Phase 1 audit](pr13-audit.md) · [Porting plan](../../docs/pr13-port-plan.md)
+
+## Result and scope
+
+On 2026-12-29 the paired 6T mounted the complete 4 GiB retail ext4 read-only with the pinned Linux 7.3.9 kernel. The original bytes preserve directories, links, ownership, modes, timestamps and extended attributes. The existing 6T PID 1, hardware pack, temporary home and original mcompositor desktop remain in use. The experiment leaves the active root, retail Upstart and device-service startup unchanged. Ordinary desktop builds omit this payload.
+
+All retail files arrive in the read-only layer. Reviewed bindings determine which paths desktop processes see. Mounting whole directories over the drivers, startup scripts or bus policies would break the current boot prerequisites. Extend coverage by original provider and its related actions, reviewing exceptions and observing actual calls each time.
+
+## Capacity and cost
+
+| Measurement | Result |
+|---|---:|
+| Retail ext4 length | 4,294,967,296 B |
+| Regular files counted once per inode | 1,744,018,459 B |
+| Separate USB payload including lengths | 1,075,438,040 B |
+| 1,024 records in the boot image | 69,632 B |
+| Backing allocation on the 6T | 1,874,329,600 B |
+| Boot image / hardware pack in the mount-only run | 59,703,296 / 103,145,867 B |
+| Request through mount and first read | 80,869 ms |
+| Of which first open and read of 32 bytes from defaults.list | 1,098 µs |
+| Host repack and full decode check, wall time / peak process RSS | 27.36 s / 77,725,696 B |
+
+Repacking produced byte-identical output. Phone timing includes USB, decompression, readback and mount. The hardware pack and UI startup run separately. Backing allocation excludes the rest of the system. The mount-only run reached the desktop without interaction. Its three GLES swaps fell below the minimum of ten. Retain this failure and keep full desktop acceptance pending. About 81 extra seconds and 1.75 GiB of backing make this suitable for experiments. Daily and installed layouts stay unchanged.
+
+The following host estimates use each regular inode's first sorted path and zlib level 3 per file. They describe opportunities for splitting the payload. Actual transport uses ext4 pages and was measured as a whole.
+
+| Group | Regular inodes | Original bytes | Compressed per file, bytes |
+|---|---:|---:|---:|
+| Base and other | 21,769 | 711,131,845 | 311,357,592 |
+| Applications and assets | 18,418 | 212,372,819 | 143,454,871 |
+| Locale directories | 3,802 | 40,327,796 | 14,002,639 |
+| Three large game directories | 2,604 | 780,185,999 | 613,936,720 |
+
+## Build, transport and rollback
+
+1. Use the [locked inputs](../../docs/guest-inputs.md). The variables below refer to the retail ext4, a retained private evidence folder and a new replay build directory. Work from the repository root. Allow the [usual build space](../../docs/build-from-scratch.md) plus at least 1.25 GiB per independent payload.
+2. Append `--pr13-layer "$PRIVATE/retail.z"` to the [paired](README.md) offline 7.3.9 desktop build. Use the ordinary 120-second desktop to mount only. Add `--pr13-media` for manual media bindings. For the automated case use `--replay-739 media` which enables the bindings and isolated fixtures. Use a fresh folder per build. Keep radios, installed images, recovery, other diagnostics and companion sessions separate.
+3. Verify the boot image, hardware pack, layer and original independently. Retain the verified model, pairing, USB identity and A/B expectations. Add `pr13_sha256` with the layer's SHA-256 to the private per-image profile. The automated replay also needs `ui_check` and the single-use `--ui-check-once` request. Perform the paired checks with `status` under the build directory. Stop on any unexpected state, keep all requests, receipts and failures and never reuse a request.
+4. Use the last two commands below after normal return to verify the automatic replay and inventory. Omit the media probe for manual builds. Use the previous image and matching profile for an ordinary paired session. The layer, bindings and fixtures disappear at the end of the RAM session. No phone partition writes are required.
+
+```sh
+python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/retail.z"
+python3.12 -B ports/fajita/verify.py "$RUN" --rootfs "$ROOTFS" --check-shader \
+  --capture "$RUN/status" --require-hardware --probe media
+python3.12 -B ports/fajita/audit_pr13.py --rootfs "$ROOTFS" --measure-groups \
+  --image media="$RUN" --out "$PRIVATE/media-audit"
+```
+
+The [host tool](../../tools/host/retail_layer.py) records compressed and plain digests per 4 MiB page and rechecks the complete original against the input lock. The host sends a sequential stream on a single request. The [Rust loader](retail_layer/lib.rs) checks boot-owned lengths and compressed digests before decoding, verifies plaintext, skips zero blocks and reads back every page, including holes. Only this stage gets a 120-second allowance. The [C interface](retail_layer.h) connects existing USB, kernel digest, zlib and Linux mount calls. A separate 2 GiB tmpfs holds the backing file. The loader attaches a read-only loop device and unlinks the file. The ext4 mount is read-only with device nodes, set-ID bits and journal replay disabled. Each binding requires an absent destination at the original path and a read-only mount check.
+
+## Restore cross-application actions from retail declarations
+
+The [selection rules](../../core/pr13/media_actions.py) read all 108 keys and 18 targets from the original defaults.list. For GalleryInterface and MusicSuiteService they collect the related entries, then check hidden flags, methods, XML interfaces, plugins, activation files and the stock invoker. The desktop entries, icons, defaults.list, mimeinfo.cache, applications and playback engine retain their original contents. The restored actions keep their retail visibility flags.
+
+| Action | Keys | Original method | Evidence required |
+|---|---:|---|---|
+| galleryserviceaction | 15 | showMediaInFullScreen | Cold and warm Gallery with pixel matches for two different images |
+| musicsuiteinterface | 27 | play | Selected title, file opened by the player and repeat launch |
+| musicsuiteplaylistinterface | 6 | playPlaylist | Actual M3U parsing, two files opened in order, playback frames and exit |
+
+The static check reduced unresolved default keys from 60 to 12 and missing targets from nine to six with zero changed associations. The remainder covers contact by number, showmessage, videosheetplayerinterface, morpheus, ovistoreclient and web-search-generic. Resolution alone says nothing about codec support. Negative tests cover missing targets, triggers, XML, plugins, bus ownership permissions, consumers, libraries, runtime data and changed association tables.
+
+On a fresh temporary user volume the original lca-tool queries and triggers defaults as UID 1000. Compare the session bus owner, foreground window and actual process for every call. The test neither specifies an alternative application nor invokes a target method directly. The photos and sounds come from existing locked inputs. Before Tracker starts, copy two local tones and a relative M3U into the temporary Music folder without injecting database records. The C replay uses the existing PID 1 and X11 test interfaces to report known files and windows. The host checks ordering and pixels.
+
+**Retained failures.** With absolute file URLs in a test directory, the stock tool selected the right handler but Music reported an unsupported type and closed. Moving to MyDocs and restoring Tracker's original playlist extractor allowed Tracker to identify both MP3s and the M3U. Music still reported a playback error. The third run found the Totem parser library loaded without a call to its asynchronous parsing entry point. The retail Music application first checks the local file with libmagic and takes the playlist branch for a type starting with `text`. The desktop contained the shared library but omitted its retail database reached through `/usr/share/misc/magic.mgc`. This led to checking runtime data and relative symlinks as well as linked libraries.
+
+### Checking coverage
+
+Manual builds bind ten read-only files. Automated replay adds the original lca-tool for eleven. Create the database's relative link only after mounting its target. Checks prevent dangling archive links, masking existing files and USB-specified mount destinations. Count the actual desktop sources separately from the complete backing image.
+
+The replay's `coverage-media.tsv` partitions 51,885 original paths into 9,472 existing inputs, 11 bindings, 1,550 other matching desktop paths and 40,852 available only in the private layer. Existing inputs include relocated files. Other matching paths include directories, links and replacements. Inspect the `desktop` and `targets` columns for each path. The 682 selected retail ELF files have no unresolved static shared library dependencies. Cross-check actions, service names and dependencies in `actions.tsv`, `activation.tsv` and `needed.tsv`.
+
+## Device evidence and next steps
+
+The replay kept the same M3U, folder and tones after restoring `/etc/magic`, `/usr/share/file/magic.mgc` and its original relative link. A temporary diagnostic saw the stock Totem parser receive the playlist URL and emit both entries in order. The original QMAFW/GStreamer renderer opened the corresponding files sequentially. Comparing the reopened single track with its cold launch initially failed. The title matched but the control buttons differed after leaving the playlist. The checker now preserves the cold check and pins the full title and controls separately for each subsequent state. The saved capture passed offline rechecking with these distinct references. The initial failure remains on file.
+
+After removing the temporary parser diagnostics, an independent device replay passed on a fresh build. The frozen local Git tree was `ce779939d886` on phase 1 commit `d124679`. Only host tests and documentation changed subsequently. The RSS measurements include earlier hardware pack decompression in the loader process and exclude the complete kernel-backed filesystem.
+
+| Paired RAM replay | Layer stage | First read | Peak loader RSS | Fastboot return | Result |
+|---|---:|---:|---:|---:|---|
+| Temporary parser diagnostics | 80,663 ms | 894 µs | 358,872 KiB | 226 s | Saved capture passed rechecking |
+| Candidate without diagnostics | 80,642 ms | 850 µs | 359,052 KiB | 227 s | Independent device replay passed |
+
+Both runs produced 15 readbacks, five default actions and five swipe returns to Home. The same Gallery process opened the two specified photos. One Music process received the single track, playlist and single track again. The renderer opened files in order 1 → 3 → 4 → 1. Each foreground window matched its bus owner. Checks covered the original mcompositor, Nokia Swipe and hardware counters. Both kernel checks passed and both slots stayed unchanged. The final boot image was 59,559,936 bytes and the hardware pack was 103,145,161 bytes. Removing the cache option changed XZ block boundaries in one comparison. The raw CPIO, kernel and device tree were byte-identical. The mismatch remains on file. With the same compression recipe and a cold cache, `--compare-with` matched the boot image, hardware pack, retail layer and manifest exactly.
+
+**Acceptance scope.** This offline RAM diagnostic leaves L4, human visibility, real touch and listening checks pending. Evidence covers these two photos, local MP3s and the relative M3U. The other formats represented by the 48 resolved keys still need samples. External URLs, network streams and installed images remain untested. The usual 22 replays and independent Power check remain unchanged.
+
+**Next steps.** Derive each batch of providers, entries and related files from the full inventory. Check data dependencies such as libmagic alongside ELF, D-Bus and Tracker. Evaluate loading groups of private-only paths read-only and measure their individual latency and memory. Keep the complete original as the reference and the daily path unchanged. Then follow [phase 3](../../docs/pr13-port-plan.md) for retail events and startup ownership. Leave untested jobs unclassified.

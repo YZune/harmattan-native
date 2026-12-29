@@ -114,6 +114,7 @@ SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', 'com.nokia.syncui', 'com.no
             'com.nokia.mafw.renderer.MafwGstRendererPlugin.mafw_gst_renderer',
             'com.nokia.mafw.renderer.MafwGstRendererPlugin.mafw_gst_internal_video_renderer',
             *PLAYLISTS)
+MEDIA_LIST = b'#EXTM3U\n#EXTINF:10,Calendar 1\ntone3.mp3\n#EXTINF:30,Clock 1\ntone4.mp3\n'
 # Only the Music replay inserts a fixed album.
 # Durations are rounded to whole seconds. Dates are factory file mtimes.
 TRACKS = (
@@ -400,6 +401,10 @@ def verify(tree, meta):
             'unexpected desktop application set')
     if not enabled:
         return
+    media = meta.get('probe') == 'media'
+    require(('etc/MediaTest.m3u' in tree.rows) == media and
+            (not media or (tree.resolve('etc/MediaTest.m3u') == MEDIA_LIST and 'pr13_layer' in meta)),
+            'unexpected local media fixtures')
     music = bool(meta.get('apps_check'))
     require(tree.resolve(MODEL) == MODEL_VALUE, 'unexpected system information cache')
     require(meta['sources'].get(INFO_ORIGINAL) == dict(source=INFO_SOURCE, sha256=INFO_DIGEST) and
@@ -482,7 +487,7 @@ def verify(tree, meta):
             ('/'+PLAYBACK).encode() in adapter and
             PLAYLIST_STEM.encode() in tree.resolve(PLAYBACK) and
             b'_ZN12MafwPlaylist16getNewPlaylistIdEv' in tree.resolve(PLAYBACK), 'missing music integration')
-    query = music or meta.get('desktop_check') or any(case in ('office', 'video') for case in probe_groups.members(meta.get('probe')))
+    query = music or meta.get('desktop_check') or any(case in ('office', 'video', 'media') for case in probe_groups.members(meta.get('probe')))
     require(all(tree.resolve('bin/'+command) == tree.resolve('bin/busybox')
                 for command in ('date', 'sleep', 'mv', 'rm')) and
             b'/usr/bin/calendar_update_icon.sh' in service and b'icon-l-calendar-' not in service and
@@ -490,7 +495,7 @@ def verify(tree, meta):
                                                     b'org.harmattan.Fajita.Desktop', b'fajita-settings')) and
             b'/bin/events' not in init and (b'/etc/media.rq' in init) == music and
             (b'/home/user/MyDocs/Pictures' in init) ==
-            (bool(meta.get('desktop_check')) or 'share' in probe_groups.members(meta.get('probe'))) and
+            (bool(meta.get('desktop_check')) or 'share' in probe_groups.members(meta.get('probe')) or meta.get('probe') == 'media') and
             (b'nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date' in init) == bool(meta.get('desktop_check')) and
             (b'/usr/bin/tracker-sparql' in init) == bool(query) and
             b'TrackerReadAccess' in adapter and b'TrackerWriteAccess' in adapter and

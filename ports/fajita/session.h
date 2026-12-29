@@ -84,7 +84,7 @@ static pid_t cellular_pid;
 #endif
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_CAMERA) || defined(PROBE_TERMINAL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_MEDIA) || defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_CAMERA) || defined(PROBE_TERMINAL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -332,11 +332,15 @@ static pid_t launch(const char *name, char *const args[]) {
         if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_documents())
             _exit(124);
 #endif
+#ifdef PROBE_MEDIA
+        if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_playlist())
+            _exit(124);
+#endif
 #ifdef PROBE_VIDEO
         if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_videos())
             _exit(124);
 #endif
-#if defined(DESKTOP_CHECK) || defined(PROBE_SHARE)
+#if defined(DESKTOP_CHECK) || defined(PROBE_SHARE) || defined(PROBE_MEDIA)
         if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_pictures())
             _exit(124);
 #endif
@@ -1133,8 +1137,14 @@ static void inspect_video(void) {
 }
 #endif
 
+#ifdef PROBE_MEDIA
+#include "media_probe.h"
+#endif
 static void check_view(void) {
     poll_display_exit();
+#ifdef PROBE_MEDIA
+    poll_media();
+#endif
 #ifdef UI_CHECK
     launch_check();
 #endif

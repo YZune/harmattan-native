@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Input lock](inputs.json) · [Original media](../../docs/guest-media.json) · [Notices](../../NOTICE)
 
-The [PR1.3 inventory](pr13-audit.md) compares the retail filesystem, startup jobs and application entry points across five builds. The [porting plan](../../docs/pr13-port-plan.md) describes how to restore missing actions and evaluate retail startup.
+The [PR1.3 inventory](pr13-audit.md) compares the retail filesystem, startup jobs and application entry points across five builds. The [porting plan](../../docs/pr13-port-plan.md) describes how to restore missing actions and evaluate retail startup. The [phase 2 experiment](pr13-layer.md) covers the full read-only layer and media actions.
 
 The default temporary boot targets the **OnePlus 6T (fajita)**. A 64-bit SDM845 Linux kernel boots from RAM. Its ARM compatibility support runs 32-bit ARM programs from the Nokia N9 firmware directly on the phone. The installed OS does not participate in the temporary boot. Building, booting and verification do not run QEMU.
 

@@ -758,7 +758,7 @@ int main(void) {
 #endif
                 if (started)
                     start_view();
-            } else if (loader < 0 || ms() - start > 15000) {
+            } else if (loader < 0 || ms() - start > 15000 + 1000 * LAYER_WAIT) {
                 say("Early return: compositor extension unavailable\n");
                 finish_at = ms() + 2600;
             }

@@ -534,6 +534,12 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 elif any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
                     adapter = [rust_library(scratch, 'wcn739')]
             if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:
+                if any(f.startswith('-DPR13_LAYER_SECONDS=') for f in flags):
+                    adapter = [rust_library(scratch, 'retail_layer')]
+                    if '-DPR13_MEDIA=1' in flags:
+                        from core.pr13.media_actions import mounts
+                        entries = mounts('-DPROBE_MEDIA=1' in flags)
+                        opts.append('-DPR13_ENTRIES='+','.join(f'"/{path}"' for path in entries))
                 from retail_ui import desktop_files
                 from startup_audio import DECODER
                 if '-DWCN739_MOBILE=1' in flags:

@@ -9,7 +9,12 @@
 #ifdef WITH_MCOMPOSITOR
 /* The driver pack, initial sensor reads, display and WM precede the UI
  * timer. Keep the sound children alive for that same bounded session. */
-#define COMPOSITOR_LIFETIME (UI_SECONDS + 22 + SENSOR_START_SECONDS)
+#ifdef PR13_LAYER_SECONDS
+#define LAYER_WAIT PR13_LAYER_SECONDS
+#else
+#define LAYER_WAIT 0
+#endif
+#define COMPOSITOR_LIFETIME (UI_SECONDS + 22 + SENSOR_START_SECONDS + LAYER_WAIT)
 #endif
 #ifdef WITH_WIFI_JOIN
 #define CONTROL_VERSION 5

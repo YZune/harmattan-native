@@ -1,0 +1,263 @@
+"""Private retail RAM transport and media dependency checks with synthetic inputs."""
+import hashlib
+import io
+import os
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+import zlib
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import audit_pr13 as audit
+import pr13_layer as board
+from tools.host import retail_layer as layer
+from core.pr13 import media_actions as media
+
+
+def example():
+    data = b'a' * layer.PAGE + layer.ZERO
+    wire = zlib.compress(data[:layer.PAGE])
+    return data, struct.pack('<I', len(wire)) + wire + bytes(4), hashlib.sha256(data).hexdigest()
+
+
+def meta(wire):
+    return dict(mode='panel', kernel_release=board.linux739.RELEASE, retail_sha256=board.PIN,
+                hardware=dict(desktop=True, mcompositor=True, wifi=False),
+                pr13_layer=dict(retail_sha256=board.PIN, bytes=len(wire),
+                                sha256=hashlib.sha256(wire).hexdigest(), plan_sha256='a'*64,
+                                raw_bytes=layer.SIZE, page_bytes=layer.PAGE, nonempty_page_bytes=layer.PAGE))
+
+
+class Pages(unittest.TestCase):
+    def test_loader(self):
+        import toolchain
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder)/'restore'
+            subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test',
+                            Path(board.__file__).parent/'retail_layer/lib.rs', '-o', binary], check=True)
+            subprocess.run([binary], check=True, capture_output=True)
+
+    def test_original_round_trip(self):
+        raw, _, digest = example()
+        with tempfile.TemporaryDirectory() as tmp:
+            original, packed = Path(tmp)/'input', Path(tmp)/'out'
+            original.write_bytes(raw)
+            with self.assertRaises(ValueError):
+                layer.pack(original, packed, "0"*64, size=len(raw))
+            self.assertFalse(packed.exists())
+            layer.pack(original, packed, digest, size=len(raw))
+            with packed.open('rb') as stream:
+                plan, desc = layer.inspect(stream, digest, size=len(raw))
+            self.assertEqual(len(plan), 2*layer.RECORD.size)
+            self.assertEqual(desc['nonempty_page_bytes'], layer.PAGE)
+            self.assertEqual(layer.RECORD.unpack_from(plan, layer.RECORD.size)[0], 0)
+            self.assertEqual(desc['sha256'], hashlib.sha256(packed.read_bytes()).hexdigest())
+            with self.assertRaises(FileExistsError):
+                layer.pack(original, packed, digest, size=len(raw))
+
+    def test_untrusted_length_data_and_extra_stream(self):
+        raw, wire, digest = example()
+        bomb = zlib.compress(b'b'*(layer.PAGE+1))
+        small = zlib.compress(b'bad')
+        for data in [wire[:-1], wire+b'x', wire[:3], bytes(8), b'\xff'*4, wire[:10]+b'a'+wire[11:],
+                     *(struct.pack('<I', len(p))+p+bytes(4) for p in (bomb, small, small+small))]:
+            with self.assertRaises(ValueError):
+                layer.inspect(io.BytesIO(data), digest, size=len(raw))
+
+    def test_one_paired_request_and_fresh_descriptor(self):
+        payload = b'retail'
+        with tempfile.TemporaryFile() as stream, tempfile.TemporaryFile() as target:
+            stream.write(payload)
+            stream.flush()
+            sender = board.Sender(stream, meta(payload))
+            self.assertFalse(sender.pending(b'\nPR13 request=1\n'))
+            marker = b'\nPACK ready\nPR13 request=1\n'
+            for bad in (b'', marker*2, marker+b'PACK result=0\n', marker+b'Early return: power key\n'):
+                self.assertFalse(sender.pending(bad))
+            self.assertTrue(sender.pending(marker))
+            sender.write(target.fileno())
+            self.assertFalse(sender.pending(marker))
+            self.assertEqual(os.pread(target.fileno(), len(payload), 0), payload)
+            with self.assertRaises(ValueError):
+                board.Sender(stream, meta(b'change'))
+
+    def test_layer_excludes_radio_disk_and_other_probes(self):
+        for key in ('rom', 'wcn739', 'camera', 'storage_survey', 'usb_network', 'wifi'):
+            value = meta(b'x')
+            value['hardware'][key] = True
+            with self.assertRaises(ValueError):
+                board.check_mode(value)
+        for extra in [dict(mode='standalone'), dict(probe='video'), dict(companion=True), dict(mode='ui-check')]:
+            with self.assertRaises(ValueError):
+                board.check_mode(meta(b'x') | extra)
+
+    def test_image_profile_pins_the_layer_separately(self):
+        import paired_boot
+        ab = {'current-slot': 'b'}
+        for slot in ('a', 'b'):
+            ab['slot-unbootable:'+slot] = 'no'
+            ab['slot-successful:'+slot] = 'yes'
+            ab['slot-retry-count:'+slot] = '0'
+        profile = dict(model='oneplus,fajita', serial_sha256='1'*64, image_sha256='2'*64, ab=ab)
+        with self.assertRaisesRegex(ValueError, 'unpaired PR1.3 layer'):
+            paired_boot.check_target(profile, meta(b'x'), panel=True)
+        profile['pr13_sha256'] = '4'*64
+        with self.assertRaisesRegex(ValueError, 'wrong paired PR1.3 layer'):
+            paired_boot.check_target(profile, meta(b'x'), panel=True)
+        with self.assertRaisesRegex(ValueError, 'unpaired PR1.3 layer'):
+            paired_boot.check_target(profile, {}, panel=True)
+
+    def test_media_requires_all_mounts_and_a_dedicated_replay(self):
+        value = meta(b'x') | dict(probe='media', mode='ui-check')
+        layer = value['pr13_layer']
+        layer['media'] = list(media.mounts(True))
+        self.assertIs(board.check_mode(value), layer)
+        for paths in [layer['media'][::-1], list(media.mounts(False)), layer['media']+['usr/bin/other']]:
+            with self.assertRaises(ValueError):
+                board.check_mode(value | {'pr13_layer': layer | {'media': paths}})
+        with self.assertRaises(ValueError):
+            board.check_mode(value | {'probe': 'video'})
+
+    def test_receipt_requires_success_in_order(self):
+        value = meta(b'x')
+        text = ('\nPACK ready\nPR13 request=1\nPACK result=0\nPR13 loader_kib=400000\n'
+                'PR13 ext4=ro pages=1024 wire=1 allocated=4096 ms=16560 first_us=23\nMODE desktop=ready\n')
+        self.assertEqual(board.receipt(text, value), 16560)
+        for old, new in [('wire=1', 'wire=2'), ('ro', 'rw'), ('16560', '130000'), ('1024', '1023'),
+                         ('request=1', 'failure=1'), ('request=1', 'request=1\nPR13 request=1')]:
+            with self.assertRaises(ValueError):
+                board.receipt(text.replace(old, new), value)
+        value['pr13_layer']['media'] = list(media.mounts(False))
+        self.assertEqual(board.receipt(text.replace('MODE desktop', 'PR13 mounted=10\nMODE desktop'), value), 16560)
+        for bad in [text, text.replace('MODE desktop', 'PR13 mounted=9\nMODE desktop'),
+                    text+'PR13 mounted=10\n']:
+            with self.assertRaises(ValueError):
+                board.receipt(bad, value)
+
+
+class Dispatch(unittest.TestCase):
+    def test_dispatch_proof(self):
+        text = ''.join(f'OWNER {role} pid={pid} uid=1000 gid=1000\n' for role, pid in
+                       [('Gallery', 21), ('Music', 22), ('MediaPlayer', 23), ('Parser', 23)])
+        for i, (handler, frames, tracks) in enumerate([
+            ('galleryserviceaction', ['photo'], []), ('galleryserviceaction', ['next_photo'], []),
+            ('musicsuiteinterface', ['audio'], [1]),
+            ('musicsuiteplaylistinterface', ['list_first', 'list_second'], [3, 4]),
+            ('musicsuiteinterface', ['audio_again'], [1])
+        ]):
+            pid = 21 if i < 2 else 22
+            text += (f'MEDIA action={i}\n[OK] Media default rc=0\n{handler}\n\n'
+                     f'[OK] Media open rc=0\n\n[OK] Media owner rc=0\n{pid}\n\n')
+            if i == 3:
+                text += ('[OK] Media files rc=0\nResults:\n'
+                         '  file:///home/user/MyDocs/Music/tone3.mp3, audio/mpeg\n'
+                         '  file:///home/user/MyDocs/Music/MediaTest.m3u, audio/x-mpegurl\n'
+                         '  file:///home/user/MyDocs/Music/tone4.mp3, audio/mpeg\n\n')
+            for j, label in enumerate(frames):
+                if tracks:
+                    text += f'MEDIA track={tracks[j]} renderer=23\n'
+                text += f'WM media={label} pid={pid}\n'
+        self.assertEqual(board.check_actions(text)['calls'], 5)
+        for before, after in [('pid=21', 'pid=23'), ('photo pid=21', 'photo pid=22'),
+                              ('playlistinterface', 'interface'), ('track=4', 'track=3'),
+                              ('audio/x-mpegurl', 'text/plain'),
+                              ('Media open rc=0', 'Media open rc=1'), ('renderer=23', 'renderer=22'),
+                              ('owner rc=0\n22', 'owner rc=0\n21'), ('action=4', 'action=3')]:
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                board.check_actions(text.replace(before, after, 1))
+        with self.assertRaises(ValueError):
+            board.check_actions(text+'MEDIA playlist=empty\n')
+
+
+class Projection(unittest.TestCase):
+    def setUp(self):
+        self.retail = dict.fromkeys(media.mounts(True), audit.File(0o100644))
+        self.facts = {'layer': {'media': list(media.mounts(True))}}
+        self.text, self.data, self.files = {}, {}, {}
+        self.image = (self.files, {}, self.data, self.facts)
+        self.retail[media.ALIAS] = audit.File(0o120777, link='../file/magic.mgc')
+        defaults = []
+        for entry, (service, method, count) in media.ACTIONS.items():
+            self.text[media.APPS+entry] = (f'X-Maemo-Service={service}\nX-Maemo-Method={method}\n'
+                                           'NotShowIn=X-MeeGo;\n')
+            defaults.extend(f'{entry}/{i}={entry}\n' for i in range(count))
+        defaults.extend(f'extra/{i}=other{i//2}.desktop\n' for i in range(12))
+        for i in range(6):
+            self.text[media.APPS+f'other{i}.desktop'] = 'Other=true'
+        self.data[media.DEFAULTS] = ''.join(defaults)
+        self.data[media.CACHE] = 'unchanged'
+        policy = ''
+        for service, (program, activation) in media.SERVICES.items():
+            policy += f'<allow own="{service}"/>'
+            self.files['usr/bin/'+program] = audit.File(0o100755)
+            self.data[media.BUS+activation] = f'Name={service}\nExec=/usr/bin/invoker /usr/bin/{program}'
+            interface = next(method.rpartition('.')[0] for name, method, _ in media.ACTIONS.values()
+                             if name == service)
+            self.text[media.PLUGINS+service+'.xml'] = (
+                f'<xml><name>{service}</name><filepath>/{media.PLUGINS}lib{service}.so</filepath>'
+                f'<interface><name>{interface}</name></interface></xml>')
+        self.text.update(self.data)
+        self.data['etc/dbus-1/session.conf'] = '<busconfig>'+policy+'</busconfig>'
+        for name in (*self.data, 'usr/bin/invoker', 'usr/bin/mservicemapper',
+                     media.BUS+'com.nokia.mservicefw.service', 'usr/share/mime/mime.cache'):
+            self.files[name] = audit.File(0o100644)
+
+    def project(self, needed=None):
+        audit.project_layer(self.retail, self.text, needed or {}, self.image)
+
+    def test_complete_and_unchanged(self):
+        self.project()
+        self.assertEqual(self.facts['media_projection'], dict(before=(9, 60), after=(6, 12), mounts=11))
+        self.assertEqual(self.image[1], {name: name for name in media.mounts(True)})
+        self.assertNotIn('usr/bin/lca-tool', media.mounts(False))
+
+    def test_missing_handler(self):
+        del self.retail[media.APPS+'musicsuiteinterface.desktop']
+        with self.assertRaisesRegex(ValueError, 'missing or masked'):
+            self.project()
+
+    def test_missing_plugin(self):
+        del self.retail[media.PLUGINS+'lib'+media.MUSIC+'.so']
+        with self.assertRaisesRegex(ValueError, 'missing or masked'):
+            self.project()
+
+    def test_missing_ownership(self):
+        self.data['etc/dbus-1/session.conf'] = '<busconfig/>'
+        with self.assertRaisesRegex(ValueError, 'ownership'):
+            self.project()
+
+    def test_wrong_interface(self):
+        self.text[media.PLUGINS+media.GALLERY+'.xml'] = '<xml/>'
+        with self.assertRaisesRegex(ValueError, 'provider'):
+            self.project()
+
+    def test_missing_trigger(self):
+        self.text[media.DEFAULTS] = self.text[media.DEFAULTS].split('\n', 1)[1]
+        with self.assertRaisesRegex(ValueError, 'unreviewed'):
+            self.project()
+
+    def test_missing_consumer(self):
+        del self.files['usr/bin/music-suite']
+        with self.assertRaisesRegex(ValueError, 'activation'):
+            self.project()
+
+    def test_remove_runtime_database(self):
+        del self.retail[media.ALIAS]
+        with self.assertRaisesRegex(ValueError, 'libmagic'):
+            self.project()
+
+    def test_remove_library(self):
+        with self.assertRaisesRegex(ValueError, 'missing media library'):
+            self.project({media.EXTRACTOR: ['needed.so']})
+
+    def test_changed_table(self):
+        self.data[media.CACHE] = 'updated'
+        with self.assertRaisesRegex(ValueError, 'association table'):
+            self.project()
+
+
+if __name__ == '__main__':
+    unittest.main()

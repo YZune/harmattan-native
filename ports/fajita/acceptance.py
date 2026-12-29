@@ -69,6 +69,8 @@ def build_replay(args, assemble):
     if args.image_store:
         host_work.durable(out, args.image_store)
     names = ('boot.img', 'system_b.img' if args.power_check else 'hardware.gz', 'manifest.json')
+    if getattr(args, 'pr13_layer', None):
+        names = ('boot.img', 'hardware.gz', 'retail.z', 'manifest.json')
     if ref:
         host_work.durable(ref, out)
         require(not args.run_id, 'comparison uses the original run ID')
@@ -82,7 +84,11 @@ def build_replay(args, assemble):
         cache = args.build_cache.resolve()
         require(not args.power_check and not cache.is_relative_to(out.resolve())
                 and not out.resolve().is_relative_to(cache), 'need a separate RAM replay cache')
-    host_resources.check_space(out, 0.5, args.build_cache, host_resources.cache_mib(comparison=bool(ref))/1024)
+    space = 0.5
+    if getattr(args, 'pr13_layer', None):
+        import pr13_layer
+        space += pr13_layer.SPACE_GIB
+    host_resources.check_space(out, space, args.build_cache, host_resources.cache_mib(comparison=bool(ref))/1024)
     out.mkdir(mode=0o700, parents=True)
     if ref:
         record(out/'reference.json', before)

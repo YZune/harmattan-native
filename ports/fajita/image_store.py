@@ -31,7 +31,8 @@ def digest(path, *, sealed=True):
 
 
 def validate(store, files):
-    require(isinstance(files, dict) and set(files) in (BASIC | {'hardware.gz'}, BASIC | {'system_b.img'}),
+    require(isinstance(files, dict) and set(files) in (BASIC | {'hardware.gz'}, BASIC | {'system_b.img'},
+                                                       BASIC | {'hardware.gz', 'retail.z'}),
             'unexpected replay files')
     for code in files.values():
         require(isinstance(code, str) and re.fullmatch('[0-9a-f]{64}', code)
@@ -39,6 +40,10 @@ def validate(store, files):
     meta = json.loads((store/files['manifest.json']).read_bytes())
     hw = meta['hardware']
     require(meta['sha256'] == files['boot.img'], 'boot image differs from manifest')
+    require(('retail.z' in files) == ('pr13_layer' in meta), 'missing or unexpected retail filesystem')
+    if 'retail.z' in files:
+        import pr13_layer
+        require(pr13_layer.check_mode(meta)['sha256'] == files['retail.z'], 'changed retail filesystem')
     if 'system_b.img' in files:
         require(meta.get('power_check') and hw['rom']['source'] == 'usb'
                 and hw['rom']['sha256'] == files['system_b.img'], 'expected a Power USB envelope')

@@ -18,7 +18,11 @@ static pid_t start_hardware_child(const char *path, int input) {
         if (!strcmp(path, "/bin/load-pack"))
             alarm(100);
 #else
+#ifdef PR13_LAYER_SECONDS
+        alarm(input >= 0 ? 100 + PR13_LAYER_SECONDS : LIFETIME);
+#else
         alarm(input >= 0 ? 100 : LIFETIME);
+#endif
 #endif
         execl(path, path, (char *)NULL);
         _exit(127);
@@ -170,6 +174,9 @@ static void monitor_hardware(void) {
 #endif
 #endif
             pack_deadline = ms() + 100000;
+#ifdef PR13_LAYER_SECONDS
+            pack_deadline += PR13_LAYER_SECONDS * 1000;
+#endif
         }
     }
 #ifdef EARLY_UI_PACK

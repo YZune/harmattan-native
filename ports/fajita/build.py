@@ -265,6 +265,15 @@ def assemble(args):
         require(retail_mode and args.panel_usb and args.chinese and not
                 (ui_check or probe or performance or resident_mode or args.storage_survey),
                 'use a separate paired offline desktop for manual feedback')
+    layer = getattr(args, 'pr13_layer', None)
+    media = getattr(args, 'pr13_media', False) or probe == 'media'
+    require(not media or layer, 'media projection requires --pr13-layer')
+    if layer:
+        import pr13_layer
+        require(args.offline and retail_mode and args.panel_usb and not any((
+            resident_mode, args.storage_survey, companion, performance, manual_feedback, ui_check, retina,
+            probe not in (None, 'media'), wcn, getattr(args, 'camera', None), getattr(args, 'install_plan', None))),
+            '--pr13-layer needs an isolated offline RAM desktop')
     camera = getattr(args, 'camera', None)
     require(probe != 'camera' or camera, 'camera diagnostic requires --camera DIR')
     if camera:
@@ -317,7 +326,10 @@ def assemble(args):
                 'build cache requires a separate directory and a paired offline --parallel-xz desktop')
     # Each replay needs its own image and payload, even when using cached objects.
     budget = host_resources.cache_mib(comparison=bool(args.compare_with)) if cache_dir else 0
-    host_resources.check_space(args.out, 0.5, cache_dir, budget/1024)
+    space = 0.5
+    if layer:
+        space += pr13_layer.SPACE_GIB
+    host_resources.check_space(args.out, space, cache_dir, budget/1024)
     if cache_dir is not None:
         cache = build_cache.Cache(cache_dir, limit=budget << 20)
     out = args.out.resolve()
@@ -419,6 +431,10 @@ def assemble(args):
         require(getattr(args, 'boot_audit', False) and args.system_ui and args.panel_usb,
                 'rescue copy needs a dedicated paired boot audit')
         flags.append('-DWITH_RESCUE_COPY=1')
+    if layer:
+        flags.append(f'-DPR13_LAYER_SECONDS={pr13_layer.SECONDS}')
+        if media:
+            flags.append('-DPR13_MEDIA=1')
     if args.hardware:
         require(args.ams641rw and panel and args.system_ui and args.touch_context and args.power_context,
                 'hardware needs the paired AMS641RW build with touch, power and System UI')
@@ -627,6 +643,8 @@ def assemble(args):
             if wcn == 'station':
                 wcn_station.install(tree, web=network, resident=resident_mode)
             desktop.install(tree, music=apps_check)
+            if probe == 'media':
+                tree.file('etc/MediaTest.m3u', desktop.MEDIA_LIST)
             if resident_mode:
                 resident.install(tree, args.chinese)
         if comparison:
@@ -639,6 +657,10 @@ def assemble(args):
         if comparison:
             import appgles
             reference = appgles.stage_reference(tree, comparison, args.rootfs)
+        if layer:
+            layer_info = pr13_layer.stage(layer, out, tree)
+            if media:
+                layer_info['media'] = pr13_layer.bindings(tree, retail, probe == 'media')
         symbols = check_elf(tree)
         kernel_image = gzip.decompress(kernel)
         board_check = dict(
@@ -774,6 +796,8 @@ def assemble(args):
             report['threads'] = True
         if desktop_check or apps_check:
             report['workload'] = True
+    if layer:
+        report['pr13_layer'] = layer_info
     report['kernel_release'] = release
     if getattr(args, 'linux_739_source', None):
         report['kernel_source'] = args.linux_739_source
@@ -799,6 +823,9 @@ def main(argv=None):
                         help='use the host xz command for a faster, slightly larger XZ image')
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
+    parser.add_argument('--pr13-media', action='store_true', help='bind original PR1.3 media actions from the RAM layer')
+    parser.add_argument('--pr13-layer', type=Path, metavar='FILE',
+                        help='mount a private, byte-exact retail image in offline RAM only')
     parser.add_argument('--camera', type=Path, metavar='DIR', help='pinned IMX519 modules for offline RAM')
     parser.add_argument('--offline', action='store_true',
                         help='omit WLAN for isolated debug sessions and resident builds')

@@ -2,7 +2,7 @@
 
 [简体中文](pr13-port-plan.zh-CN.md) · [Phase 1 audit](../ports/fajita/pr13-audit.md) · [Shared system session](layering.md#phase-3--share-the-system-session)
 
-**Goal.** Use the locked Nokia N9 retail filesystem as the complete inventory. Inherit applications, services, plugins, registrations and triggers by default. Account for every deviation per device. Validate boot, on-demand, first-use and recovery paths separately. Phase 1 completed the offline inventory. The steps below are proposals. The launcher, build defaults and installed layout remain unchanged.
+**Goal.** Use the locked Nokia N9 retail filesystem as the complete inventory. Inherit applications, services, plugins, registrations and triggers by default. Account for every deviation per device. Validate boot, on-demand, first-use and recovery paths separately. Phase 1 completed the offline inventory. The [phase 2 experiments](../ports/fajita/pr13-layer.md) cover read-only transport and three media actions. Later steps remain proposals. The launcher, build defaults and installed layout remain unchanged.
 
 ## Phase 2 · Coverage and capacity
 

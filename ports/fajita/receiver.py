@@ -475,7 +475,12 @@ def hardware_ending(report, *, info=None):
 
 
 def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None, host_mode=None,
-           trials=None, live_key=None, companion=None, station=None, target=None):
+           trials=None, live_key=None, companion=None, station=None, target=None, layer=None):
+    require(('pr13_layer' in manifest) == (layer is not None) and
+            (layer is None or (wire is not None and expected_utc and
+                               host_mode in (None, 'ui-check') and
+                               not any((trials, live_key, companion, station, target)))),
+            'unexpected retail layer transfer')
     host_work.durable(out)
     require((target is not None) == (host_mode == 'wcn-phone') and
             (target is None or (wire is not None and wcn739.paired_stage(manifest.get('hardware') or {}) == 'phone'
@@ -554,6 +559,8 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                     continue
             try:
                 transfer = hot if trials is not None and sender.sent == len(wire) else sender
+                if layer is not None and sender.sent == len(wire):
+                    transfer = layer
                 if station is not None and sender.sent == len(wire):
                     transfer = station
                 if target and sender.sent == len(wire):
@@ -603,6 +610,10 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
             if 'trace_version' in manifest:
                 replay_trace.save(out)
     require(reader.report, 'no report with matching ID')
+    if layer is not None:
+        import pr13_layer
+        require(layer.sent == layer.length, 'incomplete retail layer transfer')
+        pr13_layer.receipt(reader.report.decode(errors='replace'), manifest)
     if wire is not None:
         require(sender.sent == len(wire) and b'\nPACK result=0\n' in reader.report,
                 'no verified RAM extension receipt')

@@ -19,7 +19,7 @@ static int check_scaling(void) {
 
 #if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
     defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || defined(PROBE_TERMINAL) || \
-    defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
+    defined(PROBE_MEDIA) || defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
 #include "ui_owner.h"
 #endif
 
@@ -110,6 +110,10 @@ static void observe_switcher(const char *label) {
 
 static void ui_save(const char *label) {
     static int index;
+#ifdef PROBE_MEDIA
+    if (front == GALLERY_APP || front == MUSIC_APP)
+        printf("WM media=%s pid=%lu\n", label, owner_pid(win[front]));
+#endif
 #ifdef PROBE_FEEDBACK
     /* Mark quiet intervals without changing the replay or forcing an effect. */
     if (!strcmp(label, "unlocked") || !strcmp(label, "note") || !strcmp(label, "text")) {
@@ -448,6 +452,9 @@ enum test_action { IMAGE,
 #endif
 #ifdef MOTION_CHECK
                    PINCH, RETRACT,
+#endif
+#ifdef PROBE_MEDIA
+                   MEDIA,
 #endif
 };
 struct test_step {
@@ -1276,6 +1283,17 @@ static void ui_check(long now) {
         if (fd < 0 || fstat(fd, &st) || !S_ISFIFO(st.st_mode) || write(fd, events, sizeof events) != sizeof events)
             printf("UI_TEST failed=volume-key\n");
         if (fd >= 0)
+            close(fd);
+        break;
+    }
+#endif
+#ifdef PROBE_MEDIA
+    case MEDIA: {
+        expected = (enum role)op->dx;
+        int fd = open(op->label, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0)
+            printf("UI_TEST failed=media-marker\n");
+        else
             close(fd);
         break;
     }

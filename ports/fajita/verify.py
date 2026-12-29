@@ -189,6 +189,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     power_flags(None if panel else meta['usb_id'], meta.get('wait_on_usb'), meta.get('kernel_power'),
                 meta.get('charge_to', 9))
     init = tree.resolve('init')
+    import pr13_layer
+    pr13_layer.verify(folder, tree, meta)
     appgles.verify_reference(tree, meta)
     import hot_time
     hot_time.verify(tree, meta, folder)
@@ -929,10 +931,15 @@ def check_paired_return(meta, build, session, *, expected_ab=None):
     text = (session/'report.txt').read_text(errors='replace')
     ab = check_paired_request(meta, build, request, text, expected_ab=expected_ab)
     duration = 120 if 'crash_review_utc' in meta else meta['hardware']['seconds']
+    transfer = 0
+    if 'pr13_layer' in meta:
+        import pr13_layer
+        transfer = pr13_layer.receipt(text, meta) // 1000
+        duration += transfer
     minimum = duration
     if 'probe' in meta:
         import probes
-        minimum = probes.completion(meta, text) // 1000
+        minimum = probes.completion(meta, text) // 1000 + transfer
     require(returned['image'] == meta['sha256'] and request['before'] == returned['before'] and
             type(returned['elapsed']) is int and
             minimum <= returned['elapsed'] <= duration + 75,
@@ -1235,6 +1242,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                                             (meta.get('hardware') or {}).get('seconds')))
     require(len(report) < limit and b'\0' not in report, 'invalid panel report')
     text = report.decode(errors='replace')
+    import pr13_layer
+    pr13_layer.receipt(text, meta)
     require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'wrong panel run')
     if meta['mode'] == 'ui-check':
         check_ui_report_space(report, limit)

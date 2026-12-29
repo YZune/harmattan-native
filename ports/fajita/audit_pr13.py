@@ -156,7 +156,18 @@ def keep_text(path):
             (path.startswith('var/lib/dpkg/info/') and path.endswith('.list')))
 
 
-def scan(rootfs):
+def storage_group(path):
+    if path.startswith(('opt/ea-mobile-nfsshift/', 'opt/gof2/', 'opt/realgolf2011/')):
+        return 'optional-games'
+    if path.startswith(('usr/share/locale/', 'usr/share/l10n/', 'usr/share/mlocale/', 'usr/lib/locale/')):
+        return 'locale'
+    if path.startswith(('opt/', 'usr/share/applications/', 'usr/share/themes/', 'usr/share/backgrounds/',
+                        'usr/share/sounds/', 'usr/share/fonts/', 'usr/share/userguide/')):
+        return 'applications-and-assets'
+    return 'base-and-other'
+
+
+def scan(rootfs, sizes=None):
     pin = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_rootfs']
     fs = Retail(rootfs, pin)
     files, inodes, by_inode, texts, needed = {}, {}, {}, {}, {}
@@ -170,6 +181,12 @@ def scan(rootfs):
         elfs = {}
         for (number, _), data in zip(group, read_originals(fs.fs, group), strict=True):
             inodes[number].digest = sha(data)
+            if sizes is not None:
+                key = storage_group(min(by_inode[number]))
+                row = sizes.setdefault(key, Counter())
+                row['files'] += 1
+                row['bytes'] += len(data)
+                row['zlib_per_file'] += len(zlib.compress(data, 3))
             for path in by_inode[number]:
                 if keep_text(path):
                     texts[path] = data.decode('utf-8', 'replace')
@@ -237,6 +254,8 @@ def desktop(folder, rootfs):
     for bus in ('session', 'system'):
         path = 'etc/dbus-1/'+bus+'.conf'
         text[path] = tree.resolve(path).decode()
+    if 'pr13_layer' in meta:
+        facts['layer'] = meta['pr13_layer']
     return files, sources, text, facts
 
 
@@ -437,6 +456,48 @@ def dependencies(out, retail, needed, images, originals):
                             for i, label in enumerate(('retail', *images))})
 
 
+def project_layer(retail, texts, needed, image):
+    """Only bind-mounted files join the predicted desktop namespace."""
+    from core.pr13 import media_actions as media
+    files, sources, data, facts = image
+    settings = facts.get('layer', {})
+    bindings = settings.get('media', [])
+    if not bindings:
+        return
+    paths = media.projection(texts, lambda p: resolve(files, p) is not None, probe='usr/bin/lca-tool' in bindings)
+    require(tuple(bindings) == paths, 'incomplete media mounts')
+    policy = ET.fromstring(data['etc/dbus-1/session.conf'])
+    owners = {node.get('own') for node in policy.iter('allow')}
+    for name, (_, activation) in media.SERVICES.items():
+        require(name in owners and data.get(media.BUS+activation) == texts[media.BUS+activation],
+                'missing media activation or ownership '+name)
+    for name in (media.DEFAULTS, media.CACHE):
+        require(data.get(name) == texts[name], 'changed association table '+name)
+
+    def misses():
+        rows = associations(data[media.DEFAULTS])
+        missing = {p for values in rows.values() for p in values if not resolve(files, media.APPS+p)}
+        return len(missing), sum(v <= missing for v in rows.values())
+
+    before = misses()
+    for path in paths:
+        require(path not in files and path in retail and retail[path].kind == '-', 'missing or masked '+path)
+        files[path] = retail[path]
+        sources[path] = path
+        if path in texts:
+            data[path] = texts[path]
+    require(media.ALIAS not in files and media.ALIAS in retail and
+            retail[media.ALIAS].link == '../file/magic.mgc', 'missing libmagic lookup path')
+    files[media.ALIAS] = retail[media.ALIAS]
+    require(resolve(files, media.ALIAS) == media.MAGIC, 'wrong libmagic target')
+    for path in paths:
+        for name in needed.get(path, ()):
+            require(any(resolve(files, d+name) for d in ('lib/', 'usr/lib/')), 'missing media library '+name)
+    after = misses()
+    require((before, after) == ((9, 60), (6, 12)), 'unexpected default association delta')
+    facts['media_projection'] = dict(before=before, after=after, mounts=len(paths))
+
+
 def inventory(out, retail, texts, needed, unique, images):
     all_paths = set(retail)
     versions, members = packages(texts, retail)
@@ -452,6 +513,7 @@ def inventory(out, retail, texts, needed, unique, images):
     originals, destinations = {}, defaultdict(list)
     packed, groups, pkg_rows = [], [], []
     for label, (files, sources, _, facts) in images.items():
+        project_layer(retail, texts, needed, images[label])
         all_paths.update(files)
         selected = set()
         for path, origin in sources.items():
@@ -471,6 +533,25 @@ def inventory(out, retail, texts, needed, unique, images):
             guest_kinds=Counter(x.kind for x in files.values()))
     results['common_sources'] = len(set.intersection(*originals.values()))
     results['union_sources'] = len(set.union(*originals.values()))
+
+    for label, (files, _, _, facts) in images.items():
+        if 'layer' not in facts:
+            continue
+        bound = set(facts['layer'].get('media', ()))
+
+        def disposition(path):
+            if path in bound:
+                return 'read-only-bind'
+            if path in originals[label]:
+                return 'existing-input'
+            if path in files:
+                return 'desktop-existing'
+            return 'private-only'
+
+        rows = [(path, storage_group(path), disposition(path), compare(entry, files.get(path)),
+                 join(sorted(destinations.get((label, path), [])))) for path, entry in sorted(retail.items())]
+        table(out, 'coverage-'+label, ['path', 'group', 'placement', 'desktop', 'targets'], rows)
+        results['profiles'][label]['placement'] = Counter(row[2] for row in rows)
 
     def status(path):
         return [compare(retail.get(path), files.get(path)) for files, *_ in images.values()]
@@ -514,6 +595,7 @@ def main():
     ap.add_argument('--rootfs', type=Path, required=True)
     ap.add_argument('--image', action='append', metavar='LABEL=DIR', required=True)
     ap.add_argument('--out', type=Path, required=True)
+    ap.add_argument('--measure-groups', action='store_true', help='measure zlib per unique regular inode')
     args = ap.parse_args()
     locations = {}
     for pair in args.image:
@@ -523,7 +605,11 @@ def main():
         locations[label] = Path(path)
     args.out.mkdir(mode=0o700)
     images = {label: desktop(path, args.rootfs) for label, path in locations.items()}
-    results = inventory(args.out, *scan(args.rootfs), images)
+    sizes = {} if args.measure_groups else None
+    results = inventory(args.out, *scan(args.rootfs, sizes), images)
+    if sizes is not None:
+        require(sum(r['bytes'] for r in sizes.values()) == results['inode_bytes'], 'incorrect storage groups')
+        results['storage_groups'] = sizes
     results['retail_sha256'] = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_rootfs']
     (args.out/'summary.json').write_text(json.dumps(results, ensure_ascii=False, indent=2, sort_keys=True)+'\n')
     print('Compared', results['retail_entries'], 'retail paths with', ', '.join(images))
