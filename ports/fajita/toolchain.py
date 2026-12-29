@@ -369,6 +369,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                 '-Crelocation-model=pic', '-Ctarget-cpu=cortex-a8',
                                 '--remap-path-prefix='+str(SRC)+'=ports/fajita',
                                 *(['--cfg', 'acl_peer'] if role == 'peer' else []),
+                                *(['--cfg', 'daily'] if daily and role == 'peer' else []),
                                 SRC/'cellular'/('call_pixmap.rs' if role == 'pixmap' else 'permission.rs'),
                                 '-o', permission], check=True)
                 soname = f'libfajita-call-{role}.so'

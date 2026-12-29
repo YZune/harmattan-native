@@ -4,6 +4,9 @@ use super::*;
 #[cfg(inbound)]
 #[path = "chirp.rs"]
 mod chirp;
+#[cfg(daily)]
+#[path = "sms.rs"]
+mod sms;
 const CALL: Text = c"com.nokia.csd.Call";
 const ROOT: Text = c"/com/nokia/csd/call";
 const INST: Text = c"com.nokia.csd.Call.Instance";
@@ -397,6 +400,8 @@ fn run() -> Result<()> {
     for rule in [c"type='signal',sender='Com.Nokia.Telephony.CallUi',interface='Com.Nokia.Telephony.CallUi'",c"type='signal',sender='org.freedesktop.Telepathy.Connection.ring.tel.ring',interface='org.freedesktop.Telepathy.Connection.Interface.Requests',member='NewChannels'"] {
         unsafe { dbus_bus_add_match(session.0, rule.as_ptr(),null_mut()) };
     }
+    #[cfg(daily)]
+    let mut messages = sms::Service::open(&bus)?;
     report(b'B')?;
     let ring = spawn(c"/usr/lib/telepathy/telepathy-ring", false)?;
     let mut bridge = Bridge {
@@ -442,14 +447,25 @@ fn run() -> Result<()> {
                 break;
             }
             let m = Message(p);
+            #[cfg(daily)]
+            if messages.handle(&bus, &check, &m, ring)? {
+                continue;
+            }
             if unsafe { dbus_message_get_type(m.0) } == 1 {
                 bridge.handle(&bus, &check, m)?
             }
         }
         session_events(&session, &mut seen)?;
+        #[cfg(daily)]
+        let mut v = [0u8; 201];
+        #[cfg(not(daily))]
         let mut v = [0u8; 12];
         let n = unsafe { recv(0, v.as_mut_ptr(), v.len(), 0x40) };
         match n {
+            #[cfg(daily)]
+            n if n >= 2 && v[0] == b's' && n != 4 => {
+                messages.update(&bus, &check, ring, &v[1..n as usize])?
+            }
             4 if ui == -1 => {
                 ui = i32::from_le_bytes([v[0], v[1], v[2], v[3]]);
                 if ui <= 1 {
@@ -461,7 +477,7 @@ fn run() -> Result<()> {
                 && bridge.digits[0] == 0
                 && v[..11].iter().all(u8::is_ascii_digit) =>
             {
-                bridge.digits = v
+                bridge.digits.copy_from_slice(&v[..12])
             }
             1 => match v[0] {
                 #[cfg(inbound)]
@@ -506,6 +522,8 @@ fn run() -> Result<()> {
             continue;
         }
         next = now + 200_000;
+        #[cfg(daily)]
+        messages.tick(&check, ring, bridge.permitted)?;
         #[cfg(inbound)]
         if chirp > 0 {
             let mut status = 0;

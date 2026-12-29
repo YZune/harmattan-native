@@ -4,6 +4,10 @@
 
 **开发者预览。** 这里选录重要的源码改动。具体测试配置请查阅[验证记录](STATUS.zh-CN.md#如何理解验证结果)。
 
+## 2026-12-29
+
+- 日常 RAM 镜像通过 Rust CSD 和 WMS 适配器将[原版 PR1.3「信息」](ports/fajita/services.zh-CN.md#日常-ram-桌面短信)接入 6T 基带。实网查询与两段合并后的回复已写入 Tracker 的同一会话。
+
 ## 2026-12-25
 
 - 将 Linux 7.3.9 通用交互调度器、前台 cgroup 升降级策略与重试状态机（`FocusState`、`boost_focus_retries()`，`tests/boost.c` 注入模拟路径）、`_NET_WM_PID` 缓存/监听表与启动/触摸响应统计状态机迁入 `libfajita_scanout.a` 中的 `#![forbid(unsafe_code)]` `no_std` Rust 模块 [`ports/fajita/scanout/governor/`](ports/fajita/scanout/governor/mod.rs)，采用 `MaybeUninit<u8>` 输出缓冲 FFI、`boost_latency_us()` 统一延迟来源、避免被忽略触摸清除有效统计的取消门控、显式 `incomplete=` 未完成启动计数并限制 `boost_report.py` 仅归一化 `status/`。已通过 `check_gles.py --extended`（20 项 `scanout` Rust 测试）、`tests/windows.c` 编译检查、870 项主机测试（5 项跳过）及三个 6T 定向 RAM 回放（`desktop`、`motion`、`apps`，`err=0 off=0`，`incomplete=0`，Rust/Python P50 精确一致；仅 0 lux `EXIT sensor-check=7`）。Rust 重构版在 >0 lux 下的严格 L4 仍待补跑。

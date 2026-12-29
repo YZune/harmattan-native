@@ -8,6 +8,8 @@ use core::ffi::CStr;
 
 #[cfg(not(test))]
 mod bus;
+#[cfg(any(test, all(phone,daily)))]
+mod text;
 #[cfg(mobile)]
 #[path = "../baseband/timing.rs"]
 mod timing;

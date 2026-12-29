@@ -87,9 +87,25 @@ Ring 预先创建 1 到 7 号通话对象。[来电适配器](baseband/voice.rs)
 
 CallUi 使用 `QMeeGoLivePixmap` 绘制来电状态栏。6T 的离线来电复现中，原版图形插件报告缺少 `EGL_KHR_lock_surface2`，进程在接听请求发出前中止。来电镜像的启动器只在 CallUi 中加载[本地图像适配器](cellular/call_pixmap.rs)。四个接口使用 PR1.3 Qt 的 QPixmap 和 QImage，仍由原版程序绘制。该实现不导出 PowerVR 共享句柄，锁屏客户端暂时无法导入这块通话状态栏。其他应用沿用原有图形库。
 
-6T 内核没有 N9 的 Aegis 服务。[本地权限适配器](cellular/permission.rs)只在这两种 RAM 镜像中为 CallUi 分配独立的主组。会话总线通过 Unix 套接字读取真实 UID 和 GID。Mission Control 的适配器把 Cellular 标签解析到这个组，通道创建和分发仍由原版访问控制策略判定。在隔离的 ARM 环境中，原版客户端请求能到达 Ring，普通用户进程独立发起的请求则被拒绝。系统总线、常规桌面和已安装系统均不使用这一映射。
+6T 内核没有 N9 的 Aegis 服务。[本地权限适配器](cellular/permission.rs)在配对通话镜像中为 CallUi 分配独立主组。会话总线通过 Unix 套接字读取真实 UID 和 GID。Mission Control 的适配器把 Cellular 标签解析到这个组，通道创建和分发仍由原版访问控制策略判定。在隔离的 ARM 环境中，原版客户端请求能到达 Ring，普通用户进程独立发起的请求则被拒绝。系统总线、离线桌面和已安装系统均不使用这一映射。
 
 [听筒和麦克风适配器](baseband/handset.rs)采用 [6T 通话路由](https://gitlab.com/sdm845-mainline/alsa-ucm-conf/-/blob/45cb4c634e534ddfb255e85162fe705f94a23015/ucm2/OnePlus/fajita/VoiceCall.conf)。适配器打开声卡 0、设备 6 的 VoiceMMode1 双向音频流，将无主机播放流的应用指针前移一个周期，启动两个流并分别确认 ALSA 返回 `RUNNING`。启动动作会启用 WCD934x 编解码器的 SLIMbus 通路。DSP 将下行送到 RX0 听筒，上行从 ADC4 经 DEC7 传送。听筒使用 WCD934x RX0 数字音量 84（0 dB），扬声器音量和上行增益保持不变。适配器在结束时恢复改过的控制项，不录制语音。仍需通话双方分别确认能否听清语音。
+
+### 日常 RAM 桌面短信
+
+原版 `messaging-ui` 注册 `com.nokia.Messaging` 和 Telepathy 的 Messaging 处理程序。Mission Control 使用原版 `Messaging.client` 的文本通道过滤规则和 `ring/tel/ring` 账户。会话总线按内核报告的对端 PID、PR1.3 启动器可执行文件以及 M booster 和信息应用的可执行映射识别「信息」。只有这个客户端与 CallUi 共用本地 Cellular 标签。启动器和其他应用的 Linux 用户组保持不变。
+
+Ring 生成 SMS-SUBMIT 分段。[ARM32 CSD 适配器](cellular/sms.rs)在系统总线上核实 Ring 进程身份后接受 `com.nokia.csd.SMS.Send`。原版 Ring 传入客户端、TPDU 数组和短信中心（`saays`），等待消息 ID 和状态（`si`）。私有顺序包套接字每次传给 [WMS 客户端](baseband/sms.rs)一个 TPDU，使用默认短信中心并请求通过 IMS 发送。超时或被拒绝均不自动重发。基带接受分段后，若需确认对方收到，仍要另查送达依据。
+
+本地 LTE 和 IMS 注册成功后，WMS 使用独立的 QRTR 套接字。适配器保存点对点路由，请求基带转交并确认 0 类、1 类和无类别短信，正常会话结束前恢复路由。不枚举、读取或删除 SIM 卡和基带内已存的短信。[分段收集器](cellular/text.rs)最多同时处理四条短信，每条最多十二段。6T 转交的是裸 DELIVER TPDU，短信中心放在单独的 WMS 字段中。适配器还支持随 TPDU 提供的 GSM 短信中心前缀。它把号码和地址类型传给原版 Ring 的 `com.nokia.ShortMessageHandler.IncomingTpdu` 方法。解码器要求短信中心非空，解码成功时返回 `0x100`。原版 commhistoryd 的 Telepathy 观察者负责更新历史。短信与设置一样，仅在本次 RAM 会话内保留。
+
+在同一轮实时记录中检查 `PHONE sms=ready` 和 `restored`。有短信流量时，[验收程序](baseband.py)要求基带接受每个提交的分段，且 Ring 回调的段数与已接受和已接收的段数逐项相符。空闲会话只能验证服务启停。端到端验收还要在原版「信息」的同一会话中确认指定查询和对应回复。报告中不记录号码、正文或用户标识。
+
+**请等账户上线后再打开「信息」。** 两轮测试中应用未注册文本处理程序，其中一轮确认账户上线时应用已经在运行。等账户上线再启动应用的几轮都成功注册了处理程序。提前打开应用仍有限制。
+
+配对 6T 的三次授权查询均取得一次基带确认、一次 Ring 回调和对应的发件记录。第一版未识别短信中心单列的来信分段。第二版重组了两段真实 UCS-2 来信，但传给 Ring 的短信中心为空，该轮短信验收失败。修正后，在 6T 的只收不发测试中逆序注入两段合成数据，Tracker 中的 123 个字符与测试原文完全一致。
+
+最后一次实网查询通过原版「信息」接口发出。WMS 收到查询对象发来的两个裸 UCS-2 TPDU，短信中心单列。原版 Ring 确认解码整条短信，Telepathy 发出收信通知。只读查询 Tracker 确认，发出的查询和非空回复位于同一会话。从 USB 收到基带提交记录到收到 Ring 收信确认相隔 3.25 秒，其中包括网络、运营商处理和 USB 回报时间。日常镜像不含合成数据和自动查询。
 
 ## 原版 WLAN 连接路径
 

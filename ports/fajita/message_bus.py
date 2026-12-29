@@ -64,7 +64,21 @@ PHONE = {
 }
 
 
-def select_phone(retail):
+SMS_NAMES = ('org.freedesktop.Telepathy.Client.Messaging', 'com.nokia.Messaging', 'com.nokia.Messaging.Context')
+SMS = {
+    'usr/share/telepathy/clients/Messaging.client':
+        '36f9fec52f1e5f6fe549c7a9bb9ae38b57b5b49ee66b00a25c8ed3940febbaa3',
+    'usr/share/dbus-1/services/org.freedesktop.Telepathy.Client.Messaging.service':
+        'd28e22b1cab0dcd93f9a1dc4f138ca79a435cdec773eff2f6315c1e6ebf9bc29',
+    'usr/share/dbus-1/services/com.nokia.messaging.service':
+        '5be00009561571437510173fb3511cb38dba5ef01495f336717d436a00928a2c',
+}
+
+
+def select_phone(retail, *, daily=False):
+    if daily:
+        for path in SMS:
+            retail.include('/'+path)
     for path in PHONE:
         retail.include('/'+path, executable=path.startswith(('usr/lib/', 'usr/bin/')))
 
@@ -130,6 +144,17 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
                 ('com.nokia.SSC.Modem', 'com.nokia.SSC.Modem', ('GetProperties',))):
             for member in members:
                 ET.SubElement(policy, 'allow', send_destination=service, send_interface=iface, send_member=member)
+    if mobile and phone:
+        for name in ('com.nokia.csd.SMS', 'com.nokia.SMS.Ring'):
+            ET.SubElement(policy, 'allow', own=name)
+        for name, path, interface, methods in (
+                ('com.nokia.csd.SMS', '/com/nokia/csd/sms', 'com.nokia.csd.SMS',
+                 ('RefreshIncoming', 'Send', 'Remove')),
+                ('com.nokia.SMS.Ring', '/com/nokia/sms/ring', 'com.nokia.ShortMessageHandler',
+                 ('OutgoingStatus', 'IncomingTpdu'))):
+            for method in methods:
+                ET.SubElement(policy, 'allow', send_destination=name, send_interface=interface,
+                              send_path=path, send_member=method)
     if mobile:
         require(not wcn_driver and probe is None, 'mobile requires its own RAM stage')
         for name in (*connectivity.SERVICES, 'com.nokia.icd_ui', *(('com.nokia.eap', 'com.nokia.wlancond') if phone else ())):
@@ -163,6 +188,11 @@ def verify(tree, meta):
         require((entry in tree.rows) == phone, 'wrong call adapter '+entry)
     require(('usr/lib/libfajita-call-pixmap.so' in tree.rows) ==
             ((meta.get('hardware') or {}).get('wcn739') in ('incoming', 'daily')), 'wrong CallUi raster adapter')
+    for path, pin in SMS.items():
+        require((path in tree.rows) == (mobile and phone), 'wrong Messaging activation '+path)
+        if mobile and phone:
+            require(meta['sources'].get(path) == dict(source='/'+path, sha256=pin) and
+                    sha(tree.resolve(path)) == pin, 'changed original Messaging input '+path)
     if phone:
         for path, pin in PHONE.items():
             require(meta['sources'].get(path) == dict(source='/'+path, sha256=pin) and

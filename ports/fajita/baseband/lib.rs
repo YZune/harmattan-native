@@ -17,6 +17,8 @@ mod mobile;
 #[cfg(inbound)]
 mod pickup;
 mod qmi;
+#[cfg(any(test, daily))]
+mod sms;
 mod qrtr;
 #[cfg(any(data, ims))]
 mod rmnet;
@@ -49,6 +51,8 @@ enum Channel {
     Status,
     #[cfg(daily)]
     Voice,
+    #[cfg(any(test, daily))]
+    Wms,
     #[cfg(mobile)]
     Signal,
     #[cfg(ims)]

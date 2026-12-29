@@ -133,6 +133,8 @@ fn destination() -> Result<[u8; 11]> {
 }
 
 pub struct Session {
+    #[cfg(daily)]
+    sms: crate::sms::Session,
     #[cfg(all(phone, not(inbound)))]
     target: [u8; 11],
     #[cfg(phone)]
@@ -175,6 +177,8 @@ pub struct Session {
 impl Session {
     pub const fn new() -> Self {
         Self {
+            #[cfg(daily)]
+            sms: crate::sms::Session::new(),
             #[cfg(all(phone, not(inbound)))]
             target: [0; 11],
             #[cfg(phone)]
@@ -270,6 +274,8 @@ impl Session {
     }
 
     pub fn abort(&mut self, io: &mut impl Io, _: &Inventory) {
+        #[cfg(daily)]
+        self.sms.close(io);
         #[cfg(phone)]
         {
             #[cfg(inbound)]
@@ -334,9 +340,9 @@ impl Session {
         Ok(true)
     }
 
-    pub fn poll(&mut self, io: &mut impl Io, _: &Inventory, now: i64) -> Result<bool> {
+    pub fn poll(&mut self, io: &mut impl Io, _inv: &Inventory, now: i64) -> Result<bool> {
         #[cfg(phone)]
-        if self.waiting || self.id.is_some() && self.step == Step::Observe {
+        if self.waiting || (cfg!(daily) || self.id.is_some()) && self.step == Step::Observe {
             #[cfg(inbound)]
             self.meter.poll(io)?;
             #[cfg(inbound)]
@@ -344,7 +350,35 @@ impl Session {
                 self.pickup.exited = true;
                 io.report(format_args!("PHONE ui-exit={reason}\n"))?;
             }
-            while let Some(event) = self.client.command()? {
+            #[cfg(daily)]
+            self.sms
+                .poll(io, &self.client, now, crate::timing::LIVE_END)?;
+            loop {
+                #[cfg(not(daily))]
+                let Some(event) = self.client.command()? else {
+                    break;
+                };
+                #[cfg(daily)]
+                let event = {
+                    let mut packet = Buffer([0; 180]);
+                    let n = self.client.packet(&mut packet.0)?;
+                    match &packet.0[..n] {
+                        [] => break,
+                        [b's', command @ ..] => {
+                            self.sms.command(
+                                io,
+                                &self.client,
+                                _inv,
+                                now,
+                                crate::timing::LIVE_END,
+                                command,
+                            )?;
+                            continue;
+                        }
+                        [event] => *event,
+                        _ => return Err("phone-frame"),
+                    }
+                };
                 let stage = match event {
                     #[cfg(inbound)]
                     b'V' if self.active && self.pickup.probe != measurement::Probe::Off => {
@@ -578,6 +612,8 @@ impl Session {
                     }
                     if self.id.is_none() {
                         if now >= self.end_at {
+                            #[cfg(daily)]
+                            self.sms.close(io);
                             self.client.close();
                             io.close(Channel::Status);
                             io.report(format_args!("PHONE stage=no-offer\n"))?;

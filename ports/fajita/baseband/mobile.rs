@@ -234,7 +234,16 @@ impl Client {
             self.fd = -1;
         }
     }
-    #[cfg(phone)]
+    #[cfg(daily)]
+    pub fn packet(&self, buf: &mut [u8]) -> Result<usize> {
+        // MSG_TRUNC returns the true length of an oversize SEQPACKET.
+        match unsafe { recv(self.fd, buf.as_mut_ptr(), buf.len(), 0x60) } {
+            n if n > 0 && n as usize <= buf.len() => Ok(n as usize),
+            -1 if unsafe { *__errno_location() } == 11 => Ok(0),
+            _ => Err("phone-peer"),
+        }
+    }
+    #[cfg(all(phone, not(daily)))]
     pub fn command(&self) -> Result<Option<u8>> {
         let mut buf = [0u8; 2];
         match unsafe { recv(self.fd, buf.as_mut_ptr(), 2, 0x40) } {

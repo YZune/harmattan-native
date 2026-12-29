@@ -138,6 +138,9 @@ def verify(tree, meta, late):
         expected = {n for n in PINS if n.startswith(prefix)}
         if (meta.get('hardware') or {}).get('wcn739') in ('phone', 'incoming', 'daily') and prefix == 'usr/share/telepathy/clients/':
             expected.add(prefix+'CallUi.client')
+        if (meta.get('hardware') or {}).get('wcn739') == 'daily':
+            import message_bus
+            expected.update(name for name in message_bus.SMS if name.startswith(prefix))
         require({n for n in files if n.startswith(prefix)} == expected,
                 'unexpected session component in '+prefix)
     adapter = tree.resolve(ADAPTER)
