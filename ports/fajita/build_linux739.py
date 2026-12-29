@@ -478,10 +478,10 @@ def main():
     parser.add_argument('--wcn-settings', action='store_true', help='interactive WCN3990 disconnect support')
     parser.add_argument('--jobs', type=int, help='default based on CPU and available RAM')
     args = parser.parse_args()
-    host_resources.check_space(args.out, host_resources.KERNEL)
     if args.jobs is None:
         args.jobs = host_resources.detect().jobs()
-    with host_work.compiler_tree(args.out, 'kernel', keep=args.keep_work) as target:
+    with host_resources.reserve_space(args.out, host_resources.KERNEL), \
+            host_work.compiler_tree(args.out, 'kernel', keep=args.keep_work) as target:
         args.out = target
         build(args)
 

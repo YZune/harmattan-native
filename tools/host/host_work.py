@@ -15,6 +15,7 @@ import sys
 import threading
 
 REGISTRY = Path(__file__).resolve().parents[2]/'.harmattan-tmp'
+RESERVATIONS = ContextVar('space_leases', default=())
 CURRENT = ContextVar('scratch_lease', default=None)
 PREFIX = '.harmattan-work-'
 # Keep evidence from incomplete transfers too. A boot image on its own can
@@ -194,11 +195,12 @@ def require_active(path):
     """A matching name or environment variable alone is not a lease."""
     resolved = path.resolve()
     with registry():
-        for work, _, kind, identity, active, _ in registrations():
+        entries = sorted(registrations(), key=lambda item: len(item[0].parts), reverse=True)
+        for work, _, kind, identity, active, _ in entries:
             if active and kind in ('debug', 'batch') and resolved.is_relative_to(work):
                 info = private(work, directory=True)
                 if work == work.resolve() and [info.st_dev, info.st_ino] == identity:
-                    return
+                    return work
     raise ValueError('write the temporary image inside an active scripts/scratch.py run directory')
 
 
@@ -264,6 +266,8 @@ def execute(command, **kwargs):
     """Forward terminal signals and wait for the foreground process before cleanup."""
     lease = CURRENT.get()
     if lease is None:
+        if RESERVATIONS.get():
+            return subprocess.call(command, pass_fds=RESERVATIONS.get(), **kwargs)
         return subprocess.call(command, **kwargs)
     received = []
     child = None
@@ -277,7 +281,7 @@ def execute(command, **kwargs):
                 pass
 
     with signals(forward):
-        with subprocess.Popen(command, start_new_session=True, pass_fds=(lease,), **kwargs) as child:
+        with subprocess.Popen(command, start_new_session=True, pass_fds=(lease, *RESERVATIONS.get()), **kwargs) as child:
             # Leave the last process group in the lease. A killed supervisor
             # must not make a still-running child or compiler eligible for removal.
             os.pwrite(lease, f'{child.pid:012d}'.encode(), 0)

@@ -43,25 +43,25 @@ def media_files(folder, fetch, config=None):
             missing.append(item)
     if not missing or not fetch:
         return [item['filename'] for item in missing]
-    resources.check_space(folder, sum(item['bytes'] for item in missing)/resources.GIB)
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    for item in missing:
-        name = item['filename']
-        require(item['url'].startswith('https://'), 'Expected an HTTPS media URL')
-        print('Fetching authorized original / 下载已授权的原始介质', name)
-        with host_work.session(folder) as work:
-            try:
-                urls = start_network.media_urls(item, config or {})
-                with fajita.dep.open_source(urls, name) as source:
-                    fajita.dep.verified_copy(source, work/name, item['sha256'], name, item['bytes'], downloading=True)
-            except (OSError, HTTPException) as error:
-                if isinstance(error, OSError) and error.filename:
-                    raise
-                print('No download available / 无法下载原始介质', name)
-                return [m['filename'] for m in missing if not (folder/m['filename']).is_file()]
-            original_media.verify(work/name, item)
-            # Atomic publication on the same volume, never overwrite a user's copy.
-            os.link(work/name, folder/name)
+    with resources.reserve_space(folder, sum(item['bytes'] for item in missing)/resources.GIB):
+        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+        for item in missing:
+            name = item['filename']
+            require(item['url'].startswith('https://'), 'Expected an HTTPS media URL')
+            print('Fetching authorized original / 下载已授权的原始介质', name)
+            with host_work.session(folder) as work:
+                try:
+                    urls = start_network.media_urls(item, config or {})
+                    with fajita.dep.open_source(urls, name) as source:
+                        fajita.dep.verified_copy(source, work/name, item['sha256'], name, item['bytes'], downloading=True)
+                except (OSError, HTTPException) as error:
+                    if isinstance(error, OSError) and error.filename:
+                        raise
+                    print('No download available / 无法下载原始介质', name)
+                    return [m['filename'] for m in missing if not (folder/m['filename']).is_file()]
+                original_media.verify(work/name, item)
+                # Atomic publication on the same volume, never overwrite a user's copy.
+                os.link(work/name, folder/name)
     return []
 
 
@@ -132,7 +132,8 @@ def build(python, root, folder, media, panel, setup):
     reuse = ['--reuse-from', base] if base else []
     image = folder/'image'
     print('[4/5] PR1.3 desktop / 构建桌面')
-    step('desktop', *dirs, '--media', media, '--kernel', bundle, *reuse, '--out', image)
+    store = [] if host_work.temporary(folder) else ['--image-store', fajita.image_store.default_store(folder)]
+    step('desktop', *dirs, '--media', media, '--kernel', bundle, *reuse, *store, '--out', image)
     print('[5/5] Independent comparison / 独立核验原始文件和着色器')
     step('verify', image, '--tools', tools, *reuse)
     if not base:

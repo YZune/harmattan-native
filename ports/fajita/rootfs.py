@@ -35,9 +35,9 @@ def main():
     parser.add_argument('--lzo-library', required=True, type=Path, help='trusted local liblzo2')
     parser.add_argument('--out', required=True, type=Path)
     args = parser.parse_args()
-    host_resources.check_space(args.out, 4)
     os.umask(0o077)
-    print('Verified PR1.3 rootfs', restore(args.firmware,args.lzo_library,args.out))
+    with host_resources.reserve_space(args.out, 4):
+        print('Verified PR1.3 rootfs', restore(args.firmware, args.lzo_library, args.out))
 
 
 if __name__ == '__main__':

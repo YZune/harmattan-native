@@ -65,6 +65,20 @@ Use the [batch supervisor](../ports/fajita/gles.md#manage-replay-storage) to run
 
 To enforce cleanup and the staged source check on every commit in this checkout, run `python3.12 -B scripts/scratch.py install-hook` once. It installs a local pre-commit hook using the current Python interpreter, leaving existing hooks and Git configuration untouched. For a customized hook, include `git diff --cached --check` and `python3.12 -B scripts/check-public-tree.py --index` yourself. The source check rejects abandoned registrations and private work, image and cache paths. It never deletes files.
 
+### Record retained builds
+
+The read-only `scratch.py check` and Git index check also inspect `artifacts/`, including fixed paths created by older scripts. They reject a total over the checkout limit (32 GiB initially) or at least 64 MiB of unregistered growth under any one top-level entry. The scan counts allocated file blocks once per inode, skips symbolic links and excludes live registered scratch directories. Filesystem clones can share blocks, so the estimate can exceed physical usage.
+
+Inspect the reported entries and follow the [retention rules](../ports/fajita/README.md#validation-levels-and-evidence-reuse). Replace `BATCH` with the reviewed directory and give the reason for keeping its current contents. An image receipt alone does not explain why a build should be retained.
+
+```sh
+python3.12 -B scripts/scratch.py usage
+python3.12 -B scripts/scratch.py retain artifacts/BATCH --reason "Keep the paired regression and failure evidence"
+python3.12 -B scripts/scratch.py check
+```
+
+When migrating an existing checkout, review `usage` first. Only the initial inventory accepts `retain artifacts --reason TEXT`. Later registrations cover individual entries. The private `.harmattan-storage/` catalog records directory identity, allocated bytes and the reason. New subdirectories and additional bytes in old directories count again. To set a fixed local limit, add `--limit-gib N` to a reviewed registration. Registration alone leaves the limit unchanged. Neither the gate nor `clean` deletes retained artifacts.
+
 ## Reproduce the public checks
 
 The [workflow](../.github/workflows/host.yml) defines three jobs with read-only repository access and no private media or hardware. Each job checks the Git index.

@@ -8,7 +8,7 @@ import shutil
 import time
 
 from image import CMDLINE, MAGIC, PAGE, require
-from shared import host_work
+from shared import host_resources, host_work
 import image_store
 import linux739
 
@@ -71,7 +71,8 @@ def main():
     require(release == linux739.RELEASE,
             f'retired {release} clock image entry; use a verified 7.3.9 build')
     host_work.require_active(args.out)
-    utc, digest = prepare(args.build, meta, args.out)
+    with host_resources.reserve_space(args.out, 0.125):
+        utc, digest = prepare(args.build, meta, args.out)
     print('UTC sample', utc, 'SHA-256', digest)
 
 
