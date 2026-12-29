@@ -3,13 +3,28 @@
  * descriptors once, over a root-only socket in the volatile /run. */
 extern int up_channels(int);
 extern int up_client(int, unsigned char, int, unsigned, unsigned);
-static const struct sockaddr_un jobs_address = {.sun_family = AF_UNIX, .sun_path = "/run/up-graphics"};
-static int jobs_socket = -1;
+/* A listener per role allows the original --no-wait player and the theme
+ * process to connect in either order without exchanging descriptors. */
+static int jobs_socket[UP_COUNT];
+
+static struct sockaddr_un jobs_address(int slot) {
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    snprintf(address.sun_path, sizeof address.sun_path, "/run/up-graphics-%d", slot);
+    return address;
+}
 
 static int jobs_listen(void) {
-    jobs_socket = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-    return jobs_socket >= 0 && !bind(jobs_socket, (const struct sockaddr *)&jobs_address, sizeof jobs_address) &&
-           !chmod(jobs_address.sun_path, 0600) && !listen(jobs_socket, 4);
+    for (int slot = 0; slot < UP_COUNT; slot++) {
+        if (!*up_names[slot] || up_channels(slot) < 1)
+            continue;
+        struct sockaddr_un address = jobs_address(slot);
+        int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (fd < 0 || bind(fd, (const struct sockaddr *)&address, sizeof address) ||
+            chmod(address.sun_path, 0600) || listen(fd, 1))
+            return 0;
+        jobs_socket[slot] = fd;
+    }
+    return 1;
 }
 
 static int jobs_poll(int fd) {
@@ -61,17 +76,21 @@ static int jobs_attach(int client, int slot, int *fds) {
     /* The job namespace has no writable cgroup tree. Assign the waiting
      * client in the board namespace before it starts any renderer threads. */
     const char *group = boost_group(up_programs[slot]);
-    if (!cgroup_ready || !group)
+    if (group) {
+        if (!cgroup_ready)
+            return 0;
+        snprintf(path, sizeof path, "/sys/fs/cgroup/%s/cgroup.procs", group);
+        int cg = open(path, O_WRONLY | O_CLOEXEC);
+        if (cg < 0)
+            return 0;
+        int wrote = dprintf(cg, "%d", peer.pid);
+        close(cg);
+        if (wrote < 1)
+            return 0;
+    }
+    if (!jobs_packet(client, slot, fds, 1))
         return 0;
-    snprintf(path, sizeof path, "/sys/fs/cgroup/%s/cgroup.procs", group);
-    int cg = open(path, O_WRONLY | O_CLOEXEC);
-    if (cg < 0)
-        return 0;
-    int wrote = dprintf(cg, "%d", peer.pid);
-    close(cg);
-    if (wrote < 1 || !jobs_packet(client, slot, fds, 1))
-        return 0;
-    say("DESK job=%s pid=%d group=%s channels=%d\n", up_names[slot], peer.pid, group, up_channels(slot)-1);
+    say("DESK job=%s pid=%d group=%s channels=%d\n", up_names[slot], peer.pid, group ? group : "default", up_channels(slot)-1);
     return peer.pid;
 }
 
@@ -85,8 +104,17 @@ int up_give(int slot) {
         fds[2] = scan_pair[0];
         fds[3] = raster_fd;
         break;
+    case UP_THEME: log = "/tmp/theme.log"; break;
+    case UP_LAUNCHER: log = "/tmp/launcher.log"; break;
+    case UP_SYSUI: log = "/tmp/sysuid.log"; break;
+#ifdef WITH_FEEDBACK
+    case UP_IMM: log = "/tmp/imm.log"; break;
+    case UP_NGF: log = "/tmp/ngf.log"; break;
+    case UP_MFD: log = "/tmp/mfd.log"; break;
+#endif
+    case UP_PLAYER:
     case UP_WM:
-        log = "/tmp/wm.log";
+        log = slot == UP_PLAYER ? "/tmp/mpi.log" : "/tmp/wm.log";
         fds[1] = channel_pair[0];
         fds[2] = gl_ram;
         break;
@@ -100,9 +128,9 @@ int up_give(int slot) {
     default:
         return 0;
     }
-    if (!jobs_poll(jobs_socket))
+    if (!jobs_poll(jobs_socket[slot]))
         return 0;
-    int client = accept4(jobs_socket, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    int client = accept4(jobs_socket[slot], NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
     if (client < 0)
         return 0;
     fds[0] = open(log, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
@@ -110,11 +138,10 @@ int up_give(int slot) {
     if (fds[0] >= 0)
         close(fds[0]);
     close(client);
-    if (slot == UP_HOME) {
-        close(jobs_socket);
-        jobs_socket = -1;
-        unlink(jobs_address.sun_path);
-    }
+    close(jobs_socket[slot]);
+    jobs_socket[slot] = -1;
+    struct sockaddr_un address = jobs_address(slot);
+    unlink(address.sun_path);
     return pid;
 }
 
@@ -125,19 +152,81 @@ static int jobs_touch(void) {
            !mknod(path, S_IFCHR | 0600, st.st_rdev) && !chown(path, 1000, 1000);
 }
 
-static int jobs_exec(int slot, const char *path, int prestart) {
+static int jobs_signal(const char *job, const char *value) {
+    extern int up_signal(const char *, const char *, int *);
+    int pid;
+    int sig = up_signal(job, value, &pid);
+    if (sig < 1)
+        return 125;
+    int handle = syscall(SYS_pidfd_open, pid, 0);
+    char path[64], exe[128] = {0};
+    snprintf(path, sizeof path, "/proc/%d/exe", pid);
+    if (handle < 0 || readlink(path, exe, sizeof exe-1) <= 0 ||
+        strcmp(exe, sig == SIGUSR1 ? LAUNCHER : MPI_PROGRAM))
+        return 125;
+    snprintf(path, sizeof path, "/proc/%d/status", pid);
+    FILE *file = fopen(path, "re");
+    unsigned long caught = 0;
+    char line[160];
+    int parent = 0;
+    if (!file)
+        return 125;
+    while (fgets(line, sizeof line, file)) {
+        sscanf(line, "SigCgt: %lx", &caught);
+        sscanf(line, "PPid: %d", &parent);
+    }
+    fclose(file);
+    if (parent != 1 || !(caught & (1UL << (sig-1))) ||
+        syscall(SYS_pidfd_send_signal, handle, sig, NULL, 0))
+        return 125;
+    close(handle);
+    snprintf(path, sizeof path, "/run/up-signal-%d", sig);
+    int fd = open(path, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    return fd >= 0 && dprintf(fd, "%d\n", pid) > 0 && !close(fd) ? 0 : 125;
+}
+
+static int jobs_exec(int slot, const char *path, int prestart, int boot_mode) {
+    struct sockaddr_un address = jobs_address(slot);
     int sock = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     int fds[4] = {-1, -1, -1, -1};
     unsigned char request = slot;
-    if (sock < 0 || connect(sock, (const struct sockaddr *)&jobs_address, sizeof jobs_address) ||
+    if (sock < 0 || connect(sock, (const struct sockaddr *)&address, sizeof address) ||
         send(sock, &request, 1, MSG_NOSIGNAL) != 1 || !jobs_packet(sock, slot, fds, 0) ||
         dup2(fds[0], 1) < 0 || dup2(fds[0], 2) < 0)
         return 125;
     close(sock);
     if (slot == UP_X && unshare(CLONE_NEWNET))
         return 125;
+    if (slot == UP_SYSUI && !panel_namespace())
+        return 125;
     as_user();
     switch (slot) {
+    case UP_THEME:
+        execl(path, path, (char *)NULL);
+        break;
+    case UP_SYSUI:
+        if (setenv("QT_IM_MODULE", "MInputContext", 1) || setenv("PULSE_DBUS_SERVER", VOLUME_ADDRESS, 1) ||
+            setenv("LD_PRELOAD", RASTER_LIB, 1))
+            return 125;
+        execl(path, path, "-graphicssystem", "raster", "-target", QT_TARGET, (char *)NULL);
+        break;
+    case UP_LAUNCHER:
+        if (!boot_mode || setenv("QT_IM_MODULE", "MInputContext", 1) ||
+            setenv("LD_PRELOAD", "/usr/lib/libfajita-session.so /usr/lib/libfajita-dcp.so" RASTER_EXTRA, 1))
+            return 125;
+        execl(path, path, "--boot-mode", "                                                  ", (char *)NULL);
+        break;
+#ifdef WITH_FEEDBACK
+    case UP_IMM:
+        execl(path, path, "--no-fork", (char *)NULL);
+        break;
+    case UP_NGF:
+        execl(path, path, (char *)NULL);
+        break;
+    case UP_MFD:
+        execl(path, path, "--log", "--syslog", (char *)NULL);
+        break;
+#endif
     case UP_X:
         render_pair[0] = fds[1];
         scan_pair[0] = fds[2];
@@ -146,11 +235,12 @@ static int jobs_exec(int slot, const char *path, int prestart) {
         execl(path, path, ":0", "-dpi", "254", "+bs", "-noreset", "-nocursor",
               "-fp", "built-ins", "-sigstop", (char *)NULL);
         break;
+    case UP_PLAYER:
     case UP_WM:
         channel_pair[0] = fds[1];
         gl_ram = fds[2];
         bind_gles(path);
-        execl(path, path, "-nohung", (char *)NULL);
+        execl(path, path, slot == UP_PLAYER ? NULL : "-nohung", (char *)NULL);
         break;
     case UP_IME:
         if (setenv("QT_IM_MODULE", "MInputContext", 1) || setenv("LD_PRELOAD", RASTER_LIB, 1))

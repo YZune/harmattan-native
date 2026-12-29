@@ -3,7 +3,7 @@
  * session worker retains the hardware mounts and the outer proc descriptor. */
 #ifdef PR13_UPSTART
 #if !defined(UI_CHECK) || !defined(FAJITA_LINUX_739) || defined(WITH_RESIDENT) || defined(WITH_WIFI) || \
-    (!defined(PROBE_HISTORY) && !defined(PROBE_MEDIA) && !defined(PROBE_KEYBOARD))
+    (!defined(PROBE_HISTORY) && !defined(PROBE_MEDIA) && !defined(PROBE_KEYBOARD) && !defined(PROBE_FEEDBACK))
 #error Upstart requires a dedicated offline 7.3.9 session
 #endif
 #include <sys/un.h>
@@ -114,12 +114,12 @@ int up_ctl(const char *what, char *const argv[], char *buf, size_t size) {
 /* /proc enumeration and the synchronous Rust observer share this ABI. */
 struct up_owner { int outer, inner; };
 struct up_snapshot { struct up_owner rows[UP_COUNT+1]; };
-_Static_assert(UP_COUNT == 17, "Upstart PID table size");
+_Static_assert(UP_COUNT == 24, "Upstart PID table size");
 static pid_t up_owners[UP_COUNT];
 extern int up_boot(void), up_desktop(void), up_mode(void), up_sensors(void), up_session(void), up_shutdown(int);
 extern int up_bus_slot(const void *, size_t);
 extern int up_session_info(int, const char *, const char *, const char *);
-extern int up_record(struct up_snapshot *, size_t, int, int, const void *, size_t);
+extern int up_record(struct up_snapshot *, size_t, int, int, const void *, size_t, int);
 
 /* An offline recovery diagnostic. Pin the task before checking its executable.
  * Never fall back to sending a signal by a potentially recycled process ID. */
@@ -135,6 +135,18 @@ int up_fault(int pid) {
              !syscall(SYS_pidfd_send_signal, fd, SIGKILL, NULL, 0);
     close(fd);
     return ok;
+}
+
+size_t up_count(void) {
+#ifdef WITH_FEEDBACK
+    return UP_PLAYER;
+#else
+    return UP_IMM;
+#endif
+}
+
+void up_player(const struct up_owner *p) {
+    say("DESK player outer=%d inner=%d parent=%d\n", p->outer, p->inner, up_pid);
 }
 
 void up_probe(size_t slot, const struct up_owner *owner) {
@@ -183,7 +195,7 @@ int up_scan(struct up_snapshot *s) {
             char data[4096];
             n = read(fd, data, sizeof data);
             close(fd);
-            ok = n > 0 && up_record(s, i, pid, up_pid, data, n);
+            ok = n > 0 && up_record(s, i, pid, up_pid, data, n, launcher_pid);
             break;
         }
     }

@@ -221,7 +221,13 @@ class Cache:
                 require(len(data) == info.st_size-32 and not stream.read(1) and seal(code, data) == digest,
                         'corrupt '+kind+' cache entry')
                 if parent == self.root and info.st_nlink == 1:
-                    os.utime(fd)
+                    try:
+                        os.utime(fd)
+                    except FileNotFoundError:
+                        # HFS+ may reject futimes after another writer evicts
+                        # this open inode. Its bytes already passed the seal.
+                        if os.fstat(fd).st_nlink:
+                            raise
                 return data
 
     def get(self, kind, key, limit, produce):

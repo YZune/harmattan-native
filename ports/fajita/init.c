@@ -375,7 +375,11 @@ static void base_environment(void) {
 #ifdef PR13_UPSTART
 static int user_service(int argc, char **argv) {
     const char *job = getenv("UPSTART_JOB");
-    if (argc != 2 || getuid() || getppid() != 1 || !job)
+    if (getuid() || getppid() != 1 || !job)
+        return 2;
+    if (argc == 3 && !strcmp(argv[1], "--signal"))
+        return jobs_signal(job, argv[2]);
+    if (argc != 2)
         return 2;
     for (int i = 0; i < UP_COUNT; ++i) {
         if (strcmp(up_names[i], job) || strcmp(up_programs[i], argv[1]))
@@ -383,12 +387,13 @@ static int user_service(int argc, char **argv) {
         if (up_channels(i) > 0) {
             const char *param = getenv("PAR1");
             int prestart = param && !strcmp(param, "-prestart");
+            int boot_mode = param && !strcmp(param, "--boot-mode");
             base_environment();
             session_environment();
             if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1) ||
                 setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
                 return 125;
-            return jobs_exec(i, argv[1], prestart);
+            return jobs_exec(i, argv[1], prestart, boot_mode);
         }
         if (!strcmp(job, "xsession/dbus") &&
             (!up_output("/tmp/dbus-info-address", 5) || !up_output("/tmp/dbus-info-pid", 6)))

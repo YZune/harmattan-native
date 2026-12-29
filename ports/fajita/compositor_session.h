@@ -142,7 +142,9 @@ static void bind_gles(const char *program) {
 static pid_t launch(const char *, char *const []);
 #ifdef PR13_UPSTART
 extern int up_graphics(int);
-enum { UP_X = 3, UP_WM = 7, UP_IME = 8, UP_HOME = 9 };
+enum { UP_X = 3, UP_THEME = 7, UP_LAUNCHER = 8, UP_WM = 9, UP_SYSUI = 10, UP_IME = 11,
+       UP_HOME = 12, UP_IMM = 20, UP_NGF = 21, UP_MFD = 22, UP_PLAYER = 23 };
+extern int up_welcome(void);
 #endif
 
 static int start_renderer(int startup) {
@@ -170,7 +172,11 @@ static int start_renderer(int startup) {
     if (startup) {
         mpi_worker = worker;
         if (worker > 0)
+#ifdef PR13_UPSTART
+            mpi_pid = up_graphics(UP_PLAYER);
+#else
             mpi_pid = launch("/tmp/mpi.log", (char *[]){MPI_PROGRAM, NULL});
+#endif
     } else {
         gles_pid = worker;
         if (worker > 0)

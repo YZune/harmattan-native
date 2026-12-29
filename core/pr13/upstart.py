@@ -41,6 +41,23 @@ DESKTOP_INPUTS = {
     'etc/init/xsession/mthome.conf': '6dba8ab224438f679e9d982fb91c1fc9f7a4e67ca2c558ff8b95abefda2f7246',
 }
 
+SHELL_INPUTS = {
+    'usr/bin/applauncherd': '76c56b1ae343b8f80b8d51962c4beab29be8f7fd40cb9b8b9b2769557f51e4d5',
+    'etc/init/xsession/mthemedaemon.conf': '82542e34511490171bbc729124fc5b39604b7df16a06b8226eebf42aacfb3eaf',
+    'etc/init/xsession/applauncherd.conf': '0640b8eead8fb8a5cc72148cc5d51bd66056df034e13d2394e8c19b3f4baca10',
+    'etc/init/xsession/sysuid.conf': '02570f2d833075608e785020be7496eb2391e19237c301fc259672229bc0f622',
+    'etc/init/xsession/mprogressindicator.conf': 'ddd3d82d5bda3847c206b37561d5502a88d6e7afe8367188acb1eab6461ca3cd',
+    'etc/init/xsession/mpi-animation.conf': '7bd0794bc267bbed8fbc6ab39550b6ad294a4a3689b26b7ba0b8519c01cd1d00',
+    'etc/init/xsession/mwelcome.conf': '88c9bc82e9c6b45d182fbb77891fd788eb9303b63c5dff3e57606ac1b6952f67',
+    'etc/init/xsession/signal-applauncherd.conf': '87d84fea259ee55b8232583db62fe60389594ff2403f541ed6ea5e308659ac55',
+}
+FEEDBACK_INPUTS = {
+    'etc/init/xsession/immvibed.conf': '765c1357df55690642390f50dd58e77fa35009c8d3f6ae7360840c9005f4480e',
+    'etc/init/xsession/ngfd.conf': '25cec0d3bd054914ab5ed5b3f9c1910ddd74535d53aed413b2f21313d6fc9685',
+    'etc/init/xsession/mfeedbackd.conf': 'a1422d67ba0521af558d0e9e55da61a723f7247a32fce7743ea83dadcdbefcfc',
+}
+
+
 def lines(text):
     for line in text.replace('\\\n', ' ').splitlines():
         line = re.split(r'(?:^|\s)#', line, maxsplit=1)[0].strip()

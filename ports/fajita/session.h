@@ -890,12 +890,21 @@ static void start_view(void) {
      * prewarming. Limit write access to this RAM directory to startup. */
     if (chown("/var/run", 0, 1000) || chmod("/var/run", 01770))
         return;
+#ifdef PR13_UPSTART
+    start_indicator();
+    if (mpi_pid <= 1)
+        return;
+    theme_pid = up_graphics(UP_THEME);
+#else
     theme_pid = launch("/tmp/theme.log", (char *[]){"/usr/bin/mthemedaemon", NULL});
+#endif
     struct stat service;
     int ready = 0;
     for (int i = 0; i < 60 && theme_pid > 0; ++i) {
         usleep(50000);
+#ifndef PR13_UPSTART
         child_status(&theme_pid, "mthemedaemon");
+#endif
         if (!lstat("/var/run/m.mthemedaemon", &service) && S_ISSOCK(service.st_mode) &&
             service.st_uid == 1000) {
             ready = 1;
@@ -911,7 +920,14 @@ static void start_view(void) {
 #endif
         return;
     }
+#ifdef PR13_UPSTART
+    /* In --boot-mode the retail daemon defers its booster caches. */
+    launcher_pid = up_graphics(UP_LAUNCHER);
+    if (launcher_pid <= 1)
+        return;
+#else
     start_indicator();
+#endif
     if (!start_renderer(0))
         return;
 #ifdef PR13_UPSTART
@@ -931,6 +947,9 @@ static void start_view(void) {
 #endif
     setenv("QT_IM_MODULE", "MInputContext", 1);
 #endif
+#ifdef PR13_UPSTART
+    system_ui = up_graphics(UP_SYSUI);
+#else
     system_ui =
         launch("/tmp/sysuid.log", (char *[]){"/usr/bin/sysuid",
 #ifndef WITH_RETAIL_UI
@@ -944,12 +963,15 @@ static void start_view(void) {
                                              "Default",
 #endif
                                              0});
+#endif
     say("System UI pid=%d\n", system_ui);
 #ifdef WITH_RETAIL_UI
     unsetenv("QT_IM_MODULE");
 #endif
     usleep(800000);
+#ifndef PR13_UPSTART
     child_status(&system_ui, "System UI");
+#endif
 #ifdef WITH_RETAIL_UI
     if (system_ui <= 0)
         return;
@@ -1033,15 +1055,19 @@ static void start_view(void) {
     setenv("QT_IM_MODULE", "FajitaTouch", 1);
 #endif
 #ifdef WITH_MCOMPOSITOR
+#ifndef PR13_UPSTART
     /* The M booster prewarms Qt before accepting any invoker request.
      * The input server and Nokia mtev driver must already be available. */
     /* The original shell script reserves 50 bytes in argv for the
      * application name. Supply that padding directly in this initramfs. */
     launcher_pid = launch("/tmp/launcher.log", (char *[]){LAUNCHER,
                           "                                                  ", NULL});
+#endif
     for (int i = 0; i < 60 && launcher_pid > 0 && access("/tmp/boostm", F_OK); ++i) {
         usleep(50000);
+#ifndef PR13_UPSTART
         child_status(&launcher_pid, "applauncherd");
+#endif
     }
     say("LAUNCHER pid=%d ready=%d\n", launcher_pid, !access("/tmp/boostm", F_OK));
     if (launcher_pid <= 0 || access("/tmp/boostm", F_OK)) {
@@ -1365,7 +1391,9 @@ static void check_view(void) {
     }
 #endif
     poll_policy();
+#ifndef PR13_UPSTART
     child_status(&system_ui, "System UI");
+#endif
     child_status(&store, "tracker-store");
     poll_session_jobs();
     if (!renderer && !access("/run/loaded", R_OK)) {
@@ -1944,8 +1972,10 @@ static void check_view(void) {
     }
     int stopped = xpid <= 0 || cpid <= 0 || bridge <= 0;
 #ifdef WITH_MCOMPOSITOR
+#ifndef PR13_UPSTART
     child_status(&launcher_pid, "applauncherd");
     child_status(&theme_pid, "mthemedaemon");
+#endif
     stopped |= theme_pid <= 0 || compositor_pid <= 0 || gles_pid <= 0 || app_hub_pid <= 0 || launcher_pid <= 0;
 #endif
 #ifdef WITH_RETAIL_UI

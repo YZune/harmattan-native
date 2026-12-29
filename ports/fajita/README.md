@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Input lock](inputs.json) · [Original media](../../docs/guest-media.json) · [Notices](../../NOTICE)
 
-The [PR1.3 inventory](pr13-audit.md) compares the retail filesystem, startup jobs and application entry points across five builds. The [porting plan](../../docs/pr13-port-plan.md) describes how to restore missing actions and evaluate retail startup. The [phase 2 experiment](pr13-layer.md) covers the full read-only layer and media actions. The [phase 3 experiment](upstart.md) uses retail Upstart to manage 17 services in dedicated offline RAM replays. The adapted `group-x` and `xsession/group-desktop` jobs now start Xorg, mcompositor, the input method and Home.
+The [PR1.3 inventory](pr13-audit.md) compares the retail filesystem, startup jobs and application entry points across five builds. The [porting plan](../../docs/pr13-port-plan.md) describes how to restore missing actions and evaluate retail startup. The [phase 2 experiment](pr13-layer.md) covers the full read-only layer and media actions. In [phase 3](upstart.md), retail Upstart manages 20 long-running services and the startup player in dedicated offline RAM replays. The feedback replay adds three services. The adapted `group-desktop` now starts the theme daemon, applauncherd in boot mode, mcompositor, sysuid, the input method and Home in retail order.
 
 The default temporary boot targets the **OnePlus 6T (fajita)**. A 64-bit SDM845 Linux kernel boots from RAM. Its ARM compatibility support runs 32-bit ARM programs from the Nokia N9 firmware directly on the phone. The installed OS does not participate in the temporary boot. Building, booting and verification do not run QEMU.
 

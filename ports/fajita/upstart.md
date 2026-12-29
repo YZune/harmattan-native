@@ -10,7 +10,7 @@ Run from the repository root. Set `ROOTFS` to the locked N9 retail ext4 and `PRI
 python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 ```
 
-`jobs.tsv` records the SHA-256, review group, variables and role of all 147 jobs. `edges.tsv` contains 370 static references from job conditions, commands, runlevels, load lists and two helper scripts. It keeps condition expressions intact and distinguishes direct calls, possible variable expansions and runtime enumeration. Branch decisions and readiness still require runtime evidence. The experiment projects 17 services and nine groups or tasks. The other 121 carry the label `excluded` only for this Upstart projection. Check outer launches and on-demand activation separately.
+`jobs.tsv` records the SHA-256, review group, variables and role of all 147 jobs. `edges.tsv` contains 370 static references from job conditions, commands, runlevels, load lists and two helper scripts. It keeps conditions intact and distinguishes direct calls, possible variable expansions and runtime enumeration. The four replays together use 24 retail service definitions and 12 groups or helper jobs. This includes a transient player and three feedback services used only by the feedback replay. The remaining 111 entries carry the label `excluded` for this projection. Check board launches and on-demand activation separately.
 
 | Retail path | Dependencies and 6T boundary |
 | --- | --- |
@@ -26,11 +26,11 @@ Investigate the first missing prerequisite before downstream timeouts. The exper
 
 ## System and session jobs
 
-Only the three paired offline Linux 7.3.9 RAM replays below select this path. Ordinary builds, installed systems and other boards retain their existing startup.
+Only the four paired offline Linux 7.3.9 RAM replays below select this path. Ordinary builds, installed systems and other boards retain their existing startup.
 
 The board PID 1 prepares the volatile filesystems and keeps the independent deadline and bootloader return. It starts the original ARM32 `/sbin/init` as PID 1 in private PID, mount and UTS namespaces **before** either D-Bus daemon starts. The desktop worker joins the guest PID namespace with its own hardware mounts. Both buses, the desktop and the supervised jobs can now resolve one another's process IDs. A client outside a daemon's PID namespace could otherwise appear as PID zero. The worker retains an outer proc descriptor for the ownership check. The services share volatile `/dev/shm`. Xorg keeps its separate network namespace. Other clients use the shared offline network namespace.
 
-The [builder](upstart.py) checks the original jobs, init, initctl, libnih, libnih-dbus and load script against the locked N9 volume. It mounts 26 adapted jobs and 27 applicable mandatory checks read-only over the guest's `/etc/init` and `/etc/init.conf`. Upstart runs each job through a fixed job and program pair. The adapter clears supplementary groups, switches to UID/GID 1000 and replaces itself with the retail process. The main service is a direct child of retail init. Original binaries, media and the retail volume stay unchanged.
+The [builder](upstart.py) checks the original jobs, launcher wrapper, init, initctl, libnih, libnih-dbus and load script against the locked N9 volume. It mounts 34 jobs (37 with feedback) and 31 applicable mandatory checks read-only over the guest’s `/etc/init` and `/etc/init.conf`. These counts include one board task that records the player’s exit. Upstart runs each service through a fixed job and program pair. The adapter clears supplementary groups, switches to UID/GID 1000 and replaces itself with the retail process. The main service is a direct child of retail init. Original binaries, media and the retail volume stay unchanged.
 
 | Trigger | What runs | Board boundary |
 | --- | --- | --- |
@@ -39,23 +39,39 @@ The [builder](upstart.py) checks the original jobs, init, initctl, libnih, libni
 | `fajita-x-ready` | `group-x` starts `xomap`. Xorg signals readiness with `-sigstop` and Upstart uses `expect stop`. | Wait for the panel, virtual touch node and raster buffers. The board replaces the N9 SGX prerequisite. Keep the retail `nice -15` setting. |
 | Runlevel and `fajita-mode-ready` | `group-dsme` starts `dsme` with `BOOTSTATE=USER` and `DSME_INIT=1`. | Keep the retail `dsme-server` with heartbeat, dbusproxy, state, iphb and dbusautoconnector. The 6T supplies the heartbeat through a one-use Unix socket. Match its peer PID, UID and GID before the first pulse. The N9 hardware watchdog supervisor and power modules remain excluded. |
 | `started group-dsme` and `fajita-sensors-ready` | `group-mce` starts `mce` then `sensord` after the IP heartbeat socket, policy launch and timed launch. | Require actual light, proximity and acceleration samples. Map the APDS node and the matched evdev `eventN` and `inputN/poll` interval. Only the interval receives a sysfs bind. MCE keeps the private input streams and RAM backlight controls. |
-| `started xomap` and `stopped tracker-init RESULT=ok` and `fajita-desktop-ready` | `xsession` emits `XSESSION_DEFAULT_STARTING` on the normal user path. | Prepare the theme, progress indicator and graphics worker first. The board keeps the user environment setup in place of Aegis and the full Xsession shell. |
-| `XSESSION_DEFAULT_STARTING` | `xsession/group-desktop` starts `mcompositor`, waits twice for one second, then starts `meego-im-uiserver` and `mthome PAR1=-prestart`. After three seconds it emits `DESKTOP_READY`, then after three one-second waits it emits `GROUP_DESKTOP_DONE`. | Keep sysuid and the animation signal between the compositor and keyboard. The board starts applauncherd after the keyboard for the existing M booster path. |
-| `GROUP_DESKTOP_DONE` | The original load script starts the file miner, OHM session agent, contactsd, commhistoryd, clipboard and SmartSearch in order. The network applications group starts only the offline FeedEngine. | `group-load-launcher` uses the retail trigger again. FeedEngine shares this trigger for the offline replay. The system does not emit `MSTARTUP_DONE`. |
+| `started xomap` and `stopped tracker-init RESULT=ok` and `fajita-desktop-ready` | `xsession` emits `XSESSION_DEFAULT_STARTING` on the normal user path. | Prepare the startup FIFO, renderer and descriptor sockets first. The board sets the user environment in place of Aegis and the full Xsession shell. |
+| `XSESSION_DEFAULT_STARTING` | `xsession/group-desktop` requests `mprogressindicator` without waiting, then starts `mthemedaemon`, `applauncherd PAR1=--boot-mode` and `mcompositor`. One second later it starts `sysuid`. After another second it starts `mpi-animation`, `meego-im-uiserver` and `mthome PAR1=-prestart`. | Keep the retail theme socket alias and the launcher wrapper’s 50 bytes of argument padding. Boot mode defers booster caching. Check `/tmp/boostm` after the keyboard starts. |
+| Three seconds after Home prestart | Emit `DESKTOP_READY`, wait one second, start `immvibed`, `ngfd` and `mfeedbackd` in the feedback replay, wait twice for one second and emit `GROUP_DESKTOP_DONE`. | Only the feedback replay provides the 6T vibration driver and corresponding device node. |
+| `GROUP_DESKTOP_DONE` | The original load script starts the file miner, OHM session agent, contactsd, commhistoryd, clipboard and SmartSearch in order. The network applications group starts only the offline FeedEngine. | This event also releases `signal-applauncherd` in place of `BASE_BOOT_DONE`. FeedEngine shares the trigger in this replay. The board emits neither `BASE_BOOT_DONE` nor `MSTARTUP_DONE`. |
 
 ### Handing the desktop to Upstart
 
-The N9 `group-desktop` script contains 26 direct job starts. This subset keeps the three starts for mcompositor, the input method and Home in that script. The session bus starts earlier, and Xorg belongs to `group-x` as on the N9. The 17 managed services span the whole experiment. They do not measure coverage of the 26 desktop starts.
+The builder checks the selected commands against the locked `group-desktop` script in order. Of its 26 direct starts, eight run inside the group, or eleven with feedback. The session bus starts earlier, and Xorg belongs to `group-x` as on the N9. The total of 20 long-running services (23 with feedback) covers the whole experiment. Count the startup player separately.
 
-The [graphics bindings](desktop_jobs.h) send a log and each client's existing file descriptors to the corresponding job over a private, root-only Unix socket in RAM. The board checks the peer credentials, executable and job slot before assigning the waiting process to the UI cgroup. The four job processes then replace themselves with the retail binaries. Xorg receives the render and scan channels and raster buffer, the compositor receives its renderer channel and shared memory, the input method only receives its log and Home receives the card channel. Only the translated touch device enters the guest for X input. The board keeps physical panel access, the X bridge and GPU workers.
+The remaining 15 direct starts in the feedback replay fall into these groups. All names below omit the `xsession/` prefix.
+
+| Retail jobs | Current handling |
+| --- | --- |
+| `dbus` | Already supervised by Upstart. Session publication precedes the offline payload transfer. |
+| `timed`, `policy-cfd`, `qmkeyd` | The board still starts the retail timed, pcfd and qmkeyd2 processes. Verify time, policy context and key routing when moving their launch points. |
+| `fifo-to-initctl` | The board reads the startup FIFO. Verify the downstream consumer before handing over the reader so two processes cannot race for `VIDEO_END`. |
+| `extra-modules`, `wl1271-cal`, `usb_moded` | The first two target OMAP3 and WL12xx hardware. USB remains dedicated to the paired transfer and return. |
+| `devicelockd`, `mstartup`, `cherryui`, `celluid` | These depend on device lock, first-use checks or cellular state. The offline replay leaves their prestarts out. |
+| `signond-launch`, `wlancond`, `wappushd` | Single sign-on activation, Wi-Fi policy and WAP push remain outside the offline test. |
+
+The [graphics bindings](desktop_jobs.h) provide one root-only Unix socket per job so the player and theme can connect in either order. Before transferring the log and any device descriptors, the board checks the peer credentials, executable and job slot. Applauncherd joins the apps cgroup. Xorg, mcompositor, sysuid, the input method and Home join the UI cgroup. Xorg receives the render and scan channels and raster buffer. The player and compositor each receive their own renderer channel and shared memory. Home receives the card channel. The board retains the physical panel, X bridge and GPU workers. Only translated touch reaches X and the feedback reaction maps.
 
 Home uses `-upstart -prestart` and the retail `expect stop` handshake. After `start/running`, the board calls `com.nokia.MApplicationIf.launch` on `com.nokia.meegotouchhome` at `/org/maemo/m` as the retail `xsession/ui-startup/start-desktop` task would. The separate tutorial, lock and cellular sequence is incomplete. Do not synthesize `SWIPE_TUTORIAL_DONE` or `DESKTOP_VISIBLE`. The progress indicator waits for both successful desktop event emissions and the original minimum delay before the welcome signal.
 
-All four jobs retain their retail bounded respawn settings. The descriptor socket closes after the first Home handoff. Recovery after a graphics process exits still needs a fresh set of channels and dependent client checks. A failed start fails the replay. Keep the original jobs and the generated subset distinct when diagnosing a failure.
+The three signal jobs resolve their targets with retail `initctl status`. The adapter validates the signal, parent, executable and installed handler and uses a kernel process descriptor. `mpi-animation` sends signal 16 to the player. `signal-applauncherd` sends `SIGUSR1` to the launcher. `mwelcome` sends `SIGUSR2` to the player after both `GROUP_DESKTOP_DONE` and the board event `fajita-welcome-ready`, at least six seconds after the Home launch request. Do not synthesize `CELLUI_READY`.
+
+The [startup observer](startup_session.h) waits for `VIDEO_END` from the original FIFO. A successful run needs the player’s normal exit, the `stopped xsession/mprogressindicator` result, a readable process descriptor confirming exit, a clean renderer exit and the existing movie, scanout and timing checks. The deadline can still terminate a stuck player. A timeout fails the replay.
+
+The graphics jobs retain their retail bounded respawn declarations. Each descriptor socket closes after its single handoff. An automatic restart still needs fresh channels and dependent client checks. A failed start fails the replay.
 
 The [Rust observer](upstart/lib.rs) checks the PID translation, parent, daemon arguments, session publication, input index, heartbeat peer, descriptor counts, job identities and readiness. The [C bindings](upstart.h) handle namespaces, device nodes, mounts, file descriptors and process calls. The socket message layout, cgroup write and per-program `exec` arguments stay next to the board’s existing C descriptor and launcher functions because they share the Linux `SCM_RIGHTS` ABI and those process-local handles. Host verification matches the observed IDs to `initctl`, process mappings, D-Bus owners and the existing application checks. Both daemons use a bounded three restarts per 300 seconds in RAM. Keep the original MCE and sensord restart limits, and DSME's absence of automatic respawn. Omit whole-device reboot on failure. Aegis, battery startup, flash checks and full X-session prerequisites remain separate work.
 
-At shutdown `stop xomap` triggers `stopping xomap`, which stops `xsession`. This releases the session jobs and removes all three published bus files. `core_shutdown` stops `group-x`, GConf and sensord. `dsme_shutdown` stops DSME and the system bus, whose `stopping dbus` event stops MCE. Require all 26 jobs waiting and no managed service processes remaining.
+At shutdown `stop xomap` triggers `stopping xomap`, which stops `xsession`. This releases the session jobs and removes all three published bus files. `core_shutdown` stops `group-x`, GConf and sensord. `dsme_shutdown` stops DSME and the system bus, whose `stopping dbus` event stops MCE. Require all 34 jobs (37 with feedback) waiting and no managed service processes remaining.
 
 ## Build and verify
 
@@ -64,14 +80,17 @@ Use the [paired 6T workflow](README.md) with one of these option sets on the off
 | Purpose | Options |
 | --- | --- |
 | Keyboard, text input and compositor shadow | `--offline --replay-739 keyboard --pr13-upstart` |
+| Notification and keyboard vibration | `--offline --replay-739 feedback --pr13-upstart` |
 | Local contacts, communications history and fault recovery | `--offline --replay-739 history --pr13-upstart` |
 | Gallery, audio and playlist | `--offline --replay-739 media --pr13-layer "$PRIVATE/retail.z" --pr13-upstart` |
 
-Check the source and image with `verify.py "$RUN" --rootfs "$ROOTFS" --check-shader`. Use a fresh private per-image profile with the same model, USB identity and expected slots. Pin the new image and hardware digests. Set `ui_check` to `true` and `upstart` to `"desktop"`. Include `pr13_sha256` for media. Retained thirteen-service builds use `"system"` and eight-service builds use `true`. The profiles are generation specific. Run paired preflight and boot once with `--ui-check-once`. After return add `--capture "$RUN/status" --require-hardware --probe history` or the matching `--probe keyboard` or `--probe media` to the verification command. Check the paired return and both slots separately. To use the default path, choose the retained ordinary offline build and its matching profile.
+Check the source and image with `verify.py "$RUN" --rootfs "$ROOTFS" --check-shader`. Use a fresh private per-image profile with the same model, USB identity and expected slots. Pin the new image and hardware digests. Set `ui_check` to `true` and `upstart` to `"shell"`. Include `pr13_sha256` for media. Retained 17-service, 13-service and eight-service builds use `"desktop"`, `"system"` and `true` respectively. The profiles are generation specific. Run paired preflight and boot once with `--ui-check-once`. After return add `--capture "$RUN/status" --require-hardware --probe "$PROBE"` using `keyboard`, `feedback`, `media` or `history` as appropriate. Check the paired return and both slots separately. To use the default path, choose the retained ordinary offline build and its matching profile.
 
-The [receiver](receiver.py) and [offline verifier](verify.py) match the report buffer in [init](init.c). The system and desktop generations reserve 64 KiB for the job snapshots. The eight-service generation retains its 48 KiB bound. Reserve one byte for the terminating NUL and require a complete exit record in every case.
+The [receiver](receiver.py) and [offline verifier](verify.py) match the report buffer in [init](init.c). The system, desktop and shell generations reserve 64 KiB for the job snapshots. The eight-service generation retains its 48 KiB bound. Reserve one byte for the terminating NUL and require a complete exit record in every case.
 
-Require nine `initctl list` snapshots. Expect 0, 2, 3, 4, 5, 7, 17, 17 and 0 managed services before startup, after the system bus and GConf, after the session bus, after Xorg, after DSME, after MCE and sensord, after the desktop and load jobs, at replay completion and after shutdown. The history replay only tests abnormal clipboard exits after the UI replay completes normally and the synthetic history writer exits successfully. A kernel process descriptor selects this session's clipboard instance. Never signal processes by name. Media and keyboard use orderly shutdown only. All changes stay in temporary RAM and preserve the retail applications and assets.
+Require nine `initctl list` snapshots. Expect 0, 2, 3, 4, 5, 7, 20, 20 and 0 long-running services before startup, after the system bus and GConf, after the session bus, after Xorg, after DSME, after MCE and sensord, after the desktop and load jobs, at replay completion and after shutdown. The feedback replay expects 23 at both full snapshots. Check the player independently with `initctl status` at Home prestart and require its absence by the final snapshot.
+
+Only history tests abnormal clipboard exits, after the UI replay and synthetic writer exit normally. A kernel process descriptor selects this session’s clipboard instance. All other replays use orderly shutdown. Keep all changes in temporary RAM.
 
 ## Diagnostic evidence
 
@@ -92,7 +111,33 @@ The first keyboard replay reached Home and all 17 owners passed. The retail `-us
 
 The first history run returned all 22 frames but the host rejected the final report. Its saved 44,020-byte prefix still fails the session cleanup check. The host had applied the ordinary 48 KiB limit to an image with a 64 KiB report buffer. A fresh, separately paired run produced a complete 51,121-byte report. Feeding the same bytes through the old and corrected receiver settings reproduced the rejection at 48 KiB and acceptance at 64 KiB. The original failed run stays separate. No frame, timing or service checks changed.
 
-## Targeted desktop acceptance on 29 December 2026
+## Desktop services and startup animation on 29 December 2026
+
+The first keyboard run reached the end of the movie, but the player’s `post-stop` script had no `RESULT`. The observer correctly rejected the missing exit evidence. A board task now reads `RESULT` from the actual `stopped xsession/mprogressindicator` event. The next keyboard run passed with the original input and shadow checks.
+
+In the first feedback run the driver reported the kernel’s outer `current->tgid` while the TouchSense client reported the guest PID. Both referred to the same child of retail init. The original check failed at the first driver sample. The corrected host check matches the outer ID to the driver and the inner ID to the client and `initctl`, using both ownership snapshots. That capture passed offline rechecking. The revised device build also uses the outer ID when waiting for the 32 effects.
+
+The second feedback replay showed a separate race. The board read the launcher receipt before the asynchronous `signal-applauncherd` task had confirmed delivery. Both later snapshots showed the task running, but the recorded acknowledgement was missing. Keep this run as a failure. The corrected binding waits for a matching PID using the same bounded read loop as the animation signals. It never resends the signal. Measure welcome time after acknowledgement. A host simulation reproduced the old failure, then checked delayed, empty, missing and mismatched receipts as well as single event delivery.
+
+All four paired offline Linux 7.3.9 RAM replays passed the targeted L3 checks on the revised code. Each verified nine snapshots, the player under retail init, the launcher’s return to normal mode, Nokia Swipe in mcompositor, the original keyboard plugin and a successful Home launch. All jobs returned to waiting. Each run returned automatically with unchanged A/B state and zero reported kernel errors. Desktop readiness and welcome are measured from the Home launch request. Return time starts when the phone accepts the temporary boot. In the feedback replay the observer also waits for the device handoff before it reads the desktop marker.
+
+| Replay | Boot bytes | First desktop-ready observation | Welcome acknowledged | DSME replies / pulses | Readbacks | Return time |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Keyboard | 59,625,472 | 2,978 ms | 6,025 ms | 3 / 3 | 8 | 83 s |
+| Notification and keyboard feedback | 59,801,600 | 4,020 ms | 6,058 ms | 3 / 3 | 8 | 82 s |
+| Read-only volume and media | 59,654,144 | 3,015 ms | 6,049 ms | 8 / 8 | 15 | 228 s |
+| Communications history | 59,617,280 | 2,995 ms | 6,062 ms | 9 / 9 | 22 | 162 s |
+
+- Notes stored the typed text. The depth-32 keyboard shadow matched at both sample points. The feedback replay checked 23 long-running services and 37 stopped jobs. Driver readbacks confirmed three motor starts for the notification and eight for the keyboard with no driver errors and an idle final state. Physical feel was not evaluated.
+- The full PR1.3 volume mounted read-only in 80,191 ms. All 11 service-side binds matched. A single Gallery process opened both photos. One Music process played a single track, both playlist entries in order and the single track again. All five actions returned to Home.
+- All 17 communications history observations passed with synthetic data. After the UI test, Upstart restarted clipboard three times, stopped after the fourth failure and accepted an explicit restart through `initctl`. No bus or graphics process was deliberately killed.
+- All four images passed `verify.py` with the original volume, shaders and hardware captures and matched independent cold `--compare-with` rebuilds. The media image without Upstart matched the previous baseline byte for byte. The updated verifier accepted eight older captures. It rejected 28 altered reports per current capture and three additional feedback job changes. Driver checks rejected the wrong PID namespace at every sample.
+- The public suite ran 973 tests with three expected private-input skips. All 96 targeted tests with local originals and 11 Rust tests passed. A concurrent cache test exposed a host filesystem race on HFS+. An open file evicted after validation could fail the recency update. The reader ignores a missing-file error only after verifying that the open inode has no remaining links. The concurrency test passed 60 consecutive runs after the fix.
+- This evidence covers the isolated replays. Hands-on display and touch, full L4 including Power, installed boot and recovery after graphics failures remain open.
+
+## Earlier desktop handoff on 29 December 2026
+
+Commit `0c81eb7` left the theme, launcher, system UI and player with the board supervisor.
 
 All three paired offline 7.3.9 RAM replays passed the targeted service checks within the L3 scope. Each recorded nine snapshots, 17 direct service children of retail init, Nokia Swipe in mcompositor, the real keyboard plugin and a successful Home launch. The shutdown sequence left all 26 jobs waiting. All three runs returned automatically with unchanged A/B state and no reported kernel errors. Desktop ready and welcome times are measured from the Home launch request.
 
@@ -141,4 +186,4 @@ Both final images matched independent `--compare-with` rebuilds and passed origi
 
 ## Next handoff
 
-Next, move the theme daemon, sysuid, progress indicator and feedback into `xsession/group-desktop` as their real prerequisites become available. Resolve the M booster startup order before moving applauncherd. Exercise descriptor renewal, compositor restart and keyboard reconnection together. Check activation and restart of dependent clients on both buses before expanding beyond the isolated replays. Retain the default boot and all unexpected exits. The full path to `INIT_DONE`, device lock, first use and charging while off each need separate acceptance.
+Exercise descriptor renewal, compositor restart and keyboard reconnection together. Next move `timed`, `policy-cfd` and `qmkeyd` after checking their dependencies on OHM and board devices. Check activation and restart of dependent clients on both buses before expanding beyond isolated replays. Keep the default boot and all unexpected exits. The full path to `INIT_DONE`, device lock, first use and charging while off each need separate acceptance.

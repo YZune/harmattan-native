@@ -4,13 +4,18 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-const SERVICES: usize = 17;
+const SERVICES: usize = 24;
 const INIT: usize = SERVICES;
-const CLIPBOARD: usize = 14;
+const CLIPBOARD: usize = 17;
 const XORG: i32 = 3;
-const COMPOSITOR: i32 = 7;
-const KEYBOARD: i32 = 8;
-const HOME: i32 = 9;
+const THEME: i32 = 7;
+const LAUNCHER: i32 = 8;
+const COMPOSITOR: i32 = 9;
+const SYSTEM_UI: i32 = 10;
+const KEYBOARD: i32 = 11;
+const HOME: i32 = 12;
+const FEEDBACK: core::ops::RangeInclusive<i32> = 20..=22;
+const PLAYER: i32 = 23;
 
 // Each job gets a log, plus only its end of the existing board channels.
 // No display controller, render node, USB or physical input descriptors.
@@ -18,8 +23,9 @@ const HOME: i32 = 9;
 pub extern "C" fn up_channels(slot: i32) -> i32 {
     match slot {
         XORG => 4,
-        COMPOSITOR => 3,
-        KEYBOARD => 1,
+        COMPOSITOR | PLAYER => 3,
+        KEYBOARD | SYSTEM_UI | LAUNCHER | THEME => 1,
+        n if FEEDBACK.contains(&n) => 1,
         HOME => 2,
         _ => -1,
     }
@@ -28,6 +34,22 @@ pub extern "C" fn up_channels(slot: i32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn up_client(slot: i32, request: u8, pid: i32, uid: u32, gid: u32) -> i32 {
     (up_channels(slot) > 0 && i32::from(request) == slot && pid > 1 && uid == 0 && gid == 0) as i32
+}
+
+// These Linux arm64 signal numbers belong to the three locked jobs.
+// The caller must check the executable and the guest parent before sending.
+fn signal(job: &[u8], pid: &[u8]) -> Option<(i32, i32)> {
+    let sig = match job {
+        b"xsession/mpi-animation" => 16,
+        b"xsession/mwelcome" => 12,
+        b"xsession/signal-applauncherd" => 10,
+        _ => return None,
+    };
+    if !pid.iter().all(u8::is_ascii_digit) || pid.starts_with(b"0") {
+        return None;
+    }
+    let id = core::str::from_utf8(pid).ok()?.parse::<i32>().ok()?;
+    (id > 1).then_some((sig, id))
 }
 
 // SO_PEERCRED, GetConnectionUnixProcessID and all desktop clients must
@@ -74,6 +96,21 @@ fn session_info(pid: i32, pid_file: &[u8], address: &[u8]) -> bool {
             .ok()
             .and_then(|v| v.parse::<i32>().ok())
             == Some(pid)
+}
+
+// Boosters and applications share the launcher's executable. Select
+// the main daemon by the authenticated socket peer in the inner namespace.
+fn launcher_main(data: &[u8], peer: i32) -> Option<bool> {
+    let mut rows = data
+        .split(|b| *b == b'\n')
+        .filter_map(|r| r.strip_prefix(b"NSpid:"));
+    let mut fields = core::str::from_utf8(rows.next()?)
+        .ok()?
+        .split_ascii_whitespace();
+    let outer = fields.next()?.parse::<i32>().ok()?;
+    let inner = fields.next()?.parse::<i32>().ok()?;
+    (outer > 1 && inner > 1 && fields.next().is_none() && rows.next().is_none())
+        .then_some(inner == peer)
 }
 
 #[derive(Clone, Copy, Default, Eq, PartialEq, Debug)]
@@ -139,10 +176,22 @@ impl Snapshot {
         true
     }
 
+    fn playing(&self, home: i32) -> bool {
+        self.owners[INIT].inner == 1
+            && self.owners[..=HOME as usize].iter().all(|r| r.inner > 1)
+            && self.owners[HOME as usize].inner == home
+            && self.owners[PLAYER as usize].inner > 1
+    }
+
     fn ready(&self, services: usize) -> bool {
+        self.matches(services, false)
+    }
+
+    fn matches(&self, services: usize, allow_player: bool) -> bool {
+        let end = if allow_player { PLAYER as usize } else { INIT };
         self.owners[INIT].inner == 1
             && self.owners[..services].iter().all(|r| r.inner > 1)
-            && self.owners[services..INIT].iter().all(|r| r.outer == 0)
+            && self.owners[services..end].iter().all(|r| r.outer == 0)
     }
 }
 
@@ -206,8 +255,20 @@ mod native {
         ptr,
     };
 
-    unsafe extern "C" {
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn up_signal(job: *const c_char, pid: *const c_char, value: &mut i32) -> i32 {
+        // SAFETY: init passes the NUL-terminated job name and status field.
+        let Some((sig, id)) = signal(
+            unsafe { CStr::from_ptr(job) }.to_bytes(),
+            unsafe { CStr::from_ptr(pid) }.to_bytes(),
+        ) else {
+            return 0;
+        };
+        *value = id;
+        sig
+    }
 
+    unsafe extern "C" {
         fn up_ctl(
             label: *const c_char,
             args: *const *const c_char,
@@ -215,6 +276,8 @@ mod native {
             len: usize,
         ) -> i32;
         fn up_give(slot: i32) -> i32;
+        fn up_player(row: &Owner);
+        fn up_count() -> usize;
         fn up_scan(rows: &mut Snapshot) -> i32;
         fn up_report(label: *const c_char, rows: &Snapshot, count: usize);
         fn up_wait(ms: u32);
@@ -258,10 +321,17 @@ mod native {
         init: i32,
         data: *const u8,
         len: usize,
+        launcher: i32,
     ) -> i32 {
-        s.insert(slot, pid, init, unsafe {
-            core::slice::from_raw_parts(data, len)
-        }) as i32
+        let data = unsafe { core::slice::from_raw_parts(data, len) };
+        if slot == LAUNCHER as usize {
+            match launcher_main(data, launcher) {
+                Some(false) => return 1,
+                None => return 0,
+                Some(true) => {}
+            }
+        }
+        s.insert(slot, pid, init, data) as i32
     }
 
     fn control(label: &CStr, args: &[&CStr]) -> bool {
@@ -270,7 +340,7 @@ mod native {
         for (slot, arg) in argv[1..].iter_mut().zip(args) {
             *slot = arg.as_ptr();
         }
-        let mut out = [0u8; 1400];
+        let mut out = [0u8; 2100];
         // SAFETY: fixed NUL-terminated arguments and a live output buffer until waitpid.
         args.len() <= 5
             && unsafe { up_ctl(label.as_ptr(), argv.as_ptr(), out.as_mut_ptr(), out.len()) >= 0 }
@@ -283,7 +353,7 @@ mod native {
             4 => c"group-x",
             5 => c"group-dsme",
             7 => c"group-mce",
-            10 => c"xsession/mthome",
+            13 => c"xsession/mthome",
             _ => return true,
         };
         let args = [
@@ -310,7 +380,10 @@ mod native {
             polls,
             // SAFETY: synchronous iteration, up_scan holds no pointer after return.
             |rows| unsafe { up_scan(rows) == 1 },
-            |rows| rows.ready(count) && group_ready(count),
+            |rows| {
+                // The load queue can finish before the introductory movie does.
+                rows.matches(count, label == c"session") && group_ready(count)
+            },
             || unsafe { up_wait(50) },
         ) {
             // SAFETY: up_report only reads the counted prefix and init record.
@@ -363,17 +436,18 @@ mod native {
     extern "C" fn up_graphics(slot: i32) -> i32 {
         let requested = match slot {
             XORG => control(c"panel", &[c"emit", c"--no-wait", c"fajita-x-ready"]),
-            COMPOSITOR => control(
+            PLAYER => control(
                 c"desktop",
                 &[c"emit", c"--no-wait", c"fajita-desktop-ready"],
             ),
-            KEYBOARD | HOME => true, // Only group-desktop starts these clients.
+            THEME | LAUNCHER | COMPOSITOR | SYSTEM_UI | KEYBOARD | HOME => true,
+            n if FEEDBACK.contains(&n) => true,
             _ => false,
         };
         if !requested {
             return 0;
         }
-        // SAFETY: the four slots above have fixed descriptor contracts.
+        // SAFETY: each accepted slot has a fixed descriptor contract.
         let pid = unsafe { up_give(slot) };
         if pid <= 1 {
             control(c"missing", &[c"list"]);
@@ -388,28 +462,43 @@ mod native {
             let rows = sample(
                 100,
                 |s| unsafe { up_scan(s) == 1 },
-                |s| s.ready(10) && s.owners[HOME as usize].inner == pid && group_ready(10),
+                |s| s.playing(pid) && group_ready(13),
                 || unsafe { up_wait(50) },
             );
-            if rows.is_none() {
+            let Some(rows) = rows else {
                 control(c"missing", &[c"list"]);
+                return 0;
+            };
+            // SAFETY: the player is live at Home prestart and has a real guest parent.
+            unsafe { up_player(&rows.owners[PLAYER as usize]) };
+            if !control(c"player", &[c"status", c"xsession/mprogressindicator"]) {
                 return 0;
             }
         }
         pid
     }
 
+    fn persistent() -> usize {
+        // SAFETY: derived from the compiled, offline probe selection.
+        unsafe { up_count() }
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn up_welcome() -> i32 {
+        control(c"welcome", &[c"emit", c"fajita-welcome-ready"]) as i32
+    }
+
     #[unsafe(no_mangle)]
     extern "C" fn up_session() -> i32 {
         // GROUP_DESKTOP_DONE releases the original load launcher after the
         // normal three plus three seconds. Keep its existing ten-second budget.
-        observe(c"session", SERVICES, 320) as i32
+        observe(c"session", persistent(), 320) as i32
     }
 
     fn recovery() -> bool {
         let mut before = Snapshot::default();
         // SAFETY: the supervisor is the sole caller, after the UI worker has exited.
-        if unsafe { up_scan(&mut before) } != 1 || !before.ready(SERVICES) {
+        if unsafe { up_scan(&mut before) } != 1 || !before.ready(persistent()) {
             return false;
         }
         let steps = [c"again1", c"again2", c"again3", c"limited", c"manual"];
@@ -445,7 +534,7 @@ mod native {
 
     #[unsafe(no_mangle)]
     extern "C" fn up_shutdown(replay: i32) -> i32 {
-        let stable = observe(c"final", SERVICES, 1);
+        let stable = observe(c"final", persistent(), 1);
         let tested = stable && (replay == 0 || recovery());
         let stopped = control(c"stop", &[c"stop", c"xomap"]);
         let down = control(c"shutdown", &[c"emit", c"core_shutdown"]);
@@ -518,13 +607,57 @@ mod tests {
     }
 
     #[test]
+    fn signal_jobs_only_target_a_positive_main_pid() {
+        assert_eq!(signal(b"xsession/mpi-animation", b"11"), Some((16, 11)));
+        assert_eq!(signal(b"xsession/mwelcome", b"11"), Some((12, 11)));
+        assert_eq!(
+            signal(b"xsession/signal-applauncherd", b"51"),
+            Some((10, 51))
+        );
+        assert_eq!(signal(b"xsession/sysuid", b"11"), None);
+        for bad in ["", "0", "1", "-5", "+11", "5\n", "55 1", "2147483648"] {
+            assert_eq!(signal(b"xsession/mwelcome", bad.as_bytes()), None);
+        }
+    }
+
+    #[test]
+    fn player_is_a_required_child_until_home_and_must_leave_by_final() {
+        assert_eq!(launcher_main(GCONF, 5), Some(true));
+        assert_eq!(launcher_main(GCONF, 6), Some(false));
+        assert_eq!(launcher_main(b"NSpid: 22", 22), None);
+        let mut s = Snapshot::default();
+        s.owners[INIT] = Owner {
+            outer: 34,
+            inner: 1,
+        };
+        for i in 0..20 {
+            s.owners[i] = Owner {
+                outer: 100 + i as i32,
+                inner: 10 + i as i32,
+            };
+        }
+        assert!(!s.playing(22));
+        s.owners[PLAYER as usize] = Owner {
+            outer: 89,
+            inner: 8,
+        };
+        assert!(s.playing(22));
+        assert!(!s.playing(21));
+        assert!(s.matches(20, true));
+        assert!(!s.matches(23, true));
+        assert!(!s.ready(20));
+        s.owners[PLAYER as usize] = Owner::default();
+        assert!(s.ready(20));
+    }
+
+    #[test]
     fn descriptor_and_peer_contracts() {
         assert_eq!(
             [XORG, COMPOSITOR, KEYBOARD, HOME].map(|s| up_channels(s)),
             [4, 3, 1, 2]
         );
         for slot in 0..SERVICES as i32 {
-            let allowed = [XORG, COMPOSITOR, KEYBOARD, HOME].contains(&slot);
+            let allowed = matches!(slot, 3 | 7..=12 | 20..=23);
             assert_eq!(up_client(slot, slot as u8, 15, 0, 0), i32::from(allowed));
             assert_eq!(up_client(slot, slot as u8 + 1, 15, 0, 0), 0);
             assert_eq!(up_client(slot, slot as u8, 1, 0, 0), 0);

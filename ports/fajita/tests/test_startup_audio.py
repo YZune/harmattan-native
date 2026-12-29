@@ -119,6 +119,16 @@ class StartupAudio(unittest.TestCase):
             with self.assertRaises(ValueError):
                 startup.check_animation(bad, dispatched=True)
 
+    def test_player_has_exactly_one_supervisor(self):
+        old = self.report()
+        current = old.replace('EXIT MProgressIndicator=0', 'MPI reaped=1')
+        startup.check_animation(current, supervised=True)
+        self.assertRaises(ValueError, startup.check_animation, current)
+        for bad in (old, old+'MPI reaped=1\n', current+'MPI reaped=1\n',
+                    current.replace('MPI reaped=1', 'MPI reaped=0'),
+                    current.replace('EXIT startup-renderer=0', 'EXIT startup-renderer=1')):
+            self.assertRaises(ValueError, startup.check_animation, bad, supervised=True)
+
     def test_logo_precedes_the_hardware_pack(self):
         text = self.report()
         self.assertEqual(startup.check_animation(text)['logo_ms'], 815)

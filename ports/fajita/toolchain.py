@@ -451,8 +451,12 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             import upstart
             if '-DPR13_MEDIA=1' in flags:
                 opts = (*opts, media_entries())
-            opts = (*opts, '-DUPSTART_NAMES='+','.join(f'"{name}"' for name in upstart.DESKTOP),
-                    '-DUPSTART_PROGRAMS='+','.join(f'"{p}"' for _, p in upstart.DESKTOP.values()))
+            slots = upstart.SHELL | upstart.FEEDBACK | upstart.ANIMATION
+            enabled = [n not in upstart.FEEDBACK or '-DWITH_FEEDBACK=1' in flags for n in slots]
+            opts = (*opts, '-DUPSTART_NAMES='+','.join(
+                f'"{n}"' if on else '""' for n, on in zip(slots, enabled, strict=True)),
+                '-DUPSTART_PROGRAMS='+','.join(
+                f'"{p}"' if on else '""' for (_, p), on in zip(slots.values(), enabled, strict=True)))
         compile_one(dest, *arm64, *flags, *opts, '-static', '-Wl,--gc-sections,-s', start, init,
                     SRC/source, *native_libs, musl/'lib'/'libc.a', builtins, fini)
     if '-DWITH_HARDWARE=1' in flags:

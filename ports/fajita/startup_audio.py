@@ -100,7 +100,7 @@ def stop_dispatch(init, adapter):
     return all(present)
 
 
-def check_animation(text, *, dispatched=False):
+def check_animation(text, *, dispatched=False, supervised=False):
     """Require a real MPI window, decoder, end of stream and matching scanout inputs."""
     def once(prefix, pattern):
         rows = re.findall('^'+re.escape(prefix)+'(.*)$', text, re.M)
@@ -147,7 +147,12 @@ def check_animation(text, *, dispatched=False):
                 ['3 result=2', '4 result=2', '3 result=1', '1 result=1']),
             'incomplete startup pipeline or timeout')
     once('MPI eos=', '1 errors=0')
-    once('EXIT MProgressIndicator=', '0')
+    if supervised:
+        once('MPI reaped=', '1')
+        require('EXIT MProgressIndicator=' not in text, 'duplicate player supervisor')
+    else:
+        once('EXIT MProgressIndicator=', '0')
+        require('MPI reaped=' not in text, 'unexpected player supervisor')
     once('EXIT startup-renderer=', '0')
     once('MPI log=1 ', r'textures=3 swaps=[1-9]\d* errors=0')
     once('MPI log=0 ', 'textures=0 swaps=0 errors=0')

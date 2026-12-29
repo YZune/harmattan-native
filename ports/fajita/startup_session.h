@@ -5,14 +5,42 @@ static int mpi_fifo = -1;
 static long mpi_start, mpi_home, mpi_welcome, mpi_stop;
 static int mpi_end, mpi_eos, mpi_error;
 
+#ifdef PR13_UPSTART
+static int mpi_handle = -1;
+#endif
 static void start_indicator(void) {
     if (mkfifo("/var/run/upstart.fifo", 0600) || chown("/var/run/upstart.fifo", 1000, 1000))
         return;
     mpi_fifo = open("/var/run/upstart.fifo", O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-    if (mpi_fifo >= 0 && start_renderer(1))
+    if (mpi_fifo >= 0 && start_renderer(1)) {
+#ifdef PR13_UPSTART
+        mpi_handle = syscall(SYS_pidfd_open, mpi_pid, 0);
+        if (mpi_handle < 0)
+            return;
+#endif
         say("MPI start=%d renderer=%d\n", mpi_pid, mpi_worker);
+    }
 }
 
+#ifdef PR13_UPSTART
+static int indicator_receipt(int sig, int target) {
+    char path[48], buf[32];
+    int pid;
+    snprintf(path, sizeof path, "/run/up-signal-%d", sig);
+    /* GROUP_DESKTOP_DONE is emitted with --no-wait. The matching
+     * post-start may still be writing its receipt. Never resend a signal. */
+    for (int i = 0; target > 1 && i < 150; i++) {
+        if (!get(path, buf, sizeof buf) && number(buf, &pid) && pid == target)
+            return 1;
+        usleep(10000);
+    }
+    return 0;
+}
+
+static int indicator_signal(int sig) {
+    return (sig != SIGUSR2 || up_welcome()) && indicator_receipt(sig, mpi_pid);
+}
+#else
 static int indicator_signal(int number) {
     if (mpi_pid <= 1)
         return 0;
@@ -28,6 +56,8 @@ static int indicator_signal(int number) {
     fclose(file);
     return (mask & (1UL << (number-1))) && !kill(mpi_pid, number);
 }
+
+#endif
 
 static void start_animation(void) {
     mpi_start = ms();
@@ -125,7 +155,22 @@ static void poll_indicator(void) {
     if (!mpi_start || done)
         return;
     long now = ms();
+#ifdef PR13_UPSTART
+    char result[32];
+    int success = 0;
+    if (!get("/run/mpi-result", result, sizeof result)) {
+        struct pollfd child = {.fd = mpi_handle, .events = POLLIN};
+        int gone = poll(&child, 1, 0) == 1 && (child.revents & POLLIN);
+        success = mpi_stop && mpi_end && gone && !strcmp(result, "ok");
+        say("DESK stopped ok=%d gone=%d requested=%d\n", !strcmp(result, "ok"), gone, !!mpi_stop);
+        close(mpi_handle);
+        mpi_handle = -1;
+        say("MPI reaped=%d\n", success);
+        mpi_pid = -1;
+    }
+#else
     int success = child_status(&mpi_pid, "MProgressIndicator");
+#endif
     /* group-desktop.conf emits DESKTOP_READY three seconds after mthome
      * and GROUP_DESKTOP_DONE after three more one-second intervals. */
 #ifdef PR13_UPSTART
@@ -137,8 +182,15 @@ static void poll_indicator(void) {
     if (ready && !mpi_welcome && !access("/run/GROUP_DESKTOP_DONE", F_OK))
 #endif
     if (mpi_pid > 1 && !mpi_welcome && mpi_home && now - mpi_home >= 6000) {
+#ifdef PR13_UPSTART
+        say("DESK normal pid=%d sent=%d\n", launcher_pid, indicator_receipt(SIGUSR1, launcher_pid));
+        int sent = indicator_signal(SIGUSR2);
+        mpi_welcome = now = ms();
+        say("MPI welcome=%d ms=%ld\n", sent, now-mpi_home);
+#else
         mpi_welcome = now;
         say("MPI welcome=%d ms=%ld\n", indicator_signal(SIGUSR2), now-mpi_home);
+#endif
     }
     if (mpi_welcome && !reported && now - mpi_welcome >= 1600) {
         reported = 1;
@@ -155,10 +207,21 @@ static void poll_indicator(void) {
     }
     if (mpi_pid > 1 && !mpi_stop && (mpi_end || now - mpi_start >= 17500)) {
         mpi_stop = now;
+#ifdef PR13_UPSTART
+        if (syscall(SYS_pidfd_send_signal, mpi_handle, SIGTERM, NULL, 0))
+            mpi_error++;
+#else
         kill(mpi_pid, SIGTERM);
+#endif
     }
-    if (mpi_pid > 1 && mpi_stop && now - mpi_stop > 800)
+    if (mpi_pid > 1 && mpi_stop && now - mpi_stop > 800) {
+#ifdef PR13_UPSTART
+        if (!syscall(SYS_pidfd_send_signal, mpi_handle, SIGKILL, NULL, 0))
+            mpi_error++;
+#else
         kill(mpi_pid, SIGKILL);
+#endif
+    }
     if (mpi_pid > 1)
         return;
     done = 1;

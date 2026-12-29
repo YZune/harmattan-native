@@ -219,7 +219,7 @@ MPI 仍完整解码原片和音轨。[PCM 进程](sound.h)对 MPI 结束前打�
 [桌面构建](retail-ui.zh-CN.md#构建和检查)现已接入原版 ARM32 `/usr/bin/MProgressIndicator` 和 OpenGL 主题。按[锁定的固件](inputs.json)核对主题选择文件、`custom` 下的两张标志图、六张 PVR 纹理和 `MainAnimation_LowNoise.mp4`。即便选择 OpenGL，播放器也会读这两张 JPEG。缺失时，6T 上的原程序以 255 退出。影片实际采用 RIFF AVI 容器，含 100 帧 MPEG-4 Visual 视频和 175 个 MP3 包，帧率为 24000/1001。[验证程序](startup_audio.py)同时检查整份影片和内嵌音轨。已移除独立启动音客户端。
 
 * **X11 启动前**　GLES 渲染进程、纹理和播放器来自硬件包。屏幕比这些组件先就绪。桌面版的 [PID 1](init.c) 将 tty1 切到图形模式，文本报告保留在内存和配对 USB 通道。通过首次电源和机型检查后，[显示驱动](startup_fb.h)以桌面用户身份调用 PR1.3 [libjpeg](startup-logo.c)，解码 MPI 原版的 `custom/nokia-logo.jpg`。解码程序只把像素写到内存文件。驱动按[桌面相同的方向和比例](startup_pixels.h)送显，回读核对 fb0 的全部可见像素。硬件包和传感器就绪前保持静态标志，随后由原版 MPI 播放动画和旋律。6T 引导程序画面、独立维护镜像和硬件诊断镜像的终端保持原样。
-* **会话**　RAM 系统缺少完整的 Upstart 和蜂窝会话。[PID 1](startup_session.h) 在 `mcompositor` 之前启动原版播放器，等 sysuid 启动后发送信号 16。Home 启动后按 `group-desktop.conf` 的常规流程累计等待 6 秒，再向同一个进程发送 `SIGUSR2`。离线会话保持调制解调器关闭，跳过 PIN 码等待图标。启动时沿用桌面的 X11 和 KMS 显示路径，交接给 Home 后再开放输入和回放。自动回放从现有监督程序时限中为启动任务预留 6 秒。
+* **会话**　[专用 Upstart 回放](upstart.zh-CN.md)通过原版任务启动播放器并发送信号。默认 RAM 系统缺少完整的 Upstart 和蜂窝会话。[PID 1](startup_session.h) 在 `mcompositor` 之前启动原版播放器，等 sysuid 启动后发送信号 16。Home 启动后按 `group-desktop.conf` 的常规流程累计等待 6 秒，再向同一个进程发送 `SIGUSR2`。离线会话保持调制解调器关闭，跳过 PIN 码等待图标。启动时沿用桌面的 X11 和 KMS 显示路径，交接给 Home 后再开放输入和回放。自动回放从现有监督程序时限中为启动任务预留 6 秒。
 * **启动波纹**　MPI 在信号 16 的处理函数中调用 GLES 上传纹理。如果打断 6T 渲染通道中未完成的提交，新提交可能提前取走上次的应答。[启动器](compositor_session.h)只在 MPI 子进程执行程序前屏蔽该信号。成功交换画面并完成 XSync 后，[EGL 适配层](../../adapters/graphics/egl-window.c)在渲染线程上把[待处理的信号](../../adapters/graphics/startup_signal.h)交给原版处理函数。报告需包含启动波纹前已完成的帧号、三张纹理和正常退出记录。
 * **图形**　两个 GL 客户端各用独立的 Freedreno 进程。[纹理上传层](../../adapters/graphics/gles/pvrtc.rs)把原始 PVRTC1 四位纹理解码为 Adreno 可用的 RGBA。[GLES 客户端](../../adapters/graphics/gles-client.c)消除着色器中 `wave` 函数与同名 uniform 的命名冲突。波纹计算和时序仍由原程序控制。只有合成器能报告覆盖层交换。
 * **窗口层级**　6T 的两段画面共用一个重定向的 24 位 X 窗口。即使没有充电状态切换，sysuid 的通知预览仍可能遮挡波纹。[播放器适配层](mpi-compat.c)在 MPI 映射自己的窗口前，将该窗口的 `_MEEGO_STACKING_LAYER` 设为 6。PR1.3 原版合成器把普通通知放在 5.5 层。这个 6T 专用设置随窗口退出而消失，其他窗口、前台应用和通知偏好均保持原样。反复弹出横幅的电流波动由[电量接口](retail-ui.zh-CN.md#电池与充电指示)单独处理。
@@ -332,7 +332,7 @@ PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibe
 
 ## 会话服务
 
-下面描述默认启动路径。[第三阶段实验](upstart.zh-CN.md)在专用离线 RAM 回放中将系统和会话总线、GConf、加载五个模块的 DSME 服务端、MCE、sensord 和七个会话服务交给原版 Upstart。`group-x` 启动 Xorg，`xsession/group-desktop` 启动 mcompositor、输入法和 Home。板级适配提供心跳、设备接口和图形通道，并调用 Home 的显示方法。原版 `GROUP_DESKTOP_DONE` 事件触发加载队列。
+下面描述默认启动路径。[第三阶段离线 RAM 实验](upstart.zh-CN.md)用原版 Upstart 管理两条总线、GConf、加载五个模块的 DSME 服务端、MCE、sensord 和七个会话服务。`group-x` 启动 Xorg。`xsession/group-desktop` 启动动画播放器、主题服务、处于开机模式的 applauncherd、mcompositor、sysuid、动画信号任务、输入法和 Home。反馈回放还启动 immvibed、ngfd 和 mfeedbackd。板级适配提供心跳、设备接口和图形通道，并调用 Home 的显示方法。`GROUP_DESKTOP_DONE` 触发加载队列和将 applauncherd 切回普通模式的任务。
 
 [输入清单](xsession.py)锁定 PR1.3 的 `/etc/init/xsession` 任务、原版程序、本地联系人插件和 CommHistory 激活文件。PID 1 导出会话总线的 PID 和地址，写入 `/tmp/session_bus_address.user`。启动 Home 后，以 UID 1000 按 `group-load-launcher` 的顺序启动[离线任务](xsession.h)。索引器、OHM 代理、contactsd 和 smartsearch 保留原版 nice 值 5。PID 1 直接监测进程退出，RAM 环境暂未恢复 Upstart 按负载间隔启动、自动重启进程和重启系统的策略。
 

@@ -126,9 +126,10 @@ def wide_ui_report(manifest):
     probe = manifest.get('probe')
     if 'upstart' not in manifest:
         return probe in (None, 'wallpaper')
-    # Only the system and desktop generations have init.c's 64 KiB
-    # PR13_UPSTART buffer. The original eight-service build used 48 KiB.
+    # The eight-service build used 48 KiB. Later PR13_UPSTART images use 64 KiB.
     generation = manifest['upstart']
+    if generation == 'shell':
+        return probe in ('history', 'media', 'keyboard', 'feedback')
     return (generation in ('system', 'desktop') and
             (probe in ('history', 'media') or (generation == 'desktop' and probe == 'keyboard')))
 

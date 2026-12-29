@@ -1383,7 +1383,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             linux739.check_launch_metrics(text)
             linux739.check_boost(text, replay=(meta['mode'] == 'ui-check'))
         result['retail_ui']['startup_animation'] = startup_audio.check_animation(
-            text, dispatched=meta.get('mpi_stop_dispatch', False))
+            text, dispatched=meta.get('mpi_stop_dispatch', False), supervised=meta.get('upstart') == 'shell')
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = retail_ui.feedback.enabled(meta)
         result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics)
@@ -1394,7 +1394,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             text, replay=bool(meta.get('desktop_check')), history=meta.get('probe') == 'history')
         if haptics:
             result['retail_ui']['feedback'] = retail_ui.feedback.check_runtime(
-                text, manual=meta.get('feedback_test', False), desktop=meta.get('feedback', False))
+                text, manual=meta.get('feedback_test', False), desktop=meta.get('feedback', False),
+                upstart_owner=upstart_info['feedback_owner'] if upstart_info is not None else None)
         result['retail_ui']['sensors'] = sensors.check_runtime(
             text, lock_probe='lock' in probe_groups.interactions(meta.get('probe')))
         photos = desktop.check_index(text, meta)

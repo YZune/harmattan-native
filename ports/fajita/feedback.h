@@ -128,11 +128,24 @@ static int feedback_file(const char *path, mode_t type) {
 static void start_feedback(void) {
     if (!vibra_ready || cpid <= 1)
         return;
+#ifdef PR13_UPSTART
+    char vibra[64];
+    struct stat node;
+    snprintf(vibra, sizeof vibra, "/proc/1/root%s", VIBRA_NODE);
+    if (lstat(VIBRA_NODE, &node) || !S_ISCHR(node.st_mode) || node.st_gid != 1000 ||
+        mknod(vibra, S_IFCHR | 0600, node.st_rdev) || chown(vibra, 0, 1000) || chmod(vibra, 0660) ||
+        symlink("/dev/input/pr13-touch", "/proc/1/root/dev/input/ts"))
+        return;
+    imm_pid = up_graphics(UP_IMM);
+#else
     imm_pid = launch("/tmp/imm.log", (char *[]){"/usr/sbin/immvibed", "--no-fork", NULL});
+#endif
     /* TouchSense creates the FIFOs at startup but uploads the wave bank
      * only when an ImmVibe client opens the device. */
     for (int i = 0; i < 100 && imm_pid > 1; ++i) {
+#ifndef PR13_UPSTART
         child_status(&imm_pid, "immvibed");
+#endif
         if (feedback_file(IMM_RUN "/tspreq", S_IFIFO) && feedback_file(IMM_RUN "/tsprsp", S_IFIFO))
             break;
         usleep(10000);
@@ -143,13 +156,36 @@ static void start_feedback(void) {
         feedback_checkpoint();
         return;
     }
+#ifdef PR13_UPSTART
+    ngf_pid = up_graphics(UP_NGF);
+    feedback_pid = up_graphics(UP_MFD);
+#else
     ngf_pid = launch("/tmp/ngf.log", (char *[]){"/usr/bin/ngfd", NULL});
     feedback_pid = launch("/tmp/mfd.log",
                           (char *[]){"/usr/bin/meegofeedbackd", "--log", "--syslog", NULL});
+#endif
     char buf[384], expected[48];
+#ifdef PR13_UPSTART
+    /* The driver exports current->tgid in the initial PID namespace.
+     * Bind that ID to the accepted job using the same /proc observer. */
+    int driver_pid = 0;
+#else
     snprintf(expected, sizeof expected, "pid=%d slots=32 ", imm_pid);
+#endif
     for (int i = 0; i < 100 && imm_pid > 1; ++i) {
+#ifdef PR13_UPSTART
+        if (!driver_pid) {
+            struct up_snapshot view = {0};
+            if (!up_scan(&view) || view.rows[UP_IMM].inner != imm_pid) {
+                usleep(10000);
+                continue;
+            }
+            driver_pid = view.rows[UP_IMM].outer;
+            snprintf(expected, sizeof expected, "pid=%d slots=32 ", driver_pid);
+        }
+#else
         child_status(&imm_pid, "immvibed");
+#endif
         if (!get(vibra_stats, buf, sizeof buf) && !strncmp(buf, expected, strlen(expected)))
             break;
         usleep(10000);
@@ -159,9 +195,11 @@ static void start_feedback(void) {
 }
 
 static void poll_feedback(void) {
+#ifndef PR13_UPSTART
     child_status(&imm_pid, "immvibed");
     child_status(&ngf_pid, "ngfd");
     child_status(&feedback_pid, "meegofeedbackd");
+#endif
 #ifdef PROBE_FEEDBACK
     static pid_t probe;
     if (!probe && !unlink("/run/ui-vibra-unlocked")) {

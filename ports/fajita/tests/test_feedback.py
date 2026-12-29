@@ -267,6 +267,18 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
                        high.replace('play_clear=0 ', '', 1)):
             self.assertRaises(ValueError, feedback.check_runtime, change)
 
+    def test_kernel_uses_only_the_verified_outer_touchsense_pid(self):
+        original = capture()
+        inner = int(re.search(r'^OWNER TouchSense pid=(\d+) ', original, re.M)[1])
+        text = re.sub(r'^(VIBRA \w+ pid=)\d+', r'\g<1>382', original, flags=re.M)
+        self.assertEqual(feedback.check_runtime(text, upstart_owner=(382, inner)),
+                         feedback.check_runtime(original))
+        for owner in (None, (381, inner), (382, inner+1), (inner, 382)):
+            with self.subTest(owner=owner), self.assertRaises(ValueError):
+                feedback.check_runtime(text, upstart_owner=owner)
+        self.assertRaises(ValueError, feedback.check_runtime, text.replace('pid=382', f'pid={inner}', 1),
+                          upstart_owner=(382, inner))
+
     def test_original_owners_and_two_disjoint_readbacks(self):
         text = capture()
         self.assertEqual(feedback.check_runtime(text),
