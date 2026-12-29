@@ -49,6 +49,9 @@ static void start_loaded_hardware(pid_t *service) {
     int fd = open("/run/loaded", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
     if (fd >= 0) {
         close(fd);
+#if defined(PR13_NETWORKS) && !defined(PR13_BLUETOOTH)
+        bluetooth_modules();
+#endif
         *service = start_hardware_child("/bin/hardware", -1);
     }
 }

@@ -40,6 +40,8 @@
 2. **验证原版 Upstart。** 在隔离的 ARM 测试系统中评估原版 `/sbin/init` 作为该系统 PID 1，检查 `initctl`、libnih、系统总线、会话身份和进程回收。验证真正的板级就绪事件如何满足原版条件。保留 6T 启动前检查和退出路径，不伪造就绪信号。原版 Xomap、SGX 和 N9 私有服务的接口缺口逐项定位。若原版 init 无法运行，记录确切失败调用，保留现行 PID 1 路径作为可回退版本。
 3. **分组交接。** 先核对总线、GConf、DSME、MCE 与传感器，再交接 Xorg、合成器、Home、输入法、反馈和后台任务。逐组验证启动、按需激活、停止、异常退出与重启上限。同一进程只允许一个监督者，同一总线名称只允许预期提供方持有。切换前撤掉相应手工启动。对原版的重启整机、写盘及硬件操作先做隔离验证。
 
+6T 的[网络组实验](../ports/fajita/upstart.zh-CN.md#从-device_lock_done-到-networks_started)保留原版 `DEVICE_LOCK_DONE → group-networks → NETWORKS_STARTED` 触发链。分别验收 BlueZ 控制器上电和 ICD2 空闲状态。下一步跟踪进入首启判断的条件与 `MSTARTUP_DONE` 的真实来源，再决定网络应用的恢复顺序。
+
 ## 第四阶段　按使用场景补齐
 
 | 批次 | 先追踪的缺口 | 通过依据 |

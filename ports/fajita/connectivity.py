@@ -96,6 +96,20 @@ def select(retail, probe=None):
             retail.include('/'+name, executable=name.startswith(('usr/sbin/', 'usr/lib/')))
 
 
+def network_inputs(cellular):
+    # The retail WLAN plugin can load without a WLAN daemon. Its board
+    # driver and libnl closure do not belong to the two Upstart jobs.
+    pins = PINS | CELLULAR if cellular else PINS
+    return {k: v for k, v in pins.items() if k not in
+            (WLAN, 'lib/libnl.so.1', 'lib/libnfnetlink.so.0', 'lib/libnetfilter_log.so.1')}
+
+
+def select_networks(retail, *, cellular):
+    for name in network_inputs(cellular):
+        if name not in LIBRARIES:
+            retail.include('/'+name, executable=name.startswith(('usr/sbin/', 'usr/lib/')))
+
+
 def install_control(tree, obj):
     for name, (relative, digest) in CONTROL.items():
         path = obj/relative
@@ -166,18 +180,21 @@ def verify(tree, meta):
     stage = (meta.get('hardware') or {}).get('wcn739')
     driver = stage in wcn739.DRIVERS
     station = stage == 'station'
-    services = enabled or station or mobile
+    import upstart
+    networks = meta.get('upstart') in upstart.NETWORK_MODES
+    if networks:
+        pins = network_inputs(meta['upstart'] in upstart.EARLY_CELL)
+    services = enabled or station or mobile or networks
     observer = tree.resolve('bin/bus-check')
     require(all((name in tree.rows) == services for name in (ICD, PROVIDER)) and
             (BOARD in tree.rows) == enabled and
             (WLAN in tree.rows) == (enabled or driver or mobile) and ('bin/wlancond-check' in tree.rows) == control and
-            (b'/bin/connectivity-board' in init) == enabled and (b'/usr/sbin/icd2' in init) == (enabled or station or stage == 'daily') and
+            (b'/bin/connectivity-board' in init) == enabled and (b'/usr/sbin/icd2' in init) == (enabled or networks or station or stage == 'daily') and
             (b'/usr/sbin/wlancond' in init) == (driver or stage == 'daily') and
             (b'wcn-owner' in observer) == driver and
-            (b'state_req\0' in tree.resolve('bin/bus-check')) == enabled,
+            (b'state_req\0' in observer) == (enabled or networks),
             'wrong connectivity diagnostic contents')
-    import upstart
-    live = meta.get('upstart') == upstart.CELLULAR
+    live = meta.get('upstart') in upstart.EARLY_CELL
     if live:
         require(sha(tree.resolve(CELL_PROVIDER)) == CELLULAR[CELL_PROVIDER] and
                 all(k in observer for k in (b'Cellular.SignalBars', b'libcellular-qt.so.1',
@@ -204,7 +221,7 @@ def verify(tree, meta):
         item = tree.rows.get(name+'.ko')
         require((item is not None) == control and
                 (not control or (item.mode == stat.S_IFREG | 0o600 and sha(item.data) == digest)) and
-                (('/'+name+'.ko').encode() in init) == control, 'wrong nl80211 module '+name)
+                (('/'+name+'.ko').encode() in init) == (control or networks and name == 'rfkill'), 'wrong nl80211 module '+name)
     files = {k for k, entry in tree.rows.items() if not stat.S_ISDIR(entry.mode)
              and (k.startswith('usr/lib/icd2/') or '/osso/connectivity/' in k)}
     expected = {k for k in pins if services and k.startswith(('usr/lib/icd2/', 'etc/gconf/'))}
@@ -225,7 +242,7 @@ def verify(tree, meta):
                 and all(s in init for s in (b'/var/run/wlancond.pid', b'WCN_DAEMON started=1',
                                             b'wcn-owner', b'WCN_DAEMON failed=1'))
                 and b'com.nokia.wlancond' in observer, 'wrong physical listener policy')
-    if not enabled and not driver and not mobile:
+    if not services and not driver:
         return
     inputs = (WLAN, 'lib/libnl.so.1', 'lib/libnfnetlink.so.0', 'lib/libnetfilter_log.so.1') if driver and not station else pins
     for name in inputs:
@@ -241,6 +258,13 @@ def verify(tree, meta):
                 (b'libconic.so.0', b'com.nokia.wlancond' if stage == 'daily' else b'/usr/sbin/icd2', b'com.nokia.csd.GPRS.Context', b'conn_settings_set_string'))
                 and all(tree.target('etc/gprs/icd-gprs-'+action+'.sh') == 'bin/mobile' for action in ('up', 'down')),
                 'wrong mobile adapter')
+    if networks:
+        require(not enabled and not driver and not mobile and
+                not set(tree.rows).intersection((WLAN, 'sbin/udhcpc', 'usr/sbin/eapd', 'bin/wpa_supplicant',
+                                                  'usr/share/dbus-1/services/com.nokia.icd2.context.service')) and
+                all(k.encode() in observer for k in (*SERVICES, 'Internet.NetworkState', 'org.bluez.Manager')),
+                'wrong network group activation or observer')
+        return
     if driver or mobile:
         return
     require(meta['kernel_release'] == linux739.RELEASE and meta['mode'] == 'ui-check' and

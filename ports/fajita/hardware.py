@@ -9,6 +9,7 @@ import frame_time
 import image_store
 import layout
 import linux739
+import bluetooth739
 import camera739
 import moduleinfo
 import retail_ui
@@ -370,7 +371,8 @@ def desktop_gzip(raw, limit):
 def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=False,
          modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False,
          resident=False, mcompositor=False, cache=None, resources=None, wcn=None, nl80211=False, web=False,
-         interactive=False, upstart_feedback=False, write_product=image_store.write_product):
+         interactive=False, upstart_feedback=False, bt_stack=False, bluetooth=False,
+         write_product=image_store.write_product):
     require(bool(mcompositor) == bool(retail), 'invalid compositor pack')
     require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
     if retail:
@@ -400,6 +402,8 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     if retail:
         if 'etc/modules.camera' in tree.rows:
             selected.extend(camera739.paths(True))
+        if bt_stack:
+            selected.extend(bluetooth739.files(bluetooth))
         selected.extend(sensors.PACK)
         selected.extend(retail_ui.desktop_files(station_rom=resident and wcn == 'station',
                                                 upstart_feedback=upstart_feedback))
@@ -555,7 +559,7 @@ def launch_mode(meta):
     stage = wcn739.paired_stage(info)
     if stage:
         require(linux739.kernel_identity(meta) == (linux739.RELEASE, wcn739.board_for(meta)['vmlinuz'],
-                wcn739.KERNEL['panel_dtb']) and meta.get('mode') == 'panel', 'wrong WCN739 launch')
+                wcn739.panel_for(meta)) and meta.get('mode') == 'panel', 'wrong WCN739 launch')
         return 'wcn-'+stage
     if meta.get('rescue_copy'):
         require(info.get('boot_audit') is True and info.get('storage_survey') is True and
@@ -921,6 +925,14 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             require(path not in tree.rows, 'duplicate camera driver')
             records.append((path, camera739.checked(name, raw[offset:offset+length])))
             offset += length
+    if board_check and board_check.get('bt_stack'):
+        require(info.get('desktop') and not embedded, 'invalid Bluetooth extension')
+        for name, (size, digest) in bluetooth739.files(board_check.get('bluetooth')).items():
+            data = raw[offset:offset+size]
+            require(name not in tree.rows and len(data) == size and sha(data) == digest,
+                    'wrong Bluetooth input '+name)
+            records.append((name, data))
+            offset += size
     if info.get('desktop'):
         require(not embedded and sensors.registry(tree) == pins['registry'] and
                 tree.resolve('etc/modules.sensors') == sensors.MODULES and

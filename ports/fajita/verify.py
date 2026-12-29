@@ -299,17 +299,19 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     embedded = bool(extra and extra.get('embedded'))
     import transport_dev
     lock = transport_dev.with_driver(lock, meta.get('live_session', {}).get('mode'))
+    bt_stack = meta.get('upstart') in upstart.NETWORK_MODES
+    bluetooth = meta.get('upstart') == upstart.BLUETOOTH_MODE
     packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams,
                             extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
                             resident=with_charger, desktop=retail_ui.mode(meta), trials=meta.get('module_trials'),
                             live_display=meta.get('live_session', {}).get('mode') == 'display',
                             panel_driver=meta.get('panel_driver', False), haptics=retail_ui.feedback.enabled(meta),
-                            nl80211=meta.get('probe') == 'wlancond')
+                            nl80211=meta.get('probe') == 'wlancond', bt_stack=bt_stack, bluetooth=bluetooth)
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     resources = meta.get('system_files')
     game = meta.get('angry_birds', False)
     board_check = dict(
-        release=release,
+        release=release, bt_stack=bt_stack, bluetooth=bluetooth,
         dtb=dtb, image=unpacked, ams=ams, panel_state=state,
         haptics=retail_ui.feedback.enabled(meta),
         kernel_power=bool(meta.get('kernel_power')), nl80211=meta.get('probe') == 'wlancond')
@@ -1431,9 +1433,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                    else None)
         result['ui_trace'] = replay_trace.check(session, text, version=meta['trace_version'], retain=events,
                                                 restart=restart)
-        if meta.get('upstart') in ('policy', 'ohm', 'fifo', 'cell', 'hal') and meta.get('probe') == 'history':
+        if meta.get('upstart') in ('policy', 'ohm', 'fifo', 'cell', 'hal', 'networks') and meta.get('probe') == 'history':
             upstart.check_phone_handoff(text, events)
-        if meta.get('upstart') in ('fifo', 'cell', 'hal') and meta.get('probe') == 'media':
+        if meta.get('upstart') in ('fifo', 'cell', 'hal', 'networks') and meta.get('probe') == 'media':
             gallery = result['retail_ui']['media']['gallery']
             gallery['foreground_us'] = pr13_layer.gallery_windows(text, events)
         if check_queue:
@@ -1480,7 +1482,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         if expired_scan:
             result['radio_reports'] = check_expired_timeline(session, text)
         else:
-            radio_times = check_timeline(session, info, early_cell=meta.get('upstart') == upstart.CELLULAR)
+            radio_times = check_timeline(session, info, early_cell=meta.get('upstart') in upstart.EARLY_CELL)
             result['radio_reports'] = len(radio_times)
             if info.get('wcn739') == 'daily':
                 import baseband
@@ -1522,7 +1524,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             from receiver import hardware_ending
             require(hardware_ending(text.encode()) == 'completed', 'unfinished hardware session')
             result['hardware'] = hardware.observations(text, meta['hardware'], updates, expired_scan=expired_scan,
-                                                       early_cell=meta.get('upstart') == upstart.CELLULAR)
+                                                       early_cell=meta.get('upstart') in upstart.EARLY_CELL)
             if session_mode == 'desk':
                 require(result['hardware']['presentation']['checks'] >= 4 + 2*len(result['live_session']),
                         'missing interactive page checks')

@@ -560,13 +560,13 @@ class Upstart(unittest.TestCase):
             self.assertIn(export+b'    exec ', live)
             self.assertEqual(live.replace(export, b''), offline)
 
-    def test_only_the_hal_feedback_replay_defers_the_photo_library(self):
+    def test_feedback_and_network_replays_defer_the_photo_library(self):
         import retail_ui
-        for generation in ('cell', 'hal', 'hal-graphics', 'hal-recovery'):
+        for generation in ('cell', 'hal', 'hal-graphics', 'hal-recovery', *board.NETWORK_OFFLINE):
             for probe in ('feedback', 'media', 'keyboard', 'history'):
                 enabled = board.feedback_pack(dict(upstart=generation, probe=probe))
                 files = retail_ui.desktop_files(upstart_feedback=enabled)
-                expected = {'lib/libnokia_facedetection.so.1'} if (generation, probe) == ('hal', 'feedback') else set()
+                expected = {'lib/libnokia_facedetection.so.1'} if generation in board.NETWORK_OFFLINE or (generation, probe) == ('hal', 'feedback') else set()
                 self.assertEqual(files.keys() - retail_ui.DESKTOP_FILES.keys(), expected)
         self.assertEqual(retail_ui.desktop_files(station_rom=True), retail_ui.desktop_files(upstart_feedback=True))
 
@@ -1199,12 +1199,15 @@ class Upstart(unittest.TestCase):
                 jobs = list(csv.DictReader(stream, delimiter='\t'))
             self.assertEqual(len(jobs), 147)
             self.assertEqual({j['job'] for j in jobs if j['projection'] != 'excluded'},
-                             set(board.HAL_JOBS | board.FEEDBACK | board.ANIMATION) |
-                             set(board.SHELL_GROUPS) | set(board.LAUNCHES) | {'group-hal'})
+                             set(board.HAL_JOBS | board.FEEDBACK | board.ANIMATION | board.NETWORK_JOBS) |
+                             set(board.SHELL_GROUPS) | set(board.LAUNCHES) | {'group-hal', board.NETWORK_GROUP})
             data = (output/'edges.tsv').read_text()
             self.assertIn('xsession\tpossible emit\tXSESSION_DEFAULT_STARTING\n', data)
             self.assertIn('xsession/init-done\temit\tINIT_DONE\n', data)
             self.assertEqual(data.count('\tload\t'), 22)
+            for edge in ('start on\tDEVICE_LOCK_DONE', 'start\txsession/bluetoothd',
+                         'start\txsession/icd2', 'emit\tNETWORKS_STARTED'):
+                self.assertIn(board.NETWORK_GROUP+'\t'+edge+'\n', data)
             self.assertEqual([line for line in data.splitlines() if line.endswith('\tstart on\tVIDEO_END')],
                              ['xsession/ui-startup/start-celluid\tstart on\tVIDEO_END'])
             for name, (event, _) in board.LAUNCHES.items():

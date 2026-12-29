@@ -4,6 +4,8 @@
 
 [PR1.3 差异审计](pr13-audit.zh-CN.md)对照原版文件系统和五种构建的启动任务、应用入口。[后续移植方案](../../docs/pr13-port-plan.zh-CN.md)说明如何恢复缺失的跨应用动作和验证原版启动流程。[第二阶段实验](pr13-layer.zh-CN.md)记录完整只读层与媒体入口实测。[第三阶段实验](upstart.zh-CN.md)在专用离线 RAM 回放中用原版 Upstart 管理 29 个常驻服务和启动动画播放器，反馈回放另加 3 个服务。原版 `group-hal` 启动 `csd` 和 `sscd`，由 SIM 插件、SSC 和 MCE 提供离线状态。另有[实体基带 RAM 诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)，在 Cell UI 启动前通过原版 SIM1、SSC 和 CSNet 发布 6T 基带读数，主动中断一次注册，并核对重新注册和原版状态栏变化。原版 `group-mce` 在 MCE 和传感器服务之间启动 `ohmd`，桌面组按原有顺序启动 `fifo-to-initctl`、`timed`、`policy-cfd`、`qmkeyd`，并预启动 `devicelockd` 和 `celluid`。原版 FIFO 脚本转发唤醒这两个进程的事件。另有两组键盘回放，分别验证四个服务独立重启后的策略恢复和原有按键客户端重连，以及输入法和合成器恢复。
 
+[原版网络组](upstart.zh-CN.md#从-device_lock_done-到-networks_started)可在设备锁流程结束后由 Upstart 启动 `bluetoothd` 和 `icd2`。离线协议栈与 6T 实体蓝牙分开选择，常驻镜像保持原样。
+
 默认构建用于在 **OnePlus 6T（fajita）** 上临时启动。手机从 RAM 运行适配 SDM845 的 64 位 Linux 内核，直接执行诺基亚 N9 固件中的 32 位 ARM 程序。安装在手机里的系统无需参与。构建、启动和验证均不运行 QEMU。
 
 [硬件指南](hardware.zh-CN.md)介绍独立的 6T 硬件诊断、Adreno 缩放和显示、扬声器及新增配对字段。配对 6T 的[日常 RAM 桌面](hardware.zh-CN.md#日常-ram-联网)默认走[原版 WLAN 连接路径](services.zh-CN.md#原版-wlan-连接路径)。硬件目录含锁定的 `rmnet.ko` 时，[日常版](hardware.zh-CN.md#wi-fi中国移动蜂窝数据和-volte)还支持中国移动蜂窝数据和 VoLTE 来电。使用 `--wcn-daily-once` 启动时会消耗计费流量进行两次 HTTPS 检查。纯离线构建请加 `--offline`。这套桌面和[独立锁定的 RAM 分阶段诊断](hardware.zh-CN.md#配对的-739-无线诊断)均不提供 ROM 安装功能。新[常驻构建](hardware.zh-CN.md#常驻版联网)默认包含 WLAN，开机时 Wi-Fi 关闭。选择内核包前请核对[已验证的配置](../../STATUS.zh-CN.md)。USB 网络和麦克风实验仍禁用。[Wi-Fi 公网 HTTPS 和浏览器检查](hardware.zh-CN.md#公网检查)需另行启用。指南保留无线禁令、预检、一次性回执和历史记录。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，已有三次会话在启动基带后进入 Qualcomm CrashDump Mode。常驻打包流程见[常驻桌面](resident.zh-CN.md)。

@@ -130,16 +130,20 @@ static int menu_input = -1;
 /* Only the MCE input adapter gets the write end. No terminal or USB input. */
 static int wlan_request[2] = {-1, -1};
 #endif
-#if defined(WCN739_STATION) || defined(WCN739_DAILY)
+#if defined(WCN739_STATION) || defined(WCN739_DAILY) || defined(PR13_NETWORKS)
 #include <sys/prctl.h>
-/* Only the three pinned wireless processes need kernel networking privileges.
- * Their API clients, MCE, the GUI and the bus still run without capabilities. */
+/* Only pinned radio daemons get capabilities, never MCE, GUI or bus clients. */
 static void station_user(const char *exe) {
     unsigned caps = 0;
+#ifdef PR13_NETWORKS
+    if (!strcmp(exe, "/usr/sbin/bluetoothd"))
+        caps = (1u << 12) | (1u << 13); /* HCI control and raw sockets */
+#else
     if (!strcmp(exe, "/usr/sbin/wlancond") || !strcmp(exe, "/usr/bin/eapd.real"))
         caps = (1u << 12) | (1u << 13); /* NET_ADMIN, NET_RAW */
     if (!strcmp(exe, "/usr/sbin/icd2"))
         caps = (1u << 10) | (1u << 12) | (1u << 13); /* also DHCP port 68 */
+#endif
     if (caps && prctl(PR_SET_KEEPCAPS, 1L, 0L, 0L, 0L))
         _exit(119);
     as_user();

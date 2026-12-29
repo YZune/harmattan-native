@@ -220,7 +220,7 @@ def mode(meta):
             'the offline desktop requires the original compositor and scanout pipeline')
     if wcn739.stage(info):
         require(linux739.kernel_identity(meta) == (linux739.RELEASE, wcn739.board_for(meta)['vmlinuz'],
-                wcn739.KERNEL['panel_dtb']) and (meta.get('mode') == 'panel' or wcn739.resident(info)),
+                wcn739.panel_for(meta)) and (meta.get('mode') == 'panel' or wcn739.resident(info)),
                 'wrong WCN739 desktop')
         fields.add('wcn739')
         fields.update({'wcn_target_check', 'wcn_web', 'wcn_interactive', 'wcn_settings',

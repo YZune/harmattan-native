@@ -22,7 +22,7 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 | Unlock and first use | The FIFO relays `VIDEO_END` to the celluid startup task. `PIN_CODE_DONE` enters device lock. `DEVICE_LOCK_DONE` releases the network group. `NETWORKS_STARTED` leads to the setup decision and `MSTARTUP_DONE` releases the network applications. No-SIM, PIN, lock code and first use each need real event evidence. |
 | Completion | `NETWORK_APPS_STARTED` starts the operator step. Its completion and `CONNDLGS_READY` lead to Cherry and the swipe tutorial. Tutorial completion starts the desktop step and produces `DESKTOP_VISIBLE`. This event, `LOAD_LAUNCHER_DONE` and `NETWORK_APPS_STARTED` must all arrive before `BASE_BOOT_DONE`. The third-party group enumerates `/etc/init/apps` at runtime, followed by `EXT_APPS_STARTED → init-done → INIT_DONE`. |
 
-Investigate the first missing prerequisite before downstream timeouts. The experiment excludes retail wipe, flash, persistent lock changes, `group-networks`, reboot and persistent first-use writes. It never manufactures BME, unlock, network or system-complete events.
+Investigate the first missing prerequisite before downstream timeouts. The experiment excludes retail wipe, flash, persistent lock changes, reboot and persistent first-use writes. It never manufactures BME, unlock, network or system-complete events.
 
 ## System and session jobs
 
@@ -30,7 +30,7 @@ Six offline replays and one dedicated online diagnostic use this path on the pai
 
 The board PID 1 prepares the volatile filesystems and keeps the independent deadline and bootloader return. It starts the original ARM32 `/sbin/init` as PID 1 in private PID, mount and UTS namespaces **before** either D-Bus daemon starts. The desktop worker joins the guest PID namespace with its own hardware mounts. Both buses, the desktop and the supervised jobs can now resolve one another's process IDs. A client outside a daemon's PID namespace could otherwise appear as PID zero. The worker retains an outer proc descriptor for the ownership check. The services share volatile `/dev/shm`. Xorg keeps its separate network namespace. Other clients use the shared offline network namespace.
 
-The [builder](upstart.py) checks the original jobs, launcher wrapper, init, initctl, libnih, libnih-dbus and load script against the locked N9 volume. It mounts 48 jobs (51 for feedback or the online diagnostic) and 50 applicable mandatory checks read-only over the guest’s `/etc/init` and `/etc/init.conf`. Three board jobs record `VIDEO_END`, the player’s exit and `DEVICE_LOCK_DONE`. Upstart runs each service through a fixed job and program pair. The FIFO reader runs under the guest init as root. For user services the adapter clears supplementary groups, switches to UID/GID 1000 and replaces itself with the retail process. The main service is a direct child of retail init. Original binaries, media and the retail volume stay unchanged.
+The [builder](upstart.py) checks the original jobs, launcher wrapper, init, initctl, libnih, libnih-dbus and load script against the locked N9 volume. The HAL generation mounts 48 jobs (51 for feedback or the online diagnostic) and 50 applicable mandatory checks read-only over the guest’s `/etc/init` and `/etc/init.conf`. The network generation adds four jobs and three mandatory checks. Three board jobs record `VIDEO_END`, the player’s exit and `DEVICE_LOCK_DONE`. Upstart runs each service through a fixed job and program pair. The FIFO reader runs under the guest init as root. For user services the adapter clears supplementary groups, switches to UID/GID 1000 and replaces itself with the retail process. The main service is a direct child of retail init. Original binaries, media and the retail volume stay unchanged.
 
 | Trigger | What runs | Board boundary |
 | --- | --- | --- |
@@ -55,7 +55,7 @@ The remaining nine direct starts in the feedback replay fall into these groups. 
 | --- | --- |
 | `dbus` | Already supervised by Upstart. Session publication precedes the offline payload transfer. |
 | `extra-modules`, `wl1271-cal`, `usb_moded` | The first two target OMAP3 and WL12xx hardware. USB remains dedicated to the paired transfer and return. |
-| `mstartup`, `cherryui` | The offline session has no first-use setup or network group. |
+| `mstartup`, `cherryui` | First-use setup remains separate. A network event cannot supply its result. |
 | `signond-launch`, `wlancond`, `wappushd` | Single sign-on activation, Wi-Fi policy and WAP push remain outside the offline test. |
 
 The [graphics bindings](desktop_jobs.h) provide one root-only Unix socket per job so the player and theme can connect in either order. Before transferring the log and any device descriptors, the board checks the peer credentials, executable and job slot. Applauncherd joins the apps cgroup. Xorg, mcompositor, sysuid, the input method and Home join the UI cgroup. Xorg receives the render and scan channels and raster buffer. The player and compositor each receive their own renderer channel and shared memory. Home receives the card channel. The board retains the physical panel, X bridge and GPU workers. Only translated touch reaches X and the feedback reaction maps.
@@ -80,11 +80,30 @@ The two retail processes already exist when the movie ends. The normal path uses
 | After `DESKTOP_READY` | `xsession/celluid` starts with `-prestart`. It emits `CELLUI_READY` through the FIFO. | Its PID follows Home and precedes feedback and the load queue. It owns `com.nokia.celluid`. The retail welcome condition must complete. |
 | `VIDEO_END` | `xsession/ui-startup/start-celluid` calls Cell UI. | The session call must return successfully. |
 | `PIN_CODE_DONE` | `xsession/ui-startup/start-devlock` calls Device Lock. | The call must start after Cell UI was invoked and return successfully. |
-| `DEVICE_LOCK_DONE` | A board job timestamps the event. | Both launch jobs and the observer must move from waiting to running and stop with `xsession`. The offline projection excludes `group-networks` and `disable-notifications`. |
+| `DEVICE_LOCK_DONE` | A board job timestamps the event. | Both launch jobs and the observer must move from waiting to running and stop with `xsession`. Only `--pr13-networks` includes `group-networks`. The projection still excludes `disable-notifications`. |
 
 Both daemons keep the retail priority, OOM adjustment, session stop condition and three respawns per 300 seconds. Respawns drop `-prestart`. The RAM system omits the reboot directive. Its init already receives `runlevel RUNLEVEL=2`, so the two launch jobs match that event directly without reading utmp. The [UID adapter](init.c) replaces `aegis-exec` with the board's existing user environment. [Rust](upstart/lib.rs) accepts only the two fixed script paths. The two UI jobs add only four name registrations on the system bus. There is no access to the phone's credentials or persistent lock settings.
 
 Both scripts use the original `dbus-send` to call `com.nokia.MApplicationIf.launch` at `/org/maemo/m`. Keep the 10 s reply timeout, up to three attempts and 5 s between attempts. Exhaustion fails verification. The retail fallback that forcibly replaces the prestarted process is excluded so a replacement cannot count as a successful handoff. Record the attempt number and the call and reply times from `/proc/uptime` at 10 ms resolution. Discard the reply body. A daemon can emit its event before its reply reaches the caller. Compare the starts of the calls with each other and with the final event.
+
+### From DEVICE_LOCK_DONE to NETWORKS_STARTED
+
+Add `--pr13-networks "$KERNEL_WORK/bluetooth"` to the Upstart command. Export that directory with [the 7.3.9 builder](linux739.md#separate-739-radio-bundle) and `--bluetooth` for the matching kernel. The directory contains only pinned driver modules. The existing authenticated RAM extension delivers them before the services run. These images also deliver the original face detection library in that extension. The boot image limit remains 60,500,000 bytes. Without the new argument the HAL generation remains available.
+
+| Session | Profile `upstart` | Controller |
+|---|---|---|
+| Offline history, keyboard, media or feedback | `networks` | Kernel protocol stack only, UART6 disabled |
+| Offline graphics or policy recovery | `networks-graphics` or `networks-recovery` | Same offline stack |
+| 300 s online panel | `networks-cellular` | Same stack and the original GPRS plugin |
+| Same panel plus `--pr13-bluetooth` | `networks-bluetooth` | WCN3990 on UART6, MCE master, cellular and Bluetooth enabled |
+
+Use a new paired image profile with its exact generation and both payload digests. Keep the original offline replay or online one-use command and the corresponding checks below. A successful online run also requires the existing loss and re-registration cycle. Only the last row can enable the controller. No WLAN driver, WLAN daemon, DHCP client or data connection is requested.
+
+1. The stock FIFO delivers `DEVICE_LOCK_DONE`. Upstart runs the original `xsession/group-networks.conf` byte for byte. It requests `bluetoothd` then `icd2`, tolerates failure of either command, sleeps one second and emits `NETWORKS_STARTED`. A separate observer timestamps that event and reads the services without activating them. The group and both daemons must be waiting at the initial session snapshot and stopped after shutdown.
+2. The [job definitions](upstart.py) preserve both stop conditions, niceness, OOM adjustments and respawn limits. The board launcher supplies the user identity in place of Aegis and runs the original foreground commands. Bluetooth sockets require Linux’s initial network namespace. Only `bluetoothd` receives NET_ADMIN and NET_RAW. The original `icd2 -l2` has a private network namespace and a writable RAM PID file. The N9 IDLETIMER module and DHCP hooks have no interface to operate on in this session.
+3. Check the two PID views and plugin mappings. At the event and again before shutdown, require the same BlueZ system bus owner, four ICD names sharing one owner, no session bus shadows, zero active connections and a disconnected ContextKit property. Check the real BlueZ adapter list. The controller build also requires both `Powered` replies and two successful kernel HCI reads. An event alone cannot establish readiness.
+
+[BlueZ 4.91 HCI enumeration](https://github.com/bluez/bluez/blob/4.91/plugins/hciops.c#L2630-L2649) initializes an already powered controller immediately. For a newly configured controller, Linux can hide HCI_UP during the automatic power-off interval. The hardware adapter waits for a positive power reply before entering the original daemon. The kernel and BlueZ supply the sockets, controller and D-Bus objects.
 
 ### Original cellular state and the device lock UI
 
@@ -213,6 +232,27 @@ Keep these seven failures and their return records. Each returned to the paired 
 4. Waiting synchronously for the plugin blocked desktop startup after eight services. This run returned no frames. The desktop worker now accepts the request while observing the player, allowing up to 1,200 ms at the welcome check. Keep the original signal receipt and animation timing window.
 5. After asynchronous reception was introduced, the first full-volume run had one extra Gallery dispatch. The second process owned the bus name and showed both photos. One independent run of the same code passed. The reason the first process did not acquire the name remains unresolved. Keep the single cold launch requirement.
 6. In the feedback replay the first check for a request came as late as the Home handoff. The peer matched but the reply failed and the welcome signal was missing. Poll without blocking before and after each desktop handoff. Rust records the outcome and prevents a second emission even on a failed reply. The three-second socket timeout, welcome timing and animation checks remain unchanged.
+
+## Network group on the paired 6T, 29 December 2026
+
+Both targeted Linux 7.3.9 RAM sessions used the original network group. Check the elapsed interval on the guest uptime clock. The one-second wait starts after the two start requests return. The Bluetooth pre-start can add controller setup time.
+
+| Session | Device lock to network event | BlueZ at event and before stop | ICD2 | Services / stopped jobs | Paired return |
+|---|---:|---|---|---:|---:|
+| Offline feedback, 8 frames | 1040 ms | No controller, power off | Disconnected | 34 / 55 | 89 s |
+| Physical Bluetooth and cellular | 2330 ms | One powered UART controller | Disconnected | 34 / 55 | 346 s |
+
+The online run used a session address. Both checks saw the original BlueZ and ICD2 owners, HCI_UP and HCI_RUNNING with HCI_RAW clear, and no active data connection. The original WLAN and policy plugins were mapped. The GPRS plugin was present online. The retail status bar matched 5 → 0 → 5 bars across loss and re-registration. The two launch calls succeeded on their first attempts and reached `DEVICE_LOCK_DONE` in 30 ms online. The radio monitor ran for 301,852 ms, with 169 host reports and no kernel errors. Both slots matched their starting values after each return. Neither test issued calls, sent messages or requested discovery or pairing.
+
+Both builds reproduced byte for byte. The 22 Rust tests, 490 targeted tests with the original volume and 73 negative checks on the online receipt passed. The public host suite ran 1,026 tests with three private-input skips. The targeted suite included all three.
+
+### Failures retained with the candidate
+
+- With no Bluetooth protocol stack, BlueZ exited while ICD2 ran and the original group still emitted the event. Provide the protocol stack even in controller-free runs.
+- An early hardware image exceeded the boot limit. Move the pinned drivers and firmware to the authenticated RAM extension. In another run the transfer stopped at 84 MiB under compiler load. Keep bulk compilation separate from paired startup. The original transfer deadline still applies.
+- A controller with only the firmware placeholder stayed unconfigured. The same run also saw a searching client at the first cellular check, so slow registration can still fail that gate. A later run powered HCI after address setup but BlueZ returned an empty list twice. Both runs failed acceptance. Complete controller setup and confirm power before starting the retail daemon.
+
+This is targeted L3 evidence. Historical captures covered six offline and four online profiles. They do not extend the current device results to other replays, the full L4 suite, physical visibility, pairing, audio, data transfer or an installed boot. The C and Qt changes bind Linux module loading, capabilities, HCI status, Upstart process handoff and D-Bus reads to the existing supervisor and observer. Rust checks the controller replies, address lifecycle and owner transitions. The original N9 UI, timing and daemon executables are unchanged.
 
 ## Cell UI timing and registration recovery on 29 December 2026
 
@@ -449,4 +489,4 @@ Both final images matched independent `--compare-with` rebuilds and passed origi
 
 ## Next handoff
 
-If a duplicate launch recurs, use the recorded exit code or signal and name history to narrow the failure before changing the driver. The controlled RF transition covers the retail status bar. Natural coverage loss with RF still on, roaming and individual signal traces from long-lived clients need separate evidence. On `DEVICE_LOCK_DONE`, retail `xsession/group-networks` requests `bluetoothd` and then `icd2`. It emits `NETWORKS_STARTED` after a one-second wait even if the starts fail. Check service ownership and connectivity independently when restoring this group. Distinguish an unavailable modem from an absent SIM or a PIN request. Keep cellular activation outside offline replays. Check on-demand activation and dependent clients on both buses. Test Xorg and Home failures, active rendering and recovery during typing separately. Keep the default boot and all unexpected exits. The full path to `INIT_DONE`, lock-code entry, first use and charging while off each need separate acceptance.
+If a duplicate launch recurs, use the recorded exit code or signal and name history to narrow the failure before changing the driver. The controlled RF transition covers the retail status bar. Natural coverage loss with RF still on, roaming and individual signal traces from long-lived clients need separate evidence. On `DEVICE_LOCK_DONE`, retail `xsession/group-networks` requests `bluetoothd` and then `icd2`. It emits `NETWORKS_STARTED` after a one-second wait even if the starts fail. The network generation checks ownership and actual connection state separately. Next, trace the setup decision after `NETWORKS_STARTED` through `MSTARTUP_DONE` without manufacturing first-use state. Distinguish an unavailable modem from an absent SIM or a PIN request. Keep cellular activation outside offline replays. Check on-demand activation and dependent clients on both buses. Test Xorg and Home failures, active rendering and recovery during typing separately. Keep the default boot and all unexpected exits. The full path to `INIT_DONE`, lock-code entry, first use and charging while off each need separate acceptance.

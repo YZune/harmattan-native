@@ -90,6 +90,10 @@ def modem_radios(data):
     return data.replace(b'WLANRadioState=true', b'WLANRadioState=false')
 
 
+def bluetooth_radios(data):
+    return modem_radios(data).replace(b'BluetoothRadioState=false', b'BluetoothRadioState=true')
+
+
 def offline_radios(data):
     require(sha(data) == PINS[RADIOS][1], 'wrong MCE defaults')
     disabled = data.replace(b'=true', b'=false')
@@ -139,7 +143,8 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
             'wrong WLAN radio or lease setup')
     if offline:
         import upstart
-        defaults = modem_radios if meta.get('upstart') in upstart.MODEM_MODES else offline_radios
+        defaults = (bluetooth_radios if meta.get('upstart') == upstart.BLUETOOTH_MODE else
+                    modem_radios if meta.get('upstart') in upstart.MODEM_MODES else offline_radios)
         require(not (enabled or mobile or daily) and tree.resolve(RADIOS) == defaults(tree.resolve(ORIGINAL)),
                 'unexpected MCE radio state')
     info = meta.get('hardware') or {}

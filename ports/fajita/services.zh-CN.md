@@ -31,6 +31,7 @@
 
 按[配对的 7.3.9 RAM 回放流程](gles.zh-CN.md#配对真机单次回放与验收)单独运行 `connectivity`。诊断复用锁屏回放时序。普通构建、常驻桌面和图形验收清单均不增加该服务。继续遵守[无线限制](hardware.zh-CN.md)。
 
+* 在 [原版 Upstart 网络组](upstart.zh-CN.md#从-device_lock_done-到-networks_started)中，`DEVICE_LOCK_DONE` 触发原版脚本依次启动 BlueZ 和 ICD2。由原版 init 监管这两个服务。事件和关机前均通过系统总线读取实际状态。蓝牙开关与连接数据业务分开验证。下述独立回放仍用原有启动器。
 * PR1.3 的 `/etc/init/xsession/group-networks.conf` 在设备解锁后启动 `icd2`。[RAM 启动任务](connectivity.h)以桌面用户身份在独立网络命名空间中运行一次原版 `/usr/sbin/icd2 -l2`。[原版 GConf 文件](connectivity.py)指定九个策略插件和 WLAN_INFRA 的 EAP、WPS、WLAN、IPv4、NetworkManager 五个网络插件。镜像不含已保存的接入点、蜂窝插件和 DHCP 脚本。总线允许查询状态，拒绝首次启动时请求 MCE 改变无线状态的调用。
 * WLAN 插件调用 `com.nokia.wlancond`。原版守护进程在取得总线名称前需要内核提供 `nl80211`。[7.3.9 配置](kernel739/fajita.config)将 cfg80211 编为模块，锁定的包没有收录该模块。MSS、IPA 和 ath10k 未编入内核，[设备树](build_linux739.py)也禁用了这三项设备。诊断只执行 `wlancond --version`，不模拟网卡，不生成网络列表，不传入凭据。
 * [Rust 板级检查](connectivity.rs)读取实际设备树、两段保留内存的描述，以及内核导出的 RMTFS 客户端编号、地址和长度。起始于 0xf5b00000、长度为 0x202000 字节的保留区扣除两端保护页后，从 0xf5b01000 开始可用 2 MiB。检查不打开共享内存、校准数据或块设备。只允许存在回环接口。[ARM32 观察器](bus-check.cpp)通过 PR1.3 libnl 读取通用 netlink 协议族列表，并按唯一属主查询 ICD2。验收核对总线名称、原版进程和插件映射。

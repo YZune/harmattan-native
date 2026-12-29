@@ -123,7 +123,9 @@ def modem_report(manifest):
     if 'upstart' not in manifest:
         return False
     import upstart
-    return manifest['upstart'] in upstart.MODEM_MODES
+    # Late network jobs add two owners and four jobs to every initctl
+    # snapshot. Keep the original 64 KiB bound for earlier offline images.
+    return manifest['upstart'] in (*upstart.MODEM_MODES, *upstart.NETWORK_MODES)
 
 
 def wide_ui_report(manifest):

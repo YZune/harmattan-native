@@ -40,6 +40,8 @@ Start with Gallery, audio and playlists. Keep the original applications and icon
 2. **Evaluate retail Upstart.** In an isolated ARM test system, evaluate retail `/sbin/init` as that system's PID 1. Check `initctl`, libnih, the system bus, session identity and child reaping. Identify real board readiness events for retail conditions. Preserve 6T preflight and exit paths. Never fabricate readiness. Trace missing Xomap, SGX and Nokia service interfaces individually. If retail init cannot run, document the exact failing call and keep the current PID 1 path available for rollback.
 3. **Transfer supervision in groups.** Check buses, GConf, DSME, MCE and sensors before Xorg, compositor, Home, keyboard, feedback and background jobs. Verify startup, on-demand activation, stop, abnormal exit and respawn limits per group. Each process has one supervisor and each bus name the expected owner. Remove the corresponding manual start before handoff. Isolate retail reboot, storage and hardware operations before testing.
 
+The [6T network experiment](../ports/fajita/upstart.md#from-device_lock_done-to-networks_started) preserves the retail `DEVICE_LOCK_DONE → group-networks → NETWORKS_STARTED` chain. Verify BlueZ controller power and ICD2 idle state separately. Trace the actual first-use decision and source of `MSTARTUP_DONE` before restoring network applications.
+
 ## Phase 4 · Restore complete user flows
 
 | Batch | Initial trace | Evidence |

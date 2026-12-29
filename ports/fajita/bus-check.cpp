@@ -167,7 +167,9 @@ static int hal_services(const char *phase) {
         QLatin1String("get_radio_states"));
     radio.setAutoStartService(false);
     QDBusReply<uint> radios = bus.call(radio, QDBus::Block, 1500);
-#ifdef WCN739_ONLINE
+#ifdef PR13_BLUETOOTH
+    const uint expected = 11; // master, cellular, Bluetooth
+#elif defined(WCN739_ONLINE)
     const uint expected = 3; // master and cellular, no WLAN
 #else
     const uint expected = 0;
@@ -199,7 +201,7 @@ static int hal_services(const char *phase) {
 
 static SessionState state = {-1, -1, -1, 0, 0};
 
-#if defined(PROBE_CONNECTIVITY) || defined(WCN739_SETTINGS_CHECK)
+#if defined(PROBE_CONNECTIVITY) || defined(WCN739_SETTINGS_CHECK) || defined(PR13_UPSTART)
 #include <contextsubscriber/contextproperty.h>
 #endif
 #ifdef PROBE_CONNECTIVITY
@@ -241,16 +243,26 @@ static bool offline_kernel() {
     return ok;
 }
 
+#endif
+
+#if defined(PROBE_CONNECTIVITY) || defined(PR13_NETWORKS)
 static int connectivity(QDBusConnection system, QDBusConnection session, const char *stage) {
+#ifdef PROBE_CONNECTIVITY
     if (strcmp(stage, "before") && strcmp(stage, "after"))
         return 5;
+    if (!offline_kernel())
+        return 6;
+#endif
     QDBusConnectionInterface *bus = system.interface();
     QDBusConnectionInterface *other = session.interface();
-    if (!bus || !other || !offline_kernel())
+    if (!bus || !other)
         return 6;
     const char *names[] = {"com.nokia.icd", "com.nokia.icd2", "com.nokia.icd2.context",
                            "org.freedesktop.NetworkManager"};
     QString target;
+#ifdef PR13_UPSTART
+    uint icd = 0;
+#endif
     bool ok = true;
     for (unsigned i = 0; i < sizeof names / sizeof names[0]; ++i) {
         const char *name = names[i];
@@ -264,7 +276,13 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
             if (!strcmp(name, "com.nokia.icd2"))
                 target = owner.value();
         }
+#ifdef PR13_UPSTART
+        if (!i)
+            icd = pid;
+        ok &= icd == pid;
+#else
         printf("ICD_BUS %s pid=%u other=%d\n", name, pid, shadow.isValid() ? int(shadow.value()) : -1);
+#endif
         ok &= pid > 1 && shadow.isValid() && !shadow.value();
     }
     QDBusReply<bool> wlan = bus->isServiceRegistered(QLatin1String("com.nokia.wlancond"));
@@ -290,7 +308,39 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
         return link.value().isValid() ? 10 : 11;
     if (bus->serviceOwner(QLatin1String("com.nokia.icd2")).value() != target)
         return 12;
+#ifdef PR13_UPSTART
+    const QString bluez = QLatin1String("org.bluez");
+    const QString peer = bus->serviceOwner(bluez).value();
+    const QDBusReply<bool> shadow = other->isServiceRegistered(bluez);
+    if (!peer.startsWith(QLatin1Char(':')) || !shadow.isValid() || shadow.value() ||
+        bus->serviceUid(peer).value() != 1000)
+        return 13;
+    QDBusMessage list = QDBusMessage::createMethodCall(peer, QLatin1String("/"),
+        QLatin1String("org.bluez.Manager"), QLatin1String("ListAdapters"));
+    list.setAutoStartService(false);
+    QDBusMessage result = system.call(list, QDBus::Block, 1500);
+    QDBusReply<QList<QDBusObjectPath> > adapters = result;
+    if (!adapters.isValid() || result.service() != peer || bus->serviceOwner(bluez).value() != peer)
+        return 14;
+    bool powered = false;
+#ifdef PR13_BLUETOOTH
+    if (adapters.value().size() == 1 && adapters.value().first().path().endsWith(QLatin1String("/hci0"))) {
+        QDBusMessage get = QDBusMessage::createMethodCall(peer, adapters.value().first().path(),
+            QLatin1String("org.bluez.Adapter"), QLatin1String("GetProperties"));
+        get.setAutoStartService(false);
+        QDBusMessage got = system.call(get, QDBus::Block, 1500);
+        QDBusReply<QVariantMap> properties = got;
+        if (!properties.isValid() || got.service() != peer || bus->serviceOwner(bluez).value() != peer)
+            return 15;
+        const QVariant value = properties.value().value(QLatin1String("Powered"));
+        powered = value.type() == QVariant::Bool && value.toBool();
+    }
+#endif
+    printf("NETWORK phase=%s bluetooth=%u adapters=%d powered=%d icd=%u names=4 other=0 active=0 wlancond=0 context=disconnected\n",
+           stage, bus->servicePid(peer).value(), adapters.value().size(), int(powered), icd);
+#else
     printf("ICD %s active=%u wlancond=0 context=disconnected\n", stage, reply.value());
+#endif
     return 0;
 }
 #endif
@@ -400,6 +450,13 @@ static int gallery_watch() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+#ifdef PR13_NETWORKS
+    if (argc == 3 && getuid() == 1000 && !strcmp(argv[1], "networks") &&
+        (!strcmp(argv[2], "started") || !strcmp(argv[2], "final"))) {
+        alarm(6);
+        return connectivity(QDBusConnection::systemBus(), QDBusConnection::sessionBus(), argv[2]);
+    }
+#endif
 #ifdef PR13_UPSTART
     if (argc == 2 && getuid() == 1000 && QLatin1String("lock-plugin") == QString::fromLatin1(argv[1]))
         return lock_plugin();

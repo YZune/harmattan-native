@@ -39,7 +39,8 @@ static int vt = -1;
 /* Offline motion logs include the per-swap paths and page readbacks.
  * Workload logs include every observed task. Keep the ordinary bound. */
 #if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE_LIVE) || \
-    (defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP)) || (defined(PR13_UPSTART) && defined(WCN739_ONLINE))
+    (defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP)) || defined(PR13_NETWORKS) || \
+    (defined(PR13_UPSTART) && defined(WCN739_ONLINE))
 /* The extended session preserves every USB prefix and ten-second lease. */
 static char report[131072];
 #elif defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(PR13_UPSTART)
@@ -136,6 +137,35 @@ static int module(const char *path) {
         close(fd);
     return rc;
 }
+#ifdef PR13_BLUETOOTH
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+/* Linux HCIGETDEVINFO. Keep address, class and feature data out of reports. */
+static void bluetooth_status(const char *phase) {
+    struct {
+        unsigned short index;
+        char name[8];
+        unsigned char address[6];
+        unsigned flags;
+        unsigned char bus, rest[71];
+    } info = {0};
+    _Static_assert(sizeof info == 92, "HCI device information");
+    int fd = socket(AF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC, 1);
+    int error = (fd < 0 || ioctl(fd, _IOR('H', 211, int), &info)) ? errno : 0;
+    if (fd >= 0)
+        close(fd);
+    say("HCI phase=%s error=%d bus=%u up=%u running=%u raw=%u\n", phase, error, info.bus,
+        info.flags & 1u, (info.flags >> 2) & 1u, (info.flags >> 8) & 1u);
+}
+#endif
+#ifdef PR13_NETWORKS
+static void bluetooth_modules(void) {
+    static const char *const modules[] = {BT_MODULES, NULL};
+    for (int i = 0; modules[i]; i++)
+        if (module(modules[i]))
+            break;
+}
+#endif
 #ifdef USB_GADGET
 #define G "/config/usb_gadget/h"
 #ifdef INSTALLED_DESKTOP
@@ -421,6 +451,30 @@ static int user_service(int argc, char **argv) {
         return jobs_signal(job, argv[2]);
     if (argc != 2)
         return 2;
+#ifdef PR13_BLUETOOTH
+    if (!strcmp(argv[1], "--configure-bt") && !strcmp(job, up_names[UP_BLUEZ])) {
+        extern int up_bluetooth(void);
+        int result = up_bluetooth();
+        int fd = open("/run/hci-setup", O_CREAT | O_CLOEXEC | O_TRUNC | O_WRONLY, 0600);
+        if (fd < 0)
+            return 125;
+        dprintf(fd, "%d", result);
+        close(fd);
+        return result < 0 ? 125 : 0;
+    }
+#endif
+#ifdef PR13_NETWORKS
+    if (!strcmp(argv[1], "--networks") && !strcmp(job, "fajita-networks-started")) {
+        as_user();
+        base_environment();
+        session_environment();
+        if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1) ||
+            setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
+            return 125;
+        execl("/bin/bus-check", "bus-check", "networks", "started", (char *)NULL);
+        return 127;
+    }
+#endif
     if (!strcmp(argv[1], "--launch")) {
         const char *script = up_launch(job);
         if (!script)
@@ -454,13 +508,18 @@ static int user_service(int argc, char **argv) {
             return 125;
         /* libohm_upstart distinguishes first start from respawn. Preserve the
          * retail flag across base_environment(), which clears the environment. */
-        if ((i == UP_CSD || i == UP_SSC) && unshare(CLONE_NEWNET))
+        /* AF_BLUETOOTH is restricted to init_net. Keep the data clients isolated. */
+        if ((i == UP_CSD || i == UP_SSC || i == UP_ICD) && unshare(CLONE_NEWNET))
             return 125;
         const char *respawn = getenv("UPSTART_JOB_RESPAWNED");
         int again = respawn && !strcmp(respawn, "1");
         const char *param = getenv("PAR1");
         const char *prestart = !again && param && !strcmp(param, "-prestart") ? "-prestart" : NULL;
+#ifdef PR13_NETWORKS
+        station_user(argv[1]);
+#else
         as_user();
+#endif
         base_environment();
         session_environment();
         setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1);
@@ -520,6 +579,10 @@ static int user_service(int argc, char **argv) {
                 execl(argv[1], argv[1], "-remote-theme", prestart, (char *)NULL);
             else
                 execl(argv[1], argv[1], prestart, (char *)NULL);
+            return 127;
+        }
+        if (i == UP_BLUEZ || i == UP_ICD) {
+            execl(argv[1], argv[1], i == UP_BLUEZ ? "-n" : "-l2", (char *)NULL);
             return 127;
         }
         if (i == UP_CONTEXT) {
@@ -665,6 +728,9 @@ int main(void) {
                           "/etc/osso-af-init/gconf-dir/meegotouch/theme",
                           "/etc/osso-af-init/gconf-dir/meegotouch/%gconf.xml",
                           "/etc/osso-af-init/gconf-dir/meegotouch/theme/%gconf.xml",
+#ifdef PR13_NETWORKS
+                          "/var/lib/bluetooth",
+#endif
                           "/var/lib/xkb",
                           "/var/cache/meegotouch",
                           "/var/cache/meegotouch/css",
@@ -1049,6 +1115,22 @@ int main(void) {
 #else
                 run("Offline final", (char *[]){"/bin/bus-check", "hal", "final", NULL}, NULL);
 #endif
+#ifdef PR13_NETWORKS
+            if (up_pid > 1) {
+#ifdef PR13_BLUETOOTH
+                char setup[12];
+                if (!get("/run/hci-setup", setup, sizeof setup))
+                    say("HCI setup=%s\n", setup);
+                bluetooth_status("final");
+#endif
+                char stamp[64], peers[192];
+                if (!get("/run/networks-started", stamp, sizeof stamp))
+                    say("NETWORK event=%s\n", stamp);
+                if (!get("/run/network-owners", peers, sizeof peers))
+                    say("%s\n", peers);
+                run("Networks final", (char *[]){"/bin/bus-check", "networks", "final", NULL}, "NETWORK phase=final ");
+            }
+#endif
             if (up_pid > 1 && !up_shutdown(recovery))
                 say("UP shutdown=failed\n");
             else if (up_pid > 1)
@@ -1072,8 +1154,23 @@ int main(void) {
              * samples. Neither check initiates a QMI transaction. */
             static int observed;
             if (host_granted && !host_fault() && host_connected()) {
-                if (started && mpi_end)
+#ifdef PR13_BLUETOOTH
+                static int uart_started;
+                if (!uart_started) {
+                    uart_started = 1;
+                    bluetooth_modules();
+                }
+#endif
+                if (started && mpi_end) {
+#ifdef PR13_BLUETOOTH
+                    static int sampled_hci;
+                    if (!sampled_hci && !access("/run/network-owners", F_OK)) {
+                        sampled_hci = 1;
+                        bluetooth_status("started");
+                    }
+#endif
                     observe_reception();
+                }
                 if (!observed && strstr(report, "\nBASEBAND uim=") &&
                     strstr(report, "\nWCN739 settings=1\n") && strstr(report, "\nGLES swaps=10 ")) {
                     observed = 1;

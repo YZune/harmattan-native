@@ -371,7 +371,8 @@ def check_mode(meta, pins):
                 'WCN739 requires a dedicated paired RAM panel')
         pins = wcn739.pins(pins, settings=stage == 'daily' or info.get('wcn_settings', False))
     require(meta.get('kernel_release') == RELEASE and meta.get('kernel_sha256') == pins['vmlinuz']
-            and meta.get('dtb_sha256') == pins['panel_dtb'] and meta.get('panel_state') is True
+            and meta.get('dtb_sha256') == (wcn739.panel_for(meta) if stage else pins['panel_dtb'])
+            and meta.get('panel_state') is True
             and meta.get('ams641rw') is True, 'wrong 7.3.9 kernel or board inputs')
     for key in ('desktop_check', 'apps_check', 'motion_check', 'power_check', 'retina',
                 'performance', 'threads', 'workload', 'feedback', 'feedback_test'):

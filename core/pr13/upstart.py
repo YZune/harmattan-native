@@ -61,6 +61,15 @@ OHM_INPUTS = {
     OHM_PLUGIN: '903f691b415975546016301c8c8eaa7fa8a9943feefd043c07a37e583eb7e856',
     'etc/init/ohmd.conf': '5af1a1f56a0cae85d4ac0645bcaf9ebccc3dacb7c8c37a9afb648b4a56db2b80',
 }
+NETWORK_INPUTS = {
+    PREFIX+'xsession/group-networks.conf': '7ba3314a7a9466ed4fe22d99ec2e36caf56d842029e3f148b8b529690ae04db1',
+    PREFIX+'xsession/bluetoothd.conf': '6a3bd8c6b74c55c1f6a24cdbe28ed27dc526370bbaf38ac0dc52459f3ebc8a34',
+    PREFIX+'xsession/icd2.conf': 'b4e91dabf306b3f41d6cde7b0c7c3c7baac164ceeb372968acf20b19eb07dd7b',
+    'usr/sbin/bluetoothd': '5d9d0878c3bde6441392af7ebe4a3a44fb1bbd09ea7b7e8d38c057945e952872',
+    'etc/bluetooth/main.conf': '9be620ac0ba67eea81db7ba9717fe07f3bb80ae78051361a5fb64a10f95604e0',
+    'etc/bluetooth/audio.conf': 'ab3ed4de94c3eda0da3d7a28dfe8ba23c2131a5c81b679774e6f6975e4b83cf6',
+}
+BLUEZ = ('/usr/lib/libbluetooth.so.3.11.0', '388a9d78ccf371bdb02a8ea1129d90d53ff829ecc58ac54f18c01d2a3959ea49')
 HAL_INPUTS = {
     'etc/dbus-1/system.d/aegis.csd-base.conf': 'e293abaac6728ee32b38fe25f328f0e89a7d01efdb15d33f0e9579ac5b5855d9',
     'etc/dbus-1/system.d/aegis.csd-csnet.conf': '5562e60baddcd55bec38313ae6c7881484355416b9c7e4e745b901289bf3e230',

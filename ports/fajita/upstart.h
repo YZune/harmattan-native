@@ -157,7 +157,7 @@ int up_ctl(const char *what, char *const argv[], char *buf, size_t size, int *ch
 /* /proc enumeration and the synchronous Rust observer share this ABI. */
 struct up_owner { int outer, inner; };
 struct up_snapshot { struct up_owner rows[UP_COUNT+1]; };
-_Static_assert(UP_COUNT == 33, "Upstart PID table size");
+_Static_assert(UP_COUNT == 35 && UP_ICD+1 == UP_COUNT, "Upstart PID table size");
 static pid_t up_owners[UP_COUNT];
 static struct up_snapshot up_live;
 extern int up_boot(void), up_desktop(void), up_mode(void), up_sensors(void), up_session(void), up_shutdown(int);
@@ -416,15 +416,28 @@ void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
         /* The one-shot player has left by the time a desktop can reattach. */
         up_live.rows[UP_PLAYER] = (struct up_owner){0};
     }
-    if (!strcmp(phase, "final")) {
+    int final = !strcmp(phase, "final");
+    if (final) {
         char cell[48], lock[48], done[24];
         if (!get("/run/start-celluid", cell, sizeof cell) &&
             !get("/run/start-devlock", lock, sizeof lock) &&
             !get("/run/device-lock-done", done, sizeof done))
             say("CELL cell=%s lock=%s done=%s\n", cell, lock, done);
     }
+    if (final && s->rows[UP_BLUEZ].inner > 1) {
+        int bluez = s->rows[UP_BLUEZ].inner, icd = s->rows[UP_ICD].inner;
+        process_report(bluez, "BlueZ", "libbluetooth.so.3");
+        process_report(icd, "Internet", "libconnsettings.so.0");
+        process_report(icd, "InternetPolicy", "libicd_policy_one.so");
+        process_report(icd, "InternetNetwork", "libicd_network_wlan.so");
+#ifdef WCN739_ONLINE
+        process_report(icd, "InternetGPRS", "libicd_network_gprs.so");
+#endif
+    }
     say("UP init=%s outer=%d inner=%d parent=1\n", phase, s->rows[UP_COUNT].outer, s->rows[UP_COUNT].inner);
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < (final && s->rows[UP_BLUEZ].inner > 1 ? UP_COUNT : count); ++i) {
+        if (i >= count && i < UP_BLUEZ)
+            continue;
         up_owners[i] = s->rows[i].inner;
         say("UP owner=%s job=%s outer=%d inner=%d parent=%d\n", phase, up_names[i],
             s->rows[i].outer, s->rows[i].inner, up_pid);

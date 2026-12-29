@@ -50,9 +50,13 @@ RAM 配置启用 `TASK_DELAY_ACCT`，以便在关闭 KVM 后保留 `SCHED_INFO`�
 
 ## 独立的 7.3.9 无线内核包
 
-[无线锁定值](wcn739.py)沿用原板级源码、版本和 54 个模块的摘要，另行锁定变更的配置、内核、两份 DTB、归档和新增的十个模块。设备树启用 MSS、IPA 和 Wi-Fi，指定现有一加固件，蓝牙仍禁用。板级核对还检查一加板型、SNOC 兼容标志、WCN3990 电源时序控制器和 XO 稳压器。
+[无线锁定值](wcn739.py)沿用原板级源码、版本和 54 个模块的摘要，另行锁定变更的配置、内核、两份 DTB、归档和新增的十个模块。设备树启用 MSS、IPA 和 Wi-Fi，指定现有一加固件。原始包保持蓝牙关闭。板级核对还检查一加板型、SNOC 兼容标志、WCN3990 电源时序控制器和 XO 稳压器。
 
 日常交互镜像在上文内核构建命令中加入 `--wcn-739 --wcn-settings`，指定新的输出目录。WCN3990 在断开连接时报告清除单播密钥失败，因此该芯片在断开时复用 ath10k 已有的组密钥失效流程。正常安装、固件完成检查和错误停机保护保持不变。仅 `ath10k_core.ko` 和包含它的归档使用新摘要。[日常 RAM 联网](hardware.zh-CN.md#日常-ram-联网)将 `HARMATTAN_WCN_739` 指向生成的 `bundle`，或将它放在 `PACKAGES/linux-739-wcn`。两种模式均优先使用显式指定的 `--linux-739 DIR`。合并联网的 `daily` 配置也使用这套设置版内核包，另在硬件目录提供单独锁定的 `rmnet.ko`。其他[配对的 RAM 分阶段诊断](hardware.zh-CN.md#配对的-739-无线诊断)只加 `--wcn-739` 单独构建，用 `build.py --linux-739` 显式传入该目录下的 `bundle`。请勿替换常规内核包。两套构建互相拒绝对方的内核、配置和面板 DTB。独立构建已复现锁定的内核和含五个外置板级模块在内的 64 个模块。此前桌面 L4 结果仅适用于常规内核包。
+
+给内核构建命令添加 `--bluetooth`，在输出目录的 `bluetooth/` 下单独导出驱动。离线版本导出 rfkill、ECC、ECDH 与蓝牙协议栈。配合 `--wcn-739` 再导出电源时序、Broadcom 辅助模块、Qualcomm 辅助模块和 HCI UART。Broadcom 模块是锁定内核中 HCI UART 的直接依赖。内核、基础 DTB 和 `kernel.tar` 均使用原来的校验值。不要与设置、相机或 RMNET 导出组合。
+
+实体控制器只在构建 [Upstart 网络组](upstart.zh-CN.md#从-device_lock_done-到-networks_started)时选择。[板级代码](bluetooth739.py)在绑定面板后仅把 UART6 的状态从 disabled 改为 okay，用 FDT_NOP 保持结构大小不变。核对新摘要、串口及蓝牙子节点、内核配置、模块依赖和固件，再反向恢复到原版 WCN 面板 DTB 的固定摘要。
 
 ## 存储勘测与救援入口
 

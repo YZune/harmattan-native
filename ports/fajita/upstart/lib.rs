@@ -4,7 +4,10 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-const SERVICES: usize = 33;
+#[cfg(any(test, pr13_bluetooth))]
+mod bluetooth;
+
+const SERVICES: usize = 35;
 const INIT: usize = SERVICES;
 const CLIPBOARD: usize = 23;
 const XORG: i32 = 3;
@@ -23,7 +26,8 @@ const HOME: i32 = 18;
 const FIFO: usize = 26;
 const DEVLOCK: usize = 27;
 const CELL: usize = 28;
-const PLAYER: i32 = SERVICES as i32 - 1;
+const PLAYER: i32 = 32;
+const NETWORKS: usize = PLAYER as usize + 1;
 const FEEDBACK: core::ops::RangeInclusive<i32> = CELL as i32 + 1..=PLAYER - 1;
 
 fn launch_script(job: &[u8]) -> Option<&'static core::ffi::CStr> {
@@ -294,8 +298,19 @@ impl Snapshot {
     }
 
     fn matches(&self, services: usize, allow_player: bool) -> bool {
-        let end = if allow_player { PLAYER as usize } else { INIT };
-        self.owners[INIT].inner == 1
+        // The network group starts after the session snapshot. Its two
+        // children must appear together and be gone on core shutdown.
+        let end = if allow_player {
+            PLAYER as usize
+        } else {
+            NETWORKS
+        };
+        let late = &self.owners[NETWORKS..INIT];
+        let absent = late.iter().all(|r| r.outer == 0);
+        let present = late.iter().all(|r| r.inner > 1);
+        services <= end
+            && (absent || (services > CELL && !allow_player && present))
+            && self.owners[INIT].inner == 1
             && self.owners[..services].iter().all(|r| r.inner > 1)
             && self.owners[services..end].iter().all(|r| r.outer == 0)
     }
@@ -343,6 +358,10 @@ fn replacement(before: &Snapshot, after: &Snapshot, wm: Option<i32>, ime: i32) -
             fresh(i, ime)
         } else if let Some(pid) = wm.filter(|_| i == COMPOSITOR as usize) {
             fresh(i, pid)
+        } else if (NETWORKS..INIT).contains(&i) && before.owners[i] == Owner::default() {
+            // A first rebind after DEVICE_LOCK_DONE may see both late
+            // owners for the first time. Later rebinds must preserve them.
+            true
         } else {
             *row == before.owners[i]
         }
@@ -688,7 +707,10 @@ mod native {
             |rows| unsafe { up_scan(rows) == 1 },
             |rows| {
                 // The load queue can finish before the introductory movie does.
-                rows.matches(count, label == c"session") && group_ready(count)
+                rows.matches(count, label == c"session")
+                    && (label != c"final"
+                        || (rows.owners[NETWORKS].inner > 1) == cfg!(pr13_networks))
+                    && group_ready(count)
             },
             || unsafe { up_wait(50) },
         ) {
@@ -1360,6 +1382,38 @@ mod tests {
         assert!(!s.insert(0, 88, 34, GCONF));
         assert!(!s.insert(1, 89, 34, b"PPid: 34\nNSpid: 89 5"));
         assert!(!s.insert(1, 88, 34, b"PPid: 34\nNSpid: 88 6"));
+    }
+
+    #[test]
+    fn both_late_owners_follow_the_session_and_leave_on_shutdown() {
+        let mut s = Snapshot::default();
+        s.owners[INIT] = Owner {
+            inner: 1,
+            outer: 15,
+        };
+        let count = CELL + 1;
+        for i in 0..count {
+            s.owners[i] = Owner {
+                inner: i as i32 + 2,
+                outer: i as i32 + 20,
+            };
+        }
+        assert!(s.matches(count, true));
+        s.owners[NETWORKS] = Owner {
+            inner: 92,
+            outer: 205,
+        };
+        assert!(!s.matches(count, true) && !s.ready(count));
+        s.owners[NETWORKS + 1] = Owner {
+            inner: 93,
+            outer: 206,
+        };
+        assert!(s.ready(count) && !s.matches(count, true));
+        assert!(!s.ready(SERVICES));
+        s.owners[..count].fill(Owner::default());
+        assert!(!s.ready(0));
+        s.owners[NETWORKS..INIT].fill(Owner::default());
+        assert!(s.ready(0));
     }
 
     #[test]

@@ -89,7 +89,7 @@ def select(retail):
         retail.include(PIN[name][0], name)
 
 
-def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False):
+def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False):
     """Keep the original system transport, limits and default-deny policy.
     No Aegis, privileged service helper or unrelated system.d services here."""
     require(not settings or station, 'WLAN settings require a real station')
@@ -133,7 +133,15 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
         ET.SubElement(policy, 'allow', own='com.nokia.wlancond')
         ET.SubElement(policy, 'deny', send_type='method_call', send_destination='com.nokia.wlancond')
         ET.SubElement(policy, 'deny', send_type='method_call', send_interface='com.nokia.wlancond.request')
-    if probe in probe_groups.OFFLINE_ICD:
+    if networks:
+        require(hal and probe not in probe_groups.OFFLINE_ICD, 'unexpected parallel network launch')
+        ET.SubElement(policy, 'allow', own='org.bluez')
+        ET.SubElement(policy, 'allow', send_type='method_call', send_path='/',
+                      send_interface='org.bluez.Manager', send_member='ListAdapters')
+        if bluetooth:
+            ET.SubElement(policy, 'allow', send_type='method_call', send_destination='org.bluez',
+                          send_interface='org.bluez.Adapter', send_member='GetProperties')
+    if networks or probe in probe_groups.OFFLINE_ICD:
         connectivity.policy(policy, probe)
     device_mode.restrict_bus(policy)
     if hal:
@@ -190,9 +198,9 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
     return ET.tostring(bus) + b'\n'
 
 
-def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False):
+def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False):
     tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                 station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal))
+                                 station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth))
     tree.directory('var/run/dbus')
 
 
@@ -200,6 +208,8 @@ def verify(tree, meta):
     import upstart
     cell = meta.get('upstart') in upstart.CELL_MODES
     hal = meta.get('upstart') in upstart.HAL_MODES
+    networks = meta.get('upstart') in upstart.NETWORK_MODES
+    bluetooth = meta.get('upstart') == upstart.BLUETOOTH_MODE
     haptics = feedback.enabled(meta)
     probe = meta.get('probe')
     wcn_driver = (meta.get('hardware') or {}).get('wcn739') in wcn739.DRIVERS
@@ -230,7 +240,7 @@ def verify(tree, meta):
         require(meta['sources'].get(name) == dict(source=path, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed PR1.3 bus input '+name)
     require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                               station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal) and
+                                               station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
             {GCONF, desktop.INFO_SERVICE}, 'unexpected system bus or activation policy')

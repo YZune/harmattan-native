@@ -243,6 +243,12 @@ python3.12 -B scripts/scratch.py check
 
 [原版 Upstart 组合验证](upstart.zh-CN.md#实体基带与原版-sim1-插件)在此直接在线路径增加 `--pr13-upstart`，并在独立配对文件中指定 `upstart="hal-cellular"`。此模式在桌面启动期间选择主卡并请求在线，让原版 Cell UI 及时取得网络状态。**此项真机诊断会主动掉网一次。** 桌面已显示注册后，单独的 QRTR 客户端请求一次 DMS 低功耗，至少 6 秒后请求一次在线。核对 NAS、SIM1、SSC、CSNet、ContextKit 及原版状态栏，MCE 数值仅代表策略。数据接口始终关闭。普通 `online` 和旧的 `hal-network` 镜像均无此掉网操作。
 
+### 原版网络组与实体蓝牙
+
+在上述直接在线命令中使用 [网络组参数](upstart.zh-CN.md#从-device_lock_done-到-networks_started)和对应配对版本。仅添加 `--pr13-networks DIR` 时，蓝牙只有协议栈。再指定 `--pr13-bluetooth` 才会启用 6T 的 UART6 和 WCN3990。两种在线组合都沿用 `--wcn-online-once` 与一次受控掉网测试。普通在线和离线启动都不打开实体蓝牙。
+
+扩展包沿用锁定的一加固件归档。按设备树的路径交付 `crbtfw21.tlv` 和 `crnv21.bin`。板级授权生效后才加载蓝牙模块。内核若仅缺少控制器地址，[Rust 适配器](upstart/bluetooth.rs)通过 Linux 蓝牙管理接口为本次会话分配随机的本地单播地址，等内核发布已配置的控制器并确认 Set Powered 成功后，再由原版 BlueZ 枚举。已有地址保持不变。不读蓝牙校准分区，不输出地址或保存配对信息。MCE 的 11 表示总开关、蜂窝及蓝牙策略开启。内核须通过 UART 返回 HCI_UP、HCI_RUNNING 且无 HCI_RAW，同时原版 BlueZ 须报告一个已上电的适配器。扫描、配对、音频和跨重启标识均需单独验收。
+
 ### IMS 数据请求观察
 
 [Rust 适配器](baseband/ims.rs) 在请求射频上线之前发布 IMS Data v1（QRTR 服务号 770），通过独立查询确认本机可见。只处理同一基带节点的请求。收到普通 `ims` IPv6 请求时，重新核对在线模式、唯一就绪的第一张主用 USIM、中国移动 LTE 本网注册和分组域附着。通过后限建一条 WDS 连接。格式协商后在复用通道 1 上创建临时 QMAP 接口。取得可用 IPv6 地址后，先启用 `rmnet_ipa0` 和 `rmnet0`（IP 层 MTU 为 1492 字节），再回复成功并把地址通知基带。WDS 停止后关闭链路并移除复用接口。收到对应释放请求或到达会话期限即停止。不改默认路由、DNS 或持久配置，不记录地址、配置编号、连接标识或用户信息。协议参考 [81voltd](https://manpages.debian.org/testing/81voltd/81voltd.1.en.html) 和 [libqmi IMSDCM](https://github.com/linux-mobile-broadband/libqmi/blob/main/data/qmi-service-imsdcm.json)。
