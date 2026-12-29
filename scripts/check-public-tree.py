@@ -90,6 +90,7 @@ def allowed(name):
             'ports/fajita/baseband/data.rs', 'ports/fajita/baseband/rmnet.rs', 'ports/fajita/baseband/daily.rs',
             'ports/fajita/baseband/mobile.rs', 'ports/fajita/baseband/timing.rs', 'ports/fajita/cellular/mobile.rs',
             'ports/fajita/baseband/handset.rs', 'ports/fajita/baseband/pickup.rs', 'ports/fajita/cellular/phone.rs', 'ports/fajita/cellular/permission.rs',
+            'ports/fajita/baseband/sms.rs', 'ports/fajita/cellular/sms.rs', 'ports/fajita/cellular/text.rs',
             'ports/fajita/cellular/chirp.rs', 'ports/fajita/cellular/call_pixmap.rs',
             'ports/fajita/baseband/signal.rs', 'ports/fajita/baseband/voice.rs', 'ports/fajita/baseband/ims.rs',
             'ports/fajita/baseband/linux.rs', 'ports/fajita/baseband/tests.rs',

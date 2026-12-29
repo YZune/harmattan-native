@@ -90,6 +90,7 @@ impl Io for Mock {
         }
         self.sent.push((to, data.to_vec()));
         match channel {
+            Channel::Wms => panic!("WMS outside daily"),
             Channel::Registry => {
                 assert_eq!(data.len(), 20);
                 assert_eq!(to, NS);
@@ -187,6 +188,7 @@ impl Io for Mock {
 
     fn receive(&mut self, channel: Channel, buf: &mut [u8]) -> Result<Option<(Address, usize)>> {
         let queue = match channel {
+            Channel::Wms => panic!("WMS outside daily"),
             Channel::Registry => &mut self.listing,
             Channel::Status => &mut self.replies,
         };

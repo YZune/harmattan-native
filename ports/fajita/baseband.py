@@ -275,6 +275,41 @@ def daily_timeline(received, samples):
             b'BASEBAND data=https1 status=0', b'BASEBAND data=https2 status=0', b'BASEBAND stable=1')
 
 
+def check_sms(text):
+    """Check the WMS session independently of the presence of traffic."""
+    events = re.findall(r'^PHONE sms=(.*)$', text, re.M)
+    require(events[:2] == ['ring', 'ready'] and events[-1:] == ['restored'] and
+            text.count('PHONE sms=') == len(events), 'incomplete SMS service')
+    boundaries = ('PHONE stage=listen', 'PHONE sms=ring', 'PHONE sms=ready',
+                  'PHONE sms=restored', 'BASEBAND stable=1')
+    positions = [text.find(event+'\n') for event in boundaries]
+    require(min(positions) >= 0 and positions == sorted(positions), 'SMS outside the live radio session')
+    sent = received = outgoing = incoming = confirmed = delivered = 0
+    pending = False
+    for event in events[2:-1]:
+        if event == 'submitted' and not pending:
+            pending = True
+        elif event == 'accepted' and pending:
+            pending = False
+            sent += 1
+        elif event == 'received':
+            received += 1
+        elif result := re.fullmatch(r'ring-(sent|received) parts=([1-9]|1[0-2])', event):
+            count = int(result[2])
+            if result[1] == 'sent':
+                confirmed += count
+                outgoing += 1
+            else:
+                delivered += count
+                incoming += 1
+            require(confirmed <= sent and delivered <= received, 'unexpected Ring callback')
+        else:
+            raise ValueError('unexpected SMS transition or service error')
+    require(not pending and sent == confirmed and received == delivered, 'missing SMS result')
+    return dict(ready=True, restored=True, accepted_segments=sent, received_segments=received,
+                outgoing_callbacks=outgoing, incoming_callbacks=incoming)
+
+
 def check_daily(text):
     result = observation(text, causes=True, gw=True, activation=True, rf=True,
                          online=True, data=True, mobile=True, daily=True)

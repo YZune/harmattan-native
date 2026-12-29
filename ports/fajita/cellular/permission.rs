@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! The 6T has Unix peer credentials but no N9 Aegis kernel. The isolated
-//! phone image reserves an otherwise unused primary GID for the stock UI.
+//! phone image reserves GID 6086 for the original telephony clients.
 //! Mission Control still performs its own ACL checks. Never confer the
 //! right on the desktop user, the adapter, or every client of the bus.
 #![no_std]
@@ -36,6 +36,54 @@ extern "C" fn local() {
 fn next(name: &CStr) -> Ptr {
     unsafe { dlsym((-1isize) as Ptr, name.as_ptr()) }
 }
+// A boosted application cannot choose a primary group. Match the same
+// root-owned executable and mappings used by launch_process.h on the
+// live Unix peer. No command line, caller-supplied name or window title.
+#[cfg(all(acl_peer, daily))]
+fn messaging(pid: i32) -> bool {
+    unsafe extern "C" {
+        fn snprintf(buf: *mut c_char, len: usize, format: Str, ...) -> i32;
+        fn readlink(path: Str, buf: *mut c_char, len: usize) -> isize;
+        fn fopen(path: Str, mode: Str) -> Ptr;
+        fn fgets(buf: *mut c_char, len: i32, file: Ptr) -> *mut c_char;
+        fn fclose(file: Ptr) -> i32;
+        fn strstr(s: Str, needle: Str) -> Str;
+        fn strchr(s: Str, c: i32) -> Str;
+        fn strcmp(a: Str, b: Str) -> i32;
+    }
+    let mut path = [0; 48];
+    let mut line = [0; 512];
+    // SAFETY: both formatted paths fit even for a ten digit PID. readlink
+    // leaves the last zero in place. fgets terminates every successful read.
+    unsafe {
+        snprintf(path.as_mut_ptr(), 48, c"/proc/%d/exe".as_ptr(), pid);
+        if readlink(path.as_ptr(), line.as_mut_ptr(), 511) < 0
+            || strcmp(line.as_ptr(), c"/usr/bin/applauncherd.bin".as_ptr()) != 0
+        {
+            return false;
+        }
+        snprintf(path.as_mut_ptr(), 48, c"/proc/%d/maps".as_ptr(), pid);
+        let f = fopen(path.as_ptr(), c"r".as_ptr());
+        if f.is_null() {
+            return false;
+        }
+        let mut app = false;
+        let mut booster = false;
+        while !fgets(line.as_mut_ptr(), 512, f).is_null() {
+            let name = strchr(line.as_ptr(), b'/' as i32);
+            if name.is_null() || strstr(line.as_ptr(), c" r-xp ".as_ptr()).is_null() {
+                continue;
+            }
+            app |= strcmp(name, c"/usr/bin/messaging-ui\n".as_ptr()) == 0;
+            booster |= strcmp(name, c"/usr/lib/applauncherd/libmbooster.so\n".as_ptr()) == 0;
+            if app && booster {
+                break;
+            }
+        }
+        fclose(f);
+        app && booster
+    }
+}
 #[cfg(acl_peer)]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn creds_getpeer(fd: i32) -> Ptr {
@@ -47,18 +95,22 @@ unsafe extern "C" fn creds_getpeer(fd: i32) -> Ptr {
     {
         return null_mut();
     }
-    if p.uid != 1000 || p.gid != 6086 {
+    #[cfg(daily)]
+    let messages = p.uid == 1000 && p.gid == 1000 && messaging(p.pid);
+    #[cfg(not(daily))]
+    let messages = false;
+    if p.uid != 1000 || (p.gid != 6086 && !messages) {
         let orig = next(c"creds_getpeer");
         if orig.is_null() {
             return null_mut();
         }
         return unsafe { core::mem::transmute::<Ptr, unsafe extern "C" fn(i32) -> Ptr>(orig)(fd) };
     }
-    // Report only the real, kernel-supplied UID and GID. No capability,
-    // synthetic token, or system-wide change to any process.
+    // The session-local Cellular label is shared by the verified Messaging
+    // booster and CallUi. This does not change either process's Linux groups.
     let mut set = null_mut();
     if unsafe { creds_add(&mut set, 1, p.uid as i32) } != 0
-        || unsafe { creds_add(&mut set, 2, p.gid as i32) } != 0
+        || unsafe { creds_add(&mut set, 2, 6086) } != 0
     {
         return null_mut();
     }

@@ -27,6 +27,24 @@ class MessageBus(unittest.TestCase):
             enabled = ET.fromstring(bus.system_bus(original, haptics=True)).find('policy')
             cellular = ET.fromstring(bus.system_bus(original, probe='cellular')).find('policy')
             mobile = ET.fromstring(bus.system_bus(original, mobile=True)).find('policy')
+            phone = ET.fromstring(bus.system_bus(original, phone=True)).find('policy')
+            daily = ET.fromstring(bus.system_bus(original, mobile=True, phone=True)).find('policy')
+            for policy in (phone, mobile, cellular):
+                self.assertNotIn(b'com.nokia.csd.SMS', ET.tostring(policy))
+                self.assertNotIn(b'com.nokia.SMS.Ring', ET.tostring(policy))
+            for service, path, iface, members in (
+                    ('com.nokia.csd.SMS', '/com/nokia/csd/sms', 'com.nokia.csd.SMS',
+                     {'RefreshIncoming', 'Send', 'Remove'}),
+                    ('com.nokia.SMS.Ring', '/com/nokia/sms/ring', 'com.nokia.ShortMessageHandler',
+                     {'OutgoingStatus', 'IncomingTpdu'})):
+                self.assertIsNotNone(daily.find(f'allow[@own="{service}"]'))
+                routes = daily.findall(f'allow[@send_destination="{service}"]')
+                self.assertEqual({(item.get('send_path'), item.get('send_interface'), item.get('send_member'))
+                                  for item in routes}, {(path, iface, member) for member in members})
+            for name in bus.SMS_NAMES:
+                for settings, handset in ((False, False), (False, True), (True, False), (True, True)):
+                    config = build.session_bus(True, True, extended=True, phone=handset, settings=settings)
+                    self.assertEqual(f'own="{name}"'.encode() in config, settings and handset)
             names = {rule.get('own') for rule in mobile.findall('allow')}
             self.assertTrue({'com.nokia.icd', 'com.nokia.icd2', 'com.nokia.csd.GPRS'} <= names)
             self.assertFalse({'com.nokia.wlancond', 'com.nokia.eap'} & names)

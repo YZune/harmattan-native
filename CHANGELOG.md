@@ -4,6 +4,10 @@
 
 **Developer preview.** These are selected source revisions. Use the [test record](STATUS.md#reading-the-evidence) to check which configuration was tested.
 
+## 2026-12-29
+
+- Connected [PR1.3 Messaging](ports/fajita/services.md#text-messages-on-the-daily-ram-desktop) to the 6T modem through Rust CSD and WMS adapters in the daily RAM image. A live query and its two-part reply appeared in the same conversation in Tracker.
+
 ## 2026-12-25
 
 - Migrated the Linux 7.3.9 interaction governor, focus cgroup policy/retry state machine (`FocusState`, `boost_focus_retries()`, isolated fake paths in `tests/boost.c`), `_NET_WM_PID` cache/watch table and launch/response metrics state machines into `#![forbid(unsafe_code)]` `no_std` Rust modules under [`ports/fajita/scanout/governor/`](ports/fajita/scanout/governor/mod.rs) inside `libfajita_scanout.a`, with `MaybeUninit<u8>` output-buffer FFI, `boost_latency_us()` as single latency source, cancel-aware forwarded-touch gating (preserving prior valid tap stats on ignored touches), explicit `incomplete=` launch reporting and exact `status/` normalization in `boost_report.py`. Verified by `check_gles.py --extended` (20 `scanout` Rust tests), `tests/windows.c` compile check, 870 host tests (5 skipped) and three targeted 6T RAM replays (`desktop`, `motion`, `apps`, `err=0 off=0`, `incomplete=0`, exact Rust/Python P50 parity; 0-lux `EXIT sensor-check=7` only). Strict >0 lux L4 on the Rust refactor remains pending.

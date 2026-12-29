@@ -270,6 +270,25 @@ class Baseband(unittest.TestCase):
         self.assertRaises(ValueError, baseband.daily_startup_ms, report, times[:-1])
         self.assertRaises(ValueError, baseband.daily_startup_ms, report.replace(b'wwan', b'wlan'), times)
 
+    def test_sms_setup_traffic_and_restoration(self):
+        idle = ('PHONE stage=listen\nPHONE sms=ring\nPHONE sms=ready\n'
+                'PHONE sms=restored\nBASEBAND stable=1\n')
+        self.assertEqual(baseband.check_sms(idle)['received_segments'], 0)
+        traffic = idle.replace('PHONE sms=restored', 'PHONE sms=submitted\nPHONE sms=accepted\n'
+                               'PHONE sms=ring-sent parts=1\nPHONE sms=received\nPHONE sms=received\n'
+                               'PHONE sms=ring-received parts=2\nPHONE sms=restored')
+        self.assertEqual(baseband.check_sms(traffic), dict(ready=True, restored=True, accepted_segments=1,
+                         received_segments=2, incoming_callbacks=1, outgoing_callbacks=1))
+        for key in ('submitted', 'accepted', 'ready', 'ring-sent parts=1', 'ring-received parts=2', 'restored', 'received'):
+            self.assertRaises(ValueError, baseband.check_sms, traffic.replace('PHONE sms='+key+'\n', ''))
+        for parts in (0, 1, 3, 13):
+            self.assertRaises(ValueError, baseband.check_sms, traffic.replace('parts=2', f'parts={parts}'))
+        two = traffic.replace('PHONE sms=ring-sent', 'PHONE sms=submitted\nPHONE sms=accepted\nPHONE sms=ring-sent')
+        self.assertRaises(ValueError, baseband.check_sms, two)
+        self.assertEqual(baseband.check_sms(two.replace('parts=1', 'parts=2'))['accepted_segments'], 2)
+        for key in ('timeout', 'ring-error', 'send-error', 'ring-sent', 'accepted'):
+            self.assertRaises(ValueError, baseband.check_sms, idle.replace('ready', 'ready\nPHONE sms='+key))
+
     def test_daily_shared_format_and_live_services(self):
         text = self.data_report().replace('voice versions=1/0', 'voice versions=2/0')
         for flag in '10':

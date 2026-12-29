@@ -61,6 +61,8 @@ def session_bus(sound, retail=False, *, extended=False, settings=False, phone=Fa
             names += (terminal_app.BUS_NAME,)
         if phone:
             names += message_bus.PHONE_NAMES
+            if settings:
+                names += message_bus.SMS_NAMES
         if settings:
             names += ('com.nokia.conndlgs.launch', 'com.nokia.internetsettings')
         data = data.replace(anchor, anchor + b''.join(
@@ -556,7 +558,7 @@ def assemble(args):
             sensors.select(retail, tree, args.ams641rw, lock['hardware'])
             message_bus.select(retail)
             if wcn in wcn739.HANDSET:
-                message_bus.select_phone(retail)
+                message_bus.select_phone(retail, daily=wcn == 'daily')
             if probe in probe_groups.OFFLINE_ICD:
                 connectivity.select(retail, probe)
             if wcn in wcn739.CELLULAR_WLAN:

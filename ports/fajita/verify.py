@@ -1446,6 +1446,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             if info.get('wcn739') == 'daily':
                 import baseband
                 result['daily_startup_ms'] = baseband.daily_startup_ms(report, radio_times)
+                if 'usr/share/telepathy/clients/Messaging.client' in meta.get('sources', {}):
+                    result['sms'] = baseband.check_sms(text)
             if info.get('wcn_settings_check'):
                 import wcn_ui
                 result['wlan_settings'] = wcn_ui.check_frames(session, text, bilinear=filtered)

@@ -2,7 +2,7 @@
 
 [English](STATUS.md) · [项目首页](README.zh-CN.md) · [开发记录](CHANGELOG.zh-CN.md) · [分级验证](ports/fajita/README.zh-CN.md#分级验证与证据复用)
 
-**开发者预览 · 2026 年 12 月 25 日 · fajita · Linux 7.3.9。** [通用交互调度器](#12-月-25-日通用交互调度器)（`3f422ef`）通过全部主机检查、5/5 组严格光照 ABBA 对比（9/9 组同口径启动计数一致且非传感器复核通过）及 23 轮 L4 运行（`06-navigation_comms` 严格全通过，其余 22 轮因 0 lux 仅报 `EXIT sensor-check=7`，只读离线复核除传感器外全部检查通过）。此前 `9a95a8e` 在光照下通过 23/23 轮严格 L4。记录来自一部已配对手机。请另备可正常通话的手机，重要数据单独备份。
+**开发者预览 · 2026 年 12 月 29 日 · fajita · Linux 7.3.9。** [通用交互调度器](#12-月-25-日通用交互调度器)（`3f422ef`）通过全部主机检查、5/5 组严格光照 ABBA 对比（9/9 组同口径启动计数一致且非传感器复核通过）及 23 轮 L4 运行（`06-navigation_comms` 严格全通过，其余 22 轮因 0 lux 仅报 `EXIT sensor-check=7`，只读离线复核除传感器外全部检查通过）。此前 `9a95a8e` 在光照下通过 23/23 轮严格 L4。记录来自一部已配对手机。请另备可正常通话的手机，重要数据单独备份。
 
 ## 已有能力与待验证项
 
@@ -12,6 +12,7 @@
 | [Home、Swipe 与输入](ports/fajita/mcompositor.zh-CN.md) | 原版 PR1.3 `mcompositor` 与诺基亚 Swipe、ARM32 应用和中英文输入。Desktop 连续通过四轮。 | 屏幕可见性与实体触控需单独确认。 |
 | [应用](ports/fajita/desktop.zh-CN.md) | 计算器、备忘、图库、音乐等原版应用有各自的检查。`e0302f3` 有游戏、搜索、动效、像素密度和电源专项记录。 | 打开电话或相机界面不能证明可以通话或拍照。实际触摸、屏幕可见性和游戏听感仍需单独确认。 |
 | [Nokia Terminal](ports/fajita/services.zh-CN.md#nokia-terminal) | 配对 RAM 回放共 15 帧，核对了软键盘输入、普通用户执行 `id`（UID 1000）、任务切换、退出和重开。 | 尚未手动触控验收。回放时照度为 0 lux，Qt 光照检查未通过。 |
+| [日常 RAM 桌面短信](ports/fajita/services.zh-CN.md#日常-ram-桌面短信) | 原版「信息」发出运营商查询，Ring 将两段回复合为一条，Tracker 确认收发记录位于同一会话。 | 请等蜂窝账户上线后再打开「信息」。历史记录仅在本次会话保留。屏幕显示和手动已读仍待确认。 |
 | [日常 Wi-Fi](ports/fajita/hardware.zh-CN.md#日常-ram-联网) | `16cbf55` 和 `9c82122` 的配对 RAM 检查覆盖联网、原版设置和状态菜单。 | 独立的网站探针无法证明浏览器普遍兼容。保留历史无线故障记录。 |
 | [常驻桌面](ports/fajita/resident.zh-CN.md) | 12 月 22 日安装的离线版已人工确认显示、触摸、锁屏唤醒、振动和扬声器。 | `e0302f3` 的联网候选仅完成构建和离线核验，尚未验证安装、关联热点、DHCP 和公网访问。 |
 | [存储与 Mac 助手](ports/fajita/mac/README.zh-CN.md) | 配对版支持 USB 媒体导入和投屏操控。常驻版可单独配置 [MyDocs 持久化](ports/fajita/resident.zh-CN.md#mydocs-持久化)。 | 临时 MyDocs、设置、应用数据和网络选择重启后丢失。请保留备份。 |
