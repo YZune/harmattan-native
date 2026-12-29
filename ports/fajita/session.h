@@ -865,7 +865,7 @@ static void start_view(void) {
 #ifdef PR13_UPSTART
     if (!up_sample_devices() || !up_start_policy())
         return;
-    mce_pid = up_owners[5];
+    mce_pid = up_owners[UP_MCE];
     policy_pid = up_owners[UP_OHM];
     sensor_pid = up_owners[UP_SENSOR];
 #else
@@ -1219,9 +1219,10 @@ static void start_view(void) {
 #endif
     for (int i = 0; i < 250 && smartsearch > 1 && !search_index_ready(); ++i) {
 #ifdef PR13_UPSTART
-        poll_indicator();
-#endif
+        up_wait(20);
+#else
         usleep(20000);
+#endif
     }
     report_session_jobs();
     report_search_peer(smartsearch, "startup");

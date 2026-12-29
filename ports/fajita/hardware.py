@@ -370,7 +370,7 @@ def desktop_gzip(raw, limit):
 def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=False,
          modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False,
          resident=False, mcompositor=False, cache=None, resources=None, wcn=None, nl80211=False, web=False,
-         interactive=False, write_product=image_store.write_product):
+         interactive=False, upstart_feedback=False, write_product=image_store.write_product):
     require(bool(mcompositor) == bool(retail), 'invalid compositor pack')
     require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
     if retail:
@@ -401,7 +401,8 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
         if 'etc/modules.camera' in tree.rows:
             selected.extend(camera739.paths(True))
         selected.extend(sensors.PACK)
-        selected.extend(retail_ui.desktop_files(station_rom=resident and wcn == 'station'))
+        selected.extend(retail_ui.desktop_files(station_rom=resident and wcn == 'station',
+                                                upstart_feedback=upstart_feedback))
         selected.extend(startup_audio.DECODER)
     if mcompositor:
         import compositor
@@ -578,7 +579,7 @@ def launch_mode(meta):
 
 
 def verify(tree, folder, info, pins, *, standalone=False, resources=None, sources=None,
-           board_check=None, game=False, archived_graphics=False):
+           board_check=None, game=False, archived_graphics=False, upstart_feedback=False):
     if resources is not None:
         require(info and info.get('mcompositor') and sources, 'resources require the original desktop')
         check_resources(tree, resources, sources, game=game)
@@ -940,7 +941,8 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
         if info.get('desktop'):
             # Earlier captures either omitted the game or carried its code
             # in the boot archive. Their pack order remains verifiable.
-            files = (retail_ui.desktop_files(station_rom=on_device) if game and angrybirds.BINARY not in tree.rows
+            files = (retail_ui.desktop_files(station_rom=on_device, upstart_feedback=upstart_feedback)
+                     if game and angrybirds.BINARY not in tree.rows
                      else retail_ui.LEGACY_DESKTOP_FILES) | startup_audio.DECODER
         for name, pin in files.items():
             data = raw[offset:offset+pin['size']]

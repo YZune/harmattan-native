@@ -82,6 +82,14 @@ CELL_JOBS = FIFO_JOBS | {
     DEVLOCK: ('DeviceLock', '/usr/bin/devicelockd'),
     CELL: ('CellUI', '/usr/bin/celluid'),
 }
+HAL_JOBS = {
+    **dict(list(CELL_JOBS.items())[:8]),
+    'csd': ('Cellular', '/usr/sbin/csd'),
+    'sscd': ('ModemState', '/usr/sbin/sscd'),
+    **dict(list(CELL_JOBS.items())[8:]),
+}
+LOCK_ORIENTATION = 'usr/lib/libfajita-lock-orientation.so'
+LOCK_UI = 'usr/lib/devicelock/liblockui.so'
 LAUNCHES = {
     'xsession/ui-startup/start-celluid': ('VIDEO_END', CELL),
     'xsession/ui-startup/start-devlock': ('PIN_CODE_DONE', DEVLOCK),
@@ -101,11 +109,14 @@ LOAD = 'xsession/group-load-launcher'
 NETWORK = 'xsession/group-nw-apps'
 ROOT = 'etc/board-jobs/'
 EXECUTABLES = {path.replace(original.PREFIX, ROOT): pin for path, pin in original.EXECUTABLES.items()}
+DEVICE_TRIGGER = 'start on started group-dsme and fajita-sensors-ready\nstop on core_shutdown\n'
 COMMON = 'console output\nenv PATH=/sbin:/usr/sbin:/usr/bin:/bin\n'
 
 
 def select(retail):
     retail.include('/'+original.FIFO, ROOT+FIFO_SCRIPT, executable=True)
+    for path in original.HAL_INPUTS:
+        retail.include('/'+path, executable=path.startswith('usr/sbin/') or path.endswith('.so'))
     for path in original.CELL_INPUTS:
         retail.include('/'+path, executable=path.startswith(('usr/bin/', 'usr/lib/')))
     for path in original.FIFO_INPUTS:
@@ -186,7 +197,7 @@ def system_jobs(result, job, ohm):
         result['ohmd'] = COMMON+'\n'.join(lifecycle)+'\nexec /init /usr/sbin/ohmd\n'
     else:
         order = ['start mce', 'start sensord']
-    result['group-mce'] = (COMMON+'start on started group-dsme and fajita-sensors-ready\nstop on core_shutdown\n'
+    result['group-mce'] = (COMMON+DEVICE_TRIGGER+
                            'post-start script\n  '+'\n  '.join(order)+'\nend script\n')
     for name in (LOAD, NETWORK):
         result[name] = result[name].replace('start on started xsession', 'start on fajita-home-started')
@@ -249,6 +260,42 @@ def fifo_jobs(result, job):
     result[VIDEO_END] = (COMMON+'start on VIDEO_END\nstop on stopping xsession\npost-start script\n'
                          '  initctl status '+FIFO+' > /run/up-video\n'
                          '  initctl status '+PLAYER+' >> /run/up-video\nend script\n')
+
+
+def csd_script(data):
+    # Keep the original defaults, variant lookup, plugin discovery and -z
+    # command. Upstart owns OOM adjustment. A stale PID must never trigger
+    # an N9 baseband reset on the 6T, even after a service failure.
+    require(sha(data) == original.HAL_INPUTS['usr/lib/csd/csd.sh'], 'changed CSD launcher')
+    start, reset, tail = data.partition(b'    if [ -e $PIDFILE ]')
+    crash, pid, tail = tail.partition(b'    PID=$$')
+    prepare, oom, tail = tail.partition(b'    if [ -n "$OOM_ADJUST" ]')
+    adjust, console, launch = tail.partition(b'    test "$CONSOLE"')
+    require(reset and pid and oom and console and b'cmt-reset' in crash and b'/oom_adj' in adjust and
+            b'for PLUGIN in $PLUGINDIR/' in start and b'$DAEMON -z' in launch, 'unexpected CSD script')
+    return start+pid+prepare+console+launch
+
+
+def hal_jobs(result, job):
+    lines = list(original.lines(job('group-hal')))
+    require('start on started stserver-normal' in lines and 'stop on core_shutdown' in lines and
+            [line for line in lines if line in ('start csd', 'start sscd')] == ['start csd', 'start sscd'],
+            'changed HAL group')
+    # Both original groups follow the same stserver-normal event.
+    result['group-hal'] = (COMMON+DEVICE_TRIGGER+
+                           'post-start script\n  start csd\n  start sscd\nend script\n')
+    for name in ('csd', 'sscd'):
+        source = list(original.lines(job(name)))
+        lifecycle = [line for line in source if line.startswith(
+            ('stop on ', 'respawn', 'normal exit ', 'expect ', 'oom '))]
+        require('stop on core_shutdown' in lifecycle and ('expect stop' in lifecycle) == (name == 'csd')
+                and ('exec $CSD start' if name == 'csd' else 'exec /usr/sbin/sscd --no-info $SSC_OPTIONS') in source,
+                'changed HAL service '+name)
+        result[name] = COMMON+'\n'.join([*lifecycle, 'exec /init '+HAL_JOBS[name][1], ''])
+    # Map the csd account to the offline service uid. Keep the PID file in RAM.
+    result['csd'] += ('pre-start script\n  /bin/busybox mkdir -p -m 0750 /var/run/csd\n'
+                      '  /bin/busybox chown 1000:1000 /var/run/csd\nend script\n'
+                      'pre-stop exec /bin/busybox rm -f /var/run/csd/pid\n')
 
 
 def cell_jobs(result, job):
@@ -392,7 +439,7 @@ def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False, fifo=
         result[name] = result[name].replace('start on fajita-home-started', 'start on GROUP_DESKTOP_DONE')
 
 
-def projection(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False):
+def projection(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False):
     def job(name):
         return tree.resolve(original.PREFIX+name+'.conf').decode()
 
@@ -424,6 +471,9 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
     result[NETWORK] = trigger+'post-start exec /sbin/start xsession/feedengine\n'
     if system:
         system_jobs(result, job, ohm)
+    if hal:
+        require(cell, 'HAL group requires Cell UI')
+        hal_jobs(result, job)
     require(not cell or fifo, 'Cell UI requires the FIFO')
     require(not fifo or ohm, 'FIFO requires the OHM generation')
     require(not ohm or policy, 'OHM requires the policy jobs')
@@ -452,34 +502,43 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
         selected.append('mandatorybinary /usr/sbin/ohmd')
     if fifo:
         selected.append('mandatory /'+original.FIFO)
+    if hal:
+        selected += ['mandatorybinary '+HAL_JOBS[name][1] for name in ('csd', 'sscd')]
     scripts = {}
     if cell:
         selected += ['mandatorybinary '+CELL_JOBS[name][1] for name in (CELL, DEVLOCK)]
         scripts = {ROOT+name+'.sh': launch_script(job(name), target)
                    for name, (_, target) in LAUNCHES.items()}
+    if hal:
+        scripts[ROOT+'csd.sh'] = csd_script(tree.resolve('usr/lib/csd/csd.sh'))
     selected += ['mandatory /etc/init/'+n+'.conf' for n in result]
     manifest = [line for line in selected if line in mandatory]
-    require(len(manifest) == (45 if cell else 39 if fifo else 37 if ohm else 35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
+    require(len(manifest) == (50 if hal else 45 if cell else 39 if fifo else 37 if ohm else 35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
     return scripts | {ROOT+name+'.conf': value.encode() for name, value in result.items()} | {
         'etc/board-init.conf': ('\n'.join(manifest)+'\n').encode()}
 
 
-def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False):
+def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False):
     for alias in ('start', 'stop'):
         tree.link('sbin/'+alias, '/sbin/initctl', relative=True)
-    for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell).items():
+    for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, hal=hal).items():
         tree.file(path, value)
 
 
-CELL_MODES = ('cell', 'cell-graphics', 'cell-recovery')
+HAL_MODES = ('hal', 'hal-graphics', 'hal-recovery')
+CELL_MODES = ('cell', 'cell-graphics', 'cell-recovery', *HAL_MODES)
 FIFO_MODES = ('fifo', 'fifo-graphics', 'fifo-recovery', *CELL_MODES)
 OHM_MODES = ('ohm', 'ohm-graphics', 'ohm-recovery', *FIFO_MODES)
-GRAPHICS_RECOVERY = ('recovery', 'ohm-graphics', 'fifo-graphics', 'cell-graphics')
-SERVICE_RECOVERY = ('policy-recovery', 'ohm-recovery', 'fifo-recovery', 'cell-recovery')
+GRAPHICS_RECOVERY = ('recovery', 'ohm-graphics', 'fifo-graphics', 'cell-graphics', 'hal-graphics')
+SERVICE_RECOVERY = ('policy-recovery', 'ohm-recovery', 'fifo-recovery', 'cell-recovery', 'hal-recovery')
 RECOVERY_MODES = (*GRAPHICS_RECOVERY, *SERVICE_RECOVERY)
-POLICY_MODES = ('policy', 'ohm', 'fifo', 'cell', *RECOVERY_MODES)
+POLICY_MODES = ('policy', 'ohm', 'fifo', 'cell', 'hal', *RECOVERY_MODES)
 SHELL_MODES = ('shell', *POLICY_MODES)
 GENERATIONS = ('system', 'desktop', *SHELL_MODES)
+
+
+def feedback_pack(meta):
+    return meta.get('upstart') == 'hal' and meta.get('probe') == 'feedback'
 
 
 def check_mode(meta):
@@ -511,9 +570,12 @@ def verify(tree, meta):
                                                        'etc/board-init.conf', ROOT.rstrip('/'))) and
             (b'/sbin/initctl' in tree.resolve('init')) == enabled,
             'unexpected Upstart bootstrap')
+    hal = meta.get('upstart') in HAL_MODES
     cell = meta.get('upstart') in CELL_MODES
     fifo = meta.get('upstart') in FIFO_MODES
     ohm = meta.get('upstart') in OHM_MODES
+    require(all((path in tree.rows) == hal for path in (LOCK_ORIENTATION, LOCK_UI, 'usr/sbin/csd', 'usr/sbin/sscd'))
+            and (LOCK_ORIENTATION.encode() in tree.resolve('init')) == hal, 'wrong HAL generation')
     require(all((path in tree.rows) == cell for path in ('usr/bin/celluid', 'usr/bin/devicelockd')) and
             (b'--launch\0' in tree.resolve('init')) == cell, 'wrong cellular UI generation')
     require((ROOT+FIFO_SCRIPT in tree.rows) == fifo and (b'/run/up-video' in tree.resolve('init')) == fifo,
@@ -546,7 +608,7 @@ def verify(tree, meta):
         require(client.startswith(b'\x7fELF\x01') and b'/tmp/qmkeyd' in client and
                 b'MeeGo::QmKeysPrivate' in client and (b'KEYLINK ' in client) == (meta['upstart'] in SERVICE_RECOVERY),
                 'wrong Qt key client adapter')
-    history = meta['upstart'] in ('policy', 'ohm', 'fifo', 'cell') and meta['probe'] == 'history'
+    history = meta['upstart'] in ('policy', 'ohm', 'fifo', 'cell', 'hal') and meta['probe'] == 'history'
     require((b'/proc/self/fd/%d/cpu%d/cpu_capacity' in tree.resolve('init')) == history and
             (b'WM sample=' in tree.resolve('bin/xbridge')) == history,
             'unexpected history CPU or X observation adapter')
@@ -576,6 +638,8 @@ def verify(tree, meta):
             inputs |= original.POLICY_INPUTS
         if ohm:
             inputs |= original.OHM_INPUTS
+        if hal:
+            inputs |= original.HAL_INPUTS
         if cell:
             inputs |= original.CELL_INPUTS
         if fifo:
@@ -587,11 +651,11 @@ def verify(tree, meta):
     for path, digest in inputs.items():
         require(sha(tree.resolve(path)) == digest and
                 meta['sources'].get(path) == dict(source='/'+path, sha256=digest), 'wrong Upstart input '+path)
-    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell)
+    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, hal=hal)
 
 
-def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False):
-    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell)
+def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False):
+    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, hal=hal)
     for alias in ('sbin/start', 'sbin/stop'):
         require(alias in tree.rows and tree.rows[alias].mode == 0o120777 and
                 tree.target(alias) == 'sbin/initctl', 'unbound initctl alias')
@@ -776,12 +840,43 @@ def launch_receipt(text, once):
                 lock_ms=(answer-lock)*10, done_ms=(done-start)*10)
 
 
+def hal_receipt(text, owners, process, once):
+    csd, ssc, mce, cell, lock = (owners[n][1] for n in ('csd', 'sscd', 'mce', CELL, DEVLOCK))
+    require(owners['dsme'][1] < csd < ssc < owners[FIFO][1], 'wrong group-hal service order')
+    require(process('CellularNetwork', HAL_JOBS['csd'][1], 1000, r'libcsd-csnet\.so') == csd and
+            process('OfflineRadio', HAL_JOBS['mce'][1], 1000, r'libradiostates\.so') == mce and
+            process('LockAngle', HAL_JOBS[DEVLOCK][1], 1000, r'libfajita-lock-orientation\.so') == lock,
+            'wrong offline module owner')
+    # No modem transport is admitted here. An absent provider, a bus denial
+    # and the real SIM plugin's ModemNotReady are three different outcomes.
+    state = (f'sim={csd} ssc={ssc} phone={ssc} mce={mce} csnet=0 status=ModemNotReady '
+             'modem=Starting power=None phonet=None radios=0')
+    plugin = 'HAL plugin=LockUIPlugin interface=1 bound=1'
+    session = 'HAL phase=session '+state
+    final = 'HAL phase=final '+state
+    require(re.findall(r'^HAL .+$', text, re.M) == [session, plugin, final] and
+            '[OK] Offline session rc=0\n'+session in text and '[OK] Offline final rc=0\n'+final in text and
+            '[OK] Lock plugin rc=0\n'+plugin in text, 'wrong offline source or lock UI binding')
+    prompt = once('WM flight_decline=', rf'{cell} ms=(\d+)')
+    delay = int(prompt[1])
+    banner = int(once('WM sim_banner_ms=', r'(\d+)')[1])
+    order = [text.find(label) for label in ('UP end=session', session, plugin, 'FIFO VIDEO_END=',
+                                           'WM flight_decline=', 'WM sim_banner_ms=', 'UI_TEST image=0 label=home ', final, 'CELL ')]
+    require(0 < delay < 4500 and 0 < banner-delay < 6000 and min(order) >= 0 and order == sorted(order), 'wrong offline prompt sequence')
+    return dict(sim='ModemNotReady', modem='Starting', csnet=False, radios=0,
+                decline_ms=delay, banner_ms=banner, plugin='LockUIPlugin')
+
+
 def receipt(text, meta):
     """Match initctl's view, kernel namespace IDs, mappings and the two bus observers."""
+    hal = meta.get('upstart') in HAL_MODES
     cell = meta.get('upstart') in CELL_MODES
     fifo = meta.get('upstart') in FIFO_MODES
     ohm = meta.get('upstart') in OHM_MODES
     policy_test = meta.get('upstart') in SERVICE_RECOVERY
+    if not hal:
+        require(not re.search(r'^(?:HAL |WM (?:flight_decline|sim_banner_ms)=|(?:PROCESS|OWNER) (?:CellularNetwork|ModemState|OfflineRadio|LockAngle) )',
+                              text, re.M), 'unexpected offline state provider')
     require(len(re.findall(r'^CELL ', text, re.M)) == int(cell), 'wrong UI startup trace')
     expected_fifo = ['reader', 'VIDEO_END'] if fifo else []
     require(re.findall(r'^FIFO ([^=\n]*)', text, re.M) == expected_fifo, 'unexpected FIFO trace')
@@ -833,17 +928,20 @@ def receipt(text, meta):
     services = DESKTOP if desktop else HANDOFF if system else SERVICES
     groups = DESKTOP_GROUPS if desktop else SYSTEM_GROUPS if system else GROUPS
     if shell:
-        services = (CELL_JOBS if cell else FIFO_JOBS if fifo else OHM if ohm else POLICY if policy else SHELL) | (FEEDBACK if haptics else {})
+        services = (HAL_JOBS if hal else CELL_JOBS if cell else FIFO_JOBS if fifo else OHM if ohm else POLICY if policy else SHELL) | (FEEDBACK if haptics else {})
         groups = (*SHELL_GROUPS, PLAYER, PLAYER_RESULT)
         if fifo:
             groups += (VIDEO_END,)
         if cell:
             groups += (*LAUNCHES, LOCK_DONE)
+        if hal:
+            groups += ('group-hal',)
     routes = BUS_NAMES | {'ohmd': 'system org.freedesktop.ohm', CONTEXT: 'system com.nokia.policy.pcfd',
                           'dsme': 'system com.nokia.dsme', 'mce': 'system com.nokia.mce',
                           'sensord': 'system com.nokia.SensorService',
                           'xsession/mcompositor': 'session org.maemo.mcompositor.context'}
-    modules = {CELL: r'libcellular-qt\.so\.1', DEVLOCK: r'libMssfCryptoQt\.so\.0',
+    modules = {'csd': r'libcsd-sim1\.so', 'sscd': r'libisi\.so\.1',
+               CELL: r'libcellular-qt\.so\.1', DEVLOCK: r'libMssfCryptoQt\.so\.0',
                FIFO: r'libc\.so\.6', 'ohmd': r'libohm_resource\.so', 'dbus': r'libexpat\.so', 'xsession/dbus': r'libexpat\.so',
                'dsme': r'/lib/dsme/dbusproxy\.so', 'mce': r'/usr/lib/mce/modules/libdisplay\.so',
                'sensord': r'libsensorfw\.so\.1', 'xomap': r'dummy_drv\.so',
@@ -894,7 +992,8 @@ def receipt(text, meta):
         once('SENSOR ready=', r'1 wait=\d+')
         accel = once('DSP accelerometer=', r'input([0-9]|1[0-5])/event\1')
         once('SENSOR input=', f'{accel[1]} poll=1')
-        order = [owners[name][1] for name in list(services)[:17 if ohm else 16 if policy else 13 if shell else 10 if desktop else 6]]
+        ordered = list(CELL_JOBS if hal else services)[:17 if ohm else 16 if policy else 13 if shell else 10 if desktop else 6]
+        order = [owners[name][1] for name in ordered]
         require(order == sorted(order), 'wrong system start order')
     require(len(set(seen)) == len(seen) and len({i for _, i in owners.values()}) == len(owners) and
             min(i for _, i in owners.values()) > 1, 'duplicate or invalid service owner')
@@ -1042,7 +1141,7 @@ def receipt(text, meta):
     startup = ('player', 'welcome') if shell else ()
     blocks = ('before', 'level', 'system', *early, release, *startup, 'session', *controls, 'final', *recovery,
               'stop', 'shutdown', *power, 'stopped')
-    counts = dict(before=0, system=2 if system else 1, buses=3, x=4, dsme=4+desktop, devices=6+desktop+ohm,
+    counts = dict(before=0, system=2 if system else 1, buses=3, x=4, dsme=4+desktop, devices=6+desktop+ohm+2*hal,
                   session=len(owners), final=len(owners), stopped=0)
     expected, offset = [], 0
     stop = 'xomap stop/waiting' if desktop else 'xsession stop/waiting'
@@ -1092,6 +1191,8 @@ def receipt(text, meta):
             elif shell and name == PLAYER and phase == 'session':
                 require(state in ('stop/waiting', 'start/running, process '+str(player)), 'wrong animation owner')
                 continue
+            elif hal and name == 'group-hal' and phase in ('devices', 'session', 'final'):
+                wanted = 'start/running'
             elif cell and (name in LAUNCHES or name == LOCK_DONE) and phase in ('session', 'final'):
                 wanted = 'start/running' if phase == 'final' else 'stop/waiting'
             elif fifo and name == VIDEO_END and phase in ('session', 'final'):
@@ -1139,6 +1240,8 @@ def receipt(text, meta):
     require(min(order) >= 0 and order == sorted(order), 'wrong Upstart handoff order')
     result = dict(guest_pid=1, services=list(owners), jobs_stopped=len(owners)+len(groups),
                   clipboard_recovery=meta['probe'] == 'history', media_binds=meta.get('probe') == 'media')
+    if hal:
+        result['offline'] = hal_receipt(text, owners, process, once)
     if cell:
         result['ui_startup'] = startup_metrics
     if policy_test:
@@ -1179,7 +1282,7 @@ def trace(rootfs, out):
         text = data.decode('utf-8')
         refs = list(original.edges(text))
         edges.extend((name, action, target) for action, target in refs)
-        role = 'service' if name in CELL_JOBS | FEEDBACK | ANIMATION else 'group' if name in (*SHELL_GROUPS, *LAUNCHES) else 'excluded'
+        role = 'service' if name in HAL_JOBS | FEEDBACK | ANIMATION else 'group' if name in (*SHELL_GROUPS, *LAUNCHES, 'group-hal') else 'excluded'
         variables = sorted(set(re.findall(r'\$\{?([A-Z][A-Z0-9_]+)', '\n'.join(original.lines(text)))))
         jobs.append((name, queues[path], role, sha(data), ' '.join(variables)))
     for script in (original.RC, original.FIFO):

@@ -790,6 +790,40 @@ static int home_obscured(void) {
 #include "lock_preview.h"
 #endif
 
+#ifdef PR13_UPSTART
+struct offline_startup { long next; unsigned long owner; long answered_at; };
+extern long offline_step(struct offline_startup *, long, const unsigned char *, unsigned long (*)(void));
+
+/* The window belongs to the stock celluid, above Home in landscape X.
+ * Check both its owner and the composite before a replay can tap No. */
+static unsigned long flight_dialog(void) {
+    Window r, parent, *children;
+    unsigned count;
+    if (front != DESKTOP || !win[DESKTOP] || guard.window || guard.switching ||
+        !XQueryTree(d, root, &r, &parent, &children, &count))
+        return 0;
+    unsigned long pid = 0;
+    for (unsigned i = count; i && children[i-1] != win[DESKTOP]; --i) {
+        Window w = children[i-1];
+        XWindowAttributes a;
+        XClassHint hint = {0};
+        if (!XGetWindowAttributes(d, w, &a) || a.map_state != IsViewable || a.class != InputOutput ||
+            a.width != HEIGHT || a.height != WIDTH || !XGetClassHint(d, w, &hint))
+            continue;
+        int cell = hint.res_name && hint.res_class && !strcmp(hint.res_name, "celluid") &&
+                   !strcmp(hint.res_class, "Celluid");
+        XFree(hint.res_name);
+        XFree(hint.res_class);
+        if (cell) {
+            pid = owner_pid(w);
+            break;
+        }
+    }
+    XFree(children);
+    return pid;
+}
+#endif
+
 static void ui_check(long now) {
     static long offset;
     long elapsed = now - ready - offset;
@@ -810,12 +844,36 @@ static void ui_check(long now) {
         workload_tick = 0;
     }
 #endif
+#ifdef PR13_UPSTART
+    /* Complete the Cell UI interaction before beginning the Home replay.
+     * Keep the original six-second Home budget and the total probe deadline. */
+    static struct offline_startup startup;
+    static long banner;
+    if (!step && !banner) {
+        long action = offline_step(&startup, elapsed, previous, flight_dialog);
+        if (action > 1) {
+            ui_tap(240, 535);
+            printf("WM flight_decline=%ld ms=%ld\n", action, elapsed);
+        } else if (action == -2) {
+            banner = elapsed;
+            printf("WM sim_banner_ms=%ld\n", banner);
+        } else if (action == -1) {
+            printf("UI_TEST failed=offline-startup ms=%ld owner=%lu response=%ld\n",
+                   elapsed, startup.owner, startup.answered_at);
+            ui_save("offline_failure");
+            probe_drain = msec() + 2000;
+            step = sizeof steps / sizeof steps[0];
+        }
+        return;
+    }
+    elapsed -= banner;
+#endif
     if (step >= sizeof steps / sizeof steps[0] || elapsed < replay_time(step) ||
         guard.switching || guard.phase == OPENING || guard.phase == CLOSING)
         return;
     if (!step && front == DESKTOP && win[DESKTOP]) {
         /* The original MBanner timeout is 5 s. Cap the first capture at
-         * 6 s from ready even if the overlay never leaves. */
+         * 6 s into the Home replay even if the overlay never leaves. */
         if (offset < 4500 && home_obscured()) {
             offset += 100;
             return;

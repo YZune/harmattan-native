@@ -607,6 +607,7 @@ def assemble(args, stack):
             xsession.select(retail)
             if boot_jobs:
                 upstart.select(retail)
+                wcn_station.select_offline_radios(retail)
             checks = probe_groups.members(probe)
             if 'office' in checks:
                 for name, data in office.samples().items():
@@ -641,19 +642,23 @@ def assemble(args, stack):
             tree.file('var/run/applauncherd.lock', b'', 0o600)
             tree.directory('var/run/single-instance-locks', 0o700)
             compositor.install(tree, gles, scratch)
-        retail.install(tree, late=retail_ui.desktop_files(station_rom=resident_mode and wcn == 'station')
+        defer_photo = boot_jobs and haptics
+        retail.install(tree, late=retail_ui.desktop_files(station_rom=resident_mode and wcn == 'station',
+                                                          upstart_feedback=defer_photo)
                        if retail_mode else (),
                        omit_aliases=(wcn_station.MCE_ORIGINAL,) if interactive or wcn in wcn739.CELLULAR_WLAN else ())
         if retail_mode:
             angrybirds.install(tree)
             sensors.install(tree)
             message_bus.install(tree, haptics=haptics, probe=probe, wcn_driver=wcn in wcn739.DRIVERS,
-                                station=wcn == 'station', settings=interactive, mobile=wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET, cell=boot_jobs)
+                                station=wcn == 'station', settings=interactive, mobile=wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET, cell=boot_jobs, hal=boot_jobs)
             pulse_service.install(tree)
             if haptics:
                 feedback.install(tree)
             retail_ui.sysuid.install(tree)
-            retail_ui.device_mode.install(tree, station=wcn in ('station', *wcn739.CELLULAR_WLAN))
+            if boot_jobs:
+                tree.file(wcn_station.RADIOS, wcn_station.offline_radios(tree.resolve(wcn_station.ORIGINAL)))
+            retail_ui.device_mode.install(tree, station=boot_jobs or wcn in ('station', *wcn739.CELLULAR_WLAN))
             if wcn in wcn739.CELLULAR_WLAN:
                 tree.directory('etc/ssl/certs')
                 for action in ('up', 'down'):
@@ -662,7 +667,7 @@ def assemble(args, stack):
                 wcn_station.install(tree, web=network, resident=resident_mode)
             desktop.install(tree, music=apps_check)
             if boot_jobs:
-                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True, fifo=True, cell=True)
+                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True, fifo=True, cell=True, hal=True)
             if probe == 'media':
                 tree.file('etc/MediaTest.m3u', desktop.MEDIA_LIST)
             if resident_mode:
@@ -697,6 +702,7 @@ def assemble(args, stack):
                                   resident=resident_mode, wcn=wcn, web=web, interactive=interactive,
                                   nl80211=probe == 'wlancond',
                                   mcompositor=bool(gles), cache=cache, resources=resources,
+                                  upstart_feedback=defer_photo,
                                   write_product=write_product)
             if interactive:
                 extra['wcn_settings'] = True
@@ -714,7 +720,7 @@ def assemble(args, stack):
                     extra['userdata_check'] = True
             hardware.verify(tree, staged, extra, lock['hardware'], standalone=standalone,
                             resources=resources, sources=retail.origins, game=retail_mode,
-                            board_check=board_check)
+                            board_check=board_check, upstart_feedback=defer_photo)
         else:
             import board
             board.verify(tree=tree, records=(), info=None, **board_check)
@@ -817,7 +823,7 @@ def assemble(args, stack):
         if desktop_check or apps_check:
             report['workload'] = True
     if boot_jobs:
-        report['upstart'] = 'cell-graphics' if graphics_recovery else 'cell-recovery' if policy_recovery else 'cell'
+        report['upstart'] = 'hal-graphics' if graphics_recovery else 'hal-recovery' if policy_recovery else 'hal'
     if layer:
         report['pr13_layer'] = layer_info
     report['kernel_release'] = release

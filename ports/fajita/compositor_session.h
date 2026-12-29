@@ -149,8 +149,8 @@ static void bind_gles(const char *program) {
 static pid_t launch(const char *, char *const []);
 #ifdef PR13_UPSTART
 extern int up_graphics(int);
-enum { UP_X = 3, UP_OHM = 6, UP_SENSOR, UP_TIMED, UP_THEME, UP_CONTEXT, UP_LAUNCHER, UP_WM, UP_SYSUI, UP_KEYS,
-       UP_IME, UP_HOME, UP_FIFO = 24, UP_DEVLOCK, UP_CELL, UP_IMM, UP_NGF, UP_MFD, UP_PLAYER };
+enum { UP_X = 3, UP_MCE = 5, UP_OHM, UP_SENSOR, UP_CSD, UP_SSC, UP_TIMED, UP_THEME, UP_CONTEXT, UP_LAUNCHER, UP_WM, UP_SYSUI, UP_KEYS,
+       UP_IME, UP_HOME, UP_FIFO = 26, UP_DEVLOCK, UP_CELL, UP_IMM, UP_NGF, UP_MFD, UP_PLAYER };
 extern int up_welcome(void);
 #endif
 

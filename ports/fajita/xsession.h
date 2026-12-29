@@ -23,6 +23,13 @@ static void start_session_jobs(void) {
         say("UP session=failed\n");
         return;
     }
+    process_report(up_owners[UP_CSD], "Cellular", "libcsd-sim1.so");
+    process_report(up_owners[UP_CSD], "CellularNetwork", "libcsd-csnet.so");
+    process_report(up_owners[UP_SSC], "ModemState", "libisi.so.1");
+    process_report(up_owners[UP_MCE], "OfflineRadio", "libradiostates.so");
+    process_report(up_owners[UP_DEVLOCK], "LockAngle", "libfajita-lock-orientation.so");
+    run("Offline session", (char *[]){"/bin/bus-check", "offline", "session", NULL}, NULL);
+    run("Lock plugin", (char *[]){"/bin/bus-check", "lock-plugin", NULL}, NULL);
     process_report(up_owners[UP_CELL], "CellUI", "libcellular-qt.so.1");
     process_report(up_owners[UP_DEVLOCK], "DeviceLock", "libMssfCryptoQt.so.0");
     for (int slot = UP_DEVLOCK; slot <= UP_CELL; ++slot) {

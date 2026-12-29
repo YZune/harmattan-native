@@ -6,6 +6,73 @@
 #include <stdio.h>
 #include <unistd.h>
 #include "session_bus.h"
+#ifdef PR13_UPSTART
+#include <QPluginLoader>
+#include <QLibrary>
+
+static int lock_plugin() {
+    QLibrary bridge(QLatin1String("/usr/lib/libfajita-lock-orientation.so"));
+    bridge.setLoadHints(QLibrary::ResolveAllSymbolsHint | QLibrary::ExportExternalSymbolsHint);
+    if (!bridge.load())
+        return 31;
+    QPluginLoader plugin(QLatin1String("/usr/lib/devicelock/liblockui.so"));
+    plugin.setLoadHints(QLibrary::ResolveAllSymbolsHint);
+    if (!plugin.load())
+        return 32;
+    QObject *object = plugin.instance();
+    if (!object || !object->qt_metacast("com.nokia.devicelock.lockui.PluginInterface/1.0"))
+        return 33;
+    printf("HAL plugin=%s interface=1 bound=1\n", object->metaObject()->className());
+    return 0;
+}
+
+/* Only observe the existing providers. No SIM data, activation or writes. */
+static int offline_services(const char *phase) {
+    QDBusConnection bus = QDBusConnection::systemBus();
+    QDBusConnectionInterface *info = bus.interface();
+    if (!info)
+        return 34;
+    const char *names[] = {"com.nokia.csd.SIM", "com.nokia.SSC.Modem", "com.nokia.phone.SSC", "com.nokia.mce"};
+    uint pids[4];
+    for (int i = 0; i < 4; ++i) {
+        QDBusReply<QString> owner = info->serviceOwner(QLatin1String(names[i]));
+        if (!owner.isValid() || info->serviceUid(owner.value()).value() != 1000 ||
+            (pids[i] = info->servicePid(owner.value()).value()) <= 1 ||
+            info->serviceOwner(QLatin1String(names[i])).value() != owner.value())
+            return 35;
+    }
+    QDBusReply<bool> net = info->isServiceRegistered(QLatin1String("com.nokia.csd.CSNet"));
+    if (!net.isValid() || net.value())
+        return 36;
+    QDBusMessage query = QDBusMessage::createMethodCall(QLatin1String("com.nokia.SSC.Modem"),
+        QLatin1String("/com/nokia/ssc/modem"), QLatin1String("com.nokia.SSC.Modem"), QLatin1String("GetProperties"));
+    query.setAutoStartService(false);
+    QDBusReply<QVariantMap> properties = bus.call(query, QDBus::Block, 1500);
+    if (!properties.isValid())
+        return 37;
+    const QVariantMap fields = properties.value();
+    QDBusMessage sim = QDBusMessage::createMethodCall(QLatin1String("com.nokia.csd.SIM"),
+        QLatin1String("/com/nokia/csd/sim"), QLatin1String("com.nokia.csd.SIM"), QLatin1String("GetSIMStatus"));
+    sim.setAutoStartService(false);
+    QDBusMessage reply = bus.call(sim, QDBus::Block, 1500);
+    if (reply.type() != QDBusMessage::ErrorMessage ||
+        reply.errorName() != QLatin1String("com.nokia.csd.SIM.Error.ModemNotReady"))
+        return 38;
+    QDBusMessage radio = QDBusMessage::createMethodCall(QLatin1String("com.nokia.mce"),
+        QLatin1String("/com/nokia/mce/request"), QLatin1String("com.nokia.mce.request"),
+        QLatin1String("get_radio_states"));
+    radio.setAutoStartService(false);
+    QDBusReply<uint> radios = bus.call(radio, QDBus::Block, 1500);
+    if (!radios.isValid() || radios.value())
+        return 39;
+    printf("HAL phase=%s sim=%u ssc=%u phone=%u mce=%u csnet=0 status=ModemNotReady "
+           "modem=%s power=%s phonet=%s radios=%u\n", phase, pids[0], pids[1], pids[2], pids[3],
+           qPrintable(fields.value(QLatin1String("ModemState")).toString()),
+           qPrintable(fields.value(QLatin1String("PowerState")).toString()),
+           qPrintable(fields.value(QLatin1String("PhonetState")).toString()), radios.value());
+    return 0;
+}
+#endif
 
 static SessionState state = {-1, -1, -1, 0, 0};
 
@@ -210,6 +277,13 @@ static int gallery_watch() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+#ifdef PR13_UPSTART
+    if (argc == 2 && getuid() == 1000 && QLatin1String("lock-plugin") == QString::fromLatin1(argv[1]))
+        return lock_plugin();
+    if (argc == 3 && getuid() == 1000 && QLatin1String("offline") == QString::fromLatin1(argv[1]) &&
+        (!strcmp(argv[2], "session") || !strcmp(argv[2], "final")))
+        return offline_services(argv[2]);
+#endif
 #ifdef GALLERY_TRACE
     if (argc == 2 && getuid() == 1000 && !strcmp(argv[1], "gallery")) {
         alarm(40);

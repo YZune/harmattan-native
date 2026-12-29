@@ -75,16 +75,16 @@ LATE = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_
 LEGACY_DESKTOP_FILES = (LATE | desktop.LATE | sysuid.LATE | xserver.LATE | sensors.LATE |
                         pulse_service.LATE | xsession.LATE | startup_audio.LATE)
 DESKTOP_FILES = LEGACY_DESKTOP_FILES | angrybirds.LATE
-# The station ROM also carries liblzma in the boot archive. The photo
-# library is first needed after the authenticated pack has been installed.
+# The station ROM and the offline Upstart feedback replay both need the
+# boot space. Photo detection first runs after the authenticated pack loads.
 RESIDENT_LATE = {
     'lib/libnokia_facedetection.so.1': dict(size=1241792,
         sha256='e5ccdb37f1354e6a2294f7a0c077fb73e2bd84c302bd1a3f112024d41f6c2c9e'),
 }
 
 
-def desktop_files(*, station_rom=False):
-    return DESKTOP_FILES | RESIDENT_LATE if station_rom else DESKTOP_FILES
+def desktop_files(*, station_rom=False, upstart_feedback=False):
+    return DESKTOP_FILES | RESIDENT_LATE if station_rom or upstart_feedback else DESKTOP_FILES
 APPLETS = {
     'displayapplet': ('brightness', 'display'),
     'batteryapplet': ('battery',),

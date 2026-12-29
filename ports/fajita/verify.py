@@ -315,6 +315,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         kernel_power=bool(meta.get('kernel_power')), nl80211=meta.get('probe') == 'wlancond')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone,
                            resources=resources, sources=meta['sources'], game=game,
+                           upstart_feedback=upstart.feedback_pack(meta),
                            board_check=board_check, archived_graphics=not llvm739.active(meta)) or {}
     if resources is not None:
         # Existing application checks inspect the filesystem seen by Home.
@@ -535,7 +536,9 @@ def compare_retail(meta, rootfs):
     require(rows, 'empty factory source list')
     late = {}
     if retail_ui.mode(meta):
-        late = (retail_ui.desktop_files(station_rom=wcn739.resident(meta['hardware']))
+        import upstart
+        late = (retail_ui.desktop_files(station_rom=wcn739.resident(meta['hardware']),
+                                        upstart_feedback=upstart.feedback_pack(meta))
                 if meta['hardware'].get('desktop') else retail_ui.LATE)
     entries = meta['entries'] | late | meta.get('system_files', {})
     requests = []
@@ -1419,9 +1422,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                    else None)
         result['ui_trace'] = replay_trace.check(session, text, version=meta['trace_version'], retain=events,
                                                 restart=restart)
-        if meta.get('upstart') in ('policy', 'ohm', 'fifo', 'cell') and meta.get('probe') == 'history':
+        if meta.get('upstart') in ('policy', 'ohm', 'fifo', 'cell', 'hal') and meta.get('probe') == 'history':
             upstart.check_phone_handoff(text, events)
-        if meta.get('upstart') in ('fifo', 'cell') and meta.get('probe') == 'media':
+        if meta.get('upstart') in ('fifo', 'cell', 'hal') and meta.get('probe') == 'media':
             gallery = result['retail_ui']['media']['gallery']
             gallery['foreground_us'] = pr13_layer.gallery_windows(text, events)
         if check_queue:

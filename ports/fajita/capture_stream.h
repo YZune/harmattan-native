@@ -31,6 +31,9 @@ static int send_record(int fd, const void *data, size_t n, long deadline) {
 #ifdef WITH_BILINEAR
         burst = 0;
 #endif
+#ifdef PR13_UPSTART
+        up_heartbeat_poll();
+#endif
         usleep(1800);
     }
     stream_failed = 1;

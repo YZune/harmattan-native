@@ -152,7 +152,7 @@ int up_ctl(const char *what, char *const argv[], char *buf, size_t size, int *ch
 /* /proc enumeration and the synchronous Rust observer share this ABI. */
 struct up_owner { int outer, inner; };
 struct up_snapshot { struct up_owner rows[UP_COUNT+1]; };
-_Static_assert(UP_COUNT == 31, "Upstart PID table size");
+_Static_assert(UP_COUNT == 33, "Upstart PID table size");
 static pid_t up_owners[UP_COUNT];
 static struct up_snapshot up_live;
 extern int up_boot(void), up_desktop(void), up_mode(void), up_sensors(void), up_session(void), up_shutdown(int);
@@ -426,7 +426,15 @@ void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
     }
 }
 
+/* The board supervisor also owns long job waits and USB transfers.
+ * Keep servicing the same DSME socket while its main loop is occupied. */
+static void up_heartbeat_poll(void) {
+    if (!exited && heartbeat > 0 && pulse_start && !pulse_step(&pulses, pulse_pair[0], ms(), 0))
+        heartbeat = 0;
+}
+
 void up_wait(unsigned delay) {
+    up_heartbeat_poll();
     poll_indicator();
     usleep(delay * 1000);
 }

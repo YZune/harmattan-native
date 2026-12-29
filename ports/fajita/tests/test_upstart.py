@@ -18,7 +18,12 @@ def meta():
                 hardware=dict(desktop=True, mcompositor=True, wifi=False))
 
 
-def source(system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False):
+CSD = (b'for PLUGIN in $PLUGINDIR/*\n    if [ -e $PIDFILE ]; then\ncmt-reset\nfi\n    PID=$$\n'
+       b'    if [ -n "$OOM_ADJUST" ]; then\necho $OOM_ADJUST > /proc/$PID/oom_adj\nfi\n'
+       b'    test "$CONSOLE" = 1 || echo quiet\nexec $DAEMON -z $PLUGINS\n')
+
+
+def source(system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False):
     tree = Tree()
     mandatory = ['mandatorybinary /sbin/initctl', 'mandatorybinary /usr/lib/gconf2/gconfd-2',
                  'mandatory /etc/init/xsession/load-launcher.sh']
@@ -30,6 +35,15 @@ def source(system=False, desktop=False, shell=False, haptics=False, policy=False
             tree.file('etc/init/xsession/ui-startup/start-celluid.conf', b'start on VIDEO_END\n')
         tree.file(board.ROOT+board.FIFO_SCRIPT, b'reader', 0o755)
         tree.link('usr/bin/cut', '/bin/busybox')
+    if hal:
+        tree.file('usr/lib/csd/csd.sh', CSD)
+        tree.file('etc/init/group-hal.conf', b'start on started stserver-normal\nstop on core_shutdown\n'
+                  b'start csd\nstart sscd\n')
+        mandatory.append('mandatory /etc/init/group-hal.conf')
+        for name, command in (('csd', 'respawn limit 10 300\nexpect stop\nexec $CSD start'),
+                              ('sscd', 'respawn limit 3 300\nexec /usr/sbin/sscd --no-info $SSC_OPTIONS')):
+            mandatory.extend(['mandatorybinary /usr/sbin/'+name, 'mandatory /etc/init/'+name+'.conf'])
+            tree.file('etc/init/'+name+'.conf', ('stop on core_shutdown\nreboot\nrespawn\n'+command+'\n').encode())
     if cell:
         for launcher, (event, job) in board.LAUNCHES.items():
             program = board.CELL_JOBS[job][1]
@@ -130,21 +144,24 @@ def source(system=False, desktop=False, shell=False, haptics=False, policy=False
             stop = 'stopping xsession' if name == board.CONTEXT else 'core_shutdown'
             text = f'stop on {stop}\nrespawn\nrespawn limit 3 300\nreboot\noom -2\n{entry}\n'
             tree.file('etc/init/'+name+'.conf', text.encode())
-    board.install(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell)
+    board.install(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm,
+                  fifo=fifo, cell=cell, hal=hal)
     return tree
 
 
 def example(history=True, system=False, desktop=False, *, shell=False, haptics=False, policy=False, rejoin=False,
-            media=True, ohm=False, service_recovery=False, fifo=False, cell=False):
+            media=True, ohm=False, service_recovery=False, fifo=False, cell=False, hal=False):
     services = board.DESKTOP if desktop else board.HANDOFF if system else board.SERVICES
     group_names = board.DESKTOP_GROUPS if desktop else board.SYSTEM_GROUPS if system else board.GROUPS
     if shell:
-        services = (board.CELL_JOBS if cell else board.FIFO_JOBS if fifo else board.OHM if ohm else board.POLICY if policy else board.SHELL) | (board.FEEDBACK if haptics else {})
+        services = (board.HAL_JOBS if hal else board.CELL_JOBS if cell else board.FIFO_JOBS if fifo else board.OHM if ohm else board.POLICY if policy else board.SHELL) | (board.FEEDBACK if haptics else {})
         group_names = (*board.SHELL_GROUPS, board.PLAYER, board.PLAYER_RESULT)
         if fifo:
             group_names += (board.VIDEO_END,)
         if cell:
             group_names += (*board.LAUNCHES, board.LOCK_DONE)
+        if hal:
+            group_names += ('group-hal',)
     rows = []
     wm, ime = 'xsession/mcompositor', 'xsession/meego-im-uiserver'
     replacements = {wm: (105, 62), ime: (107, 64)} if rejoin else {}
@@ -157,9 +174,10 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
             order.insert(order.index(ime), board.DEVLOCK)
             order.insert(order.index('xsession/mthome')+1, board.CELL)
         pid = 7+order.index(job)
+        first = 17 if hal else 15
         if fifo and job == board.FIFO:
-            return 15
-        return pid + (fifo and pid >= 15)
+            return first
+        return pid + (fifo and pid >= first)
 
     def process(role, path, pid, module='lib', uid=1000):
         rows.append(f'PROCESS {role} {path} pid={pid} QtGui=0 {module}=1 emulation=0')
@@ -218,7 +236,9 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
                      'SENSOR input=5 poll=1'])
         ctl('samples')
         running.append('group-mce')
-        snapshot('devices', 6+desktop+ohm, running)
+        if hal:
+            running.append('group-hal')
+        snapshot('devices', 6+desktop+ohm+2*hal, running)
         if ohm:
             process('OHMTransport', '/usr/sbin/ohmd', inner('ohmd'), 'libfajita-ohm-event.so')
             rows.extend(['[OK] OHM owner rc=0', str(inner('ohmd'))])
@@ -246,7 +266,7 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
             rows.append(f'LAUNCHER pid={inner(board.APP_LAUNCHER)} ready=1')
             dispatch('xsession/mthome', 'ui', 1)
             if fifo:
-                rows.append('FIFO reader=15 pipe=1')
+                rows.append(f'FIFO reader={inner(board.FIFO)} pipe=1')
             rows.append('DESK player outer=100 inner=60 parent=18')
             ctl('player', ['xsession/mprogressindicator start/running, process 60'])
             rows.extend(['[OK] Desktop Home launch rc=0', f"X pid=10 Home pid={inner('xsession/mthome')} bridge pid=56",
@@ -297,6 +317,15 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
                 for role, lib in (('KeyTransport', 'libfajita-qmkeys.so'), ('KeyClient', 'libqmsystem2.so.1'),
                                   ('VolumeBar', 'libsysuid-volume-nokia.so')):
                     process(role, '/usr/bin/sysuid', inner(board.SYSUI), lib)
+            if hal:
+                modules[8:8] = ['libcsd-sim1.so', 'libisi.so.1']
+                process('CellularNetwork', '/usr/sbin/csd', inner('csd'), 'libcsd-csnet.so')
+                process('OfflineRadio', '/sbin/mce', inner('mce'), 'libradiostates.so')
+                process('LockAngle', '/usr/bin/devicelockd', inner(board.DEVLOCK), 'libfajita-lock-orientation.so')
+                status = (f'sim={inner("csd")} ssc={inner("sscd")} phone={inner("sscd")} mce={inner("mce")} '
+                          'csnet=0 status=ModemNotReady modem=Starting power=None phonet=None radios=0')
+                rows.extend(['[OK] Offline session rc=0', 'HAL phase=session '+status,
+                             '[OK] Lock plugin rc=0', 'HAL plugin=LockUIPlugin interface=1 bound=1'])
             if policy:
                 for name, module in ((board.TIMED, 'libtimed.so.0'), (board.CONTEXT, 'libcontextprovider.so.0'),
                                      (board.KEYS, 'libQtNetwork.so.4')):
@@ -328,8 +357,12 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
     rows.append('XSESSION ready=1 mute=0 imports=0 recover=1 text=7 media=2')
     if shell:
         if fifo:
-            rows.append('FIFO VIDEO_END=15 player=60')
+            rows.append(f'FIFO VIDEO_END={inner(board.FIFO)} player=60')
             running.append(board.VIDEO_END)
+        if hal:
+            rows.extend([f'WM flight_decline={inner(board.CELL)} ms=160', 'WM sim_banner_ms=1100',
+                         'UI_TEST image=0 label=home front=home',
+                         '[OK] Offline final rc=0', 'HAL phase=final '+status])
         if cell:
             rows.append('CELL cell=18.58 18.61 1 lock=18.60 18.65 1 done=18.64')
             running.extend([*board.LAUNCHES, board.LOCK_DONE])
@@ -419,6 +452,114 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
 
 
 class Upstart(unittest.TestCase):
+    def test_original_csd_discovery_and_hal_lifecycle(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True, cell=True, hal=True)
+        with (patch.dict(stock.HAL_INPUTS, {'usr/lib/csd/csd.sh': board.sha(CSD)}),
+              patch.object(stock, 'FIFO_SHA256', board.sha(b'reader'))):
+            tree = source(**options)
+            board.check_jobs(tree, **options)
+            self.assertEqual(len(tree.resolve('etc/board-init.conf').splitlines()), 50)
+            group = tree.resolve(board.ROOT+'group-hal.conf')
+            self.assertIn(board.DEVICE_TRIGGER.encode(), group)
+            self.assertIn(b'start csd\n  start sscd', group)
+            script = tree.resolve(board.ROOT+'csd.sh')
+            self.assertIn(b'for PLUGIN in $PLUGINDIR/', script)
+            self.assertIn(b'exec $DAEMON -z $PLUGINS', script)
+            for token in (b'cmt-reset', b'/oom_adj'):
+                self.assertNotIn(token, script)
+            for path in ('csd.conf', 'sscd.conf', 'group-hal.conf', 'csd.sh'):
+                key = board.ROOT+path
+                row = tree.rows[key]
+                self.assertNotIn(b'reboot', row.data)
+                tree.rows[key] = replace(row, data=row.data+b'\n')
+                with self.subTest(job=path), self.assertRaises(ValueError):
+                    board.check_jobs(tree, **options)
+                tree.rows[key] = row
+            with self.assertRaises(ValueError):
+                board.csd_script(CSD+b'changed')
+            with self.assertRaises(ValueError):
+                board.projection(tree, **(options | dict(cell=False)))
+
+    def test_provider_pids_and_lock_plugin_are_both_required(self):
+        options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True, cell=True, hal=True)
+        for probe in ('keyboard', 'feedback'):
+            candidate = meta() | dict(upstart='hal', probe=probe)
+            text = example(False, **options, haptics=probe == 'feedback', media=False)
+            result = board.receipt(text, candidate)
+            self.assertEqual(len(result['services']), 32 if probe == 'feedback' else 29)
+            self.assertEqual(result['jobs_stopped'], 51 if probe == 'feedback' else 48)
+            self.assertEqual(result['offline']['decline_ms'], 160)
+            for token in ('libcsd-sim1.so', 'libcsd-csnet.so', 'libisi.so.1', 'libradiostates.so',
+                          'group-hal start/running', 'libfajita-lock-orientation.so', 'LockUIPlugin',
+                          'interface=1', 'bound=1', 'HAL phase=session', 'HAL phase=final', 'csnet=0',
+                          'status=ModemNotReady', 'radios=0', 'phonet=None', 'modem=Starting', 'power=None',
+                          'WM flight_decline=', 'sim=15', 'phone=16', 'ssc=16', 'mce=12', 'ms=160', 'sim_banner_ms=1100'):
+                self.assertIn(token, text)
+                with self.subTest(token=token), self.assertRaises(ValueError):
+                    board.receipt(text.replace(token, 'changed', 1), candidate)
+            for extra in ('HAL phase=final extra', 'WM flight_decline=1 ms=10'):
+                with self.assertRaises(ValueError):
+                    board.receipt(text+extra+'\n', candidate)
+            with self.assertRaises(ValueError):
+                board.receipt(text.replace('ms=160', 'ms=4500'), candidate)
+
+    def test_hal_read_permissions_and_radio_defaults(self):
+        from collections import Counter
+        from unittest.mock import patch
+        from xml.etree import ElementTree as ET
+        import message_bus as bus
+        import wcn_station as station
+
+        def rules(data):
+            return Counter((n.tag, tuple(sorted(n.attrib.items())))
+                           for n in ET.fromstring(data).findall('./policy/*'))
+
+        data = b'<busconfig><policy context="default"><allow user="*"/></policy></busconfig>'
+        with patch.dict(bus.PIN, {bus.ORIGINAL: ('/system.conf', board.sha(data))}):
+            before = rules(bus.system_bus(data, cell=True))
+            after = rules(bus.system_bus(data, cell=True, hal=True))
+            self.assertFalse(before-after)
+            added = [(tag, dict(attributes)) for tag, attributes in (after-before).elements()]
+            self.assertEqual(len(added), 11)
+            names = {attrs['own'] for tag, attrs in added if tag == 'allow' and 'own' in attrs}
+            self.assertEqual(names, {'com.nokia.'+x for x in ('csd', 'csd.SIM', 'csd.CSNet',
+                                                              'csd.ContextProvider', 'SSC.Modem', 'phone.SSC')})
+            calls = [v for tag, v in added if tag == 'allow' and 'own' not in v]
+            self.assertEqual(sorted(v['send_member'] for v in calls), ['Get', 'GetAll', 'GetProperties', 'GetSIMStatus'])
+            for call in calls:
+                self.assertEqual(set(call), {'send_type', 'send_destination', 'send_path', 'send_interface', 'send_member'})
+                self.assertTrue(call['send_path'].startswith('/com/nokia/'))
+                self.assertIn(call['send_destination'], names)
+            self.assertEqual([v['send_member'] for tag, v in added if tag == 'deny'], ['req_radio_states_change'])
+            for option in ({}, {'cell': True, 'mobile': True}, {'cell': True, 'station': True}):
+                with self.assertRaises(ValueError):
+                    bus.system_bus(data, hal=True, **option)
+        settings = b'ExampleRadioState=true\n'*5 + b'OtherRadioState=false\n'
+        with patch.dict(station.PINS, {station.RADIOS: ('/settings', board.sha(settings))}):
+            self.assertEqual(station.offline_radios(settings), settings.replace(b'true', b'false'))
+            with self.assertRaises(ValueError):
+                station.offline_radios(settings+b'ExtraRadioState=true\n')
+
+    def test_only_the_hal_feedback_replay_defers_the_photo_library(self):
+        import retail_ui
+        for generation in ('cell', 'hal', 'hal-graphics', 'hal-recovery'):
+            for probe in ('feedback', 'media', 'keyboard', 'history'):
+                enabled = board.feedback_pack(dict(upstart=generation, probe=probe))
+                files = retail_ui.desktop_files(upstart_feedback=enabled)
+                expected = {'lib/libnokia_facedetection.so.1'} if (generation, probe) == ('hal', 'feedback') else set()
+                self.assertEqual(files.keys() - retail_ui.DESKTOP_FILES.keys(), expected)
+        self.assertEqual(retail_ui.desktop_files(station_rom=True), retail_ui.desktop_files(upstart_feedback=True))
+
+    def test_lock_orientation_abi(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder)/'orientation'
+            source = Path(__file__).with_name('lock-orientation.c')
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2',
+                            source, source.parents[1]/source.name, '-o', binary], check=True)
+            subprocess.run([binary], check=True)
+
     def test_ohm_event_abi(self):
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder)/'ohm-event'
@@ -727,6 +868,8 @@ class Upstart(unittest.TestCase):
                                    ('policy-recovery', ('keyboard',)), ('ohm', ('keyboard', 'history', 'media', 'feedback')),
                                    ('ohm-graphics', ('keyboard',)), ('ohm-recovery', ('keyboard',)),
                                    ('fifo', ('keyboard', 'media', 'history', 'feedback')),
+                                   ('hal', ('keyboard', 'media', 'history', 'feedback')),
+                                   ('hal-graphics', ('keyboard',)), ('hal-recovery', ('keyboard',)),
                                    ('cell', ('keyboard', 'media', 'history', 'feedback')),
                                    ('cell-graphics', ('keyboard',)), ('cell-recovery', ('keyboard',)),
                                    ('fifo-graphics', ('keyboard',)), ('fifo-recovery', ('keyboard',))]:
@@ -1038,7 +1181,8 @@ class Upstart(unittest.TestCase):
                 jobs = list(csv.DictReader(stream, delimiter='\t'))
             self.assertEqual(len(jobs), 147)
             self.assertEqual({j['job'] for j in jobs if j['projection'] != 'excluded'},
-                             set(board.CELL_JOBS | board.FEEDBACK | board.ANIMATION) | set(board.SHELL_GROUPS) | set(board.LAUNCHES))
+                             set(board.HAL_JOBS | board.FEEDBACK | board.ANIMATION) |
+                             set(board.SHELL_GROUPS) | set(board.LAUNCHES) | {'group-hal'})
             data = (output/'edges.tsv').read_text()
             self.assertIn('xsession\tpossible emit\tXSESSION_DEFAULT_STARTING\n', data)
             self.assertIn('xsession/init-done\temit\tINIT_DONE\n', data)
@@ -1051,3 +1195,7 @@ class Upstart(unittest.TestCase):
                 self.assertIn(f'/{stock.FIFO}\tfifo emit\t{event}\n', data)
             self.assertIn('xsession/mwelcome\tstart on\tCELLUI_READY and ohm-running and GROUP_DESKTOP_DONE\n', data)
             self.assertIn('xsession/group-networks\tstart on\tDEVICE_LOCK_DONE\n', data)
+            for group in ('group-hal', 'group-mce'):
+                self.assertIn(f'{group}\tstart on\tstarted stserver-normal\n', data)
+            for daemon in ('csd', 'sscd'):
+                self.assertIn(f'group-hal\tstart\t{daemon}\n', data)

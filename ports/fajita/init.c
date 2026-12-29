@@ -415,6 +415,8 @@ static int user_service(int argc, char **argv) {
             return 125;
         /* libohm_upstart distinguishes first start from respawn. Preserve the
          * retail flag across base_environment(), which clears the environment. */
+        if ((i == UP_CSD || i == UP_SSC) && unshare(CLONE_NEWNET))
+            return 125;
         const char *respawn = getenv("UPSTART_JOB_RESPAWNED");
         int again = respawn && !strcmp(respawn, "1");
         const char *param = getenv("PAR1");
@@ -457,6 +459,18 @@ static int user_service(int argc, char **argv) {
             return 127;
         }
         if (i == UP_TIMED && setenv("LD_PRELOAD", "/usr/lib/libfajita-time-device.so", 1))
+            return 125;
+        if (i == UP_CSD) {
+            execl("/bin/sh", "sh", "-e", "/etc/init/csd.sh", "start", (char *)NULL);
+            return 127;
+        }
+        if (i == UP_SSC) {
+            execl(argv[1], argv[1], "--no-info", "-f", (char *)NULL);
+            return 127;
+        }
+        if (i == UP_DEVLOCK &&
+            (setenv("LD_PRELOAD", "/usr/lib/libfajita-lock-orientation.so", 1) ||
+             setenv("LD_BIND_NOW", "1", 1)))
             return 125;
         if (i == UP_CELL || i == UP_DEVLOCK) {
             if (i == UP_DEVLOCK)
@@ -979,6 +993,8 @@ int main(void) {
 #else
             int recovery = 0;
 #endif
+            if (up_pid > 1)
+                run("Offline final", (char *[]){"/bin/bus-check", "offline", "final", NULL}, NULL);
             if (up_pid > 1 && !up_shutdown(recovery))
                 say("UP shutdown=failed\n");
             else if (up_pid > 1)

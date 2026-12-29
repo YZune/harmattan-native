@@ -89,7 +89,7 @@ def select(retail):
         retail.include(PIN[name][0], name)
 
 
-def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False):
+def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False):
     """Keep the original system transport, limits and default-deny policy.
     No Aegis, privileged service helper or unrelated system.d services here."""
     require(not settings or station, 'WLAN settings require a real station')
@@ -136,6 +136,20 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
     if probe in probe_groups.OFFLINE_ICD:
         connectivity.policy(policy, probe)
     device_mode.restrict_bus(policy)
+    if hal:
+        require(cell, 'CSD requires offline Cell UI')
+        ET.SubElement(policy, 'deny', send_type='method_call', send_interface='com.nokia.mce.request',
+                      send_member='req_radio_states_change')
+        for name in ('com.nokia.csd', 'com.nokia.csd.SIM', 'com.nokia.csd.CSNet', 'com.nokia.csd.ContextProvider',
+                     'com.nokia.SSC.Modem', 'com.nokia.phone.SSC'):
+            ET.SubElement(policy, 'allow', own=name)
+        for name, path, interface, method in (
+                ('com.nokia.csd.SIM', '/com/nokia/csd/sim', 'com.nokia.csd.SIM', 'GetSIMStatus'),
+                ('com.nokia.csd.CSNet', '/com/nokia/csd/csnet', 'org.freedesktop.DBus.Properties', 'GetAll'),
+                ('com.nokia.csd.CSNet', '/com/nokia/csd/csnet', 'org.freedesktop.DBus.Properties', 'Get'),
+                ('com.nokia.SSC.Modem', '/com/nokia/ssc/modem', 'com.nokia.SSC.Modem', 'GetProperties')):
+            ET.SubElement(policy, 'allow', send_type='method_call', send_destination=name,
+                          send_path=path, send_interface=interface, send_member=method)
     if probe == 'cellular' or mobile or phone:
         connectivity.cellular_policy(policy)
     if phone:
@@ -176,15 +190,16 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
     return ET.tostring(bus) + b'\n'
 
 
-def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False):
+def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False):
     tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                 station=station, settings=settings, mobile=mobile, phone=phone, cell=cell))
+                                 station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal))
     tree.directory('var/run/dbus')
 
 
 def verify(tree, meta):
     import upstart
-    cell = meta.get("upstart") in upstart.CELL_MODES
+    cell = meta.get('upstart') in upstart.CELL_MODES
+    hal = meta.get('upstart') in upstart.HAL_MODES
     haptics = feedback.enabled(meta)
     probe = meta.get('probe')
     wcn_driver = (meta.get('hardware') or {}).get('wcn739') in wcn739.DRIVERS
@@ -205,7 +220,7 @@ def verify(tree, meta):
             require(meta['sources'].get(path) == dict(source='/'+path, sha256=pin) and
                     sha(tree.resolve(path)) == pin, 'wrong original phone input '+path)
     connectivity.verify(tree, meta)
-    wcn_station.verify(tree, meta, station, dbus_send=cell)
+    wcn_station.verify(tree, meta, station, dbus_send=cell, offline=hal)
     settings = (meta.get('hardware') or {}).get('wcn_settings', False)
     wcn_settings.verify(tree, meta, settings)
     if settings:
@@ -215,7 +230,7 @@ def verify(tree, meta):
         require(meta['sources'].get(name) == dict(source=path, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed PR1.3 bus input '+name)
     require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                               station=station, settings=settings, mobile=mobile, phone=phone, cell=cell) and
+                                               station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
             {GCONF, desktop.INFO_SERVICE}, 'unexpected system bus or activation policy')

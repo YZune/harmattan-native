@@ -29,6 +29,11 @@ static ssize_t transmit(int fd, const void *part, size_t n) {
     total += n;
     return n;
 }
+#ifdef WITH_BILINEAR
+#define PR13_UPSTART 1
+static int polls;
+static void up_heartbeat_poll(void) { ++polls; }
+#endif
 #define write transmit
 #define usleep pause_us
 #include "../capture_stream.h"
@@ -39,6 +44,9 @@ int main(void) {
     assert(send_record(3, sent_data, 39, 1700));
     assert(send_record(3, sent_data+39, sizeof sent_data-39, 1700));
     assert(total == sizeof received && !memcmp(received, sent_data, total));
+#ifdef PR13_UPSTART
+    assert(polls > 0 && polls * 2 == now);
+#endif
     for (int i = 0; i < 2; ++i) {
         stream_failed = calls = total = now = 0;
         fault = i ? EPIPE : EAGAIN;

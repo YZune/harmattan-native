@@ -23,7 +23,7 @@ def rustc():
     return compiler
 
 
-def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False):
+def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False):
     """Build from scratch. The link cache hashes this archive like any other input."""
     if name in ('egl', 'gles'):
         return bridge.library(scratch, rustc(), name, target)
@@ -36,6 +36,7 @@ def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=
                     '-Dwarnings', '-Cpanic=abort', '-Copt-level=2', '-Ccodegen-units=1', '-Clto=fat',
                     '--remap-path-prefix='+str(SRC)+'=ports/fajita',
                     *(['--target', target] if target else []),
+                    *(['--cfg', 'pr13_upstart'] if upstart else []),
                     *(['--cfg', 'activation'] if activation or online else []),
                     *(['--cfg', 'online'] if online else []),
                     *(['--cfg', 'voice'] if voice else []),
@@ -290,6 +291,10 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                         '-Wl,-soname,libfajita-ohm-event.so', SRC/'ohm-event.c',
                         *libraries('lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+            compile_one('usr/lib/libfajita-lock-orientation.so', *arm32[:4], '-fPIC', '-shared',
+                        '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,-s',
+                        '-Wl,-soname,libfajita-lock-orientation.so', SRC/'lock-orientation.c',
+                        *libraries('lib/libmeegotouchcore.so.0'))
             client = rust_library(scratch, 'qmkeys', target=EGL_TARGET)
             obj = qt_object(touch_sysroot, 'qmkeys', '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE',
                             *[f for f in flags if f == '-DPR13_POLICY_RECOVERY=1'])
@@ -410,6 +415,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         *libraries(*libs, 'lib/libcellular-qt.so.1', 'lib/libcontextprovider.so.0',
                                    'lib/libcontextsubscriber.so.0', 'lib/libdbus-1.so.3', 'lib/libQtDBus.so.4',
                                    'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        if '-DPR13_UPSTART=1' in flags:
+            bus_flags.append('-DPR13_UPSTART=1')
         if trace:
             bus_flags.append('-DGALLERY_TRACE=1')
         obj = qt_object(touch_sysroot, 'bus-check', '-fno-pie', '-fno-use-cxa-atexit',
@@ -458,7 +465,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                'lib/libgobject-2.0.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
     # PID 1 uses the same process placement and weights as the display governor.
     # Its static link discards unrelated sections, including the display ABI.
-    scanout = rust_library(scratch, 'scanout')
+    scanout = rust_library(scratch, 'scanout', upstart='-DPR13_UPSTART=1' in flags)
 
     def media_entries():
         from core.pr13.media_actions import mounts
@@ -472,7 +479,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             import upstart
             if '-DPR13_MEDIA=1' in flags:
                 opts = (*opts, media_entries())
-            slots = upstart.CELL_JOBS | upstart.FEEDBACK | upstart.ANIMATION
+            slots = upstart.HAL_JOBS | upstart.FEEDBACK | upstart.ANIMATION
             enabled = [n not in upstart.FEEDBACK or '-DWITH_FEEDBACK=1' in flags for n in slots]
             opts = (*opts, '-DUPSTART_NAMES='+','.join(
                 f'"{n}"' if on else '""' for n, on in zip(slots, enabled, strict=True)),
@@ -581,7 +588,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 if '-DWCN739_MOBILE=1' in flags:
                     from hardware import MOBILE_RAW
                     opts.append(f'-DMOBILE_RAW={MOBILE_RAW}')
-                paths = desktop_files(station_rom='-DWCN739_RESIDENT=1' in flags) | DECODER
+                paths = desktop_files(station_rom='-DWCN739_RESIDENT=1' in flags,
+                                      upstart_feedback='-DPR13_UPSTART=1' in flags and
+                                      '-DWITH_FEEDBACK=1' in flags) | DECODER
                 require(all(re.fullmatch(r'[a-zA-Z0-9_./-]+', n) for n in paths), 'unexpected pack path')
                 opts.append('-DRETAIL_FILES='+','.join(f'"/{name}"' for name in paths))
             compile_one('bin/'+source, *arm64, *flags, *opts, '-Wl,-no-pie,--allow-shlib-undefined',
@@ -701,6 +710,18 @@ def check_elf(tree):
             todo.append('sbin/mce')
         if name.startswith('lib/dsme/'):
             todo.extend(('sbin/dsme-server', 'lib/dsme/dbusproxy.so'))
+        if name == 'usr/lib/devicelock/liblockui.so':
+            # Only devicelockd has this additional object in its loader scope.
+            adapter = 'usr/lib/libfajita-lock-orientation.so'
+            slot = '_ZN10LockWindow19setOrientationAngleEN1M16OrientationAngleE'
+            base = '_ZN7MWindow19setOrientationAngleEN1M16OrientationAngleE'
+            require(adapter in defs and defs[adapter][0] == arch == 1 and
+                    slot in defs[name][2] and slot in defs[adapter][3] and base in defs[adapter][2] and
+                    b'/usr/lib/libfajita-lock-orientation.so' in tree.resolve('init'),
+                    'missing device lock orientation binding')
+            todo.append(adapter)
+        if name in ('usr/lib/csd/plugins/libcsd-csnet.so', 'usr/lib/csd/plugins/libcsd-sim1.so'):
+            todo.append('usr/sbin/csd')
         # The policy daemon exports the OHM API to its modules.
         if name.startswith('usr/lib/ohm/') or name == 'usr/lib/prolog/extensions/fact.so':
             todo.append('usr/sbin/ohmd')

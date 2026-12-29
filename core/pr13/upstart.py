@@ -61,6 +61,25 @@ OHM_INPUTS = {
     OHM_PLUGIN: '903f691b415975546016301c8c8eaa7fa8a9943feefd043c07a37e583eb7e856',
     'etc/init/ohmd.conf': '5af1a1f56a0cae85d4ac0645bcaf9ebccc3dacb7c8c37a9afb648b4a56db2b80',
 }
+HAL_INPUTS = {
+    'etc/dbus-1/system.d/aegis.csd-base.conf': 'e293abaac6728ee32b38fe25f328f0e89a7d01efdb15d33f0e9579ac5b5855d9',
+    'etc/dbus-1/system.d/aegis.csd-csnet.conf': '5562e60baddcd55bec38313ae6c7881484355416b9c7e4e745b901289bf3e230',
+    'etc/dbus-1/system.d/aegis.csd-sim.conf': '5f617a36868c40461f330941f6fb83a592f43c38b6ba00d03bfc1b78cac7159e',
+    'etc/dbus-1/system.d/aegis.ssc-daemon.conf': '58f9eff787c2db2c57c6bdce21c52582f1bc96fe98e1333e79ebe4a4c0b71852',
+    'etc/default/csd': 'fa66a319c5d423b2f7cafdf2348668f1f58dc2ccfa5f2e8a8d87618ca9ccf560',
+    'etc/default/csd-csnet': '568d40f1e675dac66a04b1911d0f32d99f9a3cc6b357e249532b289cb516b4be',
+    'etc/default/csd-sim1': '9abee3fea3e6d197bb42a76e0c183029e70467d72ae35cb835b3dbfc99c4ef82',
+    'etc/default/ssc': 'bab8f8b82b638b187d73eec19492bbe9846639cb118cedd5c10b109ef5f26a06',
+    'etc/init/csd.conf': 'b6ca824b8f98a0433fd90127eef5ccdb5fcb779f6b6d0221c6f078d1329852df',
+    'etc/init/group-hal.conf': '02e0fcfd7e6cbf165dfac2b6740aa6b9d5b2830e9871c585c7e0a5b5e71db44f',
+    'etc/init/sscd.conf': 'c51fe04ed42dfd58f4ad2186ec05544907ec63085bc51033496edb8a64540694',
+    'usr/lib/csd/csd.sh': 'f1fe06e1441ccfb118cd43e093c07bb750ad03718496d5c456f67ef50ed934d9',
+    'usr/lib/csd/plugins/libcsd-csnet.so': 'b9447202db6bf4ee8eee73f49f7983900de6ac9778b42b12d67f90c8d7f38591',
+    'usr/lib/csd/plugins/libcsd-sim1.so': 'fbceb21dc9a0cdf54bdcd2877ee85b356916231ff285885396a28e46392277b6',
+    'usr/lib/devicelock/liblockui.so': 'f7d703654cffdbad5475298da832e0ffa6e8fd6b4f8fea6618afad736e0c5838',
+    'usr/sbin/csd': 'c26dca0888ff4bafbe9f0efd40d419c0f903a8f45d12d2e331075c1cfc9219c7',
+    'usr/sbin/sscd': 'cddde1f04f60c3fb4ee0e1a2bcbe96aef3365508e8e891b6c7234a71ffa00441',
+}
 CELL_INPUTS = {
     'etc/dbus-1/system.d/aegis.devicelock.conf': 'cf7049f691fa444ef0659a736537ace4697685af052776decdd818039367381f',
     'etc/dbus-1/system.d/celluid.conf': '0dbfdac2ee5952961e3e56f3e8ecf67f472d4a1550745558969b2332b19787be',

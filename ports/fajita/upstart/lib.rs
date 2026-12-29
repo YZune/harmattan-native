@@ -4,25 +4,27 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-const SERVICES: usize = 31;
+const SERVICES: usize = 33;
 const INIT: usize = SERVICES;
-const CLIPBOARD: usize = 21;
+const CLIPBOARD: usize = 23;
 const XORG: i32 = 3;
 const OHM: i32 = 6;
-const TIMED: i32 = 8;
-const THEME: i32 = 9;
-const CONTEXT: i32 = 10;
-const LAUNCHER: i32 = 11;
-const COMPOSITOR: i32 = 12;
-const SYSTEM_UI: i32 = 13;
-const KEYS: i32 = 14;
-const KEYBOARD: i32 = 15;
-const HOME: i32 = 16;
-const FIFO: usize = 24;
-const DEVLOCK: usize = 25;
-const CELL: usize = 26;
-const FEEDBACK: core::ops::RangeInclusive<i32> = CELL as i32 + 1..=29;
-const PLAYER: i32 = 30;
+const CSD: usize = 8;
+const SSC: usize = CSD + 1;
+const TIMED: i32 = 10;
+const THEME: i32 = 11;
+const CONTEXT: i32 = 12;
+const LAUNCHER: i32 = 13;
+const COMPOSITOR: i32 = 14;
+const SYSTEM_UI: i32 = 15;
+const KEYS: i32 = 16;
+const KEYBOARD: i32 = 17;
+const HOME: i32 = 18;
+const FIFO: usize = 26;
+const DEVLOCK: usize = 27;
+const CELL: usize = 28;
+const PLAYER: i32 = SERVICES as i32 - 1;
+const FEEDBACK: core::ops::RangeInclusive<i32> = CELL as i32 + 1..=PLAYER - 1;
 
 fn launch_script(job: &[u8]) -> Option<&'static core::ffi::CStr> {
     match job {
@@ -240,10 +242,17 @@ fn owner(data: &[u8], pid: i32, parent: i32) -> Option<Owner> {
         .then_some(Owner { outer, inner })
 }
 
-#[derive(Default)]
 #[repr(C)]
 pub struct Snapshot {
     owners: [Owner; SERVICES + 1],
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Self {
+            owners: [Owner::default(); SERVICES + 1],
+        }
+    }
 }
 
 impl Snapshot {
@@ -584,10 +593,14 @@ mod native {
             3 => c"xsession/dbus",
             4 => c"group-x",
             5 => c"group-dsme",
-            8 => c"group-mce",
+            n if n == SSC + 1 => return started(c"group-mce") && started(c"group-hal"),
             n if n == HOME as usize + 1 => c"xsession/mthome",
             _ => return true,
         };
+        started(group)
+    }
+
+    fn started(group: &CStr) -> bool {
         let args = [
             c"/sbin/initctl".as_ptr(),
             c"status".as_ptr(),
@@ -661,8 +674,8 @@ mod native {
 
     #[unsafe(no_mangle)]
     extern "C" fn up_sensors() -> i32 {
-        (control(c"samples", &[c"emit", c"fajita-sensors-ready"]) && observe(c"devices", 8, 30))
-            as i32
+        (control(c"samples", &[c"emit", c"fajita-sensors-ready"])
+            && observe(c"devices", SSC + 1, 30)) as i32
     }
 
     #[unsafe(no_mangle)]
@@ -1099,24 +1112,30 @@ mod tests {
                 inner: 10 + i as i32,
             };
         }
-        assert!(!s.playing(26));
+        assert!(!s.playing(28));
         s.owners[PLAYER as usize] = Owner {
             outer: 89,
             inner: 8,
         };
         let reader = s.owners[FIFO];
         s.owners[FIFO] = Owner::default();
-        assert!(!s.playing(26));
+        assert!(!s.playing(28));
         s.owners[FIFO] = reader;
         let lock = s.owners[DEVLOCK];
         s.owners[DEVLOCK] = Owner::default();
-        assert!(!s.playing(26));
+        assert!(!s.playing(28));
         s.owners[DEVLOCK] = lock;
-        assert!(s.playing(26));
-        assert!(!s.playing(25));
+        assert!(s.playing(28));
+        assert!(!s.playing(27));
+        for slot in [CSD, SSC] {
+            let provider = s.owners[slot];
+            s.owners[slot] = Owner::default();
+            assert!(!s.playing(28));
+            s.owners[slot] = provider;
+        }
         let cell = s.owners[CELL];
         s.owners[CELL] = Owner::default();
-        assert!(s.playing(26)); // Cell UI follows Home and DESKTOP_READY.
+        assert!(s.playing(28)); // Cell UI follows Home and DESKTOP_READY.
         assert!(!s.matches(CELL + 1, true));
         s.owners[CELL] = cell;
         assert!(s.matches(CELL + 1, true));
@@ -1202,7 +1221,7 @@ mod tests {
             [4, 3, 1, 2]
         );
         for slot in 0..SERVICES as i32 {
-            let allowed = matches!(slot, 3 | 9 | 11..=13 | 15 | 16 | 27..=30);
+            let allowed = matches!(slot, 3 | 11 | 13..=15 | 17 | 18 | 29..=32);
             assert_eq!(up_client(slot, slot as u8, 15, 0, 0), i32::from(allowed));
             assert_eq!(up_client(slot, slot as u8 + 1, 15, 0, 0), 0);
             assert_eq!(up_client(slot, slot as u8, 1, 0, 0), 0);
