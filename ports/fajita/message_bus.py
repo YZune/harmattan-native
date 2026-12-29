@@ -89,7 +89,7 @@ def select(retail):
         retail.include(PIN[name][0], name)
 
 
-def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False):
+def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False):
     """Keep the original system transport, limits and default-deny policy.
     No Aegis, privileged service helper or unrelated system.d services here."""
     require(not settings or station, 'WLAN settings require a real station')
@@ -111,6 +111,11 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
         ET.SubElement(policy, 'allow', own=name)
         if name != 'com.nokia.time':
             ET.SubElement(policy, 'allow', send_destination=name)
+    if cell:
+        require(not (phone or mobile or station or wcn_driver), 'Cell UI requires an offline system bus')
+        # Ownership only. No system method permissions, remote lock or wipe.
+        for name in ('com.nokia.cellui.pin', 'com.nokia.cellular_ui', 'com.nokia.oma_cp_ui', 'com.nokia.devicelock'):
+            ET.SubElement(policy, 'allow', own=name)
     # Directed callbacks address the client's unique connection name.
     for interface in ('org.gnome.GConf.Client', 'org.gnome.GConf.Server', 'org.gnome.GConf.Database',
                       'org.maemo.resource.client', 'org.maemo.contextkit.Property'):
@@ -171,13 +176,15 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
     return ET.tostring(bus) + b'\n'
 
 
-def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False):
+def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False):
     tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                 station=station, settings=settings, mobile=mobile, phone=phone))
+                                 station=station, settings=settings, mobile=mobile, phone=phone, cell=cell))
     tree.directory('var/run/dbus')
 
 
 def verify(tree, meta):
+    import upstart
+    cell = meta.get("upstart") in upstart.CELL_MODES
     haptics = feedback.enabled(meta)
     probe = meta.get('probe')
     wcn_driver = (meta.get('hardware') or {}).get('wcn739') in wcn739.DRIVERS
@@ -198,7 +205,7 @@ def verify(tree, meta):
             require(meta['sources'].get(path) == dict(source='/'+path, sha256=pin) and
                     sha(tree.resolve(path)) == pin, 'wrong original phone input '+path)
     connectivity.verify(tree, meta)
-    wcn_station.verify(tree, meta, station)
+    wcn_station.verify(tree, meta, station, dbus_send=cell)
     settings = (meta.get('hardware') or {}).get('wcn_settings', False)
     wcn_settings.verify(tree, meta, settings)
     if settings:
@@ -208,7 +215,7 @@ def verify(tree, meta):
         require(meta['sources'].get(name) == dict(source=path, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed PR1.3 bus input '+name)
     require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                               station=station, settings=settings, mobile=mobile, phone=phone) and
+                                               station=station, settings=settings, mobile=mobile, phone=phone, cell=cell) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
             {GCONF, desktop.INFO_SERVICE}, 'unexpected system bus or activation policy')

@@ -89,7 +89,7 @@ python3.12 -B ports/fajita/audit_pr13.py --rootfs "$ROOTFS" --measure-groups \
 
 ## 区分图库冷启动与复用
 
-[Upstart 专项](upstart.zh-CN.md)的 `upstart=fifo` 媒体回放保留五次动作及全部画面与时序要求。两张照片另核对以下过程。
+[Upstart 专项](upstart.zh-CN.md)的 `upstart=cell` 和此前的 `upstart=fifo` 媒体回放保留五次动作及全部画面与时序要求。两张照片另核对以下过程。
 
 1. 第一次 `--printdefault` 前，ARM32 [观察程序](bus-check.cpp)只订阅会话总线守护进程为 `com.nokia.Gallery` 和 `com.nokia.maemo.meegotouch.GalleryInterface` 发出的公开 `NameOwnerChanged` 信号。开始时两个名称都应空闲。按新所有者的唯一名称查询 PID，不激活应用，也不读取照片内容或应用消息正文。
 2. 板级在每次 `--triggerdefault` 前记录单调时钟。[启动器绑定](launcher-compat.c)只检查已经核验身份的 invoker，由 [Rust](gallery.rs) 把参数末尾分为图库服务、普通图库或未知。适配层只导出数字。原版启动器自行回收子进程，正常退出码与终止信号分开记录。

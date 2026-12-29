@@ -102,11 +102,11 @@ def policy(rules):
                   send_member='req_radio_states_change')
 
 
-def verify(tree, meta, enabled):
+def verify(tree, meta, enabled, *, dbus_send=False):
     mobile = (meta.get('hardware') or {}).get('wcn739') in ('mobile', 'daily')
     daily = (meta.get('hardware') or {}).get('wcn739') == 'daily'
     for name, (source, digest) in PINS.items():
-        selected = enabled or daily or mobile and name in MOBILE
+        selected = enabled or daily or (mobile and name in MOBILE) or (dbus_send and name == 'usr/bin/dbus-send')
         key = ORIGINAL if name == RADIOS and not mobile else name
         require((key in tree.rows) == selected, 'wrong station component '+name)
         if selected:

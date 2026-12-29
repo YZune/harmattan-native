@@ -50,7 +50,7 @@ static int indicator_receipt(int sig, int target) {
 }
 
 static int indicator_signal(int sig) {
-    return (sig != SIGUSR2 || up_welcome()) && indicator_receipt(sig, mpi_pid);
+    return indicator_receipt(sig, mpi_pid) && (sig != SIGUSR2 || up_welcome());
 }
 #else
 static int indicator_signal(int number) {

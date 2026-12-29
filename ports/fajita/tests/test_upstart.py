@@ -18,7 +18,7 @@ def meta():
                 hardware=dict(desktop=True, mcompositor=True, wifi=False))
 
 
-def source(system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False):
+def source(system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False):
     tree = Tree()
     mandatory = ['mandatorybinary /sbin/initctl', 'mandatorybinary /usr/lib/gconf2/gconfd-2',
                  'mandatory /etc/init/xsession/load-launcher.sh']
@@ -26,9 +26,25 @@ def source(system=False, desktop=False, shell=False, haptics=False, policy=False
         mandatory.extend(('mandatory /etc/init/xsession/fifo-to-initctl.conf', 'mandatory /'+stock.FIFO))
         tree.file('etc/init/xsession/fifo-to-initctl.conf', b'stop on stopping xsession\nrespawn\n'
                   b'respawn limit 3 300\noom -3\nexec /etc/init/xsession/fifo-to-initctl.sh\n')
-        tree.file('etc/init/xsession/ui-startup/start-celluid.conf', b'start on VIDEO_END\n')
+        if not cell:
+            tree.file('etc/init/xsession/ui-startup/start-celluid.conf', b'start on VIDEO_END\n')
         tree.file(board.ROOT+board.FIFO_SCRIPT, b'reader', 0o755)
         tree.link('usr/bin/cut', '/bin/busybox')
+    if cell:
+        for launcher, (event, job) in board.LAUNCHES.items():
+            program = board.CELL_JOBS[job][1]
+            args = ' -remote-theme' if job == board.DEVLOCK else ''
+            mandatory += ['mandatorybinary '+program, 'mandatory /etc/init/'+job+'.conf',
+                          'mandatory /etc/init/'+launcher+'.conf']
+            tree.file('etc/init/'+job+'.conf', (
+                'stop on stopping xsession\nrespawn\nrespawn limit 3 300\nreboot\nnice -2\noom -2\n'
+                'test $UPSTART_JOB_RESPAWNED -eq 1 && PAR1=""\n'
+                f'exec /usr/bin/aegis-exec -s -u user -l "exec {program}{args} $PAR1"\n').encode())
+            tree.file('etc/init/'+launcher+'.conf', (
+                f'start on {event}\nstop on stopping xsession\nif [ ! $RUNLEVEL -eq 2 ] ; then\n'
+                'for i in 1 2 3; do\nsleep 5\n/usr/bin/aegis-exec -s -u user -l "dbus-send --session '
+                f'--print-reply --reply-timeout=10000 --dest=com.nokia.{job.split("/")[-1]} '
+                '--type=\\"method_call\\" /org/maemo/m com.nokia.MApplicationIf.launch" || failed=1\n').encode())
     if ohm:
         mandatory.extend(('mandatorybinary /usr/sbin/ohmd', 'mandatory /etc/init/ohmd.conf'))
         tree.file('etc/init/ohmd.conf', b'stop on stopping dbus\nrespawn\nrespawn limit 3 300\nreboot\noom -10\n'
@@ -66,10 +82,11 @@ def source(system=False, desktop=False, shell=False, haptics=False, policy=False
                   b'start --no-wait xsession/mprogressindicator || true\nstart --no-wait xsession/fifo-to-initctl\nstart xsession/timed || true\n'
                   b'start xsession/mthemedaemon || true\nstart xsession/policy-cfd || true\n'
                   b'start xsession/applauncherd PAR1=--boot-mode || true\nstart xsession/mcompositor || true\n'
-                  b'sleep 1\nstart xsession/sysuid || true\nstart xsession/qmkeyd || true\nsleep 1\nstart xsession/mpi-animation || true\n'
+                  b'sleep 1\nstart xsession/sysuid || true\nstart xsession/qmkeyd || true\n'
+                  b'start xsession/devicelockd PAR1=-prestart || true\nsleep 1\nstart xsession/mpi-animation || true\n'
                   b'start xsession/meego-im-uiserver || true\n'
                   b'start xsession/mthome PAR1=-prestart || true\nsleep 3\ninitctl emit --no-wait DESKTOP_READY\n'
-                  b'sleep 1\nstart xsession/immvibed || true\nstart xsession/ngfd || true\n'
+                  b'start xsession/celluid PAR1=-prestart || true\nsleep 1\nstart xsession/immvibed || true\nstart xsession/ngfd || true\n'
                   b'start xsession/mfeedbackd || true\nsleep 1\nsleep 1\ninitctl emit --no-wait GROUP_DESKTOP_DONE\n')
         for name, stop, command in (
             ('dbus', 'dsme_shutdown', '/usr/bin/dbus-daemon --system --nofork'),
@@ -105,7 +122,7 @@ def source(system=False, desktop=False, shell=False, haptics=False, policy=False
                 text += 'respawn\nrespawn limit 3 300\nreboot\n'
             tree.file('etc/init/'+name+'.conf', text.encode())
         for name, signal in zip(board.SIGNALS, ('-16', '-SIGUSR2', '-SIGUSR1'), strict=True):
-            tree.file('etc/init/'+name+'.conf', ('start on ohm-running\nstop on stopping xsession\nkill '+signal+'\n').encode())
+            tree.file('etc/init/'+name+'.conf', ('start on CELLUI_READY and ohm-running and GROUP_DESKTOP_DONE\nstop on stopping xsession\nkill '+signal+'\n').encode())
     if policy:
         for name, entry in ((board.TIMED, 'DAEMON=/usr/bin/timed\nexec $DAEMON $TIMED_OPTS'),
                             (board.CONTEXT, 'exec /usr/sbin/pcfd -c /etc/pcfd.conf'),
@@ -113,25 +130,33 @@ def source(system=False, desktop=False, shell=False, haptics=False, policy=False
             stop = 'stopping xsession' if name == board.CONTEXT else 'core_shutdown'
             text = f'stop on {stop}\nrespawn\nrespawn limit 3 300\nreboot\noom -2\n{entry}\n'
             tree.file('etc/init/'+name+'.conf', text.encode())
-    board.install(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo)
+    board.install(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell)
     return tree
 
 
 def example(history=True, system=False, desktop=False, *, shell=False, haptics=False, policy=False, rejoin=False,
-            media=True, ohm=False, service_recovery=False, fifo=False):
+            media=True, ohm=False, service_recovery=False, fifo=False, cell=False):
     services = board.DESKTOP if desktop else board.HANDOFF if system else board.SERVICES
     group_names = board.DESKTOP_GROUPS if desktop else board.SYSTEM_GROUPS if system else board.GROUPS
     if shell:
-        services = (board.FIFO_JOBS if fifo else board.OHM if ohm else board.POLICY if policy else board.SHELL) | (board.FEEDBACK if haptics else {})
+        services = (board.CELL_JOBS if cell else board.FIFO_JOBS if fifo else board.OHM if ohm else board.POLICY if policy else board.SHELL) | (board.FEEDBACK if haptics else {})
         group_names = (*board.SHELL_GROUPS, board.PLAYER, board.PLAYER_RESULT)
         if fifo:
             group_names += (board.VIDEO_END,)
+        if cell:
+            group_names += (*board.LAUNCHES, board.LOCK_DONE)
     rows = []
     wm, ime = 'xsession/mcompositor', 'xsession/meego-im-uiserver'
     replacements = {wm: (105, 62), ime: (107, 64)} if rejoin else {}
 
     def inner(job):
-        pid = 7+list(services).index(job)
+        order = list(services)
+        if cell:
+            order.remove(board.DEVLOCK)
+            order.remove(board.CELL)
+            order.insert(order.index(ime), board.DEVLOCK)
+            order.insert(order.index('xsession/mthome')+1, board.CELL)
+        pid = 7+order.index(job)
         if fifo and job == board.FIFO:
             return 15
         return pid + (fifo and pid >= 15)
@@ -249,7 +274,7 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
     if not desktop:
         ctl('home')
     if shell:
-        ctl('welcome')
+        ctl('welcome', ['xsession/mwelcome start/running'] if cell else [])
         rows.append('MPI welcome=1 ms=6030')
     running.append(board.NETWORK)
     snapshot('session', len(services), running)
@@ -278,6 +303,10 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
                     modules.insert(list(services).index(name), module)
                 if fifo:
                     modules.insert(list(services).index(board.FIFO), 'libc.so.6')
+                if cell:
+                    for name, module in ((board.DEVLOCK, 'libMssfCryptoQt.so.0'), (board.CELL, 'libcellular-qt.so.1')):
+                        modules.insert(list(services).index(name), module)
+                        rows.extend(['[OK] '+services[name][0]+' owner rc=0', str(inner(name))])
                 names[board.CONTEXT] = 'system com.nokia.policy.pcfd'
                 process('TimeDevice', '/usr/bin/timed', inner(board.TIMED), 'libfajita-time-device.so')
                 rows.extend(['[OK] PR1.3 timed owner rc=0', str(inner(board.TIMED)), 'POLICY input=1 manager=1 context=1'])
@@ -301,6 +330,9 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
         if fifo:
             rows.append('FIFO VIDEO_END=15 player=60')
             running.append(board.VIDEO_END)
+        if cell:
+            rows.append('CELL cell=18.58 18.61 1 lock=18.60 18.65 1 done=18.64')
+            running.extend([*board.LAUNCHES, board.LOCK_DONE])
         rows.extend(['DESK stopped ok=1 gone=1 requested=1', 'MPI reaped=1'])
     if rejoin:
         process('AppGLHub', '/bin/app-gles-hub', 54, 'ld-musl-aarch64.so.1')
@@ -457,6 +489,80 @@ class Upstart(unittest.TestCase):
                 self.assertIn(old, text)
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     board.receipt(text.replace(old, 'missing', 1), candidate)
+
+    def test_cell_prestarts_require_real_welcome_and_completion(self):
+        options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True, cell=True)
+        tree = source(**options)
+        jobs = board.projection(tree, **options)
+        group = jobs[board.ROOT+'xsession/group-desktop.conf']
+        self.assertIn(b'start xsession/qmkeyd\n  start xsession/devicelockd PAR1=-prestart', group)
+        self.assertIn(b'echo 1 > /run/DESKTOP_READY\n  start xsession/celluid PAR1=-prestart', group)
+        self.assertIn(b'start on CELLUI_READY and ohm-running and GROUP_DESKTOP_DONE',
+                      jobs[board.ROOT+'xsession/mwelcome.conf'])
+        self.assertIn(b'start on DEVICE_LOCK_DONE', jobs[board.ROOT+board.LOCK_DONE+'.conf'])
+        for launcher, (event, target) in board.LAUNCHES.items():
+            self.assertIn(f'start on {event} and runlevel RUNLEVEL=2'.encode(), jobs[board.ROOT+launcher+'.conf'])
+            script = jobs[board.ROOT+launcher+'.sh']
+            self.assertIn(b'com.nokia.MApplicationIf.launch', script)
+            self.assertIn(b'--dest=com.nokia.'+target.split('/')[-1].encode(), script)
+            self.assertNotIn(b'emit', script)
+            with self.assertRaises(ValueError):
+                board.launch_script(tree.resolve('etc/init/'+launcher+'.conf').decode().replace('10000', '1'), target)
+        for probe, haptics in (('keyboard', False), ('feedback', True)):
+            candidate = meta() | dict(upstart='cell', probe=probe)
+            text = example(False, **options, haptics=haptics, media=False)
+            result = board.receipt(text, candidate)
+            self.assertEqual(len(result['services']), 30 if haptics else 27)
+            self.assertEqual(result['jobs_stopped'], 48 if haptics else 45)
+            self.assertEqual(result['ui_startup'], dict(cell_attempt=1, lock_attempt=1,
+                                                        cell_ms=30, lock_ms=50, done_ms=60))
+            for old, invalid in (('18.64', '17.90'), ('18.58', '18.61'), ('18.64', '18.6'),
+                                 ('18.61', '18.57'), ('18.65', '18.59'), ('18.64', 'garbage')):
+                with self.assertRaises(ValueError):
+                    board.receipt(text.replace(old, invalid), candidate)
+            for old in ('xsession/mwelcome start/running', '[OK] CellUI owner', '[OK] DeviceLock owner',
+                        'OWNER DeviceLock', 'OWNER CellUI', 'libcellular-qt.so.1', 'libMssfCryptoQt.so.0',
+                        *(name+' start/running' for name in (*board.LAUNCHES, board.LOCK_DONE))):
+                self.assertIn(old, text)
+                with self.subTest(old=old), self.assertRaises(ValueError):
+                    board.receipt(text.replace(old, 'missing', 1), candidate)
+
+    def test_cell_jobs_are_bound_to_mode_user_and_original_triggers(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        import build
+
+        options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True, cell=True)
+        tree = source(**options)
+        with self.assertRaises(ValueError):
+            board.projection(tree, **(options | dict(fifo=False)))
+        self.assertNotIn(board.ROOT+'xsession/group-networks.conf', tree.rows)
+        self.assertNotIn(board.ROOT+'xsession/disable-notifications.conf', tree.rows)
+        self.assertEqual(len(tree.resolve('etc/board-init.conf').splitlines()), 45)
+        paths = {
+            'xsession/mwelcome.conf': b'CELLUI_READY',
+            'xsession/devicelockd.conf': b'respawn limit 3 300',
+            'xsession/celluid.conf': b'exec /init /usr/bin/celluid',
+            'xsession/ui-startup/start-celluid.conf': b'VIDEO_END',
+            'xsession/ui-startup/start-devlock.conf': b'runlevel RUNLEVEL=2',
+            'xsession/ui-startup/start-celluid.sh': b'--dest=com.nokia.celluid',
+            'xsession/ui-startup/start-devlock.sh': b'--dest=com.nokia.devicelockd',
+            board.LOCK_DONE+'.conf': b'start on DEVICE_LOCK_DONE',
+        }
+        with patch.object(stock, 'FIFO_SHA256', board.sha(b'reader')):
+            board.check_jobs(tree, **options)
+            for name, token in paths.items():
+                key = board.ROOT+name
+                row = tree.rows[key]
+                self.assertIn(token, row.data)
+                tree.rows[key] = replace(row, data=row.data.replace(token, b'changed'))
+                with self.subTest(job=name), self.assertRaises(ValueError):
+                    board.check_jobs(tree, **options)
+                tree.rows[key] = row
+        for cell in (False, True):
+            bus = build.session_bus(True, True, extended=True, cell=cell)
+            for name in ('celluid', 'devicelockd'):
+                self.assertEqual(bus.count(f'<allow own="com.nokia.{name}"/>'.encode()), int(cell))
 
     def test_original_subscribers_must_receive_both_presses(self):
         def sample(phase, peer):
@@ -621,6 +727,8 @@ class Upstart(unittest.TestCase):
                                    ('policy-recovery', ('keyboard',)), ('ohm', ('keyboard', 'history', 'media', 'feedback')),
                                    ('ohm-graphics', ('keyboard',)), ('ohm-recovery', ('keyboard',)),
                                    ('fifo', ('keyboard', 'media', 'history', 'feedback')),
+                                   ('cell', ('keyboard', 'media', 'history', 'feedback')),
+                                   ('cell-graphics', ('keyboard',)), ('cell-recovery', ('keyboard',)),
                                    ('fifo-graphics', ('keyboard',)), ('fifo-recovery', ('keyboard',))]:
             for probe in probes:
                 self.assertTrue(receiver.wide_ui_report(meta() | dict(upstart=generation, probe=probe)))
@@ -930,10 +1038,16 @@ class Upstart(unittest.TestCase):
                 jobs = list(csv.DictReader(stream, delimiter='\t'))
             self.assertEqual(len(jobs), 147)
             self.assertEqual({j['job'] for j in jobs if j['projection'] != 'excluded'},
-                             set(board.FIFO_JOBS | board.FEEDBACK | board.ANIMATION) | set(board.SHELL_GROUPS))
+                             set(board.CELL_JOBS | board.FEEDBACK | board.ANIMATION) | set(board.SHELL_GROUPS) | set(board.LAUNCHES))
             data = (output/'edges.tsv').read_text()
             self.assertIn('xsession\tpossible emit\tXSESSION_DEFAULT_STARTING\n', data)
             self.assertIn('xsession/init-done\temit\tINIT_DONE\n', data)
             self.assertEqual(data.count('\tload\t'), 22)
             self.assertEqual([line for line in data.splitlines() if line.endswith('\tstart on\tVIDEO_END')],
                              ['xsession/ui-startup/start-celluid\tstart on\tVIDEO_END'])
+            for name, (event, _) in board.LAUNCHES.items():
+                self.assertIn(f'{name}\tstart on\t{event}\n', data)
+            for event in ('CELLUI_READY', 'VIDEO_END', 'PIN_CODE_DONE', 'DEVICE_LOCK_DONE'):
+                self.assertIn(f'/{stock.FIFO}\tfifo emit\t{event}\n', data)
+            self.assertIn('xsession/mwelcome\tstart on\tCELLUI_READY and ohm-running and GROUP_DESKTOP_DONE\n', data)
+            self.assertIn('xsession/group-networks\tstart on\tDEVICE_LOCK_DONE\n', data)

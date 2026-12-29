@@ -23,6 +23,16 @@ static void start_session_jobs(void) {
         say("UP session=failed\n");
         return;
     }
+    process_report(up_owners[UP_CELL], "CellUI", "libcellular-qt.so.1");
+    process_report(up_owners[UP_DEVLOCK], "DeviceLock", "libMssfCryptoQt.so.0");
+    for (int slot = UP_DEVLOCK; slot <= UP_CELL; ++slot) {
+        char expected[32];
+        snprintf(expected, sizeof expected, "%d\n", up_owners[slot]);
+        run(slot == UP_CELL ? "CellUI owner" : "DeviceLock owner",
+            (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                       "org.freedesktop.DBus.GetConnectionUnixProcessID",
+                       slot == UP_CELL ? "com.nokia.celluid" : "com.nokia.devicelockd", NULL}, expected);
+    }
     pid_t *targets[] = {&miner, &session_agent, &contactsd, &history,
                         &clipboard, &smartsearch, &feedengine};
     _Static_assert(sizeof targets / sizeof *targets == UP_FIFO-UP_HOME-1, "Upstart service observers");

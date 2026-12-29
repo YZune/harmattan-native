@@ -4,7 +4,7 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-const SERVICES: usize = 29;
+const SERVICES: usize = 31;
 const INIT: usize = SERVICES;
 const CLIPBOARD: usize = 21;
 const XORG: i32 = 3;
@@ -19,8 +19,22 @@ const KEYS: i32 = 14;
 const KEYBOARD: i32 = 15;
 const HOME: i32 = 16;
 const FIFO: usize = 24;
-const FEEDBACK: core::ops::RangeInclusive<i32> = 25..=27;
-const PLAYER: i32 = 28;
+const DEVLOCK: usize = 25;
+const CELL: usize = 26;
+const FEEDBACK: core::ops::RangeInclusive<i32> = CELL as i32 + 1..=29;
+const PLAYER: i32 = 30;
+
+fn launch_script(job: &[u8]) -> Option<&'static core::ffi::CStr> {
+    match job {
+        b"xsession/ui-startup/start-celluid" => {
+            Some(c"/etc/init/xsession/ui-startup/start-celluid.sh")
+        }
+        b"xsession/ui-startup/start-devlock" => {
+            Some(c"/etc/init/xsession/ui-startup/start-devlock.sh")
+        }
+        _ => None,
+    }
+}
 
 // Only jobs needing a handoff receive a log and their own board channels.
 // No display controller, render node, USB or physical input descriptors.
@@ -262,6 +276,7 @@ impl Snapshot {
             && self.owners[..=HOME as usize].iter().all(|r| r.inner > 1)
             && self.owners[HOME as usize].inner == home
             && self.owners[FIFO].inner > 1
+            && self.owners[DEVLOCK].inner > 1
             && self.owners[PLAYER as usize].inner > 1
     }
 
@@ -402,6 +417,12 @@ mod native {
         ffi::{CStr, c_char},
         ptr,
     };
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn up_launch(job: *const c_char) -> *const c_char {
+        // SAFETY: PID 1 has checked the presence of UPSTART_JOB.
+        launch_script(unsafe { CStr::from_ptr(job) }.to_bytes()).map_or(ptr::null(), CStr::as_ptr)
+    }
 
     #[unsafe(no_mangle)]
     unsafe extern "C" fn up_signal(job: *const c_char, pid: *const c_char, value: &mut i32) -> i32 {
@@ -709,14 +730,18 @@ mod native {
 
     #[unsafe(no_mangle)]
     extern "C" fn up_welcome() -> i32 {
-        (up_ohm_poll(1200) == 1 && control(c"welcome", &[c"emit", c"fajita-welcome-ready"])) as i32
+        (up_ohm_poll(1200) == 1 && control(c"welcome", &[c"status", c"xsession/mwelcome"])) as i32
     }
 
     #[unsafe(no_mangle)]
     extern "C" fn up_session() -> i32 {
         // GROUP_DESKTOP_DONE releases the original load launcher after the
         // normal three plus three seconds. Keep its existing ten-second budget.
-        observe(c"session", persistent(), 320) as i32
+        let ok = observe(c"session", persistent(), 320);
+        if !ok {
+            control(c"stalled", &[c"list"]);
+        }
+        ok as i32
     }
 
     fn confirm(slot: i32, label: &CStr, job: &CStr, after: &Snapshot) -> bool {
@@ -1042,6 +1067,23 @@ mod tests {
     }
 
     #[test]
+    fn only_user_mode_launchers_have_scripts() {
+        assert_eq!(
+            launch_script(b"xsession/ui-startup/start-celluid"),
+            Some(c"/etc/init/xsession/ui-startup/start-celluid.sh")
+        );
+        assert_eq!(
+            launch_script(b"xsession/ui-startup/start-devlock"),
+            Some(c"/etc/init/xsession/ui-startup/start-devlock.sh")
+        );
+        assert_eq!(launch_script(b"xsession/celluid"), None);
+        assert_eq!(
+            launch_script(b"xsession/ui-startup/start-devlock/extra"),
+            None
+        );
+    }
+
+    #[test]
     fn player_is_a_required_child_until_home_and_must_leave_by_final() {
         assert_eq!(launcher_main(GCONF, 5), Some(true));
         assert_eq!(launcher_main(GCONF, 6), Some(false));
@@ -1051,7 +1093,7 @@ mod tests {
             outer: 34,
             inner: 1,
         };
-        for i in 0..=FIFO {
+        for i in 0..=CELL {
             s.owners[i] = Owner {
                 outer: 100 + i as i32,
                 inner: 10 + i as i32,
@@ -1066,13 +1108,22 @@ mod tests {
         s.owners[FIFO] = Owner::default();
         assert!(!s.playing(26));
         s.owners[FIFO] = reader;
+        let lock = s.owners[DEVLOCK];
+        s.owners[DEVLOCK] = Owner::default();
+        assert!(!s.playing(26));
+        s.owners[DEVLOCK] = lock;
         assert!(s.playing(26));
         assert!(!s.playing(25));
-        assert!(s.matches(FIFO + 1, true));
+        let cell = s.owners[CELL];
+        s.owners[CELL] = Owner::default();
+        assert!(s.playing(26)); // Cell UI follows Home and DESKTOP_READY.
+        assert!(!s.matches(CELL + 1, true));
+        s.owners[CELL] = cell;
+        assert!(s.matches(CELL + 1, true));
         assert!(!s.matches(PLAYER as usize, true));
-        assert!(!s.ready(FIFO + 1));
+        assert!(!s.ready(CELL + 1));
         s.owners[PLAYER as usize] = Owner::default();
-        assert!(s.ready(FIFO + 1));
+        assert!(s.ready(CELL + 1));
     }
 
     #[test]
@@ -1151,7 +1202,7 @@ mod tests {
             [4, 3, 1, 2]
         );
         for slot in 0..SERVICES as i32 {
-            let allowed = matches!(slot, 3 | 9 | 11..=13 | 15 | 16 | 25..=28);
+            let allowed = matches!(slot, 3 | 9 | 11..=13 | 15 | 16 | 27..=30);
             assert_eq!(up_client(slot, slot as u8, 15, 0, 0), i32::from(allowed));
             assert_eq!(up_client(slot, slot as u8 + 1, 15, 0, 0), 0);
             assert_eq!(up_client(slot, slot as u8, 1, 0, 0), 0);

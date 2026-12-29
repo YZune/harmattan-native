@@ -192,7 +192,6 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     import pr13_layer
     pr13_layer.verify(folder, tree, meta)
     import upstart
-    upstart.verify(tree, meta)
     appgles.verify_reference(tree, meta)
     import hot_time
     hot_time.verify(tree, meta, folder)
@@ -324,6 +323,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             tree.file(name, late[name])
         require(resources == hardware.desktop_resources(tree, meta['sources'], game=game),
                 'incomplete system resources')
+    upstart.verify(tree, meta)
     for name in angrybirds.LATE | retail_ui.RESIDENT_LATE:
         if name in late:
             tree.file(name, late[name], 0o755)
@@ -383,7 +383,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         provider = 'usr/share/contextkit/providers/fajita.context'
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
                 session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings') or extra.get('wcn739') in ('mobile', 'daily'),
-                            game=game, terminal='meego_terminal' in meta, phone=extra.get('wcn739') in wcn739.HANDSET) and
+                            game=game, terminal='meego_terminal' in meta, phone=extra.get('wcn739') in wcn739.HANDSET,
+                            cell=meta.get('upstart') in upstart.CELL_MODES) and
                 (tree.resolve(provider) if provider in tree.rows else None) ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
                                                         or hardware.connection_mode(extra)),
@@ -1418,9 +1419,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                    else None)
         result['ui_trace'] = replay_trace.check(session, text, version=meta['trace_version'], retain=events,
                                                 restart=restart)
-        if meta.get('upstart') in ('policy', 'ohm', 'fifo') and meta.get('probe') == 'history':
+        if meta.get('upstart') in ('policy', 'ohm', 'fifo', 'cell') and meta.get('probe') == 'history':
             upstart.check_phone_handoff(text, events)
-        if meta.get('upstart') == 'fifo' and meta.get('probe') == 'media':
+        if meta.get('upstart') in ('fifo', 'cell') and meta.get('probe') == 'media':
             gallery = result['retail_ui']['media']['gallery']
             gallery['foreground_us'] = pr13_layer.gallery_windows(text, events)
         if check_queue:

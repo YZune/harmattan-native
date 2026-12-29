@@ -150,7 +150,7 @@ static pid_t launch(const char *, char *const []);
 #ifdef PR13_UPSTART
 extern int up_graphics(int);
 enum { UP_X = 3, UP_OHM = 6, UP_SENSOR, UP_TIMED, UP_THEME, UP_CONTEXT, UP_LAUNCHER, UP_WM, UP_SYSUI, UP_KEYS,
-       UP_IME, UP_HOME, UP_FIFO = 24, UP_IMM, UP_NGF, UP_MFD, UP_PLAYER };
+       UP_IME, UP_HOME, UP_FIFO = 24, UP_DEVLOCK, UP_CELL, UP_IMM, UP_NGF, UP_MFD, UP_PLAYER };
 extern int up_welcome(void);
 #endif
 

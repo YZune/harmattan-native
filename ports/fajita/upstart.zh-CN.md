@@ -10,7 +10,7 @@
 python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 ```
 
-`jobs.tsv` 逐项记录 147 个任务的 SHA-256、审查分组和变量。`edges.tsv` 包含 370 条静态引用，覆盖任务条件、命令、运行级别、加载列表和两个辅助脚本。保留条件表达式，区分明确的调用、变量候选值和运行时枚举。六项回放合计使用原版 29 个服务定义、12 个组或辅助任务。服务定义包括短时运行的播放器和只在反馈回放启用的 3 个服务。其余 106 项标为 `excluded`，仅表示未交给本次 Upstart。现有板级启动和按需激活情况需另查。
+`jobs.tsv` 逐项记录 147 个任务的 SHA-256、审查分组和变量。`edges.tsv` 包含 370 条静态引用，覆盖任务条件、命令、运行级别、加载列表和两个辅助脚本。保留条件表达式，区分明确的调用、变量候选值和运行时枚举。六项回放合计使用原版 31 个服务定义、14 个组或辅助任务。服务定义包括短时运行的播放器和只在反馈回放启用的 3 个服务。其余 102 项标为 `excluded`，仅表示未交给本次 Upstart。现有板级启动和按需激活情况需另查。
 
 | 原版路径 | 关键依赖和 6T 边界 |
 | --- | --- |
@@ -22,7 +22,7 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 | 解锁与首启 | FIFO 把 `VIDEO_END` 交给 celluid 启动任务。`PIN_CODE_DONE` 进入设备锁流程，`DEVICE_LOCK_DONE` 才触发网络组。`NETWORKS_STARTED` 进入首启判断，`MSTARTUP_DONE` 启动网络应用组。无 SIM、PIN、锁码和首次配置各自需要实际产生的事件。 |
 | 完成条件 | `NETWORK_APPS_STARTED` 触发运营商步骤。运营商完成后还需 `CONNDLGS_READY` 才能进入 Cherry 和滑动教程。教程完成后启动桌面并发出 `DESKTOP_VISIBLE`。它与 `LOAD_LAUNCHER_DONE`、`NETWORK_APPS_STARTED` 同时满足才有 `BASE_BOOT_DONE`。第三方应用组动态读取 `/etc/init/apps`，随后 `EXT_APPS_STARTED → init-done → INIT_DONE`。 |
 
-缺少板级就绪条件时，要从最早的缺口排查。原版的擦除、刷写、设备锁、联网、重启与首次启动写入均未放入实验。未发送虚构的 BME、解锁、联网或整机完成信号。
+缺少板级就绪条件时，要从最早的缺口排查。原版的擦除、刷写、持久化锁定设置、联网、重启与首次启动写入均未放入实验。未发送虚构的 BME、解锁、联网或整机完成信号。
 
 ## 系统与会话任务
 
@@ -30,7 +30,7 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 
 板级 PID 1 准备内存文件系统，保留独立超时保护和返回引导程序的职责。**两条总线启动前**，它先在独立的 PID、挂载和 UTS 命名空间里启动原版 ARM32 `/sbin/init`，作为内部 PID 1。桌面工作进程加入内部 PID 命名空间，保留自己的硬件挂载。这样两条总线、桌面和托管服务能识别彼此的进程号。若客户端留在总线守护进程的 PID 命名空间之外，查询它的进程号可能得到 0。桌面工作进程保留外层 proc 目录描述符以核对父子关系。各方共用内存中的 `/dev/shm`。Xorg 保留独立网络命名空间，其他客户端共用离线网络命名空间。
 
-[构建器](upstart.py)用锁定的 N9 零售卷核验原版任务、启动器脚本、init、initctl、libnih、libnih-dbus 和加载脚本。40 个任务（反馈回放为 43 个）和 39 条适用的强制检查分别只读挂入内部 `/etc/init` 与 `/etc/init.conf`。总数包含分别记录 `VIDEO_END` 和播放器退出结果的两个板级任务。每个服务的任务名和程序路径固定配对。FIFO 读取脚本在内部以 root 运行。对用户服务，适配程序清空附加组，切换到 UID/GID 1000，再用原版程序替换当前进程。服务主进程是原版 init 的直接子进程。原版二进制、素材和零售卷均保持不变。
+[构建器](upstart.py)用锁定的 N9 零售卷核验原版任务、启动器脚本、init、initctl、libnih、libnih-dbus 和加载脚本。45 个任务（反馈回放为 48 个）和 45 条适用的强制检查分别只读挂入内部 `/etc/init` 与 `/etc/init.conf`。总数包含分别记录 `VIDEO_END`、播放器退出结果和 `DEVICE_LOCK_DONE` 的三个板级任务。每个服务的任务名和程序路径固定配对。FIFO 读取脚本在内部以 root 运行。对用户服务，适配程序清空附加组，切换到 UID/GID 1000，再用原版程序替换当前进程。服务主进程是原版 init 的直接子进程。原版二进制、素材和零售卷均保持不变。
 
 | 触发条件 | 原版启动链 | 6T 适配边界 |
 | --- | --- | --- |
@@ -40,34 +40,54 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 | 运行级别与 `fajita-mode-ready` | `group-dsme` 以 `BOOTSTATE=USER` 和 `DSME_INIT=1` 启动 `dsme`。 | 原版 `dsme-server` 加载 heartbeat、dbusproxy、state、iphb 和 dbusautoconnector。6T 通过一次性 Unix 套接字提供心跳，首次发送前核对对端 PID、UID 和 GID。继续隔离 N9 硬件看门狗监督程序和电源控制模块。 |
 | `started group-dsme` 与 `fajita-sensors-ready` | IP 心跳套接字就绪后，`group-mce` 按原版顺序启动 `mce`、`ohmd` 和 `sensord`。 | 必须收到真实环境光、接近和加速度样本。映射 APDS 节点与编号匹配的 evdev `eventN`、`inputN/poll`。物理 sysfs 只绑定该轮询间隔。MCE 继续使用私有输入流和内存中的背光接口。 |
 | `started xomap`、`stopped tracker-init RESULT=ok` 与 `fajita-desktop-ready` | `xsession` 在普通用户路径发出 `XSESSION_DEFAULT_STARTING`。 | 先准备启动动画 FIFO、渲染进程和传递描述符的套接字。板级继续配置用户环境，尚未接入 Aegis 及完整的 Xsession 脚本。 |
-| `XSESSION_DEFAULT_STARTING` | `xsession/group-desktop` 异步请求 `mprogressindicator` 和 `fifo-to-initctl`，随后启动 `timed`、`mthemedaemon`、`policy-cfd`、`applauncherd PAR1=--boot-mode` 和 `mcompositor`。等一秒启动 `sysuid` 和 `qmkeyd`，再等一秒启动 `mpi-animation`、`meego-im-uiserver` 和 `mthome PAR1=-prestart`。 | 保留原版主题套接字别名和启动器脚本预留的 50 字节参数空间。开机模式推迟 booster 缓存预热，键盘启动后核对 `/tmp/boostm`。 |
-| Home 预启动三秒后 | 发出 `DESKTOP_READY`，等一秒。在反馈回放中依次启动 `immvibed`、`ngfd` 和 `mfeedbackd`，最后两次各等一秒，发出 `GROUP_DESKTOP_DONE`。 | 只有反馈回放提供 6T 振动驱动和对应的设备节点。 |
+| `XSESSION_DEFAULT_STARTING` | `xsession/group-desktop` 异步请求 `mprogressindicator` 和 `fifo-to-initctl`，随后启动 `timed`、`mthemedaemon`、`policy-cfd`、`applauncherd PAR1=--boot-mode` 和 `mcompositor`。等一秒启动 `sysuid`、`qmkeyd` 和 `devicelockd PAR1=-prestart`，再等一秒启动 `mpi-animation`、`meego-im-uiserver` 和 `mthome PAR1=-prestart`。 | 保留原版主题套接字别名和启动器脚本预留的 50 字节参数空间。开机模式推迟 booster 缓存预热，键盘启动后核对 `/tmp/boostm`。 |
+| Home 预启动三秒后 | 发出 `DESKTOP_READY`，启动 `celluid PAR1=-prestart`，等一秒。在反馈回放中依次启动 `immvibed`、`ngfd` 和 `mfeedbackd`，最后两次各等一秒，发出 `GROUP_DESKTOP_DONE`。 | 只有反馈回放提供 6T 振动驱动和对应的设备节点。 |
 | `GROUP_DESKTOP_DONE` | 原版加载脚本依次启动文件索引、OHM 会话代理、contactsd、commhistoryd、剪贴板和 SmartSearch。网络应用组只启动离线 FeedEngine。 | 本次用这个事件代替 `BASE_BOOT_DONE` 触发 `signal-applauncherd`，离线 FeedEngine 也共用这个事件。不发出 `BASE_BOOT_DONE` 或 `MSTARTUP_DONE`。 |
 
 ### 让 Upstart 启动桌面
 
-构建器按顺序核对锁定的 `group-desktop` 脚本和所选命令。N9 的 26 个直接启动项中，12 个在组内执行，反馈回放为 15 个。会话总线提前启动，Xorg 按 N9 的分工放在 `group-x`。25 个常驻服务（反馈回放为 28 个）是整个实验的合计，启动动画播放器单独核对。
+构建器按顺序核对锁定的 `group-desktop` 脚本和所选命令。N9 的 26 个直接启动项中，14 个在组内执行，反馈回放为 17 个。会话总线提前启动，Xorg 按 N9 的分工放在 `group-x`。27 个常驻服务（反馈回放为 30 个）是整个实验的合计，启动动画播放器单独核对。
 
-反馈回放中还有 11 个直接启动项未在组内执行。下表省略 `xsession/` 前缀。
+反馈回放中还有 9 个直接启动项未在组内执行。下表省略 `xsession/` 前缀。
 
 | 原版任务 | 目前的处理方式 |
 | --- | --- |
 | `dbus` | 已交给 Upstart 管理。传输离线扩展包前就要发布会话地址。 |
 | `extra-modules`、`wl1271-cal`、`usb_moded` | 前两个依赖 OMAP3 和 WL12xx 硬件。USB 继续专用于配对传输和返回。 |
-| `devicelockd`、`mstartup`、`cherryui`、`celluid` | 依赖设备锁、首启检查或蜂窝状态，离线回放未预启动这些程序。 |
+| `mstartup`、`cherryui` | 离线回放未接入首次启动设置和网络组。 |
 | `signond-launch`、`wlancond`、`wappushd` | 单点登录激活、Wi-Fi 策略和 WAP 推送留在离线测试范围之外。 |
 
 [图形接口](desktop_jobs.h)为每个任务分配一个仅 root 可用的 Unix 套接字，让播放器和主题服务可以按任意顺序连接。传递日志及设备描述符前，板级核对对端身份、可执行文件和任务编号。applauncherd 加入 apps 控制组，Xorg、合成器、sysuid、输入法和 Home 加入 UI 控制组。Xorg 接收渲染与扫描通道和光栅缓冲区，播放器和合成器分别接收自己的渲染通道和共享内存，Home 接收卡片通道。物理面板、X 桥接和 GPU 工作进程仍由板级管理。X 和反馈映射只接触转换后的虚拟触摸设备。
 
-Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。确认 `start/running` 后，板级按照原版 `xsession/ui-startup/start-desktop` 的调用方式，向 `com.nokia.meegotouchhome` 的 `/org/maemo/m` 调用 `com.nokia.MApplicationIf.launch`。教学、锁屏和蜂窝流程尚不完整，不伪造 `SWIPE_TUTORIAL_DONE` 或 `DESKTOP_VISIBLE`。两个桌面事件成功发出且达到原版最短等待时间后，才向启动动画播放器发送欢迎信号。
+Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。确认 `start/running` 后，板级按照原版 `xsession/ui-startup/start-desktop` 的调用方式，向 `com.nokia.meegotouchhome` 的 `/org/maemo/m` 调用 `com.nokia.MApplicationIf.launch`。教学和首次设置流程尚不完整，不伪造 `SWIPE_TUTORIAL_DONE` 或 `DESKTOP_VISIBLE`。单独核对两个桌面事件和已有的欢迎动画时间窗口。
 
-三个信号任务通过原版 `initctl status` 查找目标。适配层核对信号、父进程、可执行文件及已安装的处理函数，再通过内核进程描述符发送信号。`mpi-animation` 给播放器发送信号 16，`signal-applauncherd` 给启动器发送 `SIGUSR1`。`mwelcome` 等待 `ohm-running`、`GROUP_DESKTOP_DONE` 和板级事件 `fajita-welcome-ready`，在 Home 启动请求至少六秒后向播放器发送 `SIGUSR2`。不伪造 `CELLUI_READY`。
+三个信号任务通过原版 `initctl status` 查找目标。适配层核对信号、父进程、可执行文件及已安装的处理函数，再通过内核进程描述符发送信号。`mpi-animation` 给播放器发送信号 16，`signal-applauncherd` 给启动器发送 `SIGUSR1`。`mwelcome` 按原版条件 `CELLUI_READY and ohm-running and GROUP_DESKTOP_DONE` 向播放器发送 `SIGUSR2`。PID 1 核对信号回执和任务运行状态。此前 FIFO 版使用额外的板级事件 `fajita-welcome-ready`。
 
 ### 从欢迎动画到 VIDEO_END
 
 板级以 root 创建 `/var/run/upstart.fifo`，组为 1000，权限为 0620，不打开读端或写端。任务保留原版停止条件、OOM 调整和 300 秒内最多重启三次的限制，直接执行原版 exec 行，略过创建全员可写管道的分支。Home 预启动时核对 BusyBox 解释器、脚本完整参数、内部父进程、身份和标准输入指向的管道 inode。两次完整快照必须确认同一个主进程。
 
-原版脚本逐字节保留，读到播放器的消息后调用 `initctl emit --no-wait VIDEO_END`。147 个原版作业中，只有 `xsession/ui-startup/start-celluid` 消费这条事件。它检查运行级别 2，可能拉起或重启 celluid，本批不放入活动目录。独立观察任务在事件到达时读取脚本和播放器的状态。[Rust](upstart/lib.rs) 校验两条完整回执和两个在运行的 PID，[板级](startup_session.h)才请求播放器按现有方式停止。后续不模拟解锁、蜂窝就绪或开机完成。验收要求播放器正常退出、收到 `stopped xsession/mprogressindicator` 的成功结果、内核进程描述符可读、渲染进程正常退出，且原有影片、显示采样和时序检查全部通过。超时保护仍可终止卡住的播放器，出现超时即判失败。
+原版脚本逐字节保留，读到播放器的消息后调用 `initctl emit --no-wait VIDEO_END`。147 个原版作业中，只有 `xsession/ui-startup/start-celluid` 消费这条事件。活动目录已包含它和下一项启动任务 `xsession/ui-startup/start-devlock`。独立观察任务在事件到达时读取脚本和播放器的状态。[Rust](upstart/lib.rs) 校验两条完整回执和两个在运行的 PID，[板级](startup_session.h)才请求播放器按现有方式停止。验收要求播放器正常退出、收到 `stopped xsession/mprogressindicator` 的成功结果、内核进程描述符可读、渲染进程正常退出，且原有影片、显示采样和时序检查全部通过。超时保护仍可终止卡住的播放器，出现超时即判失败。
+
+### 从 VIDEO_END 到 DEVICE_LOCK_DONE
+
+影片结束前两个原版进程都已启动。正常路径沿用同一个内部 init、FIFO 读取进程和会话总线。
+
+| 触发点 | 原版任务 | 核验依据 |
+| --- | --- | --- |
+| `qmkeyd` 之后 | `xsession/devicelockd` 带 `-remote-theme -prestart` 启动。 | PID 早于输入法，同一个内部 PID 持有 `com.nokia.devicelockd`。 |
+| `DESKTOP_READY` 之后 | `xsession/celluid` 带 `-prestart` 启动，经 FIFO 发出 `CELLUI_READY`。 | PID 晚于 Home，早于反馈服务和加载队列。进程持有 `com.nokia.celluid`，原版欢迎任务的条件必须满足。 |
+| `VIDEO_END` | `xsession/ui-startup/start-celluid` 唤醒蜂窝界面服务。 | 会话总线调用必须成功返回。 |
+| `PIN_CODE_DONE` | `xsession/ui-startup/start-devlock` 唤醒设备锁服务。 | 调用发生在前一项发起之后，且必须成功返回。 |
+| `DEVICE_LOCK_DONE` | 板级任务记录事件到达时间。 | 两个启动任务和观察任务都须从等待转为运行，随 `xsession` 停止。离线回放不启动 `group-networks` 和 `disable-notifications`。 |
+
+两个服务保留原版优先级、OOM 调整、会话停止条件和 300 秒内最多重启三次的限制。重启时去掉 `-prestart`。RAM 系统略去重启整机的指令。内部 init 已收到 `runlevel RUNLEVEL=2`，两个唤醒任务直接匹配这个事件，无需读取 utmp。[用户身份适配](init.c) 沿用板级用户环境，替代 `aegis-exec`。[Rust](upstart/lib.rs) 只接受两个固定脚本路径。隔离的系统总线额外允许注册四个服务名，不新增方法调用权限。整个过程不访问手机凭据或持久化设备锁设置。
+
+两个脚本都用原版 `dbus-send` 在 `/org/maemo/m` 调用 `com.nokia.MApplicationIf.launch`，保留 10 秒应答超时、最多三次尝试和 5 秒重试间隔。三次失败就判定交接失败，略去原版强制替换预启动进程的兜底分支，避免新进程掩盖交接失败。记录尝试次数，通过 `/proc/uptime` 记录调用与返回时间，精度为 10 毫秒，不保存回复正文。服务可能在调用方收到应答前就发出事件，因此按两次调用的发起时间和最终事件时间检查顺序。
+
+本轮使用全新的 RAM 用户目录，未接入蜂窝后端。原版 ARM32 `celluid` 等待蜂窝服务时，为 `QueryManager::startResponseTimeout()` 设置 10,000 毫秒的 Qt 单次定时器，时长与实测两次调用的间隔吻合。板级没有用定时器或模拟 PIN 完成事件放行设备锁。本轮只验收启动链，实体 SIM 状态、输入 PIN、输入设备锁码和首次设置都待验证。
+
+原版 `liblockui.so` 引用了 `LockWindow::setOrientationAngle(M::OrientationAngle)`。该 ARM 跳转槽需要强符号，锁定的零售文件系统内未找到对应导出。首轮构建止于 ELF 检查。保留检查，找到并验证原始实现前，活动服务目录暂不加载这个界面插件。已有的 sysuid 锁屏回放覆盖另一个组件。媒体实验的完整原版只读层保持不变。
 
 ### OHM、时钟与按键
 
@@ -117,11 +137,11 @@ PR1.3 收到 `stopping xsession/mcompositor` 后停止输入法。只有合成�
 | 本地联系人、通信历史和故障恢复 | `--offline --replay-739 history --pr13-upstart` |
 | 图库、音频、播放列表 | `--offline --replay-739 media --pr13-layer "$PRIVATE/retail.z" --pr13-upstart` |
 
-先用 `verify.py "$RUN" --rootfs "$ROOTFS" --check-shader` 核对原件和镜像。为每个已核验的镜像新建私有配对配置，保留机型、USB 身份与双槽预期，绑定本次镜像和扩展包摘要，设 `ui_check` 为 `true`，普通回放的 `upstart` 设为 `"fifo"`，图形恢复诊断设为 `"fifo-graphics"`，服务恢复诊断设为 `"fifo-recovery"`。保留的 OHM 版本使用 `"ohm"`、`"ohm-graphics"` 和 `"ohm-recovery"`。更早的策略版本依次使用 `"policy"`、`"recovery"` 和 `"policy-recovery"`。媒体回放另设 `pr13_sha256`。上一批桌面服务版本使用 `"shell"`。此前 17、13 和 8 服务版本分别使用 `"desktop"`、`"system"` 和 `true`，各代配置不能互换。执行配对预检，按 `--ui-check-once` 启动一次。返回后在前述验证命令上加 `--capture "$RUN/status" --require-hardware --probe "$PROBE"`，按实际回放选 `keyboard`、`feedback`、`media` 或 `history`。单独核对配对返回记录和双槽。恢复默认路径时直接选择已有普通离线镜像和对应配置。
+先用 `verify.py "$RUN" --rootfs "$ROOTFS" --check-shader` 核对原件和镜像。为每个已核验的镜像新建私有配对配置，保留机型、USB 身份与双槽预期，绑定本次镜像和扩展包摘要，设 `ui_check` 为 `true`，普通回放的 `upstart` 设为 `"cell"`，图形恢复诊断设为 `"cell-graphics"`，服务恢复诊断设为 `"cell-recovery"`。此前的 FIFO 版本依次使用 `"fifo"`、`"fifo-graphics"` 和 `"fifo-recovery"`。保留的 OHM 版本使用 `"ohm"`、`"ohm-graphics"` 和 `"ohm-recovery"`。更早的策略版本依次使用 `"policy"`、`"recovery"` 和 `"policy-recovery"`。媒体回放另设 `pr13_sha256`。上一批桌面服务版本使用 `"shell"`。此前 17、13 和 8 服务版本分别使用 `"desktop"`、`"system"` 和 `true`，各代配置不能互换。执行配对预检，按 `--ui-check-once` 启动一次。返回后在前述验证命令上加 `--capture "$RUN/status" --require-hardware --probe "$PROBE"`，按实际回放选 `keyboard`、`feedback`、`media` 或 `history`。单独核对配对返回记录和双槽。恢复默认路径时直接选择已有普通离线镜像和对应配置。
 
-[接收端](receiver.py)和[离线校验器](verify.py)按 [init](init.c) 对应版本的缓冲区接收报告。系统服务版、桌面版、`shell`、`policy`、`ohm` 及其恢复诊断版本为任务快照预留 64 KiB。最早的 8 服务版保持 48 KiB。所有版本都为结束空字符保留一个字节，必须收到完整退出记录。
+[接收端](receiver.py)和[离线校验器](verify.py)按 [init](init.c) 对应版本的缓冲区接收报告。系统服务版、桌面版、`shell`、`policy`、`ohm`、`fifo`、`cell` 及其恢复诊断版本为任务快照预留 64 KiB。最早的 8 服务版保持 48 KiB。所有版本都为结束空字符保留一个字节，必须收到完整退出记录。
 
-验收要求九次 `initctl list`。启动前、系统总线与 GConf 启动后、会话总线启动后、Xorg 启动后、DSME 启动后、MCE、OHM 和 sensord 启动后、桌面和加载队列启动后、回放结束和停止后，常驻服务数应依次为 0、2、3、4、5、8、25、25、0。反馈回放两次完整快照均应为 28 个。Home 预启动时另外用 `initctl status` 核对播放器，最终快照要求播放器已退出。
+验收要求九次 `initctl list`。启动前、系统总线与 GConf 启动后、会话总线启动后、Xorg 启动后、DSME 启动后、MCE、OHM 和 sensord 启动后、桌面和加载队列启动后、回放结束和停止后，常驻服务数应依次为 0、2、3、4、5、8、27、27、0。反馈回放两次完整快照均应为 30 个。Home 预启动时另外用 `initctl status` 核对播放器，最终快照要求播放器已退出。
 
 仅历史回放在界面回放和合成记录写入进程正常退出后测试剪贴板异常退出。通过内核进程描述符限定到本轮剪贴板实例。图形恢复诊断另外注入上文所列的两次故障。六项回放最后均须正常停止。所有过程均限临时 RAM。
 
@@ -166,6 +186,25 @@ PR1.3 收到 `stopping xsession/mcompositor` 后停止输入法。只有合成�
 4. 同步等待插件会卡住桌面启动。该轮原版 init 已启动八个早期服务，未返回图像。改为启动桌面时异步接收请求，最迟在原有欢迎检查时等待 1,200 毫秒。核对原版信号回执，保留原来的动画时间窗口。
 5. 接入插件并异步接收后，首次完整卷回放多派发了一次图库启动请求。第二个进程拥有总线名并显示两张照片。相同代码的一次独立回放通过。未确认第一个进程未取得服务名的原因，保留单次冷启动的验收规则。
 6. 反馈回放中，首次检查插件请求已晚至 Home 进程交接。对端身份匹配，但回执失败，欢迎信号缺失。修正后在各个桌面任务交接前后都非阻塞检查请求，并由 Rust 记录发送结果。任何回执失败都禁止重发。原有 3 秒套接字超时、欢迎信号时限和动画检查不变。
+
+## 2026 年 12 月 29 日蜂窝界面与设备锁启动验收
+
+配对 6T 的六轮 Linux 7.3.9 临时 RAM 专项均通过。从桌面快照到最终快照，两个预启动进程的内部 PID 均未改变，每次唤醒都在第一次调用时成功。欢迎信号从请求启动 Home 算起。调用耗时按内部系统的 10 毫秒时钟刻度计算。设备锁完成时间从调用 Cell UI 算起，包含等待 `PIN_CODE_DONE` 的时间。
+
+| 回放 | 欢迎信号 | Cell UI 调用 | 设备锁调用 | 到达设备锁完成事件 | 常驻服务 / 停止任务 | 返回耗时 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 键盘 | 6,016 ms | < 10 ms | < 10 ms | 10,030 ms | 27 / 45 | 83 s |
+| 通知与键盘反馈 | 6,034 ms | 10 ms | 10 ms | 10,040 ms | 30 / 48 | 82 s |
+| 输入法与合成器恢复 | 6,047 ms | < 10 ms | 10 ms | 10,030 ms | 27 / 45 | 84 s |
+| 四项服务恢复 | 6,035 ms | 10 ms | 10 ms | 10,040 ms | 27 / 45 | 88 s |
+| 通信历史 | 6,025 ms | 10 ms | 10 ms | 10,040 ms | 27 / 45 | 161 s |
+| 完整只读卷与媒体 | 6,014 ms | 10 ms | 10 ms | 10,040 ms | 27 / 45 | 230 s |
+
+- 每轮九次任务快照的属主和停止状态都符合预期，内核检查通过，返回后双槽状态不变，USB 与无线限制保持生效。另有一轮早期键盘试跑核对了服务名和任务状态，当时尚未记录应答时间，未计入上表。
+- 图形专项恢复了输入法和合成器，策略专项恢复了四个服务和三个原有按键订阅。通信历史通过了 Phone 窗口交接和剪贴板恢复检查。完整只读卷的照片、音乐、视频三个入口完成全部五次动作，图库的服务名与窗口检查均通过。两张照片分别用 282.6 和 252.5 毫秒到达前台，图库仅派发一次。
+- 对照上一版 FIFO 键盘镜像，新增 16 个锁定输入和 4 个库依赖，总线规则只增加名称注册。离线校验拦截了 12 处活动任务篡改、496 份不一致的服务记录及 44 个图形、Phone 和图库反例。此前 35 份采集记录均按各自版本复核通过。
+- 六套镜像分别重建，结果逐字节相同。未启用 Upstart 的媒体对照构建也逐字节相同。公开套件运行 1,006 项，其中三项需要原版介质而跳过。带零售卷的 175 项测试和 17 项 Upstart Rust 测试全部通过。并行构建的空间预留曾影响一项磁盘测试，构建结束后已单独重跑公开套件。
+- 以上为隔离启动链的 L3 专项。尚未做人工目视、触摸、听感、振感、常驻启动或含 Power 的完整 L4 验收。Home 仍由现有板级路径唤醒，教学、PIN 等待图标和首次设置流程待单独恢复。
 
 ## 2026 年 12 月 29 日图库重复启动排查
 
@@ -323,4 +362,4 @@ PR1.3 收到 `stopping xsession/mcompositor` 后停止输入法。只有合成�
 
 ## 下一批
 
-若图库再次重复派发，先根据已有跟踪中的退出码或信号和名称变化缩小故障范围，再决定是否需要调整驱动。另查 celluid 和设备锁的真实前置条件，离线回放继续隔离蜂窝激活。核对两条总线上的按需激活及依赖客户端。另行验证 Xorg、Home 故障，以及渲染或打字过程中的恢复。保留当前默认启动和全部异常退出记录。完整 `INIT_DONE`、设备锁、首启和关机充电均待单独验收。
+若图库再次重复派发，先根据已有跟踪中的退出码或信号和名称变化缩小故障范围，再决定是否需要调整驱动。先查清离线蜂窝状态的来源，再考虑接入 `DEVICE_LOCK_DONE` 的下游任务。离线回放继续隔离蜂窝激活。核对两条总线上的按需激活及依赖客户端。另行验证 Xorg、Home 故障，以及渲染或打字过程中的恢复。保留当前默认启动和全部异常退出记录。完整 `INIT_DONE`、锁码输入、首启和关机充电均待单独验收。

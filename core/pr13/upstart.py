@@ -61,6 +61,24 @@ OHM_INPUTS = {
     OHM_PLUGIN: '903f691b415975546016301c8c8eaa7fa8a9943feefd043c07a37e583eb7e856',
     'etc/init/ohmd.conf': '5af1a1f56a0cae85d4ac0645bcaf9ebccc3dacb7c8c37a9afb648b4a56db2b80',
 }
+CELL_INPUTS = {
+    'etc/dbus-1/system.d/aegis.devicelock.conf': 'cf7049f691fa444ef0659a736537ace4697685af052776decdd818039367381f',
+    'etc/dbus-1/system.d/celluid.conf': '0dbfdac2ee5952961e3e56f3e8ecf67f472d4a1550745558969b2332b19787be',
+    'etc/init/xsession/celluid.conf': '70fe06dbc868972c16376613b663fb40392d0d5a39dbed40a239f5015c7fb9c7',
+    'etc/init/xsession/devicelockd.conf': 'f97e387e362f741604056450430a66272d88ea01da1bfa415955a3b7b55cbcf9',
+    'etc/init/xsession/ui-startup/start-devlock.conf': '73cf0a18ee7999ba3c04a02cd4702001b4d141fda24e9a1d5a719be6adcb3e2f',
+    'usr/bin/celluid': '10f36a909cf8ba6ba87392810aa3207baee4d4258e25917c5e8ffbce0a12df8a',
+    'usr/bin/dbus-send': 'd91a2cff6c0561cbd6051172276bc11f6e554061b7d4b3bd2112add54cb5a8f1',
+    'usr/bin/devicelockd': '08fd60209281293ccf55d329bd43be8a647ee9c31defc7526cacac2dfcc4eb14',
+    'usr/share/l10n/meegotouch/cellular-adaptation_en.qm': '142b26b5c4e25fa599f2236874c16a746cfb1b7bcca74b2cec7c10ec4c58748c',
+    'usr/share/l10n/meegotouch/cellular-adaptation_zh.qm': 'fa9f749ccf7b6a8cc3fc8b051cf6b8a15a2c346e0d16778bd8d15a451f8d6ada',
+    'usr/share/themes/base/meegotouch/celluid/style/celluid.css': 'e4626f896451c2ce54e3a77adc545f2777b24913b21dc7acf6c9215008e264ce',
+    'usr/share/themes/base/meegotouch/devicelockd/style/devicelockd.css': '95db2c833dfbd7fdd72b99bf727959910e5636d2ae4a3b86c09d4cf461b07bce',
+    'usr/share/themes/base/meegotouch/libemergencycaller/style/libemergencycaller.css': '920b90108c59aed9571a2b5ef63eada9591540465d46c66ac35be287519def5e',
+    'usr/share/themes/base/meegotouch/libemergencycaller/style/numpad.css': '2db1f4b1c84c8ebb2bfcf69b5095fa27bc97055de8b72fa8f9d170a00bbfefee',
+    'usr/share/themes/blanco/meegotouch/celluid/style/celluid.css': 'eafc6d50c5c391e6ccb107c133d3ff46b872132bb4cb59d6749a5ce96ac80c20',
+    'usr/share/themes/blanco/meegotouch/devicelockd/style/devicelockd.css': '4451f457cc3a6fd89dcafc0c48cf36a9fdf9ae0d229e3a7b44a12636816f1878',
+}
 FIFO_INPUTS = {
     PREFIX+'xsession/fifo-to-initctl.conf': '04c62d90afa27a54cc479540721db7e65347df47006c98713b8d46ae38165cdf',
     PREFIX+'xsession/ui-startup/start-celluid.conf': 'bd98c416529a9b2563944fd1331d60bef7c7960574dbae7f5becd4d229dcd22a',

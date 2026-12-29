@@ -89,7 +89,7 @@ Both runs produced 15 readbacks, five default actions and five swipe returns to 
 
 ## Distinguish Gallery activation from reuse
 
-The [Upstart replay](upstart.md) with `upstart=fifo` retains the five actions and all image and timing checks. For the two photos it also checks the following sequence.
+The [Upstart replay](upstart.md) with `upstart=cell` or the earlier `upstart=fifo` retains the five actions and all image and timing checks. For the two photos it also checks the following sequence.
 
 1. Before the first `--printdefault`, an ARM32 [observer](bus-check.cpp) subscribes to the bus daemon's public `NameOwnerChanged` signals for `com.nokia.Gallery` and `com.nokia.maemo.meegotouch.GalleryInterface`. Both names must be free. The observer resolves new unique owners without activating an application. It never reads photo content or message bodies from applications.
 2. The board records a monotonic timestamp just before each `--triggerdefault`. The [launcher binding](launcher-compat.c) checks the already authenticated invoker. [Rust](gallery.rs) classifies its argument suffix as Gallery service, plain Gallery or unknown. Only numeric observations leave the adapter. The original launcher still reaps its own children. Record normal exits and terminating signals separately.

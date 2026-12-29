@@ -152,7 +152,7 @@ int up_ctl(const char *what, char *const argv[], char *buf, size_t size, int *ch
 /* /proc enumeration and the synchronous Rust observer share this ABI. */
 struct up_owner { int outer, inner; };
 struct up_snapshot { struct up_owner rows[UP_COUNT+1]; };
-_Static_assert(UP_COUNT == 29, "Upstart PID table size");
+_Static_assert(UP_COUNT == 31, "Upstart PID table size");
 static pid_t up_owners[UP_COUNT];
 static struct up_snapshot up_live;
 extern int up_boot(void), up_desktop(void), up_mode(void), up_sensors(void), up_session(void), up_shutdown(int);
@@ -410,6 +410,13 @@ void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
         up_live = *s;
         /* The one-shot player has left by the time a desktop can reattach. */
         up_live.rows[UP_PLAYER] = (struct up_owner){0};
+    }
+    if (!strcmp(phase, "final")) {
+        char cell[48], lock[48], done[24];
+        if (!get("/run/start-celluid", cell, sizeof cell) &&
+            !get("/run/start-devlock", lock, sizeof lock) &&
+            !get("/run/device-lock-done", done, sizeof done))
+            say("CELL cell=%s lock=%s done=%s\n", cell, lock, done);
     }
     say("UP init=%s outer=%d inner=%d parent=1\n", phase, s->rows[UP_COUNT].outer, s->rows[UP_COUNT].inner);
     for (size_t i = 0; i < count; ++i) {

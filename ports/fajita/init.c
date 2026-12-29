@@ -373,6 +373,7 @@ static void base_environment(void) {
 }
 
 #ifdef PR13_UPSTART
+extern const char *up_launch(const char *);
 static int user_service(int argc, char **argv) {
     const char *job = getenv("UPSTART_JOB");
     if (getuid() || getppid() != 1 || !job)
@@ -381,6 +382,18 @@ static int user_service(int argc, char **argv) {
         return jobs_signal(job, argv[2]);
     if (argc != 2)
         return 2;
+    if (!strcmp(argv[1], "--launch")) {
+        const char *script = up_launch(job);
+        if (!script)
+            return 2;
+        as_user();
+        base_environment();
+        session_environment();
+        if (setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
+            return 125;
+        execl("/bin/sh", "sh", script, (char *)NULL);
+        return 127;
+    }
     for (int i = 0; i < UP_COUNT; ++i) {
         if (strcmp(up_names[i], job) || strcmp(up_programs[i], argv[1]))
             continue;
@@ -404,6 +417,8 @@ static int user_service(int argc, char **argv) {
          * retail flag across base_environment(), which clears the environment. */
         const char *respawn = getenv("UPSTART_JOB_RESPAWNED");
         int again = respawn && !strcmp(respawn, "1");
+        const char *param = getenv("PAR1");
+        const char *prestart = !again && param && !strcmp(param, "-prestart") ? "-prestart" : NULL;
         as_user();
         base_environment();
         session_environment();
@@ -443,6 +458,13 @@ static int user_service(int argc, char **argv) {
         }
         if (i == UP_TIMED && setenv("LD_PRELOAD", "/usr/lib/libfajita-time-device.so", 1))
             return 125;
+        if (i == UP_CELL || i == UP_DEVLOCK) {
+            if (i == UP_DEVLOCK)
+                execl(argv[1], argv[1], "-remote-theme", prestart, (char *)NULL);
+            else
+                execl(argv[1], argv[1], prestart, (char *)NULL);
+            return 127;
+        }
         if (i == UP_CONTEXT) {
             execl(argv[1], argv[1], "-c", "/etc/pcfd.conf", (char *)NULL);
             return 127;

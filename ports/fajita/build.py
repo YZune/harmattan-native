@@ -43,7 +43,7 @@ from core.pr13.retail import Retail
 from toolchain import build_tools, check_elf, SRC
 
 
-def session_bus(sound, retail=False, *, extended=False, settings=False, phone=False, game=True, terminal=True):
+def session_bus(sound, retail=False, *, extended=False, settings=False, phone=False, cell=False, game=True, terminal=True):
     data = (SRC/'session.conf').read_bytes()
     if sound and not retail:
         anchor = b'    <allow own="org.harmattan.Fajita.Power"/>'
@@ -59,6 +59,8 @@ def session_bus(sound, retail=False, *, extended=False, settings=False, phone=Fa
             names += (angrybirds.BUS_NAME,)
         if extended and terminal:
             names += (terminal_app.BUS_NAME,)
+        if cell:
+            names += ('com.nokia.celluid', 'com.nokia.devicelockd')
         if phone:
             names += message_bus.PHONE_NAMES
             if settings:
@@ -86,7 +88,7 @@ def context_provider(wifi, compositor=False):
     return data
 
 
-def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False, settings=False, phone=False):
+def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False, settings=False, phone=False, cell=False):
     for name in ('dev', 'sys', 'proc', 'config', 'bin', 'lib', 'etc', 'home/user',
                  'home/user/.config', 'home/user/.cache', 'home/user/.gconf',
                  'home/user/.local/share/applications', 'var/lib/xkb', 'var/run',
@@ -113,7 +115,7 @@ def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False,
               b'<prefer><family>Nokia Pure Text</family>'+fallback+
               b'</prefer></alias></fontconfig>\n')
     tree.file(message_bus.SESSION if retail else 'etc/bus.conf',
-              session_bus(sound, retail, extended=retail, settings=settings, phone=phone))
+              session_bus(sound, retail, extended=retail, settings=settings, phone=phone, cell=cell))
     tree.link('bin/sh', '/bin/busybox')
     tree.link('etc/localtime', '/usr/share/zoneinfo/Asia/Shanghai')
 
@@ -535,7 +537,7 @@ def assemble(args, stack):
         storage = resident.mydocs_evidence(*data_source, companion_id,
                                            release=release, lock=lock, station=wcn == 'station')
     init_flags = mode_init_flags(release, bool(gles), data_check, storage)
-    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn in wcn739.DATA, settings=interactive or wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET)
+    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn in wcn739.DATA, settings=interactive or wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET, cell=boot_jobs)
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
     if rescue or install:
@@ -646,7 +648,7 @@ def assemble(args, stack):
             angrybirds.install(tree)
             sensors.install(tree)
             message_bus.install(tree, haptics=haptics, probe=probe, wcn_driver=wcn in wcn739.DRIVERS,
-                                station=wcn == 'station', settings=interactive, mobile=wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET)
+                                station=wcn == 'station', settings=interactive, mobile=wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET, cell=boot_jobs)
             pulse_service.install(tree)
             if haptics:
                 feedback.install(tree)
@@ -660,7 +662,7 @@ def assemble(args, stack):
                 wcn_station.install(tree, web=network, resident=resident_mode)
             desktop.install(tree, music=apps_check)
             if boot_jobs:
-                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True, fifo=True)
+                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True, fifo=True, cell=True)
             if probe == 'media':
                 tree.file('etc/MediaTest.m3u', desktop.MEDIA_LIST)
             if resident_mode:
@@ -815,7 +817,7 @@ def assemble(args, stack):
         if desktop_check or apps_check:
             report['workload'] = True
     if boot_jobs:
-        report['upstart'] = 'fifo-graphics' if graphics_recovery else 'fifo-recovery' if policy_recovery else 'fifo'
+        report['upstart'] = 'cell-graphics' if graphics_recovery else 'cell-recovery' if policy_recovery else 'cell'
     if layer:
         report['pr13_layer'] = layer_info
     report['kernel_release'] = release
