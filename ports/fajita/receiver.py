@@ -115,15 +115,22 @@ class CaptureError(ValueError):
 def report_limit(workload, *, motion=False, ui=False, web=False, interactive=False):
     if web or interactive:
         return 131072
-    # Match init.c. The isolated Settings replay carries the sheet trace.
+    # Match init.c. Settings carries the sheet trace, Upstart its job snapshots.
     return 65536 if workload or motion or ui else 49152
 
 
 def wide_ui_report(manifest):
-    return (manifest.get('mode') == 'ui-check' and
-            manifest.get('probe') in (None, 'wallpaper') and
-            not any(manifest.get(key) for key in
-                    ('desktop_check', 'motion_check', 'apps_check', 'power_check')))
+    if manifest.get('mode') != 'ui-check' or any(manifest.get(key) for key in
+            ('desktop_check', 'motion_check', 'apps_check', 'power_check')):
+        return False
+    probe = manifest.get('probe')
+    if 'upstart' not in manifest:
+        return probe in (None, 'wallpaper')
+    # Only the system and desktop generations have init.c's 64 KiB
+    # PR13_UPSTART buffer. The original eight-service build used 48 KiB.
+    generation = manifest['upstart']
+    return (generation in ('system', 'desktop') and
+            (probe in ('history', 'media') or (generation == 'desktop' and probe == 'keyboard')))
 
 
 def check_ui_report_space(report, limit):

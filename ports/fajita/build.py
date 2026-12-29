@@ -268,10 +268,10 @@ def assemble(args):
     boot_jobs = getattr(args, 'pr13_upstart', False)
     if boot_jobs:
         import upstart
-        require(args.offline and retail_mode and args.panel_usb and probe in ('history', 'media') and
+        require(args.offline and retail_mode and args.panel_usb and probe in ('history', 'media', 'keyboard') and
                 not any((resident_mode, args.storage_survey, companion, performance, manual_feedback, ui_check,
                          retina, wcn, getattr(args, 'camera', None), getattr(args, 'install_plan', None))),
-                '--pr13-upstart requires an isolated offline history or media replay')
+                '--pr13-upstart requires an isolated offline keyboard, history or media replay')
     layer = getattr(args, 'pr13_layer', None)
     media = getattr(args, 'pr13_media', False) or probe == 'media'
     require(not media or layer, 'media projection requires --pr13-layer')
@@ -655,7 +655,7 @@ def assemble(args):
                 wcn_station.install(tree, web=network, resident=resident_mode)
             desktop.install(tree, music=apps_check)
             if boot_jobs:
-                upstart.install(tree)
+                upstart.install(tree, desktop=True)
             if probe == 'media':
                 tree.file('etc/MediaTest.m3u', desktop.MEDIA_LIST)
             if resident_mode:
@@ -810,7 +810,7 @@ def assemble(args):
         if desktop_check or apps_check:
             report['workload'] = True
     if boot_jobs:
-        report['upstart'] = 'system'
+        report['upstart'] = 'desktop'
     if layer:
         report['pr13_layer'] = layer_info
     report['kernel_release'] = release

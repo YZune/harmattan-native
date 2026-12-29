@@ -2,7 +2,7 @@
 
 [English](pr13-port-plan.md) · [第一阶段审计](../ports/fajita/pr13-audit.zh-CN.md) · [共用系统会话](layering.zh-CN.md#第三阶段共用系统会话)
 
-**目标。** 以锁定的 Nokia N9 零售文件系统为完整清单。用户空间默认继承原版应用、服务、插件、注册和触发条件。按机型记录每一项差异。开机任务、按需任务、首次启动和故障恢复分别验证。第一阶段已完成离线盘点。[第二阶段实验](../ports/fajita/pr13-layer.zh-CN.md)记录只读承载和三个媒体入口的结果。[第三阶段](../ports/fajita/upstart.zh-CN.md)已在隔离的 RAM 会话中用原版 Upstart 管理两条总线、GConf、DSME、MCE、sensord 和七个会话服务。完整启动链仍在移植，启动器、构建默认值和安装布局保持不变。
+**目标。** 以锁定的 Nokia N9 零售文件系统为完整清单。用户空间默认继承原版应用、服务、插件、注册和触发条件。按机型记录每一项差异。开机任务、按需任务、首次启动和故障恢复分别验证。第一阶段已完成离线盘点。[第二阶段实验](../ports/fajita/pr13-layer.zh-CN.md)记录只读承载和三个媒体入口的结果。[第三阶段](../ports/fajita/upstart.zh-CN.md)已在隔离的 RAM 会话中用原版 Upstart 管理两条总线、GConf、DSME、MCE、sensord、七个会话服务，以及 Xorg、mcompositor、输入法和 Home。加载队列由原版 `GROUP_DESKTOP_DONE` 事件触发。完整启动链仍在移植，启动器、构建默认值和安装布局保持不变。
 
 ## 第二阶段　先解决覆盖范围和容量
 

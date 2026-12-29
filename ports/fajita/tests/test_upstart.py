@@ -18,29 +18,37 @@ def meta():
                 hardware=dict(desktop=True, mcompositor=True, wifi=False))
 
 
-def source(system=False):
+def source(system=False, desktop=False):
     tree = Tree()
     mandatory = ['mandatorybinary /sbin/initctl', 'mandatorybinary /usr/lib/gconf2/gconfd-2',
                  'mandatory /etc/init/xsession/load-launcher.sh']
     if system:
         mandatory.extend(('mandatorybinary /sbin/mce', 'mandatorybinary /usr/sbin/sensord'))
+    if desktop:
+        mandatory.extend('mandatorybinary '+p for _, p in board.GRAPHICS.values())
+        mandatory.extend('mandatory /etc/init/'+name+'.conf' for name in ('group-x', *board.GRAPHICS))
     for name in (['gconfd', 'dbus', 'xsession/dbus', 'dsme', 'mce', 'sensord', *board.SYSTEM_GROUPS]
                  if system else ['gconfd', *board.GROUPS]):
         mandatory.append('mandatory /etc/init/'+name+'.conf')
     tree.file('etc/init.conf', ('\n'.join(mandatory)+'\nmandatory /etc/init/check_wipe.conf\n').encode())
     tree.file('etc/init/group-dbus.conf', b'start on runlevel [25]\nstart dbus\nstart gconfd\nstart no-bme\n')
-    tree.file('etc/init/xsession.conf', b'start on started xomap and stopped tracker-init\n')
+    tree.file('etc/init/xsession.conf', b'start on started xomap and stopped tracker-init\n'
+              b'stop on stopping xomap\nXEVENT=XSESSION_DEFAULT_STARTING\n')
     tree.file('etc/init/'+board.NETWORK+'.conf', b'start xsession/feedengine\n')
     tree.file(board.ROOT+'xsession/load-launcher.sh', b'script', 0o755)
     names = 'tracker-miner ohm-session-agent contactsd extra commhistoryd clipboard smartsearch'
-    tree.file('etc/init/'+board.LOAD+'.conf', ('/'+stock.LAUNCHER+' 0 1 xsession '+names+'\n').encode())
+    tree.file('etc/init/'+board.LOAD+'.conf', ('start on GROUP_DESKTOP_DONE\n/'+stock.LAUNCHER+' 0 1 xsession '+names+'\n').encode())
     for name, (_, program) in board.SERVICES.items():
         data = f'stop on stopping xsession\nexec {program}\nnice 5\nrespawn\nrespawn limit 3 300\nreboot\n'
         tree.file('etc/init/'+name+'.conf', data.encode())
     if system:
         tree.file('etc/init/group-dsme.conf', b'start on runlevel [2345]\nstart dsme\n')
         tree.file('etc/init/group-mce.conf', b'start on started stserver-normal\nstart mce\nstart sensord\n')
-        tree.file('etc/init/xsession/group-desktop.conf', b'start xsession/dbus\n')
+        tree.file('etc/init/xsession/group-desktop.conf',
+                  b'start on XSESSION_DEFAULT_STARTING\nstop on stopping xsession\nstart xsession/dbus\n'
+                  b'start xsession/mcompositor || true\nsleep 1\nsleep 1\nstart xsession/meego-im-uiserver || true\n'
+                  b'start xsession/mthome PAR1=-prestart || true\nsleep 3\ninitctl emit --no-wait DESKTOP_READY\n'
+                  b'sleep 1\nsleep 1\nsleep 1\ninitctl emit --no-wait GROUP_DESKTOP_DONE\n')
         for name, stop, command in (
             ('dbus', 'dsme_shutdown', '/usr/bin/dbus-daemon --system --nofork'),
             ('xsession/dbus', 'stopped xsession', 'dbus-daemon --session --nofork --print-address=5 --print-pid=6'),
@@ -54,13 +62,22 @@ def source(system=False):
             elif name != 'dsme':
                 data += 'respawn\nrespawn limit 3 300\nreboot\n'
             tree.file('etc/init/'+name+'.conf', data.encode())
-    board.install(tree, system=system)
+    if desktop:
+        tree.file('etc/init/group-x.conf', b'start sgx\nstart xomap\n')
+        tree.file('etc/init/tracker-init.conf', b'task\nmkdir -p /home/user/.cache/tracker\n')
+        for name, (_, program) in board.GRAPHICS.items():
+            stop = 'sgx' if name == 'xomap' else 'xsession'
+            data = f'stop on stopping {stop}\nrespawn\nrespawn limit 3 300\nreboot\n'
+            if name in ('xomap', 'xsession/mthome'):
+                data += 'expect stop\n'
+            tree.file('etc/init/'+name+'.conf', (data+'exec '+program+' -sigstop\n').encode())
+    board.install(tree, system=system, desktop=desktop)
     return tree
 
 
-def example(history=True, system=False):
-    services = board.HANDOFF if system else board.SERVICES
-    group_names = board.SYSTEM_GROUPS if system else board.GROUPS
+def example(history=True, system=False, desktop=False):
+    services = board.DESKTOP if desktop else board.HANDOFF if system else board.SERVICES
+    group_names = board.DESKTOP_GROUPS if desktop else board.SYSTEM_GROUPS if system else board.GROUPS
     rows = []
 
     def process(role, path, pid, module='lib', uid=1000):
@@ -96,17 +113,35 @@ def example(history=True, system=False):
     if system:
         rows.append('[OK] PR1.3 system bus rc=0')
         ctl('request')
-        running.extend(['xsession', 'xsession/group-desktop'])
+        if not desktop:
+            running.extend(['xsession', 'xsession/group-desktop'])
         snapshot('buses', 3, running)
         rows.extend(['SESSION published=9 address=1', 'SESSION_BUS=PASS',
                      'DSP accelerometer=input5/event5', 'SENSOR ready=1 wait=500'])
+        if desktop:
+            rows.append('PANEL_INPUT setup=1')
+            ctl('panel')
+            rows.append('DESK job=xomap pid=10 group=ui channels=3')
+            running.append('group-x')
+            snapshot('x', 4, running)
         ctl('mode')
         running.append('group-dsme')
-        snapshot('dsme', 4, running)
-        rows.extend(['DSME peer=10 uid=1000 gid=1000', 'Heartbeat pid=10', 'SENSOR input=5 poll=1'])
+        snapshot('dsme', 4+desktop, running)
+        rows.extend([f'DSME peer={10+desktop} uid=1000 gid=1000', f'Heartbeat pid={10+desktop}',
+                     'SENSOR input=5 poll=1'])
         ctl('samples')
         running.append('group-mce')
-        snapshot('devices', 6, running)
+        snapshot('devices', 6+desktop, running)
+        if desktop:
+            running.extend(['xsession', 'xsession/group-desktop'])
+            rows.extend(['THEME pid=94 ready=1', 'MPI start=52 renderer=51'])
+            ctl('desktop')
+            rows.extend(['DESK job=xsession/mcompositor pid=14 group=ui channels=2',
+                         'WM start=14 renderer=53 hub=54', 'System UI pid=55', 'MPI animation=1',
+                         'DESK job=xsession/meego-im-uiserver pid=15 group=ui channels=0',
+                         'LAUNCHER pid=99 ready=1', 'DESK job=xsession/mthome pid=16 group=ui channels=1',
+                         '[OK] Desktop Home launch rc=0', 'X pid=10 Home pid=16 bridge pid=56',
+                         'DESK ready ms=3004', 'MPI welcome=1 ms=6030'])
     else:
         process('SessionBus', '/bin/dbus-daemon', 19)
         rows.append('SESSION_BUS=PASS')
@@ -114,13 +149,21 @@ def example(history=True, system=False):
     if not history:
         from core.pr13.media_actions import mounts
         rows.append(f'UP media={len(mounts(True))} ro=1')
-    ctl('home')
+    if not desktop:
+        ctl('home')
     running.append(board.NETWORK)
     snapshot('session', len(services), running)
     modules = ['libexpat.so', 'lib', 'libexpat.so', '/lib/dsme/dbusproxy.so',
                '/usr/lib/mce/modules/libdisplay.so', 'libsensorfw.so.1'] if system else []
     names = board.BUS_NAMES | dict(dsme='system com.nokia.dsme', mce='system com.nokia.mce',
                                    sensord='system com.nokia.SensorService')
+    if desktop:
+        modules.insert(3, 'dummy_drv.so')
+        modules.extend(['libmcompositor.so.1', 'libmeego-keyboard.so', 'libfajita-paint.so'])
+        names['xsession/mcompositor'] = 'session org.maemo.mcompositor.context'
+        process('XInput', '/usr/bin/Xorg', 10, 'mtev.so')
+        process('Swipe', '/usr/bin/mcompositor', 14, 'libnokiaswipeextension.so')
+        process('KeyboardRaster', '/usr/bin/meego-im-uiserver', 15, 'libfajita-raster.so')
     for index, (name, (role, path)) in enumerate(services.items()):
         pid = (7 if system else 30)+index
         process(role, path, pid, modules[index] if index < len(modules) else 'lib')
@@ -137,7 +180,7 @@ def example(history=True, system=False):
                 ctl('start', [state])
             rows.append(f'UP clipboard={index} outer={outer} inner={inner}')
             ctl(phase, [state])
-    ctl('stop', ['xsession stop/waiting'])
+    ctl('stop', ['xomap stop/waiting' if desktop else 'xsession stop/waiting'])
     ctl('shutdown')
     if system:
         ctl('power')
@@ -245,9 +288,88 @@ class Upstart(unittest.TestCase):
         with self.assertRaises(ValueError):
             board.receipt(text, meta())
 
+    def test_desktop_lifecycle(self):
+        meta3 = meta() | dict(upstart='desktop')
+        text = example(system=True, desktop=True)
+        result = board.receipt(text, meta3)
+        self.assertEqual((len(result['services']), result['jobs_stopped']), (17, 26))
+        media = example(False, True, True)
+        board.receipt(media, meta3 | dict(probe='media', pr13_layer={}))
+        keyboard = ''.join(row for row in media.splitlines(True) if not row.startswith('UP media='))
+        board.receipt(keyboard, meta3 | dict(probe='keyboard'))
+        with self.assertRaises(ValueError):
+            board.receipt(media, meta3 | dict(probe='keyboard'))
+        with self.assertRaises(ValueError):
+            board.receipt(text, meta() | dict(upstart='system'))
+        for old, new in [('DESK job=xomap pid=10', 'DESK job=xomap pid=30'),
+                         ('group=ui channels=2', 'group=apps channels=2'),
+                         ('group=ui channels=1', 'group=ui channels=2'),
+                         ('mthome outer=39', 'mthome outer=38'),
+                         ('libnokiaswipeextension.so=1', 'libnokiaswipeextension.so=0'),
+                         ('KeyboardRaster pid=15', 'KeyboardRaster pid=14'),
+                         ('org.maemo.mcompositor.context pid=14', 'org.maemo.mcompositor.context pid=15'),
+                         ('DESK ready ms=3004', 'DESK ready ms=7000'),
+                         ('MPI welcome=1 ms=6030', 'MPI welcome=1 ms=5999'),
+                         ('Desktop Home launch rc=0', 'Desktop Home launch rc=1'),
+                         ('group-x start/running', 'group-x stop/waiting'),
+                         ('UP control=panel rc=0', 'UP control=panel rc=1')]:
+            with self.subTest(old=old):
+                self.assertIn(old, text)
+                with self.assertRaises(ValueError):
+                    board.receipt(text.replace(old, new, 1), meta3)
+
+    def test_desktop_projection(self):
+        tree = source(True, True)
+        board.check_jobs(tree, system=True, desktop=True)
+        self.assertEqual(len(tree.resolve('etc/board-init.conf').splitlines()), 27)
+        for name in board.GRAPHICS:
+            data = tree.resolve(board.ROOT+name+'.conf')
+            self.assertEqual(b'expect stop' in data, name in ('xomap', 'xsession/mthome'))
+            self.assertNotIn(b'reboot', data)
+        self.assertNotIn(b'sgx', tree.resolve(board.ROOT+'group-x.conf'))
+        self.assertIn(b'started xomap and stopped tracker-init', tree.resolve(board.ROOT+'xsession.conf'))
+        self.assertIn(b'start on GROUP_DESKTOP_DONE', tree.resolve(board.ROOT+board.LOAD+'.conf'))
+        job = tree.resolve(board.ROOT+'xsession/group-desktop.conf')
+        steps = [job.index(token) for token in (b'XSESSION_DEFAULT_STARTING', b'start xsession/mcompositor',
+                 b'start xsession/meego-im-uiserver', b'start xsession/mthome PAR1=-prestart',
+                 b'DESKTOP_READY', b'GROUP_DESKTOP_DONE')]
+        self.assertEqual(sorted(steps), steps)
+        with self.assertRaises(ValueError):
+            board.check_jobs(tree, system=True)
+
+    def test_upstart_report_capacity(self):
+        import receiver
+        for generation, probes in [('system', ('history', 'media')), ('desktop', ('history', 'media', 'keyboard'))]:
+            for probe in probes:
+                self.assertTrue(receiver.wide_ui_report(meta() | dict(upstart=generation, probe=probe)))
+        current = meta() | dict(upstart='desktop')
+        for manifest in (meta(), current | dict(upstart='other'), current | dict(mode='panel'),
+                         current | dict(desktop_check=True), current | dict(probe='phone'),
+                         current | dict(upstart='system', probe='keyboard'), dict(mode='ui-check', probe='history')):
+            self.assertFalse(receiver.wide_ui_report(manifest))
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            rid = 'HT6CC00114455'
+            reader = receiver.Capture(rid, out, ui=receiver.wide_ui_report(current))
+            marker = b'\nVIEWER_EXIT=finished\n'
+            report = reader.head.ljust(65535 - len(marker), b'x') + marker
+            wire = reader.begin + report + reader.end
+            with self.assertRaisesRegex(ValueError, 'invalid report'):
+                receiver.Capture(rid, out, ui=receiver.wide_ui_report(meta())).add(wire)
+            reader.add(wire)
+            self.assertEqual(reader.report, report)
+            with self.assertRaisesRegex(ValueError, 'invalid report'):
+                reader.add(reader.begin + report + b'\n' + reader.end)
+
     def test_paired_offline_only(self):
         board.check_mode(meta())
         board.check_mode(meta() | dict(upstart='system'))
+        board.check_mode(meta() | dict(upstart='desktop', probe='keyboard'))
+        for params in (dict(upstart='system', probe='keyboard'),
+                       dict(upstart='desktop', probe='keyboard', pr13_layer={}),
+                       dict(upstart='desktop', probe='desktop')):
+            with self.assertRaises(ValueError):
+                board.check_mode(meta() | params)
         for value in (False, 'true', 'all', None):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 board.check_mode(meta() | dict(upstart=value))
@@ -263,7 +385,10 @@ class Upstart(unittest.TestCase):
             ab['slot-retry-count:'+slot] = '0'
         profile = dict(model='oneplus,fajita', serial_sha256='1'*64, image_sha256='2'*64, ab=ab)
         for request, manifest in [(profile, meta()), (profile | dict(upstart=True), {}),
-                                  (profile | dict(upstart=True), meta() | dict(upstart='system'))]:
+                                  (profile | dict(upstart=True), meta() | dict(upstart='system')),
+                                  (profile | dict(upstart='system'), meta() | dict(upstart='desktop')),
+                                  (profile | dict(upstart='desktop'), meta() | dict(upstart='system')),
+                                  (profile | dict(upstart='desktop'), meta())]:
             with self.assertRaisesRegex(ValueError, 'unpaired Upstart'):
                 paired_boot.check_target(request, manifest, panel=True)
 
@@ -316,7 +441,7 @@ class Upstart(unittest.TestCase):
                 jobs = list(csv.DictReader(stream, delimiter='\t'))
             self.assertEqual(len(jobs), 147)
             self.assertEqual({j['job'] for j in jobs if j['projection'] != 'excluded'},
-                             set(board.HANDOFF) | set(board.SYSTEM_GROUPS))
+                             set(board.DESKTOP) | set(board.DESKTOP_GROUPS))
             data = (output/'edges.tsv').read_text()
             self.assertIn('xsession\tpossible emit\tXSESSION_DEFAULT_STARTING\n', data)
             self.assertIn('xsession/init-done\temit\tINIT_DONE\n', data)

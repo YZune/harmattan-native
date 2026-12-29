@@ -29,6 +29,19 @@ HANDOFF = {
     'sensord': ('SensorService', '/usr/sbin/sensord'),
     **SERVICES,
 }
+GRAPHICS = {
+    'xomap': ('XServer', '/usr/bin/Xorg'),
+    'xsession/mcompositor': ('Compositor', '/usr/bin/mcompositor'),
+    'xsession/meego-im-uiserver': ('Keyboard', '/usr/bin/meego-im-uiserver'),
+    'xsession/mthome': ('HomePaint', '/usr/bin/meegotouchhome'),
+}
+DESKTOP = {
+    **dict(list(HANDOFF.items())[:3]),
+    'xomap': GRAPHICS['xomap'],
+    **dict(list(HANDOFF.items())[3:6]),
+    **GRAPHICS,
+    **dict(list(HANDOFF.items())[6:]),
+}
 LOAD = 'xsession/group-load-launcher'
 NETWORK = 'xsession/group-nw-apps'
 ROOT = 'etc/board-jobs/'
@@ -39,7 +52,7 @@ COMMON = 'console output\nenv PATH=/sbin:/usr/sbin:/usr/bin:/bin\n'
 def select(retail):
     for path, (source, _) in EXECUTABLES.items():
         retail.include('/'+source, path, executable=True)
-    for path in original.INPUTS | original.SYSTEM_INPUTS:
+    for path in original.INPUTS | original.SYSTEM_INPUTS | original.DESKTOP_INPUTS:
         if path != 'etc/init/xsession/dbus.conf':  # Already selected by xsession.
             retail.include('/'+path)
 
@@ -104,7 +117,62 @@ def system_jobs(result, job):
         result[name] = result[name].replace('start on started xsession', 'start on fajita-home-started')
 
 
-def projection(tree, *, system=False):
+def desktop_jobs(result, job):
+    """Use the retail X session events without pretending the SGX or cellular stack ran."""
+    for name, (_, program) in GRAPHICS.items():
+        source = job(name)
+        lifecycle = [s for s in original.lines(source)
+                     if s.startswith(('stop on ', 'respawn', 'expect ', 'nice ', 'oom '))]
+        require(program in source and 'respawn limit 3 300' in lifecycle and
+                ('expect stop' in lifecycle) == (name in ('xomap', 'xsession/mthome')),
+                'unexpected desktop service '+name)
+        if name == 'xomap':
+            require('-sigstop' in source, 'Xorg readiness not declared')
+            lifecycle[lifecycle.index('stop on stopping sgx')] = 'stop on stopping group-x'
+        result[name] = COMMON+'\n'.join(lifecycle)+'\nexec /init '+program+'\n'
+
+    # The offline pack cannot load until both buses pass ListNames. Leave
+    # publication in the original bus job, but request it before Xorg.
+    result['xsession/dbus'] += 'start on fajita-session-requested\n'
+    require('start xomap' in job('group-x') and 'stop on stopping xomap' in job('xsession') and
+            'XSESSION_DEFAULT_STARTING' in job('xsession') and 'task' in job('tracker-init') and
+            '/home/user/.cache/tracker' in job('tracker-init'), 'changed desktop prerequisites')
+    result['tracker-init'] = (COMMON+'start on fajita-session-requested\ntask\nscript\n'
+                              '  /bin/busybox mkdir -p /home/user/.cache/tracker /home/user/.local/share/tracker/data\n'
+                              '  /bin/busybox chown 1000:1000 /home/user/.cache/tracker '
+                              '/home/user/.local/share/tracker /home/user/.local/share/tracker/data\nend script\n')
+    result['group-x'] = (COMMON+'start on fajita-x-ready\nstop on core_shutdown\n'
+                         'post-start exec /sbin/start xomap\n')
+    result['xsession'] = (COMMON+'start on started xomap and stopped tracker-init RESULT=ok and fajita-desktop-ready\n'
+                          'stop on stopping xomap\npost-start exec /sbin/initctl emit --no-wait XSESSION_DEFAULT_STARTING\n')
+
+    # Retain the N9 job order, normal (non-first-use) waits and two real
+    # desktop events. The adapter hands over each channel at device readiness.
+    group = list(original.lines(job('xsession/group-desktop')))
+    commands = ['start on XSESSION_DEFAULT_STARTING', 'stop on stopping xsession',
+                'start xsession/mcompositor || true', 'sleep 1', 'sleep 1',
+                'start xsession/meego-im-uiserver || true', 'start xsession/mthome PAR1=-prestart || true',
+                'sleep 3', 'initctl emit --no-wait DESKTOP_READY', 'sleep 1', 'sleep 1', 'sleep 1',
+                'initctl emit --no-wait GROUP_DESKTOP_DONE']
+    pos = 0
+    for line in commands:
+        pos = group.index(line, pos)+1
+    script = []
+    for command in commands[2:]:
+        command = command.removesuffix(' || true')
+        if command.startswith('sleep '):
+            command = '/bin/busybox '+command
+        script.append('  '+command)
+        if command.startswith('initctl emit '):
+            script.append('  echo 1 > /run/'+command.split()[-1])
+    result['xsession/group-desktop'] = COMMON+'\n'.join(
+        commands[:2]+['post-start script', *script, 'end script', ''])
+    require('start on GROUP_DESKTOP_DONE' in job(LOAD), 'unexpected retail load trigger')
+    for name in (LOAD, NETWORK):
+        result[name] = result[name].replace('start on fajita-home-started', 'start on GROUP_DESKTOP_DONE')
+
+
+def projection(tree, *, system=False, desktop=False):
     def job(name):
         return tree.resolve(original.PREFIX+name+'.conf').decode()
 
@@ -136,29 +204,36 @@ def projection(tree, *, system=False):
     result[NETWORK] = trigger+'post-start exec /sbin/start xsession/feedengine\n'
     if system:
         system_jobs(result, job)
+    if desktop:
+        require(system, 'desktop requires the system service generation')
+        desktop_jobs(result, job)
     mandatory = {line.strip() for line in tree.resolve('etc/init.conf').decode().splitlines()}
     selected = ['mandatorybinary /sbin/initctl', 'mandatorybinary /usr/lib/gconf2/gconfd-2',
                 'mandatory /etc/init/xsession/load-launcher.sh']
     if system:
         selected += ['mandatorybinary /sbin/mce', 'mandatorybinary /usr/sbin/sensord']
+    if desktop:
+        selected += ['mandatorybinary '+program for _, program in GRAPHICS.values()]
     selected += ['mandatory /etc/init/'+n+'.conf' for n in result]
     manifest = [line for line in selected if line in mandatory]
-    require(len(manifest) == (18 if system else 8), 'unexpected mandatory list')
+    require(len(manifest) == (27 if desktop else 18 if system else 8), 'unexpected mandatory list')
     return {ROOT+name+'.conf': value.encode() for name, value in result.items()} | {
         'etc/board-init.conf': ('\n'.join(manifest)+'\n').encode()}
 
 
-def install(tree, *, system=True):
+def install(tree, *, system=True, desktop=False):
     for alias in ('start', 'stop'):
         tree.link('sbin/'+alias, '/sbin/initctl', relative=True)
-    for path, value in projection(tree, system=system).items():
+    for path, value in projection(tree, system=system, desktop=desktop).items():
         tree.file(path, value)
 
 
 def check_mode(meta):
     hw = meta.get('hardware') or {}
-    require((meta.get('upstart') is True or meta.get('upstart') == 'system') and meta.get('mode') == 'ui-check' and
-            meta.get('probe') == ('media' if 'pr13_layer' in meta else 'history') and
+    generation = meta.get('upstart')
+    probes = ('media',) if 'pr13_layer' in meta else ('history', 'keyboard') if generation == 'desktop' else ('history',)
+    require((generation is True or generation in ('system', 'desktop')) and meta.get('mode') == 'ui-check' and
+            meta.get('probe') in probes and
             meta.get('kernel_release') == linux739.RELEASE and
             hw.get('wifi') is False and hw.get('desktop') and hw.get('mcompositor') and
             set(hw) <= linux739.DESKTOP_INFO | {'startup_muted'} and
@@ -178,16 +253,19 @@ def verify(tree, meta):
     for path, (source, digest) in EXECUTABLES.items():
         require(tree.rows[path].mode == 0o100755 and sha(tree.resolve(path)) == digest and
                 meta['sources'][path] == dict(source='/'+source, sha256=digest), 'wrong Upstart program '+path)
-    system = meta['upstart'] == 'system'
+    desktop = meta['upstart'] == 'desktop'
+    system = desktop or meta['upstart'] == 'system'
+    require((b'fajita-desktop-ready' in tree.resolve('init')) == desktop, 'wrong desktop job generation')
     require((b'fajita-sensors-ready' in tree.resolve('init')) == system, 'wrong Upstart job generation')
-    for path, digest in (original.INPUTS | (original.SYSTEM_INPUTS if system else {})).items():
+    inputs = original.INPUTS | (original.SYSTEM_INPUTS if system else {}) | (original.DESKTOP_INPUTS if desktop else {})
+    for path, digest in inputs.items():
         require(sha(tree.resolve(path)) == digest and
                 meta['sources'].get(path) == dict(source='/'+path, sha256=digest), 'wrong Upstart input '+path)
-    check_jobs(tree, system=system)
+    check_jobs(tree, system=system, desktop=desktop)
 
 
-def check_jobs(tree, *, system=False):
-    active = projection(tree, system=system)
+def check_jobs(tree, *, system=False, desktop=False):
+    active = projection(tree, system=system, desktop=desktop)
     for alias in ('sbin/start', 'sbin/stop'):
         require(alias in tree.rows and tree.rows[alias].mode == 0o120777 and
                 tree.target(alias) == 'sbin/initctl', 'unbound initctl alias')
@@ -201,6 +279,7 @@ def check_jobs(tree, *, system=False):
 
 GROUPS = ('group-dbus', 'xsession', LOAD, NETWORK)
 SYSTEM_GROUPS = (*GROUPS, 'group-dsme', 'group-mce', 'xsession/group-desktop')
+DESKTOP_GROUPS = (*SYSTEM_GROUPS, 'group-x', 'tracker-init')
 BUS_NAMES = {
     'gconfd': 'system org.gnome.GConf',
     'xsession/tracker-miner': 'session org.freedesktop.Tracker1.Miner.Files',
@@ -213,7 +292,10 @@ BUS_NAMES = {
 
 def receipt(text, meta):
     """Match initctl's view, kernel namespace IDs, mappings and the two bus observers."""
-    if meta.get('upstart') != 'system':
+    desktop = meta.get('upstart') == 'desktop'
+    if not desktop:
+        require(not re.search(r'^DESK ', text, re.M), 'unexpected desktop handoff')
+    if not desktop and meta.get('upstart') != 'system':
         require(not re.search(r'^(?:SESSION (?:published|cleared)|DSME peer|SENSOR input)=', text, re.M),
                 'unexpected system handoff')
     if 'upstart' not in meta:
@@ -237,14 +319,18 @@ def receipt(text, meta):
     init = process('Upstart', '/sbin/init', 0, r'libnih\.so\.1')
     require(init == process('UpstartBus', '/sbin/init', 0, r'libnih-dbus\.so\.1'),
             'inconsistent init mappings')
-    system = meta['upstart'] == 'system'
-    services = HANDOFF if system else SERVICES
-    groups = SYSTEM_GROUPS if system else GROUPS
+    system = desktop or meta['upstart'] == 'system'
+    services = DESKTOP if desktop else HANDOFF if system else SERVICES
+    groups = DESKTOP_GROUPS if desktop else SYSTEM_GROUPS if system else GROUPS
     routes = BUS_NAMES | {'dsme': 'system com.nokia.dsme', 'mce': 'system com.nokia.mce',
-                          'sensord': 'system com.nokia.SensorService'}
+                          'sensord': 'system com.nokia.SensorService',
+                          'xsession/mcompositor': 'session org.maemo.mcompositor.context'}
     modules = {'dbus': r'libexpat\.so', 'xsession/dbus': r'libexpat\.so',
                'dsme': r'/lib/dsme/dbusproxy\.so', 'mce': r'/usr/lib/mce/modules/libdisplay\.so',
-               'sensord': r'libsensorfw\.so\.1'}
+               'sensord': r'libsensorfw\.so\.1', 'xomap': r'dummy_drv\.so',
+               'xsession/mcompositor': r'libmcompositor\.so\.1',
+               'xsession/meego-im-uiserver': r'libmeego-keyboard\.so',
+               'xsession/mthome': r'libfajita-paint\.so'}
     seen = [init]
     if not system:
         seen.extend(process(role, '/bin/dbus-daemon', 1000) for role in ('SystemBus', 'SessionBus'))
@@ -266,10 +352,24 @@ def receipt(text, meta):
         once('SENSOR ready=', r'1 wait=\d+')
         accel = once('DSP accelerometer=', r'input([0-9]|1[0-5])/event\1')
         once('SENSOR input=', f'{accel[1]} poll=1')
-        order = [owners[name][1] for name in list(HANDOFF)[:6]]
+        order = [owners[name][1] for name in list(services)[:10 if desktop else 6]]
         require(order == sorted(order), 'wrong system start order')
     require(len(set(seen)) == len(seen) and len({i for _, i in owners.values()}) == len(owners) and
             min(i for _, i in owners.values()) > 1, 'duplicate or invalid service owner')
+    if desktop:
+        x, wm, ime, home = [owners[name][1] for name in GRAPHICS]
+        for (name, (_, program)), count in zip(GRAPHICS.items(), (3, 2, 0, 1), strict=True):
+            once('DESK job='+name+' ', f'pid={owners[name][1]} group=ui channels={count}')
+        require(process('Swipe', GRAPHICS['xsession/mcompositor'][1], 1000, r'libnokiaswipeextension\.so') == wm and
+                process('XInput', GRAPHICS['xomap'][1], 1000, r'mtev\.so') == x and
+                process('KeyboardRaster', GRAPHICS['xsession/meego-im-uiserver'][1], 1000,
+                        r'libfajita-raster\.so') == ime, 'inconsistent desktop modules')
+        once('X pid=', rf'{x} Home pid={home} bridge pid=\d+')
+        once('WM start=', rf'{wm} renderer=\d+ hub=\d+')
+        ready = int(once('DESK ready ms=', r'(\d+)')[1])
+        welcome = int(once('MPI welcome=', r'1 ms=(\d+)')[1])
+        require(0 < ready < welcome and 6000 <= welcome < 8000, 'incorrect group-desktop event timing')
+        require(all(owners[n][1] > home for n in list(SERVICES)[1:]), 'session work preceded Home')
     launcher = [owners[name][1] for name in list(SERVICES)[1:-1]]
     require(launcher == sorted(launcher), 'wrong load-launcher order')
 
@@ -291,15 +391,18 @@ def receipt(text, meta):
             if name == 'manual':
                 recovery['start'] = (None, state)
             recovery[name] = (f'UP clipboard={step} outer={outer} inner={inner}', state)
-    early = ('request', 'buses', 'mode', 'dsme', 'samples', 'devices') if system else ()
+    panel = ('panel', 'x') if desktop else ()
+    early = ('request', 'buses', *panel, 'mode', 'dsme', 'samples', 'devices') if system else ()
+    release = 'desktop' if desktop else 'home'
     power = ('power',) if system else ()
-    blocks = ('before', 'level', 'system', *early, 'home', 'session', 'final', *recovery,
+    blocks = ('before', 'level', 'system', *early, release, 'session', 'final', *recovery,
               'stop', 'shutdown', *power, 'stopped')
-    counts = dict(before=0, system=2 if system else 1, buses=3, dsme=4, devices=6,
+    counts = dict(before=0, system=2 if system else 1, buses=3, x=4, dsme=4+desktop, devices=6+desktop,
                   session=len(owners), final=len(owners), stopped=0)
     expected, offset = [], 0
+    stop = 'xomap stop/waiting' if desktop else 'xsession stop/waiting'
     for phase in blocks:
-        if phase == 'home' and meta['probe'] == 'media':
+        if phase == ('session' if desktop else 'home') and meta['probe'] == 'media':
             from core.pr13.media_actions import mounts
             expected.append(f'UP media={len(mounts(True))} ro=1')
         if phase in counts:
@@ -320,7 +423,7 @@ def receipt(text, meta):
             require(lines == [recovery[phase][1]], 'unconfirmed clipboard recovery '+phase)
             continue
         if phase not in counts:
-            require(lines == (['xsession stop/waiting'] if phase == 'stop' else []), 'unexpected '+phase+' output')
+            require(lines == ([stop] if phase == 'stop' else []), 'unexpected '+phase+' output')
             continue
         states = {line.partition(' ')[0]: line.partition(' ')[2] for line in lines}
         require(len(states) == len(lines) and states.keys() == owners.keys() | set(groups), 'unexpected active job')
@@ -329,7 +432,9 @@ def receipt(text, meta):
             if name in active:
                 wanted = 'start/running, process '+str(owners[name][1])
             elif ((name == 'group-dbus' and active) or
-                  (name in ('xsession', 'xsession/group-desktop') and 'xsession/dbus' in active) or
+                  (name == 'group-x' and 'xomap' in active) or
+                  (name in ('xsession', 'xsession/group-desktop') and
+                   ('xsession/mthome' if desktop else 'xsession/dbus') in active) or
                   (name == 'group-dsme' and 'dsme' in active) or (name == 'group-mce' and 'mce' in active) or
                   (name in ('xsession', NETWORK) and phase in ('session', 'final'))):
                 wanted = 'start/running'
@@ -340,12 +445,17 @@ def receipt(text, meta):
     require(re.findall('^UP .*$', text, re.M) == expected and not re.search('^EXIT Upstart', text, re.M),
             'incomplete Upstart lifecycle')
     once('END status=', r'0 .+')
+    display = ('PANEL_INPUT setup=1', 'UP control=panel ', 'DESK job=xomap ', 'UP end=x') if desktop else ()
     start = (('UP init=before ', 'UP end=system', '[OK] PR1.3 system bus rc=0', 'UP control=request ',
-              'UP end=buses', 'SESSION published=', 'SESSION_BUS=PASS', 'DSP accelerometer=', 'SENSOR ready=1 ', 'UP control=mode ',
+              'UP end=buses', 'SESSION published=', 'SESSION_BUS=PASS', 'DSP accelerometer=', 'SENSOR ready=1 ', *display, 'UP control=mode ',
               'UP end=dsme', 'DSME peer=', 'Heartbeat pid=', 'SENSOR input=', 'UP control=samples ', 'UP end=devices')
              if system else ('[OK] PR1.3 system bus rc=0', 'UP init=before ', 'UP end=system', 'SESSION_BUS=PASS'))
-    points = (*start,
-              'UP control=home ', 'UP end=session', 'XSESSION ready=1 ',
+    sequence = ('THEME pid=', 'MPI start=', 'UP control=desktop ', 'DESK job=xsession/mcompositor ',
+                'WM start=', 'System UI pid=', 'MPI animation=1', 'DESK job=xsession/meego-im-uiserver ',
+                'LAUNCHER pid=', 'DESK job=xsession/mthome ', '[OK] Desktop Home launch rc=0',
+                'DESK ready ms=', 'MPI welcome=1 ') if desktop else ('UP control=home ',)
+    points = (*start, *sequence,
+              'UP end=session', 'XSESSION ready=1 ',
               'UP init=final ', 'UP end=stopped', *(('SESSION cleared=1',) if system else ()),
               'VIEWER_EXIT=finished')
     order = [text.find(point) for point in points]
@@ -379,7 +489,7 @@ def trace(rootfs, out):
         text = data.decode('utf-8')
         refs = list(original.edges(text))
         edges.extend((name, action, target) for action, target in refs)
-        role = 'service' if name in HANDOFF else 'group' if name in SYSTEM_GROUPS else 'excluded'
+        role = 'service' if name in DESKTOP else 'group' if name in DESKTOP_GROUPS else 'excluded'
         variables = sorted(set(re.findall(r'\$\{?([A-Z][A-Z0-9_]+)', '\n'.join(original.lines(text)))))
         jobs.append((name, queues[path], role, sha(data), ' '.join(variables)))
     for script in (original.RC, original.FIFO):

@@ -777,9 +777,15 @@ static void start_view(void) {
 #ifdef SHARED_SCREEN
     prepare_screen_fds();
 #endif
+#ifdef PR13_UPSTART
+    if (raster_fd < 0 || !jobs_touch())
+        return;
+    xpid = up_graphics(UP_X);
+#else
     xpid = launch("/tmp/xserver.log",
                   (char *[]){"/usr/bin/Xorg", ":0", "-dpi", "254", "+bs",
                              "-noreset", "-nocursor", "-fp", "built-ins", 0});
+#endif
 #ifdef SHARED_SCREEN
     if (raster_fd >= 0) {
         close(render_pair[0]);
@@ -795,13 +801,17 @@ static void start_view(void) {
     for (int i = 0; i < 55; i++) {
         if (!access("/tmp/.X11-unix/X0", F_OK))
             break;
+#ifndef PR13_UPSTART
         child_status(&xpid, "server");
+#endif
         if (xpid <= 0)
             return;
         usleep(50000);
     }
     usleep(250000);
+#ifndef PR13_UPSTART
     child_status(&xpid, "server");
+#endif
     if (xpid <= 0)
         return;
 #ifdef SYSTEM_UI
@@ -850,8 +860,8 @@ static void start_view(void) {
 #ifdef PR13_UPSTART
     if (!up_sample_devices() || !up_sensors())
         return;
-    mce_pid = up_owners[4];
-    sensor_pid = up_owners[5];
+    mce_pid = up_owners[5];
+    sensor_pid = up_owners[6];
 #else
     mce_pid = launch("/tmp/mce.log", (char *[]){MCE_PROGRAM, "--force-stderr", "--quiet", NULL});
 #ifdef WCN739_RESIDENT
@@ -904,9 +914,15 @@ static void start_view(void) {
     start_indicator();
     if (!start_renderer(0))
         return;
+#ifdef PR13_UPSTART
+    usleep(1000000); /* group-desktop waits one second before sysuid. */
+#else
     usleep(500000);
+#endif
     poll_compositor(0);
+#ifndef PR13_UPSTART
     child_status(&compositor_pid, "mcompositor");
+#endif
     child_status(&gles_pid, "gles-worker");
     child_status(&app_hub_pid, "app-gles-hub");
     if (compositor_pid <= 0 || gles_pid <= 0 || app_hub_pid <= 0)
@@ -983,6 +999,11 @@ static void start_view(void) {
 #endif
 #ifdef WITH_IME
     setenv("QT_IM_MODULE", "MInputContext", 1);
+#ifdef PR13_UPSTART
+    pid_t ime = up_graphics(UP_IME);
+    if (ime <= 1)
+        return;
+#else
     pid_t ime =
         launch("/tmp/ime.log", (char *[]){"/usr/bin/meego-im-uiserver", "-software",
                                           "-graphicssystem", "raster", "-target", QT_TARGET,
@@ -990,6 +1011,7 @@ static void start_view(void) {
                                           "-fixed-orientation", QT_ROTATION,
 #endif
                                           0});
+#endif
     unsetenv("QT_IM_MODULE");
     if (ime > 0) {
         char pid[40];
@@ -1001,7 +1023,9 @@ static void start_view(void) {
         }
     }
     usleep(700000);
+#ifndef PR13_UPSTART
     child_status(&ime, "Maliit");
+#endif
 #endif
 #ifdef WITH_RETAIL_UI
     setenv("QT_IM_MODULE", "MInputContext", 1);
@@ -1033,6 +1057,9 @@ static void start_view(void) {
     if (access("/usr/share/applications/calendar.desktop", R_OK))
         return;
 #endif
+#ifdef PR13_UPSTART
+    cpid = up_graphics(UP_HOME);
+#else
     cpid = launch("/tmp/home.log",
                   (char *[]){"/usr/bin/meegotouchhome", "-graphicssystem", "raster",
                              "-target", QT_TARGET, "-fullscreen",
@@ -1040,11 +1067,17 @@ static void start_view(void) {
                              "-fixed-orientation", QT_ROTATION,
 #endif
                              0});
+#endif
 #ifdef WITH_RETAIL_UI
     if (cpid <= 1)
         return;
 #ifdef WITH_MCOMPOSITOR
     mpi_home = ms();
+#ifdef PR13_UPSTART
+    if (!run("Desktop Home launch", (char *[]){"/usr/bin/qdbus", "com.nokia.meegotouchhome",
+             "/org/maemo/m", "com.nokia.MApplicationIf.launch", NULL}, NULL))
+        return;
+#endif
 #endif
 #ifdef WITH_FEEDBACK
     start_feedback();
@@ -1205,13 +1238,17 @@ static void check_view(void) {
     if (exited)
         return;
     pump_log();
+#ifndef PR13_UPSTART
     child_status(&xpid, "server");
     child_status(&cpid, "Home");
+#endif
 #ifdef WITH_MCOMPOSITOR
     poll_compositor(0);
     poll_indicator();
     child_status(&mpi_worker, "startup-renderer");
+#ifndef PR13_UPSTART
     child_status(&compositor_pid, "mcompositor");
+#endif
     child_status(&gles_pid, "gles-worker");
     child_status(&app_hub_pid, "app-gles-hub");
 #endif
@@ -1760,7 +1797,7 @@ static void check_view(void) {
             "nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date } ORDER BY DESC(?date) DESC(?name)",
             NULL}, NULL);
 #endif
-#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || defined(PROBE_TERMINAL)
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || defined(PROBE_TERMINAL) || defined(PR13_UPSTART)
         char ime_id[40];
         int ime_task;
         if (!get("/tmp/ime.pid", ime_id, sizeof ime_id) && number(ime_id, &ime_task) && ime_task > 1) {

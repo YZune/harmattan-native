@@ -332,7 +332,7 @@ PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibe
 
 ## 会话服务
 
-下面描述默认启动路径。[第三阶段实验](upstart.zh-CN.md)在专用离线 RAM 回放中将系统和会话总线、GConf、加载五个模块的 DSME 服务端、MCE、sensord 和七个会话服务交给原版 Upstart。板级适配提供心跳和设备接口。
+下面描述默认启动路径。[第三阶段实验](upstart.zh-CN.md)在专用离线 RAM 回放中将系统和会话总线、GConf、加载五个模块的 DSME 服务端、MCE、sensord 和七个会话服务交给原版 Upstart。`group-x` 启动 Xorg，`xsession/group-desktop` 启动 mcompositor、输入法和 Home。板级适配提供心跳、设备接口和图形通道，并调用 Home 的显示方法。原版 `GROUP_DESKTOP_DONE` 事件触发加载队列。
 
 [输入清单](xsession.py)锁定 PR1.3 的 `/etc/init/xsession` 任务、原版程序、本地联系人插件和 CommHistory 激活文件。PID 1 导出会话总线的 PID 和地址，写入 `/tmp/session_bus_address.user`。启动 Home 后，以 UID 1000 按 `group-load-launcher` 的顺序启动[离线任务](xsession.h)。索引器、OHM 代理、contactsd 和 smartsearch 保留原版 nice 值 5。PID 1 直接监测进程退出，RAM 环境暂未恢复 Upstart 按负载间隔启动、自动重启进程和重启系统的策略。
 

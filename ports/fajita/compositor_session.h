@@ -140,6 +140,10 @@ static void bind_gles(const char *program) {
 }
 
 static pid_t launch(const char *, char *const []);
+#ifdef PR13_UPSTART
+extern int up_graphics(int);
+enum { UP_X = 3, UP_WM = 7, UP_IME = 8, UP_HOME = 9 };
+#endif
 
 static int start_renderer(int startup) {
     gl_ram = memfd_create("fajita-gles", MFD_CLOEXEC | MFD_ALLOW_SEALING);
@@ -170,7 +174,11 @@ static int start_renderer(int startup) {
     } else {
         gles_pid = worker;
         if (worker > 0)
+#ifdef PR13_UPSTART
+            compositor_pid = up_graphics(UP_WM);
+#else
             compositor_pid = launch("/tmp/wm.log", (char *[]){"/usr/bin/mcompositor", "-nohung", NULL});
+#endif
     }
     close(channel_pair[0]);
     close(channel_pair[1]);

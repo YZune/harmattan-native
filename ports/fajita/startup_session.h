@@ -1,4 +1,4 @@
-/* The initramfs has no Upstart. Follow the PR1.3 group-desktop jobs,
+/* Follow the PR1.3 group-desktop jobs,
  * using the offline desktop's service readiness in place of CELLUI_READY.
  * Signal 10 belongs to the separate PIN spinner and is never sent here. */
 static int mpi_fifo = -1;
@@ -128,6 +128,14 @@ static void poll_indicator(void) {
     int success = child_status(&mpi_pid, "MProgressIndicator");
     /* group-desktop.conf emits DESKTOP_READY three seconds after mthome
      * and GROUP_DESKTOP_DONE after three more one-second intervals. */
+#ifdef PR13_UPSTART
+    static int ready;
+    if (mpi_home && !ready && !access("/run/DESKTOP_READY", F_OK)) {
+        ready = 1;
+        say("DESK ready ms=%ld\n", now-mpi_home);
+    }
+    if (ready && !mpi_welcome && !access("/run/GROUP_DESKTOP_DONE", F_OK))
+#endif
     if (mpi_pid > 1 && !mpi_welcome && mpi_home && now - mpi_home >= 6000) {
         mpi_welcome = now;
         say("MPI welcome=%d ms=%ld\n", indicator_signal(SIGUSR2), now-mpi_home);

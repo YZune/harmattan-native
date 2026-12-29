@@ -32,6 +32,14 @@ SYSTEM_INPUTS = {
     'etc/init/xsession/dbus.conf': '0a0e860e312bea78477764f10308708ae322680ee13ff8b514b3eba49c28b373',
     'etc/init/xsession/group-desktop.conf': '092122c75268adcf9f3f7467800bedbfd0116c2d267edd8632cba617bae5da7f',
 }
+DESKTOP_INPUTS = {
+    'etc/init/group-x.conf': '346615b54699e9d25c4942f7e58dd0eb5ef8a40a040f03c2297f6d40e238a79e',
+    'etc/init/tracker-init.conf': '550cb855635daa1c5458f8d553c647b3302fa96e6fab31e5e25ceb0141a71ca3',
+    'etc/init/xomap.conf': 'cfee0d1600ea45b69f73d3973d707fecd205d3597ec634360421f19e7e0ebec8',
+    'etc/init/xsession/mcompositor.conf': '11251b5a22ece47c09f9e645ebee27e5cda6814290518aa5067cdc8bd3cb4be9',
+    'etc/init/xsession/meego-im-uiserver.conf': 'adbe572b2b5447108f06374808603e244eb1c005a5257f813c3063d8b81439ac',
+    'etc/init/xsession/mthome.conf': '6dba8ab224438f679e9d982fb91c1fc9f7a4e67ca2c558ff8b95abefda2f7246',
+}
 
 def lines(text):
     for line in text.replace('\\\n', ' ').splitlines():

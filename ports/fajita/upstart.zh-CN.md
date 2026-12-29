@@ -10,7 +10,7 @@
 python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 ```
 
-`jobs.tsv` 逐项记录 147 个任务的 SHA-256、审查分组、变量和本次用途。`edges.tsv` 包含 370 条静态引用，覆盖任务条件、命令、运行级别、加载列表和两个辅助脚本。保留条件表达式，区分明确的调用、变量候选值和运行时枚举。分支是否执行、服务是否可用都要另查运行证据。其中 13 个服务和 7 个组或会话任务进入实验。其余 127 项标为 `excluded`，仅表示未交给本次 Upstart。现有外层启动和按需激活的工作情况需另查。
+`jobs.tsv` 逐项记录 147 个任务的 SHA-256、审查分组、变量和本次用途。`edges.tsv` 包含 370 条静态引用，覆盖任务条件、命令、运行级别、加载列表和两个辅助脚本。保留条件表达式，区分明确的调用、变量候选值和运行时枚举。分支是否执行、服务是否可用都要另查运行证据。其中 17 个服务和 9 个组或辅助任务进入实验。其余 121 项标为 `excluded`，仅表示未交给本次 Upstart。现有外层启动和按需激活的工作情况需另查。
 
 | 原版路径 | 关键依赖和 6T 边界 |
 | --- | --- |
@@ -26,23 +26,36 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 
 ## 系统与会话任务
 
-仅下列两项配对的 Linux 7.3.9 离线 RAM 回放启用此路径。普通构建、常驻系统和其他机型沿用原有启动方式。
+仅下列三项配对的 Linux 7.3.9 离线 RAM 回放启用此路径。普通构建、常驻系统和其他机型沿用原有启动方式。
 
-板级 PID 1 准备内存文件系统，保留独立超时保护和返回引导程序的职责。**两条总线启动前**，它先在独立的 PID、挂载和 UTS 命名空间里启动原版 ARM32 `/sbin/init`，作为内部 PID 1。桌面工作进程加入内部 PID 命名空间，保留自己的硬件挂载。这样两条总线、桌面和托管服务能识别彼此的进程号。若客户端留在总线守护进程的 PID 命名空间之外，查询它的进程号可能得到 0。桌面工作进程保留外层 proc 目录描述符以核对父子关系。各方继续共用离线网络命名空间和内存中的 `/dev/shm`。
+板级 PID 1 准备内存文件系统，保留独立超时保护和返回引导程序的职责。**两条总线启动前**，它先在独立的 PID、挂载和 UTS 命名空间里启动原版 ARM32 `/sbin/init`，作为内部 PID 1。桌面工作进程加入内部 PID 命名空间，保留自己的硬件挂载。这样两条总线、桌面和托管服务能识别彼此的进程号。若客户端留在总线守护进程的 PID 命名空间之外，查询它的进程号可能得到 0。桌面工作进程保留外层 proc 目录描述符以核对父子关系。各方共用内存中的 `/dev/shm`。Xorg 保留独立网络命名空间，其他客户端共用离线网络命名空间。
 
-[构建器](upstart.py)用锁定的 N9 零售卷核验原版任务、init、initctl、libnih、libnih-dbus 和加载脚本。20 个适配任务和 18 条适用的强制检查分别只读挂入内部 `/etc/init` 与 `/etc/init.conf`。每个服务的任务名和程序路径固定配对。适配程序清空附加组，切换到 UID/GID 1000，再用原版程序替换当前进程。服务主进程是原版 init 的直接子进程。原版二进制、素材和零售卷均保持不变。
+[构建器](upstart.py)用锁定的 N9 零售卷核验原版任务、init、initctl、libnih、libnih-dbus 和加载脚本。26 个适配任务和 27 条适用的强制检查分别只读挂入内部 `/etc/init` 与 `/etc/init.conf`。每个服务的任务名和程序路径固定配对。适配程序清空附加组，切换到 UID/GID 1000，再用原版程序替换当前进程。服务主进程是原版 init 的直接子进程。原版二进制、素材和零售卷均保持不变。
 
 | 触发条件 | 原版启动链 | 6T 适配边界 |
 | --- | --- | --- |
 | `runlevel RUNLEVEL=2 PREVLEVEL=N` | `group-dbus` 启动 `dbus`，等套接字就绪，再启动 `gconfd`。 | 板级先核对套接字属主、调用 `ListNames`，再请求会话。 |
-| `fajita-session-requested` | `started xsession` 触发 `xsession/group-desktop`，后者启动 `xsession/dbus`。 | 守护进程通过描述符 5 和 6 写入地址与进程号，任务发布 `/tmp/session_bus_address.user`。启动客户端前核对地址、进程号、导出文件和实际总线调用。 |
+| `fajita-session-requested` | `xsession/dbus` 发布会话地址，`tracker-init` 在 RAM 中准备用户的 Tracker 目录。6T 传输离线扩展包前需要两条总线可用。Tracker 目录归 UID 1000，跳过 N9 的媒体迁移和首启时间戳改写。 | 守护进程通过描述符 5 和 6 写入地址与进程号，任务发布 `/tmp/session_bus_address.user`。启动客户端前核对地址、进程号、导出文件和实际总线调用。 |
+| `fajita-x-ready` | `group-x` 启动 `xomap`。Xorg 用 `-sigstop` 报告就绪，Upstart 按 `expect stop` 接手。 | 面板、虚拟触摸节点和光栅缓冲区就绪后，6T 才发出这个事件，替代 N9 的 SGX 前置条件。保留原版 `nice -15`。 |
 | 运行级别与 `fajita-mode-ready` | `group-dsme` 以 `BOOTSTATE=USER` 和 `DSME_INIT=1` 启动 `dsme`。 | 原版 `dsme-server` 加载 heartbeat、dbusproxy、state、iphb 和 dbusautoconnector。6T 通过一次性 Unix 套接字提供心跳，首次发送前核对对端 PID、UID 和 GID。继续隔离 N9 硬件看门狗监督程序和电源控制模块。 |
 | `started group-dsme` 与 `fajita-sensors-ready` | IP 心跳套接字就绪、策略服务与 timed 启动后，`group-mce` 依次启动 `mce` 和 `sensord`。 | 必须收到真实环境光、接近和加速度样本。映射 APDS 节点与编号匹配的 evdev `eventN`、`inputN/poll`。物理 sysfs 只绑定该轮询间隔。MCE 继续使用私有输入流和内存中的背光接口。 |
-| `fajita-home-started` | 原版加载脚本依次启动文件索引、OHM 会话代理、contactsd、commhistoryd、剪贴板和 SmartSearch。网络应用组只启动离线 FeedEngine。 | 显示、合成器、输入法和 Home 仍走板级路径。等到 Home 启动，避免会话总线提前带起这些服务。 |
+| `started xomap`、`stopped tracker-init RESULT=ok` 与 `fajita-desktop-ready` | `xsession` 在普通用户路径发出 `XSESSION_DEFAULT_STARTING`。 | 先准备主题、启动动画播放器和图形工作进程。板级继续配置用户环境，尚未接入 Aegis 及完整的 Xsession 脚本。 |
+| `XSESSION_DEFAULT_STARTING` | `xsession/group-desktop` 启动 `mcompositor`，按原版两次各等一秒，再依次启动 `meego-im-uiserver` 和 `mthome PAR1=-prestart`。三秒后发出 `DESKTOP_READY`，再等三次各一秒，发出 `GROUP_DESKTOP_DONE`。 | 板级在合成器和键盘之间启动 sysuid 并发送动画信号。为兼容现有 M booster 路径，applauncherd 仍由板级在键盘启动后拉起。 |
+| `GROUP_DESKTOP_DONE` | 原版加载脚本依次启动文件索引、OHM 会话代理、contactsd、commhistoryd、剪贴板和 SmartSearch。网络应用组只启动离线 FeedEngine。 | `group-load-launcher` 恢复原版触发条件。离线回放让 FeedEngine 共用这个条件，不发出 `MSTARTUP_DONE`。 |
 
-[Rust 观察代码](upstart/lib.rs)检查进程号映射、父进程、两条总线的参数、会话地址发布、输入设备编号、心跳对端和任务组状态。[C 绑定](upstart.h)负责命名空间、设备节点、挂载、描述符和进程调用。主机把进程号与 `initctl`、进程映射、总线属主及原有应用检查交叉验证。RAM 中两条总线的自动重启均限制为 300 秒内三次。保留 MCE 和 sensord 的原版重启限制，DSME 沿用原版无自动重启的配置。移除故障时重启整机的指令。Aegis、电池启动链、刷写检查和完整 X 会话前置条件仍需单独处理。
+### 让 Upstart 启动桌面
 
-结束时，`stop xsession` 停止会话任务，移除三个总线发布文件。随后 `core_shutdown` 停止 GConf 和 sensord，`dsme_shutdown` 停止 DSME 和系统总线，后者通过 `stopping dbus` 停止 MCE。要求 20 个任务全部回到等待状态，受管服务进程全部退出。
+N9 的 `group-desktop` 脚本直接启动 26 个任务。本次在组内保留合成器、输入法和 Home 三个启动项。会话总线提前启动，Xorg 按 N9 的分工放在 `group-x`。17 个受管服务是整个实验的合计，不能用它计算桌面组的恢复比例。
+
+[图形接口](desktop_jobs.h)通过 RAM 中仅 root 可用的 Unix 套接字，向每个任务传递日志和它需要的文件描述符。板级核对对端身份、可执行文件和任务编号，先把等待中的进程放入 UI 控制组。随后四个任务进程分别用原版程序替换自身。Xorg 接收渲染与扫描通道和光栅缓冲区，合成器接收渲染通道和共享内存，输入法只接收日志，Home 接收卡片通道。X 输入只暴露转换后的虚拟触摸设备。物理面板、X 桥接和 GPU 工作进程仍由板级管理。
+
+Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。确认 `start/running` 后，板级按照原版 `xsession/ui-startup/start-desktop` 的调用方式，向 `com.nokia.meegotouchhome` 的 `/org/maemo/m` 调用 `com.nokia.MApplicationIf.launch`。教学、锁屏和蜂窝流程尚不完整，不伪造 `SWIPE_TUTORIAL_DONE` 或 `DESKTOP_VISIBLE`。两个桌面事件成功发出且达到原版最短等待时间后，才向启动动画播放器发送欢迎信号。
+
+四个任务保留原版有限次数的自动重启配置。首次向 Home 交付通道后套接字关闭。图形进程异常退出后的恢复仍需重建通道并验证关联客户端。启动失败直接判定本次回放失败。排查时需区分原版任务与本次生成的子集。
+
+[Rust 观察代码](upstart/lib.rs)检查进程号映射、父进程、两条总线的参数、会话地址发布、输入设备编号、心跳对端、描述符数量、任务身份和就绪状态。[C 绑定](upstart.h)负责命名空间、设备节点、挂载、描述符和进程调用。套接字报文布局、控制组写入和各程序的 `exec` 参数涉及 Linux `SCM_RIGHTS` 接口及现有 C 启动函数持有的进程内句柄，继续与这些函数放在一起。主机把进程号与 `initctl`、进程映射、总线属主及原有应用检查交叉验证。RAM 中两条总线的自动重启均限制为 300 秒内三次。保留 MCE 和 sensord 的原版重启限制，DSME 沿用原版无自动重启的配置。移除故障时重启整机的指令。Aegis、电池启动链、刷写检查和完整 X 会话前置条件仍需单独处理。
+
+结束时，`stop xomap` 产生 `stopping xomap`，触发 `xsession` 停止，依次停止会话任务，移除三个总线发布文件。随后 `core_shutdown` 停止 `group-x`、GConf 和 sensord，`dsme_shutdown` 停止 DSME 和系统总线，后者通过 `stopping dbus` 停止 MCE。要求 26 个任务全部回到等待状态，受管服务进程全部退出。
 
 ## 构建和验收
 
@@ -50,12 +63,15 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 
 | 目的 | 追加参数 |
 | --- | --- |
+| 键盘、文字输入和合成阴影 | `--offline --replay-739 keyboard --pr13-upstart` |
 | 本地联系人、通信历史和故障恢复 | `--offline --replay-739 history --pr13-upstart` |
 | 图库、音频、播放列表 | `--offline --replay-739 media --pr13-layer "$PRIVATE/retail.z" --pr13-upstart` |
 
-先用 `verify.py "$RUN" --rootfs "$ROOTFS" --check-shader` 核对原件和镜像。为每个已核验的镜像新建私有配对配置，保留机型、USB 身份与双槽预期，绑定本次镜像和扩展包摘要，设 `ui_check` 为 `true`、`upstart` 为 `"system"`，媒体回放另设 `pr13_sha256`。此前 8 服务镜像的 `upstart` 值为 `true`，两代配置不能互换。执行配对预检，按 `--ui-check-once` 启动一次。返回后在前述验证命令上加 `--capture "$RUN/status" --require-hardware --probe history` 或对应的 `--probe media`。单独核对配对返回记录和双槽。恢复默认路径时直接选择已有普通离线镜像和对应配置。
+先用 `verify.py "$RUN" --rootfs "$ROOTFS" --check-shader` 核对原件和镜像。为每个已核验的镜像新建私有配对配置，保留机型、USB 身份与双槽预期，绑定本次镜像和扩展包摘要，设 `ui_check` 为 `true`、`upstart` 为 `"desktop"`，媒体回放另设 `pr13_sha256`。此前 13 服务镜像的 `upstart` 值为 `"system"`，8 服务镜像的值为 `true`，三代配置不能互换。执行配对预检，按 `--ui-check-once` 启动一次。返回后在前述验证命令上加 `--capture "$RUN/status" --require-hardware --probe history` 或对应的 `--probe keyboard`、`--probe media`。单独核对配对返回记录和双槽。恢复默认路径时直接选择已有普通离线镜像和对应配置。
 
-验收要求八次 `initctl list`。启动前、系统总线与 GConf 启动后、会话总线启动后、DSME 启动后、MCE 和 sensord 启动后、Home 启动后、回放结束和停止后，受管服务数应依次为 0、2、3、4、6、13、13、0。历史回放只在界面回放正常结束且合成记录写入进程成功退出后测试剪贴板异常退出。通过内核进程描述符限定到本轮剪贴板实例，禁止按进程名批量发信号。媒体回放只做正常停止。所有过程均限临时 RAM，原版应用和素材不变。
+[接收端](receiver.py)和[离线校验器](verify.py)按 [init](init.c) 对应版本的缓冲区接收报告。系统服务版和桌面版为任务快照预留 64 KiB。最早的 8 服务版保持 48 KiB。所有版本都为结束空字符保留一个字节，必须收到完整退出记录。
+
+验收要求九次 `initctl list`。启动前、系统总线与 GConf 启动后、会话总线启动后、Xorg 启动后、DSME 启动后、MCE 和 sensord 启动后、桌面和加载队列启动后、回放结束和停止后，受管服务数应依次为 0、2、3、4、5、7、17、17、0。历史回放只在界面回放正常结束且合成记录写入进程成功退出后测试剪贴板异常退出。通过内核进程描述符限定到本轮剪贴板实例，禁止按进程名批量发信号。媒体和键盘回放只做正常停止。所有过程均限临时 RAM，原版应用和素材不变。
 
 ## 诊断记录
 
@@ -70,7 +86,31 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 - 只给 sensord 板级别名时，Qt 传感器检查在启动加速度计时失败。消息回放打开横屏新建消息页，未收到已读通知。提供编号匹配的 evdev 节点和轮询属性后，桌面恢复 270°，原版消息从未读转为已读。触点与阈值未改。
 - 另一轮历史回放完成了界面操作，但服务检查未通过。采样停止时，加载脚本刚启动文件索引，FeedEngine 也在运行。退出前 13 个服务属主均已就位。一次扫描可能跨过 fork 或 exec。现在在既有轮询次数内整次丢弃不一致的采样。清单不全、持续重复或父进程不符仍会判为失败。
 
-## 2026 年 12 月 29 日系统服务交接的 6T 专项验收
+### 桌面交接诊断
+
+首轮键盘回放已进入 Home，17 个服务的父子关系也正确。原版 `-use-self-composition` 让输入法在此 X 服务器上使用 24 位窗口，未通过原版键盘阴影检查。仅去掉该参数，保留 `-remote-theme` 和 6T 的光栅参数，让原版 mcompositor 混合 32 位窗口。保留失败记录和原有像素基准。
+
+首轮通信历史收齐 22 帧，主机却拒收最终报告。已保存的 44,020 字节前段仍未通过会话清理检查。镜像为报告预留了 64 KiB，主机却套用了普通回放的 48 KiB 上限。用新镜像和独立的配对请求取得完整的 51,121 字节报告。用同一份数据离线复现，原设置在 48 KiB 上限下拒收，匹配设备的 64 KiB 设置接收成功。原失败记录单独保留。画面、时序和服务检查均未放宽。
+
+## 2026 年 12 月 29 日桌面启动链专项验收
+
+按 L3 范围对隔离路径做服务专项检查，三项配对的 7.3.9 离线 RAM 回放均通过。每轮核对九次任务快照、原版 init 直接管理的 17 个服务、mcompositor 内的 Nokia Swipe、原版键盘插件和 Home 启动调用。停止后 26 个任务全部回到等待状态。三轮均自动返回，双槽状态不变，未报告内核错误。桌面就绪和欢迎信号均从请求启动 Home 起计时。
+
+| 回放 | 启动镜像字节数 | 桌面就绪 | 欢迎信号 | DSME 回复 / 心跳 | 回读帧 | 返回耗时 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 键盘 | 59,609,088 | 3,012 ms | 6,021 ms | 3 / 3 | 8 | 81 s |
+| 只读卷与媒体 | 59,641,856 | 2,997 ms | 6,005 ms | 8 / 8 | 15 | 228 s |
+| 通信历史 | 59,629,568 | 2,976 ms | 6,029 ms | 9 / 9 | 22 | 162 s |
+
+- 备忘录完成输入和保存。键盘持有 32 位窗口，打开编辑器和输入文字两步的阴影源像素都与原版一致。
+- 完整卷只读挂载耗时 80,146 ms，服务侧核对 11 项只读绑定。图库复用同一进程打开两张照片，音乐复用同一进程播放单曲、依次播放列表两项、再次播放单曲。五次均可滑回 Home。
+- 通信历史用合成数据完成 17 次窗口检查，覆盖联系人改名、已读通知和清理。剪贴板连续三次自动重启，第四次异常退出后停住，再经原版 `initctl` 显式启动。未主动终止图形或总线进程做故障注入。
+- 三个镜像均通过 `verify.py` 的原件、着色器和硬件回放检查，各自与 `--compare-with` 冷构建逐字节一致。关闭 Upstart 实验后，媒体构建与上一批逐字节一致。前两代 Upstart 和第二阶段媒体回放共五份旧记录复验通过。
+- 主机套件共 968 项，按预期跳过 3 项。使用本机原件的 51 项定向测试和 9 项 Rust 测试均通过。三份报告各自构造 18 项错误，校验器全部拒绝。尚未做完整 L4、人工目视与触摸、图形故障恢复及常驻验收。
+
+## 2026 年 12 月 29 日上一批系统服务交接
+
+`facb2aa` 管理 13 个服务。以下记录中四个图形进程仍由板级直接启动。
 
 按 L3 范围对隔离路径做服务专项检查，两项专用离线 RAM 回放均通过。各自用 `--compare-with` 独立重建，结果逐字节一致。两项均通过 `verify.py` 的 N9 原件、着色器和硬件采集检查，核对了 13 个直属服务进程、内外两套进程号、总线地址发布和清理、传感器读数及 20 项任务停止状态。两次均自动返回，双槽状态未变，未报告内核错误。
 
@@ -101,4 +141,4 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 
 ## 下一批
 
-Xorg、合成器、Home、输入法和反馈仍由板级路径管理。后续根据实际就绪条件逐项恢复 `xsession/group-desktop`，并在扩展到隔离回放之外前验证两条总线上依赖方的按需激活和重启。保留当前默认启动和所有异常退出记录。完整 `INIT_DONE`、设备锁、首启和关机充电均待单独验收。
+下一批按真实前置条件把主题服务、sysuid、启动动画播放器和反馈服务交给 `xsession/group-desktop`。接手 applauncherd 前先解决 M booster 的启动顺序。联合验证通道重建、合成器重启和输入法重连。在扩展到隔离回放之外前，验证两条总线上依赖方的按需激活和重启。保留当前默认启动和所有异常退出记录。完整 `INIT_DONE`、设备锁、首启和关机充电均待单独验收。

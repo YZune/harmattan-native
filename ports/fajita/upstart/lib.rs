@@ -4,9 +4,31 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-const SERVICES: usize = 13;
+const SERVICES: usize = 17;
 const INIT: usize = SERVICES;
-const CLIPBOARD: usize = 10;
+const CLIPBOARD: usize = 14;
+const XORG: i32 = 3;
+const COMPOSITOR: i32 = 7;
+const KEYBOARD: i32 = 8;
+const HOME: i32 = 9;
+
+// Each job gets a log, plus only its end of the existing board channels.
+// No display controller, render node, USB or physical input descriptors.
+#[unsafe(no_mangle)]
+pub extern "C" fn up_channels(slot: i32) -> i32 {
+    match slot {
+        XORG => 4,
+        COMPOSITOR => 3,
+        KEYBOARD => 1,
+        HOME => 2,
+        _ => -1,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn up_client(slot: i32, request: u8, pid: i32, uid: u32, gid: u32) -> i32 {
+    (up_channels(slot) > 0 && i32::from(request) == slot && pid > 1 && uid == 0 && gid == 0) as i32
+}
 
 // SO_PEERCRED, GetConnectionUnixProcessID and all desktop clients must
 // share the PID namespace of the two supervised dbus-daemon instances.
@@ -162,7 +184,18 @@ fn sample(
 // A live main process can still be in post-start. The parent group
 // waits for the service's readiness script before reporting running.
 fn running(group: &[u8], status: &[u8]) -> bool {
-    status.strip_prefix(group) == Some(b" start/running\n")
+    let Some(state) = status.strip_prefix(group) else {
+        return false;
+    };
+    if group == b"xsession/dbus" || group == b"xsession/mthome" {
+        return state
+            .strip_prefix(b" start/running, process ")
+            .and_then(|s| s.strip_suffix(b"\n"))
+            .and_then(|s| core::str::from_utf8(s).ok())
+            .and_then(|s| s.parse::<i32>().ok())
+            .is_some_and(|pid| pid > 1);
+    }
+    state == b" start/running\n"
 }
 
 #[cfg(not(test))]
@@ -181,6 +214,7 @@ mod native {
             out: *mut u8,
             len: usize,
         ) -> i32;
+        fn up_give(slot: i32) -> i32;
         fn up_scan(rows: &mut Snapshot) -> i32;
         fn up_report(label: *const c_char, rows: &Snapshot, count: usize);
         fn up_wait(ms: u32);
@@ -245,9 +279,11 @@ mod native {
     fn group_ready(count: usize) -> bool {
         let group = match count {
             2 => c"group-dbus",
-            3 => c"xsession/group-desktop",
-            4 => c"group-dsme",
-            6 => c"group-mce",
+            3 => c"xsession/dbus",
+            4 => c"group-x",
+            5 => c"group-dsme",
+            7 => c"group-mce",
+            10 => c"xsession/mthome",
             _ => return true,
         };
         let args = [
@@ -305,26 +341,69 @@ mod native {
 
     #[unsafe(no_mangle)]
     extern "C" fn up_desktop() -> i32 {
-        (control(c"request", &[c"emit", c"fajita-session-requested"]) && observe(c"buses", 3, 110))
-            as i32
+        (control(
+            c"request",
+            &[c"emit", c"--no-wait", c"fajita-session-requested"],
+        ) && observe(c"buses", 3, 110)) as i32
     }
 
     #[unsafe(no_mangle)]
     extern "C" fn up_mode() -> i32 {
         (control(c"mode", &[c"emit", c"--no-wait", c"fajita-mode-ready"])
-            && observe(c"dsme", 4, 30)) as i32
+            && observe(c"dsme", 5, 30)) as i32
     }
 
     #[unsafe(no_mangle)]
     extern "C" fn up_sensors() -> i32 {
-        (control(c"samples", &[c"emit", c"fajita-sensors-ready"]) && observe(c"devices", 6, 30))
+        (control(c"samples", &[c"emit", c"fajita-sensors-ready"]) && observe(c"devices", 7, 30))
             as i32
     }
 
     #[unsafe(no_mangle)]
+    extern "C" fn up_graphics(slot: i32) -> i32 {
+        let requested = match slot {
+            XORG => control(c"panel", &[c"emit", c"--no-wait", c"fajita-x-ready"]),
+            COMPOSITOR => control(
+                c"desktop",
+                &[c"emit", c"--no-wait", c"fajita-desktop-ready"],
+            ),
+            KEYBOARD | HOME => true, // Only group-desktop starts these clients.
+            _ => false,
+        };
+        if !requested {
+            return 0;
+        }
+        // SAFETY: the four slots above have fixed descriptor contracts.
+        let pid = unsafe { up_give(slot) };
+        if pid <= 1 {
+            control(c"missing", &[c"list"]);
+            return 0;
+        }
+        if slot == XORG && !observe(c"x", 4, 80) {
+            return 0;
+        }
+        if slot == HOME {
+            // Both Xorg and Home use the PR1.3 expect-stop protocol. Wait
+            // for Upstart to continue Home before calling its launch method.
+            let rows = sample(
+                100,
+                |s| unsafe { up_scan(s) == 1 },
+                |s| s.ready(10) && s.owners[HOME as usize].inner == pid && group_ready(10),
+                || unsafe { up_wait(50) },
+            );
+            if rows.is_none() {
+                control(c"missing", &[c"list"]);
+                return 0;
+            }
+        }
+        pid
+    }
+
+    #[unsafe(no_mangle)]
     extern "C" fn up_session() -> i32 {
-        (control(c"home", &[c"emit", c"--no-wait", c"fajita-home-started"])
-            && observe(c"session", SERVICES, 200)) as i32
+        // GROUP_DESKTOP_DONE releases the original load launcher after the
+        // normal three plus three seconds. Keep its existing ten-second budget.
+        observe(c"session", SERVICES, 320) as i32
     }
 
     fn recovery() -> bool {
@@ -368,7 +447,7 @@ mod native {
     extern "C" fn up_shutdown(replay: i32) -> i32 {
         let stable = observe(c"final", SERVICES, 1);
         let tested = stable && (replay == 0 || recovery());
-        let stopped = control(c"stop", &[c"stop", c"xsession"]);
+        let stopped = control(c"stop", &[c"stop", c"xomap"]);
         let down = control(c"shutdown", &[c"emit", c"core_shutdown"]);
         let power = control(c"power", &[c"emit", c"dsme_shutdown"]);
         (observe(c"stopped", 0, 40) && tested && stopped && down && power) as i32
@@ -436,6 +515,29 @@ mod tests {
         assert_eq!((calls, waits), (3, 2));
         assert!(sample(2, |_| false, |_| true, || waits += 1).is_none());
         assert_eq!(waits, 4);
+    }
+
+    #[test]
+    fn descriptor_and_peer_contracts() {
+        assert_eq!(
+            [XORG, COMPOSITOR, KEYBOARD, HOME].map(|s| up_channels(s)),
+            [4, 3, 1, 2]
+        );
+        for slot in 0..SERVICES as i32 {
+            let allowed = [XORG, COMPOSITOR, KEYBOARD, HOME].contains(&slot);
+            assert_eq!(up_client(slot, slot as u8, 15, 0, 0), i32::from(allowed));
+            assert_eq!(up_client(slot, slot as u8 + 1, 15, 0, 0), 0);
+            assert_eq!(up_client(slot, slot as u8, 1, 0, 0), 0);
+            assert_eq!(up_client(slot, slot as u8, 15, 1000, 1000), 0);
+        }
+        assert!(running(
+            b"xsession/mthome",
+            b"xsession/mthome start/running, process 7\n"
+        ));
+        assert!(!running(
+            b"xsession/mthome",
+            b"xsession/mthome start/spawned, process 7\n"
+        ));
     }
 
     #[test]

@@ -25,9 +25,9 @@ static void start_session_jobs(void) {
     }
     pid_t *targets[] = {&miner, &session_agent, &contactsd, &history,
                         &clipboard, &smartsearch, &feedengine};
-    _Static_assert(sizeof targets / sizeof *targets == UP_COUNT-6, "Upstart service observers");
-    for (int i = 0; i < UP_COUNT-6; ++i)
-        *targets[i] = up_owners[6+i];
+    _Static_assert(sizeof targets / sizeof *targets == UP_COUNT-10, "Upstart service observers");
+    for (int i = 0; i < UP_COUNT-10; ++i)
+        *targets[i] = up_owners[10+i];
 #else
     /* The original miner owns the Files service on the session bus.
      * MyDocs is ready before discovery. Only Gallery and Office replays seed it. */

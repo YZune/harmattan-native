@@ -3,7 +3,7 @@
  * session worker retains the hardware mounts and the outer proc descriptor. */
 #ifdef PR13_UPSTART
 #if !defined(UI_CHECK) || !defined(FAJITA_LINUX_739) || defined(WITH_RESIDENT) || defined(WITH_WIFI) || \
-    (!defined(PROBE_HISTORY) && !defined(PROBE_MEDIA))
+    (!defined(PROBE_HISTORY) && !defined(PROBE_MEDIA) && !defined(PROBE_KEYBOARD))
 #error Upstart requires a dedicated offline 7.3.9 session
 #endif
 #include <sys/un.h>
@@ -114,7 +114,7 @@ int up_ctl(const char *what, char *const argv[], char *buf, size_t size) {
 /* /proc enumeration and the synchronous Rust observer share this ABI. */
 struct up_owner { int outer, inner; };
 struct up_snapshot { struct up_owner rows[UP_COUNT+1]; };
-_Static_assert(UP_COUNT == 13, "Upstart PID table size");
+_Static_assert(UP_COUNT == 17, "Upstart PID table size");
 static pid_t up_owners[UP_COUNT];
 extern int up_boot(void), up_desktop(void), up_mode(void), up_sensors(void), up_session(void), up_shutdown(int);
 extern int up_bus_slot(const void *, size_t);
@@ -257,7 +257,7 @@ static int up_heartbeat(void) {
     struct ucred peer;
     socklen_t len = sizeof peer;
     if (pulse_pair[0] < 0 || getsockopt(pulse_pair[0], SOL_SOCKET, SO_PEERCRED, &peer, &len) ||
-        len != sizeof peer || !up_peer(up_owners[3], peer.pid, peer.uid, peer.gid))
+        len != sizeof peer || !up_peer(up_owners[4], peer.pid, peer.uid, peer.gid))
         return 0;
     heartbeat = peer.pid;
     say("DSME peer=%d uid=%u gid=%u\n", peer.pid, peer.uid, peer.gid);
@@ -284,6 +284,8 @@ static int up_published(pid_t pid) {
     say("SESSION published=%d address=1\n", pid);
     return 1;
 }
+
+#include "desktop_jobs.h"
 
 static int up_spawn(void) {
     if (mkdir("/run/up-input", 0755) || !up_share_tree("/run/up-input") ||
@@ -322,7 +324,7 @@ static int up_spawn(void) {
         reboot_loader();
     }
     up_worker = 1;
-    return !unshare(CLONE_NEWNS) &&
+    return jobs_listen() && !unshare(CLONE_NEWNS) &&
            !mount("proc", "/proc", "proc", MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL);
 }
 #endif
