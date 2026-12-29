@@ -53,6 +53,19 @@ static void start_loaded_hardware(pid_t *service) {
     }
 }
 
+static void read_hardware_events(void) {
+    if (events[0] > 0) {
+        static struct event_reader input;
+        unsigned char data[1024];
+        ssize_t n = read(events[0], data, sizeof data);
+        for (ssize_t i = 0; i < n; ++i) {
+            const char *line = event_byte(&input, data[i]);
+            if (line)
+                say("%s\n", line);
+        }
+    }
+}
+
 #if defined(FAJITA_LINUX_739) && defined(WITH_USB) && !defined(WITH_RESIDENT) && \
     !defined(WITH_EMBEDDED) && (defined(WCN739_DAILY) || (defined(UI_CHECK) && !defined(DESKTOP_CHECK)))
 /* Transfer during panel observation. Only the post-sample poll can start drivers. */
@@ -204,16 +217,7 @@ static void monitor_hardware(void) {
         }
     }
 #endif
-    if (events[0] > 0) {
-        static struct event_reader input;
-        unsigned char data[1024];
-        ssize_t n = read(events[0], data, sizeof data);
-        for (ssize_t i = 0; i < n; ++i) {
-            const char *line = event_byte(&input, data[i]);
-            if (line)
-                say("%s\n", line);
-        }
-    }
+    read_hardware_events();
     static pid_t music_check;
 #ifndef WITH_RETAIL_UI
     static pid_t check;
@@ -242,6 +246,11 @@ static void monitor_hardware(void) {
      * desktop. This cannot confirm, start or configure any radio. */
     static int panel_check;
     if (!panel_check &&
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+        /* Opening Settings drives the compositor past the tenth swap.
+         * Leave Home visible for the three reception observations. */
+        !access("/run/registration-done", F_OK) &&
+#endif
 #ifdef WCN739_RESIDENT
         !access("/run/wcn-request", F_OK) &&
 #endif

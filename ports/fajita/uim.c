@@ -123,14 +123,18 @@ void isi_csnet_cleanup(void *client) {
         cleanup(client);
 }
 
-int csnet_report(unsigned registration, int service) {
+int csnet_report(unsigned registration, int service, int percent, int dbm, unsigned changed) {
     if (!network_client)
         return 0;
     /* libcsnet REG_STATUS uses a pointer to a synchronous indication.
      * Leave unmeasured fields and operator strings empty. */
     uint32_t status[16] = {registration};
-    emit(network_client, 3, status);
-    service_changed(service);
+    if (changed) {
+        emit(network_client, 3, status);
+        service_changed(service);
+    }
+    /* ISI_CSNET_SIG_SIGNAL_STRENGTH takes two promoted integers. */
+    emit(network_client, 1, percent, dbm);
     return 1;
 }
 #endif

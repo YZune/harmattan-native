@@ -184,7 +184,15 @@ impl Uim {
         Self { published: false }
     }
 
-    pub fn publish(&mut self, time: i64, state: [u8; 3]) -> Result<()> {
+    pub fn requested(&self) -> bool {
+        unsafe extern "C" {
+            fn access(path: *const core::ffi::c_char, mode: i32) -> i32;
+        }
+        // SAFETY: fixed path in the private RAM root, created only by PID 1.
+        unsafe { access(c"/run/registration-check".as_ptr(), 0) == 0 }
+    }
+
+    pub fn publish(&mut self, time: i64, state: [u8; 5]) -> Result<()> {
         unsafe extern "C" {
             fn open(path: *const core::ffi::c_char, flags: i32, ...) -> i32;
             fn rename(src: *const core::ffi::c_char, dest: *const core::ffi::c_char) -> i32;
@@ -197,7 +205,7 @@ impl Uim {
         if fd < 0 {
             return Err("uim-open");
         }
-        let mut data = [0; 11];
+        let mut data = [0; 13];
         data[..8].copy_from_slice(&time.to_le_bytes());
         data[8..].copy_from_slice(&state);
         let sent = unsafe {

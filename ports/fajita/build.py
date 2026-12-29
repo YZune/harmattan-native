@@ -593,6 +593,8 @@ def assemble(args, stack):
             message_bus.select(retail)
             if wcn in wcn739.HANDSET:
                 message_bus.select_phone(retail, daily=wcn == 'daily')
+            if boot_jobs and wcn:
+                retail.include('/'+connectivity.CELL_PROVIDER)
             if probe in probe_groups.OFFLINE_ICD:
                 connectivity.select(retail, probe)
             if wcn in wcn739.CELLULAR_WLAN:
@@ -827,7 +829,7 @@ def assemble(args, stack):
         if desktop_check or apps_check:
             report['workload'] = True
     if boot_jobs:
-        report['upstart'] = upstart.LIVE_MODEM if wcn else 'hal-graphics' if graphics_recovery else 'hal-recovery' if policy_recovery else 'hal'
+        report['upstart'] = upstart.CELLULAR if wcn else 'hal-graphics' if graphics_recovery else 'hal-recovery' if policy_recovery else 'hal'
     if layer:
         report['pr13_layer'] = layer_info
     report['kernel_release'] = release
@@ -859,7 +861,8 @@ def main(argv=None):
                         help='test timed, policy-cfd, qmkeyd and OHM respawn and original key client delivery')
     parser.add_argument('--pr13-graphics-recovery', action='store_true',
                         help='exercise supervised compositor and keyboard restart before the keyboard replay')
-    parser.add_argument('--pr13-upstart', action='store_true', help='run the reviewed system and session jobs with retail Upstart')
+    parser.add_argument('--pr13-upstart', action='store_true', help='run retail Upstart jobs. '
+                        'With --wcn-739 online, test one RF loss and re-registration cycle')
     parser.add_argument('--pr13-media', action='store_true', help='bind original PR1.3 media actions from the RAM layer')
     parser.add_argument('--pr13-layer', type=Path, metavar='FILE',
                         help='mount a private, byte-exact retail image in offline RAM only')

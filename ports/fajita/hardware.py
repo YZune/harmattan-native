@@ -1021,7 +1021,7 @@ def verify_station_preview(text):
             'unexpected radio activity in ROM rehearsal')
 
 
-def observations(text, info, updates, *, expired_scan=False):
+def observations(text, info, updates, *, expired_scan=False, early_cell=False):
     """Return separate evidence levels. A successful write cannot tell us what a person heard."""
     header = f'HARDWARE session={info["seconds"]} wifi={int(info["wifi"])}'
     require(text.splitlines().count(header) == 1 and text.count('\nPACK ready\n') == 1 and
@@ -1190,7 +1190,7 @@ def observations(text, info, updates, *, expired_scan=False):
                         'insufficient time online during public checks')
                 result.update(wcn_station.web_results(text, info['seconds']))
     elif check:
-        result.update(check_modem_report(text, check, info['seconds'], measured=info.get('host_recheck'),
+        result.update(check_modem_report(text, check, info['seconds'], early_cell=early_cell, measured=info.get('host_recheck'),
                                          causes=info.get('baseband_causes', False), gw=info.get('baseband_gw', False),
                                          rf=info.get('baseband_rf', False)))
     elif driver:
@@ -1316,7 +1316,7 @@ def check_kernel_log(text, mode):
             raise ModemCheckError('unexpected kernel event in '+mode+' test: '+row[1])
 
 
-def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False, gw=False, rf=False):
+def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False, gw=False, rf=False, early_cell=False):
     if seconds is None:
         seconds = MODEM_SECONDS.get(mode)
     local = mode == 'services'
@@ -1335,12 +1335,21 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
                 'missing or mixed WCN739 service banner')
         require(mode in wcn739.CELLULAR_WLAN or not re.search(r'^WLAN', text, re.M), 'unexpected WLAN activity')
         before = text.partition('\nMODEM host_check=1\n')[0]
-        require(all(s in before for s in ('\nEXIT music-check=0\n', '\nCONTROLS ready=1\n',
+        # The dedicated Upstart image starts during HAL initialization.
+        # Keep every desktop and audio check, now after the radio handshake.
+        desktop = before
+        if early_cell:
+            require(mode == 'online' and '\nUP end=session\n' not in before and
+                    all(tag in before for tag in ('\nCONTROLS ready=1\n', '\nPACK result=0\n',
+                        '\nDSP running=1 card=1 control=1 pd=1 tftp=1\n')) and
+                    '\nTRANSITION ' in text, 'wrong early modem startup')
+            desktop = text
+        require(all(s in desktop for s in ('\nEXIT music-check=0\n', '\nCONTROLS ready=1\n',
                 '\nDSP running=1 card=1 control=1 pd=1 tftp=1\n', '\nWM observer=1 composite=0.4\n',
                 '\nGPU device=630 backend=turnip compare=exact\n', '\nAUDIO pcm=2 rate=48000 ')),
                 'incomplete WCN739 startup')
-        require((mode == 'daily' or '\nGLES swaps=10 ' in before and '\nWCN739 settings=1\n' in before) and
-                '\nOWNER Swipe pid=' in before and (mode not in wcn739.MODEM_ONLY or live or mode == 'incoming' or '\nCONTACT ' not in text),
+        require((mode == 'daily' or '\nGLES swaps=10 ' in desktop and '\nWCN739 settings=1\n' in desktop) and
+                '\nOWNER Swipe pid=' in desktop and (mode not in wcn739.MODEM_ONLY or live or mode == 'incoming' or '\nCONTACT ' not in text),
                 'wrong 7.3.9 desktop startup')
     else:
         require(modem_duration(mode, seconds) and re.findall(r'^MODEM_TEST (.*)$', text, re.M) == ['mode='+mode]
@@ -1384,13 +1393,18 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
         minimum = 120000 if local else (seconds-60)*1000 if mode in HOST_CHECKS or dedicated else 30000
     require(events[:len(expected)] == expected and
             re.search(r'^AUDIO pcm=2 rate=48000 frames=[1-9]\d* drained=[1-9]\d*$',
-                      text.partition('\n'+modem)[0], re.M), 'incomplete modem check or missing audio drain')
+                      text if early_cell else text.partition('\n'+modem)[0], re.M),
+            'incomplete modem check or missing audio drain')
     times = []
     for line in events[len(expected):]:
         match = re.fullmatch(sample, line)
         require(match, 'unexpected modem state or WLAN activity')
         times.append(int(match[1]))
-    check_monitor(times, minimum, seconds)
+    origin = 0
+    if early_cell:
+        import baseband
+        origin = baseband.desktop_origin(text.encode())
+    check_monitor(times, minimum, seconds, origin=origin)
     result = dict(modem_check=mode, modem_powered=dedicated or mode in POWER_CHECKS, modem_observed_ms=times[-1])
     if mode in wcn739.OBSERVERS:
         import baseband
@@ -1421,8 +1435,8 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
     return result
 
 
-def check_monitor(times, minimum, seconds):
-    require(times and times[0] == 0 and minimum <= times[-1] <= seconds*1000 and
+def check_monitor(times, minimum, seconds, *, origin=0):
+    require(times and times[0] == 0 and minimum <= times[-1]-origin <= seconds*1000 and
             all(10000 <= b-a <= 15000 for a, b in zip(times, times[1:])), 'incomplete radio monitoring')
 
 

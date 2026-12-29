@@ -221,6 +221,9 @@ static void as_user(void) {
 }
 #ifdef PR13_UPSTART
 static void poll_indicator(void);
+#ifdef WCN739_ONLINE
+static void cellular_progress(void);
+#endif
 #endif
 static int run(const char *tag, char *const argv[], const char *expected) {
     int f = open("/tmp/out", O_CREAT | O_TRUNC | O_RDWR | O_CLOEXEC, 0600);
@@ -255,6 +258,9 @@ static int run(const char *tag, char *const argv[], const char *expected) {
     while (1) {
 #ifdef PR13_UPSTART
         poll_indicator();
+#ifdef WCN739_ONLINE
+        cellular_progress();
+#endif
 #endif
         int r = waitpid(p, &status, WNOHANG);
         if (r == p)
@@ -321,6 +327,38 @@ static int cgroup_ready;
 #endif
 #ifdef WITH_HARDWARE
 #include "extension.h"
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+static int starting_desktop;
+static void observe_reception(void) {
+    static struct reception { int64_t since; unsigned phase; } state;
+    extern unsigned up_reception(struct reception *, int64_t, int, const void *, size_t);
+    unsigned step = up_reception(&state, ms(), !access("/run/device-lock-done", F_OK), report, used);
+    if (!step)
+        return;
+    char *labels[] = {NULL, "home", "lost", "back"};
+    if (!run("Reception", (char *[]){"/bin/bus-check", "hal", labels[step], NULL}, "CELLULAR phase="))
+        return;
+    if (step != 2) {
+        const char *file = step == 1 ? "/run/registration-check" : "/run/registration-done";
+        int fd = open(file, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_EXCL | O_CREAT, 0600);
+        if (fd < 0 || close(fd))
+            say("Reception marker failed\n");
+    }
+}
+
+static void cellular_progress(void) {
+    /* The session worker can spend several seconds waiting for retail
+     * jobs. Drain its nonblocking event pipe without starting other work. */
+    static long next;
+    if (starting_desktop && ms() >= next) {
+        next = ms() + 200;
+        size_t before = used;
+        read_hardware_events();
+        if (used > before && port >= 0)
+            send_frame();
+    }
+}
+#endif
 #endif
 #if defined(WITH_RESCUE_COPY) || defined(INSTALL_STAGE)
 #include "rescue.h"
@@ -907,8 +945,15 @@ int main(void) {
 #else
                 started = complete;
 #endif
-                if (started)
+                if (started) {
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+                    starting_desktop = 1;
+#endif
                     start_view();
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+                    starting_desktop = 0;
+#endif
+                }
             } else if (loader < 0 || ms() - start > 15000 + 1000 * LAYER_WAIT) {
                 say("Early return: compositor extension unavailable\n");
                 finish_at = ms() + 2600;
@@ -1027,7 +1072,10 @@ int main(void) {
              * samples. Neither check initiates a QMI transaction. */
             static int observed;
             if (host_granted && !host_fault() && host_connected()) {
-                if (!observed && strstr(report, "\nBASEBAND uim=")) {
+                if (started && mpi_end)
+                    observe_reception();
+                if (!observed && strstr(report, "\nBASEBAND uim=") &&
+                    strstr(report, "\nWCN739 settings=1\n") && strstr(report, "\nGLES swaps=10 ")) {
                     observed = 1;
                     run("Modem refresh", (char *[]){"/bin/bus-check", "hal", "refresh", NULL}, NULL);
                 }

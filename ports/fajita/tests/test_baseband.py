@@ -124,6 +124,20 @@ class Baseband(unittest.TestCase):
             with self.assertRaises(ValueError):
                 upstart.check_mode(meta | dict(hardware=stage_meta(stage)['hardware']))
 
+    def test_cellular_ram_pairing_is_distinct_from_both_earlier_roles(self):
+        import upstart
+        meta, profile = fixture('online')
+        meta.update(upstart=upstart.CELLULAR, chinese=True)
+        upstart.check_mode(meta)
+        profile.update(upstart=upstart.CELLULAR)
+        paired_boot.check_target(profile, meta, panel=True)
+        self.assertIsNone(paired_boot.check_preflight(profile, meta, None))
+        for older in ('hal', upstart.ONLINE, upstart.LIVE_MODEM):
+            self.assertRaises(ValueError, paired_boot.check_target, profile | dict(upstart=older), meta, panel=True)
+            self.assertRaises(ValueError, paired_boot.check_target, profile, meta | dict(upstart=older), panel=True)
+            for line in ('TRANSITION ms=18000 mode=low accepted=1', 'CELLULAR phase=home'):
+                self.assertRaises(ValueError, upstart.receipt, line+'\n', dict(upstart=older))
+
     def test_serving_usb_timing(self):
         import upstart
         first = b'SERVING ms=60500 mode=2 ready=1 registration=1'
@@ -141,6 +155,45 @@ class Baseband(unittest.TestCase):
             self.assertRaises(ValueError, check, 61500, 71500, 75000, data.replace(missing, b''))
         for times in [(66500, 66500, 75000), (61500, 77000, 78000), (61500, 71500, 87500)]:
             self.assertRaises(ValueError, check, *times)
+
+    def test_early_modem_clock_keeps_later_independent_checks(self):
+        data = self.online.encode()
+        monitor = b'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 ms='
+        startup = b'\n'.join([monitor+b'0', monitor+b'10100', b'UP end=session', monitor+b'20200'])
+        self.assertEqual(baseband.desktop_origin(startup), 10100)
+        self.assertRaises(ValueError, baseband.desktop_origin, data)
+        ticks = [i*10100 for i in range(31)]
+        hardware.check_monitor(ticks, 240000, 300, origin=10100)
+        self.assertRaises(ValueError, hardware.check_monitor, ticks, 240000, 300)
+        self.assertRaises(ValueError, hardware.check_monitor, ticks+[313100], 240000, 300, origin=10100)
+        lines = [s for s in data.splitlines() if s.startswith(b'BASEBAND ')]
+        times = [100, *([3000]*8), *([4000]*4), 5500, 5700, 120100, *([120600]*5),
+                 *([200500]*3), 220200]
+        self.assertEqual(len(lines), len(times))
+        arrivals = dict(zip(lines, times, strict=True))
+        samples = [(0, 0), (300900, 300900)]
+        flags = dict(activation=True, rf=True, online=True, early_cell=True)
+        baseband.check_live(data, arrivals.__getitem__, samples, **flags)
+        for idx, late in [(0, 3500), (14, 60000), (15, 126000), (17, 119900),
+                          (21, 190000), (24, 227000)]:
+            with self.subTest(idx=idx), self.assertRaises(ValueError):
+                baseband.check_live(data, (arrivals | {lines[idx]: late}).__getitem__, samples, **flags)
+        for change in ('early_cell', 'online', 'activation', 'rf'):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                baseband.check_live(data, arrivals.__getitem__, samples, **(flags | {change: False}))
+
+    def test_early_cellular_usb_reads_require_fresh_samples(self):
+        import upstart
+        decision = b'BASEBAND online=accepted'
+        first = b'SERVING ms=5600 mode=2 ready=1 registration=1 bars=4 detached=0'
+        for phase in (b'session', b'home', b'lost', b'back'):
+            bus = b'HAL phase='+phase+b' registration=Home'
+            data = b'\n'.join((decision, first, bus))
+            times = {decision: 6000, first: 6600, bus: 7100}
+            upstart.serving_timeline(data, times.__getitem__, 1000, early_cell=True)
+            times[bus] = 23000
+            with self.assertRaises(ValueError):
+                upstart.serving_timeline(data, times.__getitem__, 1000, early_cell=True)
 
     def online_jobs(self):
         from test_upstart import example
@@ -230,6 +283,67 @@ class Baseband(unittest.TestCase):
                               ('registration=Home', 'registration=Roaming'), ('csnet=15', 'csnet=16'),
                               ('roaming=no', 'roaming=yes'), ('cs=attached ps=attached', 'cs=detached ps=detached')]:
             with self.assertRaises(ValueError):
+                upstart.receipt(jobs.replace(before, after), meta)
+
+    def test_cell_ui_online_before_video_and_real_loss_and_recovery(self):
+        import upstart
+        meta, _ = fixture('online')
+        meta.update(upstart=upstart.CELLULAR, chinese=True)
+        jobs, initial, radio = self.online_jobs()
+        prefix = initial.split('status=')[0].replace('csnet=0', 'csnet=15')
+        normal = ('status=Ok modem=Normal power=PowerOn phonet=None radios=3 card=Ready net=Registered '
+                  'service=Normal registration=Home coverage=FullService')
+        lost = ('status=Ok modem=Inactive power=PowerOn phonet=None radios=3 card=Ready net=PowerOff '
+                'service=NoCoverage registration=NoCoverage coverage=NoCoverage')
+
+        def read(phase, bars, tile='unused'):
+            state = ('AtHome registration=home service=full-service' if bars else
+                     'NoCoverage registration=no-service service=no-coverage')
+            label = 'Reception' if tile != 'unused' else 'Modem '+phase
+            return [f'[OK] {label} rc=0', prefix.replace('session', phase)+(normal if bars else lost),
+                    f'CELLULAR phase={phase} provider=15 client={state} bars={bars} tile={tile}']
+
+        def sample(ms, bars=5):
+            return (f'SERVING ms={ms} mode=2 ready=1 registration=1 bars={bars} detached=0' if bars else
+                    f'SERVING ms={ms} mode=1 ready=1 registration=0 bars=0 detached=1')
+
+        at = next(i for i, line in enumerate(radio) if line.startswith('BASEBAND online='))+1
+        early = [line for line in radio[:at] if not line.startswith('MODEM monitor ') or line.endswith(' ms=0')]
+        early.extend([sample(5500, 4), sample(15500, 4)])
+        jobs = '\n'.join(early)+'\n'+jobs
+        jobs = jobs.replace('[OK] Modem session rc=0\n'+initial,
+                            'PROCESS SSCDriver /usr/sbin/sscd pid=16 QtGui=0 libfajita-ssc.so=1 emulation=0\n'
+                            'OWNER SSCDriver pid=16 uid=1000 gid=1000\n'+'\n'.join(read('session', 4)))
+        body = [*read('home', 4, upstart.ANTENNA[4]), sample(20000), 'TRANSITION ms=20500 mode=low accepted=1',
+                sample(21500, 0), *read('lost', 0, upstart.NO_GSM), sample(27000, 0),
+                'TRANSITION ms=27500 mode=online accepted=1', sample(30000),
+                *read('back', 5, upstart.ANTENNA[5]), 'WCN739 settings=1']
+        for line in radio:
+            if line in early:
+                continue
+            body.append(line)
+            if line.startswith('MODEM monitor '):
+                ms = int(line.split('ms=')[1])
+                if ms >= 40000:
+                    body.append(sample(ms))
+            for marker, phase in [('BASEBAND uim=', 'refresh'), ('BASEBAND complete=1', 'snapshot')]:
+                if line.startswith(marker):
+                    body.extend(read(phase, 5))
+        jobs = (jobs[:jobs.index('WM flight_decline=')] + '\n'.join(body+read('final', 5)) + '\n' +
+                jobs[jobs.index('CELL '):])
+        result = upstart.receipt(jobs, meta)
+        self.assertEqual(result['modem']['bars'], [4, 0, 5])
+        self.assertEqual(result['modem']['recovered_ms'], 30000)
+        for before, after in [('done=18.64', 'done=28.64'), ('18.61 1', '18.61 2'),
+                              ('provider=15', 'provider=16'), ('client=AtHome', 'client=Unknown'),
+                              (upstart.NO_GSM, upstart.ANTENNA[0]), ('detached=1', 'detached=0'),
+                              ('mode=low accepted=1', 'mode=low accepted=0'), ('ms=27500', 'ms=20501'),
+                              ('SERVING ms=5500', 'invalid ms=5500'), ('ms=5500', 'ms=16500'),
+                              ('phase=back', 'phase=lost'), ('bars=4 tile=', 'bars=2 tile='),
+                              ('service=no-coverage', 'service=full-service'), (sample(30000), sample(30000, 0)),
+                              ('WCN739 settings=1', 'WCN739 settings=0')]:
+            self.assertIn(before, jobs)
+            with self.subTest(before=before), self.assertRaises(ValueError):
                 upstart.receipt(jobs.replace(before, after), meta)
 
     def test_host_vocabulary_matches_rust(self):

@@ -988,7 +988,7 @@ def check_crash_review(text):
     return dict(records=records, unreadable=int(summary[2]))
 
 
-def check_timeline(session, info=None):
+def check_timeline(session, info=None, *, early_cell=False):
     """Verify host arrival times against the exact successive USB prefixes."""
     data = (session/'report.txt').read_bytes()
     elapsed, end = 0, 0
@@ -1118,21 +1118,25 @@ def check_timeline(session, info=None):
                 baseband.daily_timeline(received, samples)
             elif stage in wcn739.OBSERVERS:
                 import baseband
-                baseband.check_live(data, received, samples, activation=stage in wcn739.PROVISIONING,
+                baseband.check_live(data, received, samples, early_cell=early_cell, activation=stage in wcn739.PROVISIONING,
                                     rf=info.get('baseband_rf', False), online=stage in wcn739.ONLINE,
                                     cellular=stage in wcn739.DATA, extra_ms=(seconds - wcn739.STAGES["baseband"])*1000)
                 if b'\nSERVING ' in data:
                     import upstart
                     require(stage == 'online', 'unexpected serving system feed')
-                    upstart.serving_timeline(data, received, samples[0][0])
+                    upstart.serving_timeline(data, received, samples[0][0], early_cell=early_cell)
             if driver:
                 start = received(b'WCN_DAEMON started=1')
                 first, second = (received(b'WCN_DAEMON owner='+n) for n in (b'1', b'2'))
                 require(handshake <= modules[0][2] and len(samples) >= 8 and samples[6][0] <= start
                         and 2000 <= first-start <= 9000 and 28000 <= second-first <= 37000 and second < samples[-1][0],
                         'missing live PR1.3 wlancond owner checks')
+        origin = 0
+        if early_cell:
+            import baseband
+            origin = baseband.desktop_origin(data)
         require(samples and samples[0][1] == 0 and
-                minimum <= samples[-1][1] <= seconds*1000 and
+                minimum <= samples[-1][1]-origin <= seconds*1000 and
                 0 <= elapsed-samples[-1][0] <= 15000 and
                 seconds*1000 <= elapsed <= (seconds+38)*1000 and
                 all(abs(host-samples[0][0]-device) <= 5000 for host, device in samples) and
@@ -1476,7 +1480,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         if expired_scan:
             result['radio_reports'] = check_expired_timeline(session, text)
         else:
-            radio_times = check_timeline(session, info)
+            radio_times = check_timeline(session, info, early_cell=meta.get('upstart') == upstart.CELLULAR)
             result['radio_reports'] = len(radio_times)
             if info.get('wcn739') == 'daily':
                 import baseband
@@ -1517,7 +1521,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         if meta.get('hardware'):
             from receiver import hardware_ending
             require(hardware_ending(text.encode()) == 'completed', 'unfinished hardware session')
-            result['hardware'] = hardware.observations(text, meta['hardware'], updates, expired_scan=expired_scan)
+            result['hardware'] = hardware.observations(text, meta['hardware'], updates, expired_scan=expired_scan,
+                                                       early_cell=meta.get('upstart') == upstart.CELLULAR)
             if session_mode == 'desk':
                 require(result['hardware']['presentation']['checks'] >= 4 + 2*len(result['live_session']),
                         'missing interactive page checks')

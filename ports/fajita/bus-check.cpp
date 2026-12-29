@@ -10,6 +10,76 @@
 #include <QPluginLoader>
 #include <QLibrary>
 
+#ifdef WCN739_ONLINE
+#include <contextsubscriber/contextproperty.h>
+#include <QCryptographicHash>
+#include <QMetaEnum>
+
+// The SDK subset has no libcellular headers. Use the same opaque PR1.3
+// QObject layout as cellular.cpp and the original enum table at runtime.
+namespace Cellular {
+class NetworkRegistration : public QObject {
+    void *d;
+public:
+    static const QMetaObject staticMetaObject;
+    explicit NetworkRegistration(QObject *);
+    virtual ~NetworkRegistration();
+    int status() const;
+};
+}
+extern "C" {
+void *XOpenDisplay(const char *);
+unsigned long XDefaultRootWindow(void *);
+void *XGetImage(void *, unsigned long, int, int, unsigned, unsigned, unsigned long, int);
+unsigned long XGetPixel(void *, int, int);
+int XDestroyImage(void *);
+int XCloseDisplay(void *);
+}
+
+// Hash only the 20 x 20 Blanco antenna tile at (39,5). Portrait x maps
+// to X row 479-x. Never include the clock, operator name or notifications.
+static QByteArray antenna() {
+    void *display = XOpenDisplay(":0");
+    if (!display)
+        return "no-display";
+    void *tile = XGetImage(display, XDefaultRootWindow(display), 5, 421, 20, 20, ~0UL, 2);
+    QByteArray rgb;
+    if (tile) {
+        for (int y=0; y<20; ++y)
+            for (int x=0; x<20; ++x) {
+                unsigned long pixel = XGetPixel(tile, y, 19-x);
+                rgb.append(char(pixel >> 16));
+                rgb.append(char(pixel >> 8));
+                rgb.append(char(pixel));
+            }
+        XDestroyImage(tile);
+    }
+    XCloseDisplay(display);
+    return tile ? QCryptographicHash::hash(rgb, QCryptographicHash::Sha1).toHex() : QByteArray("no-image");
+}
+
+static void observe_cell(const char *phase, QDBusConnectionInterface *info) {
+    Cellular::NetworkRegistration network(0);
+    ContextProperty reg("Cellular.RegistrationStatus"), service("Cellular.ServiceStatus"), bars("Cellular.SignalBars");
+    reg.subscribe();
+    service.subscribe();
+    bars.subscribe();
+    for (int i=0; i<20; ++i) {
+        QCoreApplication::processEvents();
+        usleep(10000);
+    }
+    const QMetaObject &meta = Cellular::NetworkRegistration::staticMetaObject;
+    const char *key = meta.enumerator(meta.indexOfEnumerator("Status")).valueToKey(network.status());
+    const QString context = QLatin1String("com.nokia.csd.ContextProvider");
+    uint owner = info->servicePid(info->serviceOwner(context).value()).value();
+    bool pixel = !strcmp(phase, "home") || !strcmp(phase, "lost") || !strcmp(phase, "back");
+    printf("CELLULAR phase=%s provider=%u client=%s registration=%s service=%s bars=%d tile=%s\n",
+           phase, owner, key ? key : "invalid", qPrintable(reg.value().toString()),
+           qPrintable(service.value().toString()), bars.value().isValid() ? bars.value().toInt() : -1,
+           pixel ? antenna().constData() : "unused");
+}
+#endif
+
 static int lock_plugin() {
     QLibrary bridge(QLatin1String("/usr/lib/libfajita-lock-orientation.so"));
     bridge.setLoadHints(QLibrary::ResolveAllSymbolsHint | QLibrary::ExportExternalSymbolsHint);
@@ -82,7 +152,7 @@ static int hal_services(const char *phase) {
     QDBusMessage reply = bus.call(sim, QDBus::Block, 1500);
     const char *status = "ModemNotReady";
 #ifdef WCN739_ONLINE
-    if (strcmp(phase, "session") && reply.type() == QDBusMessage::ReplyMessage) {
+    if (reply.type() == QDBusMessage::ReplyMessage) {
         QDBusReply<QString> state = reply;
         if (!state.isValid() || state.value() != QLatin1String("Ok"))
             return 40;
@@ -115,6 +185,7 @@ static int hal_services(const char *phase) {
            qPrintable(fields.value(QLatin1String("NetState")).toString()),
            qPrintable(fields.value(QLatin1String("ServiceState")).toString()),
            qPrintable(registration),qPrintable(service));
+    observe_cell(phase, info);
 #else
     printf("HAL phase=%s sim=%u ssc=%u phone=%u mce=%u csnet=0 status=%s "
            "modem=%s power=%s phonet=%s radios=%u\n", phase, pids[0], pids[1], pids[2], pids[3], status,
@@ -336,6 +407,7 @@ int main(int argc, char **argv) {
         (!strcmp(argv[2], "session") || !strcmp(argv[2], "final")
 #ifdef WCN739_ONLINE
          || !strcmp(argv[2], "snapshot") || !strcmp(argv[2], "refresh")
+         || !strcmp(argv[2], "home") || !strcmp(argv[2], "lost") || !strcmp(argv[2], "back")
 #endif
         ))
         return hal_services(argv[2]);

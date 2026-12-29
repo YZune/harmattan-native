@@ -445,6 +445,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         obj = qt_object(touch_sysroot, 'bus-check', '-fno-pie', '-fno-use-cxa-atexit',
                         '-isystem', inc/'dbus-1.0', *bus_flags)
         compile_one('bin/bus-check', *arm32, obj,
+                    *(libraries('lib/libX11.so.6', 'lib/libcellular-qt.so.1', 'lib/libcontextsubscriber.so.0')
+                      if '-DWCN739_ONLINE=1' in bus_flags else []),
                     *(libraries('lib/librt.so.1') if trace else []),
                     *(libraries('lib/libnl.so.1', 'lib/libcontextsubscriber.so.0')
                       if '-DPROBE_CONNECTIVITY=1' in bus_flags else

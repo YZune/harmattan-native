@@ -532,7 +532,8 @@ def install(tree, *, system=True, desktop=False, shell=False, haptics=False, pol
 
 ONLINE = 'hal-online'
 LIVE_MODEM = 'hal-network'
-MODEM_MODES = (ONLINE, LIVE_MODEM)
+CELLULAR = 'hal-cellular'
+MODEM_MODES = (ONLINE, LIVE_MODEM, CELLULAR)
 HAL_MODES = (*MODEM_MODES, 'hal', 'hal-graphics', 'hal-recovery')
 CELL_MODES = ('cell', 'cell-graphics', 'cell-recovery', *HAL_MODES)
 FIFO_MODES = ('fifo', 'fifo-graphics', 'fifo-recovery', *CELL_MODES)
@@ -584,10 +585,19 @@ def check_mode(meta):
 def verify(tree, meta):
     enabled = 'upstart' in meta
     modem = meta.get('upstart') in MODEM_MODES
-    live = meta.get('upstart') == LIVE_MODEM
+    live = meta.get('upstart') in (LIVE_MODEM, CELLULAR)
     ssc = 'usr/lib/libfajita-ssc.so'
     require((ssc in tree.rows) == live and (ssc.encode() in tree.resolve('init')) == live,
             'wrong SSC driver for Upstart mode')
+    if modem:
+        cycle = meta.get('upstart') == CELLULAR
+        if cycle:
+            verify_antenna(tree, meta)
+        require(all((b'/run/registration-check' in tree.resolve(target)) == cycle
+                    for target in ('init', 'bin/hardware')) and
+                (b'TRANSITION ms=' in tree.resolve('bin/hardware')) == cycle and
+                (b'CELLULAR phase=' in tree.resolve('bin/bus-check')) == cycle,
+                'wrong radio transition or status bar observer')
     if live:
         require(sha(tree.resolve('usr/sbin/sscd')) == original.HAL_INPUTS['usr/sbin/sscd'] and
                 b'/run/csd-uim' in tree.resolve(ssc) and b'SERVING ms=' in tree.resolve('bin/hardware') and
@@ -874,13 +884,16 @@ def launch_receipt(text, once):
                 lock_ms=(answer-lock)*10, done_ms=(done-start)*10)
 
 
-def serving_timeline(data, received, origin):
+def serving_timeline(data, received, origin, *, early_cell=False):
     """Cross-check device sample times and bus reads with their first USB delivery."""
     decisions = re.findall(rb'^BASEBAND online=(?:accepted|skipped)$', data, re.M)
     require(len(decisions) == 1, 'missing online decision for serving samples')
     start = received(decisions[0])
     last = None
-    for match in re.finditer(rb'^(?:SERVING ms=(\d+)|HAL phase=(?:refresh|snapshot|final)) .+$', data, re.M):
+    phases = b'refresh|snapshot|final'
+    if early_cell:
+        phases += b'|session|home|lost|back'
+    for match in re.finditer(rb'^(?:SERVING ms=(\d+)|HAL phase=(?:'+phases+rb')) .+$', data, re.M):
         arrival = received(match[0])
         if match[1]:
             # The polling clock starts when the online decision completes.
@@ -934,7 +947,110 @@ def serving_receipt(text, csd, ssc, mce, plugin, status):
                 max_gap_ms=max(b-a for a, b in zip(times, times[1:])))
 
 
-def hal_receipt(text, owners, process, once, *, modem=False, live=False):
+# SHA-1 of the RGB crop of each pinned 20px Blanco icon on black. The
+# observer hashes the same rotated X pixels as the offline cellular replay.
+ANTENNA = (
+    'b09d8f3dcd9ee13d9f701538d3d7441a68ec7660',
+    '7780e7627606e745839dc3e59b6f92dd02407ba1',
+    '1ee22778130d54089453cf4959500308a4b5d07b',
+    '13c88356c51d15f1478b3d5ea6bfe0e321af53a9',
+    '60f46acbc13b70bcc42dd69aef914ef44af3f14e',
+    'fbe03f9a5a398141e5229679ae69a27a58a57a77',
+)
+NO_GSM = '478d1ea229eb8661f62c5622362f38b1cabe921e'
+
+
+def verify_antenna(tree, meta):
+    import hashlib
+    import retail_pixels
+    icons = {f'network{level}': expected for level, expected in enumerate(ANTENNA)}
+    icons['no-gsm-connection'] = NO_GSM
+    for name, expected in icons.items():
+        path = retail_pixels.ICONS + f'icon-s-status-{name}.png'
+        source = meta['sources'][path]
+        rgba = retail_pixels.decode(tree.resolve(path), source['sha256'], 20, 20, 4)
+        rgb = bytes((rgba[i+c]*rgba[i+3]+127)//255 for i in range(0, len(rgba), 4) for c in range(3))
+        require(source['source'] == '/'+path and hashlib.sha1(rgb).hexdigest() == expected,
+                'wrong Blanco signal indicator')
+
+
+def cellular_receipt(text, csd, ssc, mce, plugin, status):
+    import baseband
+    baseband.check_home(status)
+    rows = list(re.finditer(r'^SERVING ms=(\d+) mode=([012]) ready=([01]) registration=([0-5]) '
+                            r'bars=([0-5]) detached=([01])$', text, re.M))
+    times = [int(r[1]) for r in rows]
+    # Check the payload as well as its label. Losing the first label could
+    # otherwise let a later warm-up sample stand in for the original.
+    require(len(rows) == text.count('\nSERVING ') == text.count(' detached=') and len(rows) >= 25 and
+            0 < times[0] < 16000 and times[-1] >= 240000 and
+            all(0 < b-a < 16000 for a, b in zip(times, times[1:])), 'missing live coverage')
+    for row in rows:
+        attached = row[4] in ('1', '2')
+        require((not attached or (row[2], row[3], row[6]) == ('2', '1', '0')) and
+                (row[5] == '0' or attached), 'inconsistent NAS or signal')
+    mode = list(re.finditer(r'^TRANSITION ms=(\d+) mode=(low|online) accepted=1$', text, re.M))
+    require([m[2] for m in mode] == ['low', 'online'] and text.count('\nTRANSITION ') == 2 and
+            0 < int(mode[0][1]) < int(mode[1][1]) < 100000, 'wrong RF transition sequence')
+    for command in mode:
+        before = [r for r in rows if r.start() < command.start()]
+        after = [r for r in rows if r.start() > command.start()]
+        require(before and after and int(before[-1][1]) <= int(command[1]) < int(after[0][1]),
+                'RF command outside its sample interval')
+    require(int(mode[1][1])-int(mode[0][1]) >= 6000, 'incomplete low power interval')
+    prefix = f'sim={csd} ssc={ssc} phone={ssc} mce={mce} csnet={csd} status=Ok modem='
+    expected = []
+    clients = []
+    bars = []
+    for phase in ('session', 'home', 'lost', 'back', 'refresh', 'snapshot', 'final'):
+        where = text.find('HAL phase='+phase+' ')
+        recent = [r for r in rows if r.start() < where]
+        require(recent, 'no serving evidence before '+phase)
+        row = recent[-1]
+        if phase == 'lost':
+            require(row.start() > mode[0].start(), 'loss predates RF suspension')
+        if phase == 'back':
+            require(row.start() > mode[1].start(), 'registration predates RF restoration')
+        strength = int(row[5])
+        if phase == 'lost':
+            require(row.groups()[1:] == ('1', '1', '0', '0', '1'), 'no physical network loss')
+            state = ('Inactive power=PowerOn phonet=None radios=3 card=Ready net=PowerOff '
+                     'service=NoCoverage registration=NoCoverage coverage=NoCoverage')
+            context = 'NoCoverage registration=no-service service=no-coverage'
+        else:
+            require(row[4] == '1' and strength, 'no home registration for '+phase)
+            state = ('Normal power=PowerOn phonet=None radios=3 card=Ready net=Registered '
+                     'service=Normal registration=Home coverage=FullService')
+            context = 'AtHome registration=home service=full-service'
+        tile = 'unused'
+        label = 'Modem '+phase
+        if phase in ('home', 'lost', 'back'):
+            bars.append(strength)
+            tile = NO_GSM if phase == 'lost' else ANTENNA[strength]
+            label = 'Reception'
+        hal = f'HAL phase={phase} '+prefix+state
+        client = f'CELLULAR phase={phase} provider={csd} client={context} bars={strength} tile={tile}'
+        require(f'[OK] {label} rc=0\n{hal}\n{client}\n' in text, 'wrong retail state or icon at '+phase)
+        expected.append(hal)
+        clients.append(client)
+    require(re.findall(r'^HAL .+$', text, re.M) == [expected[0], plugin, *expected[1:]] and
+            '[OK] Lock plugin rc=0\n'+plugin in text and re.findall(r'^CELLULAR .+$', text, re.M) == clients,
+            'unexpected cellular report')
+    order = [text.find(x) for x in ('MODEM host_check=1', 'BASEBAND online=', rows[0][0], 'UP end=session',
+             expected[0], plugin, 'FIFO VIDEO_END=', expected[1], mode[0][0], expected[2], mode[1][0],
+             expected[3], 'WCN739 settings=1', 'BASEBAND uim=', expected[4], 'BASEBAND complete=1',
+             expected[5], 'BASEBAND stable=1', rows[-1][0], expected[6], 'CELL ')]
+    require(min(order) >= 0 and order == sorted(order), 'wrong Cell UI or network sequence')
+    return dict(sim='Ok', modem='online', registered=True, csnet=True, radios=3, plugin='LockUIPlugin',
+                samples=len(rows), first_ms=times[0], last_ms=times[-1], bars=bars,
+                max_gap_ms=max(b-a for a, b in zip(times, times[1:])),
+                registered_ms=next(int(r[1]) for r in rows if r[4] == '1'),
+                low_ms=int(mode[0][1]), restore_ms=int(mode[1][1]),
+                lost_ms=next(int(r[1]) for r in rows if r.start() > mode[0].start() and r[6] == '1'),
+                recovered_ms=next(int(r[1]) for r in rows if r.start() > mode[1].start() and r[4] == '1'))
+
+
+def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellular=False):
     csd, ssc, mce, cell, lock = (owners[n][1] for n in ('csd', 'sscd', 'mce', CELL, DEVLOCK))
     require(owners['dsme'][1] < csd < ssc < owners[FIFO][1], 'wrong group-hal service order')
     require(process('CellularNetwork', HAL_JOBS['csd'][1], 1000, r'libcsd-csnet\.so') == csd and
@@ -973,6 +1089,8 @@ def hal_receipt(text, owners, process, once, *, modem=False, live=False):
         if live:
             require(process('SSCDriver', HAL_JOBS['sscd'][1], 1000, r'libfajita-ssc\.so') == ssc,
                     'wrong SSC driver owner')
+            if cellular:
+                return cellular_receipt(text, csd, ssc, mce, plugin, status)
             return serving_receipt(text, csd, ssc, mce, plugin, status)
         order = [text.find(tag) for tag in ('UP end=session', session, plugin, 'FIFO VIDEO_END=', 'MODEM host_check=1',
                  'BASEBAND primary=', 'BASEBAND uim=', 'BASEBAND nas_late=', 'BASEBAND complete=1',
@@ -995,7 +1113,10 @@ def receipt(text, meta):
     cell = meta.get('upstart') in CELL_MODES
     fifo = meta.get('upstart') in FIFO_MODES
     ohm = meta.get('upstart') in OHM_MODES
-    if meta.get('upstart') != LIVE_MODEM:
+    if meta.get('upstart') != CELLULAR:
+        require(not re.search(r'^(?:CELLULAR |TRANSITION |\[OK\] Reception )', text, re.M),
+                'unexpected cellular transition')
+    if meta.get('upstart') not in (LIVE_MODEM, CELLULAR):
         require(not re.search(r'^(?:SERVING |(?:PROCESS|OWNER) SSCDriver |HAL phase=refresh |\[OK\] Modem refresh )',
                               text, re.M), 'unexpected live serving report')
     if meta.get('upstart') not in MODEM_MODES:
@@ -1156,6 +1277,10 @@ def receipt(text, meta):
                     'wrong FIFO event order')
         if cell:
             startup_metrics = launch_receipt(text, once)
+            if meta['upstart'] == CELLULAR:
+                require(startup_metrics['cell_attempt'] == startup_metrics['lock_attempt'] == 1 and
+                        max(startup_metrics[k] for k in ('cell_ms', 'lock_ms', 'done_ms')) < 10000,
+                        'Cell UI or device lock missed its initial launch window')
             for name in (DEVLOCK, CELL):
                 role = services[name][0]
                 require(re.findall(r'^\[OK\] '+role+r' owner rc=0\n(\d+)$', text, re.M) ==
@@ -1371,7 +1496,8 @@ def receipt(text, meta):
     if hal:
         modem = meta['upstart'] in MODEM_MODES
         result['modem' if modem else 'offline'] = hal_receipt(
-            text, owners, process, once, modem=modem, live=meta['upstart'] == LIVE_MODEM)
+            text, owners, process, once, modem=modem, live=meta['upstart'] in (LIVE_MODEM, CELLULAR),
+            cellular=meta['upstart'] == CELLULAR)
     if cell:
         result['ui_startup'] = startup_metrics
     if policy_test:

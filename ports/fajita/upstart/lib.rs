@@ -373,6 +373,66 @@ fn video_end(reader: i32, player: i32, receipt: &[u8]) -> bool {
         && lines.next().is_none()
 }
 
+// Only the RAM diagnostic calls this observer. The original FIFO and
+// device lock own startup. Never move the jobs or synthesize their events.
+#[derive(Default)]
+#[repr(C)]
+pub struct Reception {
+    since: i64,
+    phase: u32,
+}
+
+impl Reception {
+    fn step(&mut self, now: i64, done: bool, report: &[u8]) -> u32 {
+        if !done || self.phase >= 3 {
+            return 0;
+        }
+        let Some(row) = report
+            .rsplit(|&c| c == b'\n')
+            .find(|s| s.starts_with(b"SERVING ") || s.starts_with(b"TRANSITION "))
+        else {
+            return 0;
+        };
+        let ready = if self.phase == 1 {
+            row.starts_with(b"SERVING ")
+                && row.ends_with(b"mode=1 ready=1 registration=0 bars=0 detached=1")
+        } else {
+            row.starts_with(b"SERVING ")
+                && (row
+                    .windows(15)
+                    .any(|x| x == b" registration=1" || x == b" registration=2"))
+                && !row.ends_with(b" bars=0 detached=0")
+        };
+        if !ready {
+            self.since = 0;
+            return 0;
+        }
+        if self.since == 0 {
+            self.since = now;
+        }
+        if now - self.since < 1800 {
+            return 0;
+        }
+        self.phase += 1;
+        self.since = 0;
+        self.phase
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn up_reception(
+    state: &mut Reception,
+    now: i64,
+    done: i32,
+    data: *const u8,
+    len: usize,
+) -> u32 {
+    // SAFETY: PID 1 owns the fixed report and appends only between calls.
+    state.step(now, done != 0, unsafe {
+        core::slice::from_raw_parts(data, len)
+    })
+}
+
 fn main_pid(group: &[u8], status: &[u8]) -> Option<i32> {
     let digits = status
         .strip_prefix(group)?
@@ -1055,6 +1115,21 @@ mod tests {
         for bad in ["", "0", "1", "-5", "+11", "5\n", "55 1", "2147483648"] {
             assert_eq!(signal(b"xsession/mwelcome", bad.as_bytes()), None);
         }
+    }
+
+    #[test]
+    fn reception_needs_fresh_state_each_time() {
+        let mut r = Reception::default();
+        let home = b"SERVING ms=8000 mode=2 ready=1 registration=1 bars=4 detached=0\n";
+        let down = b"SERVING ms=35000 mode=1 ready=1 registration=0 bars=0 detached=1\n";
+        assert_eq!(r.step(1, false, home), 0);
+        for (i, sample) in [home.as_slice(), down, home].into_iter().enumerate() {
+            let t = 3000 * (i + 1) as i64;
+            assert_eq!(r.step(t, true, sample), 0);
+            assert_eq!(r.step(t + 1800, true, sample), i as u32 + 1);
+            assert_eq!(r.step(t + 2000, true, sample), 0);
+        }
+        assert_eq!(r.step(40000, true, home), 0);
     }
 
     #[test]

@@ -439,6 +439,9 @@ static void up_heartbeat_poll(void) {
 }
 
 void up_wait(unsigned delay) {
+#ifdef WCN739_ONLINE
+    cellular_progress();
+#endif
     up_heartbeat_poll();
     poll_indicator();
     usleep(delay * 1000);

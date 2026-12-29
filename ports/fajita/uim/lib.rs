@@ -30,10 +30,12 @@ struct Sample {
     mode: u8,
     ready: bool,
     registration: u8,
+    bars: u8,
+    rssi: i8,
 }
 
 fn decode(data: &[u8], now: i64) -> Option<Sample> {
-    let &[a, b, c, d, e, f, g, h, mode, sim, registration] = data else {
+    let &[a, b, c, d, e, f, g, h, mode, sim, registration, bars, rssi] = data else {
         return None;
     };
     let time = i64::from_le_bytes([a, b, c, d, e, f, g, h]);
@@ -43,6 +45,9 @@ fn decode(data: &[u8], now: i64) -> Option<Sample> {
         || mode > 2
         || sim > 1
         || registration > 5
+        || bars > 5
+        || (bars == 0 && rssi != 0)
+        || (bars > 0 && (!matches!(registration, 1 | 2) || !(-125..=-20).contains(&(rssi as i8))))
         || (registration != 0 && (mode != 2 || sim != 1))
     {
         return None;
@@ -51,6 +56,8 @@ fn decode(data: &[u8], now: i64) -> Option<Sample> {
         mode,
         ready: sim == 1,
         registration,
+        bars,
+        rssi: rssi as i8,
     })
 }
 
@@ -59,15 +66,20 @@ impl Sample {
     // SimState, NetState, ServiceState. Do not report a Phonet link.
     fn ssc(self) -> [u32; 5] {
         let (network, service) = match self.registration {
-            1 | 2 => (3, 3), // Registered, Normal
-            3 => (2, 0),     // Pending
-            4 => (7, 1),     // Rejected
-            5 => (5, 1),     // NoSelected
+            _ if self.mode == 1 => (1, 1), // RF off, no service
+            1 | 2 => (3, 3),               // Registered, Normal
+            3 => (2, 0),                   // Pending
+            4 => (7, 1),                   // Rejected
+            5 => (5, 1),                   // NoSelected
             _ => (0, 0),
         };
         [
             if self.mode == 0 { 0 } else { 3 },
-            if self.mode == 2 { 14 } else { 0 },
+            match self.mode {
+                2 => 14,
+                1 => 12,
+                _ => 0,
+            },
             if self.ready { 7 } else { 0 },
             network,
             service,
@@ -77,6 +89,7 @@ impl Sample {
     // ISI_CSNET_SIG_REG_STATUS and the CSNet service status enum.
     fn csnet(self) -> (u32, i32) {
         match self.registration {
+            _ if self.mode == 1 => (10, 2),
             1 => (0, 0),  // Home, FullService
             2 => (1, 0),  // Roaming
             3 => (4, 2),  // Searching
@@ -127,7 +140,7 @@ mod arm {
     };
     static mut ROUTE: Route = Route { up: false };
     static mut LINK: Option<Link> = None;
-    static mut LAST: Option<(u32, i32)> = None;
+    static mut LAST: Option<Sample> = None;
     static mut TIMER: u32 = 0;
     static mut SUBSCRIPTION: *mut c_void = core::ptr::null_mut();
     static mut STARTED: bool = false;
@@ -142,7 +155,13 @@ mod arm {
         ) -> u32;
         fn g_source_remove(id: u32) -> c_int;
         fn abort() -> !;
-        fn csnet_report(registration: u32, service: i32) -> c_int;
+        fn csnet_report(
+            registration: u32,
+            service: i32,
+            percent: i32,
+            dbm: i32,
+            changed: u32,
+        ) -> c_int;
     }
 
     #[unsafe(no_mangle)]
@@ -156,7 +175,7 @@ mod arm {
 
     fn sample() -> Sample {
         let mut now = 0;
-        let mut bytes = [0; 12];
+        let mut bytes = [0; 14];
         // SAFETY: synchronous bounded read, no pointers retained.
         let n = unsafe { uim_sample(bytes.as_mut_ptr(), bytes.len(), &mut now) };
         bytes
@@ -190,8 +209,19 @@ mod arm {
         unsafe {
             let value = sample();
             let net = value.csnet();
-            if LAST != Some(net) && csnet_report(net.0, net.1) != 0 {
-                LAST = Some(net);
+            // PR1.3 derives its bars by rounding up in 20% steps.
+            // Keep registration notifications independent of RSSI noise.
+            let changed = u32::from(LAST.map(|s| s.csnet()) != Some(net));
+            if LAST != Some(value)
+                && csnet_report(
+                    net.0,
+                    net.1,
+                    i32::from(value.bars) * 20,
+                    i32::from(value.rssi),
+                    changed,
+                ) != 0
+            {
+                LAST = Some(value);
             }
             if let Some(event) = (&mut *(&raw mut ROUTE)).change(value.ready) {
                 if let Some(link) = LINK {
@@ -306,20 +336,21 @@ mod arm {
             1
         }
 
-        pub(super) unsafe fn csnet_report(_: u32, _: i32) -> i32 {
+        pub(super) unsafe fn csnet_report(_: u32, _: i32, _: i32, _: i32, _: u32) -> i32 {
             1
         }
 
         pub(super) unsafe fn uim_sample(data: *mut u8, size: usize, now: *mut i64) -> isize {
-            if size < 11 || !AVAILABLE.load(Relaxed) {
+            if size < 13 || !AVAILABLE.load(Relaxed) {
                 return -1;
             }
             unsafe {
                 data.copy_from_nonoverlapping(120_000i64.to_le_bytes().as_ptr(), 8);
-                data.add(8).copy_from_nonoverlapping([2, 1, 1].as_ptr(), 3);
+                data.add(8)
+                    .copy_from_nonoverlapping([2, 1, 1, 4, 180].as_ptr(), 5);
                 *now = 121_000;
             }
-            11
+            13
         }
 
         unsafe extern "C" fn changed(_: *mut c_void, state: u32) {
@@ -387,9 +418,9 @@ mod tests {
     #[test]
     fn exact_monotonic_sample_only() {
         let t = 120_000i64;
-        let mut data = [0; 11];
+        let mut data = [0; 13];
         data[..8].copy_from_slice(&t.to_le_bytes());
-        data[8..].copy_from_slice(&[2, 1, 1]);
+        data[8..].copy_from_slice(&[2, 1, 1, 4, 180]);
         for now in [t, t + VALID_MS - 1] {
             let current = decode(&data, now).unwrap();
             assert_eq!(current.ssc(), [3, 14, 7, 3, 3]);
@@ -398,11 +429,22 @@ mod tests {
         for now in [-1, t - 1, t + VALID_MS, i64::MAX] {
             assert_eq!(decode(&data, now), None);
         }
-        for bytes in [&data[..10], &[0; 11], &[0; 12]] {
+        for bytes in [&data[..10], &[0; 11], &[0; 12], &[0; 14]] {
             assert_eq!(decode(bytes, t), None);
         }
+        for sample in [
+            [2, 1, 1, 6, 180],
+            [2, 1, 3, 4, 180],
+            [1, 1, 0, 0, 180],
+            [2, 1, 1, 4, 0],
+        ] {
+            data[8..].copy_from_slice(&sample);
+            assert!(decode(&data, t).is_none());
+        }
+        data[8..].copy_from_slice(&[1, 1, 0, 0, 0]);
+        assert_eq!(decode(&data, t).unwrap().ssc(), [3, 12, 7, 1, 1]);
         for bad in [[0, 1, 1], [2, 0, 1], [2, 1, 6], [3, 0, 0], [2, 2, 0]] {
-            data[8..].copy_from_slice(&bad);
+            data[8..11].copy_from_slice(&bad);
             assert_eq!(decode(&data, t), None);
         }
         for (reg, net, csnet) in [
@@ -413,7 +455,7 @@ mod tests {
             (4, 7, 11),
             (5, 5, 10),
         ] {
-            data[8..].copy_from_slice(&[2, 1, reg]);
+            data[8..11].copy_from_slice(&[2, 1, reg]);
             let s = decode(&data, t).unwrap();
             assert_eq!(s.ssc()[3], net);
             assert_eq!(s.csnet().0, csnet);

@@ -108,6 +108,9 @@ static int jobs_attach(int client, int slot, int *fds) {
 }
 
 int up_give(int slot) {
+#ifdef WCN739_ONLINE
+    cellular_progress();
+#endif
     int fds[4] = {-1, -1, -1, -1};
     const char *log;
     switch (slot) {

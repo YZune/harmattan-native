@@ -176,7 +176,13 @@ def verify(tree, meta):
             (b'wcn-owner' in observer) == driver and
             (b'state_req\0' in tree.resolve('bin/bus-check')) == enabled,
             'wrong connectivity diagnostic contents')
-    require(('bin/cellular' in tree.rows) == cellular and (CELL_PROVIDER in tree.rows) == (cellular or mobile) and
+    import upstart
+    live = meta.get('upstart') == upstart.CELLULAR
+    if live:
+        require(sha(tree.resolve(CELL_PROVIDER)) == CELLULAR[CELL_PROVIDER] and
+                all(k in observer for k in (b'Cellular.SignalBars', b'libcellular-qt.so.1',
+                                             b'libcontextsubscriber.so.0')), 'wrong live cellular client')
+    require(('bin/cellular' in tree.rows) == cellular and (CELL_PROVIDER in tree.rows) == (cellular or mobile or live) and
             (b'/bin/cellular' in init) == cellular, 'wrong cellular replay contents')
     if cellular:
         require(not {'resident', 'rom', 'modem_check', 'usb_network', 'wcn739'}.intersection(meta['hardware'])

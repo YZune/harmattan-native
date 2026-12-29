@@ -867,7 +867,8 @@ def main(argv=None):
     host.add_argument('--wcn-voice-once', action='store_const', const='wcn-voice',
                       dest='host_mode', help='one RAM test call to China Mobile 10086')
     host.add_argument('--wcn-online-once', action='store_const', const='wcn-online',
-                      dest='host_mode', help='one direct RAM boot with primary USIM and one RF online request')
+                      dest='host_mode', help='one direct RAM boot with primary USIM and RF online. '
+                      'The hal-cellular profile also requests low power once and online once to test recovery')
     host.add_argument('--wcn-services-once', action='store_const', const='wcn-services',
                       dest='host_mode', help='one locally confirmed 7.3.9 firmware observation')
     host.add_argument('--wcn-preflight-once', action='store_const', const='wcn-preflight',
