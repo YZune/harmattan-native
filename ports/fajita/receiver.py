@@ -112,8 +112,8 @@ class CaptureError(ValueError):
                          f'buffered={len(reader.buf)}')
 
 
-def report_limit(workload, *, motion=False, ui=False, web=False, interactive=False):
-    if web or interactive:
+def report_limit(workload, *, motion=False, ui=False, web=False, interactive=False, modem_jobs=False):
+    if web or interactive or modem_jobs:
         return 131072
     # Match init.c. Settings carries the sheet trace, Upstart its job snapshots.
     return 65536 if workload or motion or ui else 49152
@@ -148,7 +148,7 @@ def check_ui_report_space(report, limit):
 class Capture:
     def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None,
                  performance_log=None, seconds=None, threads=False, workload=False, motion=False, trace=False, ui=False,
-                 web=False, interactive=False, settings_check=False, bilinear=False, mobile=False):
+                 web=False, interactive=False, settings_check=False, bilinear=False, mobile=False, modem_jobs=False):
         require(re.fullmatch('HT6[0-9A-F]{10}', run_id), 'bad report ID')
         self.out = out
         require(not workload or (not panel and performance_log is not None), 'unexpected workload stream')
@@ -166,7 +166,8 @@ class Capture:
                 'mobile browser requires a dedicated panel')
         self.mobile = mobile
         self.web = web
-        self.report_limit = report_limit(workload, motion=motion, ui=ui, web=web, interactive=interactive)
+        self.report_limit = report_limit(workload, motion=motion, ui=ui, web=web, interactive=interactive,
+                                         modem_jobs=modem_jobs)
         self.frame_limit = 2 if mobile else 4 if web else MOTION_FRAME_LIMIT if motion else FRAME_COUNT_LIMIT
         if settings_check:
             import wcn_ui
@@ -533,7 +534,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                          trace='trace_version' in manifest,
                          workload=manifest.get('workload'), motion=manifest.get('motion_check'),
                          ui=wide_ui_report(manifest), web=(manifest.get('hardware') or {}).get('wcn_web'),
-                         interactive=waiting_for_touch,
+                         interactive=waiting_for_touch, modem_jobs=manifest.get("upstart") == "hal-online",
                          mobile=hw.get('wcn739') == 'mobile' and not mobile_live,
                          settings_check=(manifest.get('hardware') or {}).get('wcn_settings_check'),
                          seconds=(manifest.get('hardware') or {}).get('seconds'), threads=manifest.get('threads'))

@@ -2,7 +2,7 @@
 
 [English](pr13-port-plan.md) · [第一阶段审计](../ports/fajita/pr13-audit.zh-CN.md) · [共用系统会话](layering.zh-CN.md#第三阶段共用系统会话)
 
-**目标。** 以锁定的 Nokia N9 零售文件系统为完整清单。用户空间默认继承原版应用、服务、插件、注册和触发条件。按机型记录每一项差异。开机任务、按需任务、首次启动和故障恢复分别验证。第一阶段已完成离线盘点。[第二阶段实验](../ports/fajita/pr13-layer.zh-CN.md)记录只读承载和三个媒体入口的结果。[第三阶段](../ports/fajita/upstart.zh-CN.md)在隔离的 RAM 会话中用原版 Upstart 管理启动动画和 29 个常驻服务，包含 `ohmd`、`fifo-to-initctl`、`timed`、`policy-cfd` 和 `qmkeyd`。反馈回放另加 immvibed、ngfd 和 mfeedbackd。预启动的原版 `celluid` 和 `devicelockd` 分别在 `VIDEO_END`、`PIN_CODE_DONE` 后响应会话总线调用。离线验收跟到 `DEVICE_LOCK_DONE`，原版 `group-hal` 启动 `csd` 与 `sscd`，回放核对离线状态和 `liblockui.so` 的 Qt 插件接口。调制解调器和网络组保持关闭，锁码界面待验证。图库验收从第一次查询默认动作前开始跟踪进程退出和名称归属。加载队列由原版 `GROUP_DESKTOP_DONE` 事件触发。独立诊断在 Xorg 和 Home 保持运行时验证输入法恢复与 `mcompositor-restarted` 联动。另一项诊断逐个重启四个服务，检查 OHM 在两条总线上恢复策略服务，以及 sysuid 内原有的三个按键订阅在 `qmkeyd` 重启后继续收到通知。完整启动链、X 服务恢复和实体音量键仍需单独验证。构建默认值和常驻系统保持不变。
+**目标。** 以锁定的 Nokia N9 零售文件系统为完整清单。用户空间默认继承原版应用、服务、插件、注册和触发条件。按机型记录每一项差异。开机任务、按需任务、首次启动和故障恢复分别验证。第一阶段已完成离线盘点。[第二阶段实验](../ports/fajita/pr13-layer.zh-CN.md)记录只读承载和三个媒体入口的结果。[第三阶段](../ports/fajita/upstart.zh-CN.md)在隔离的 RAM 会话中用原版 Upstart 管理启动动画和 29 个常驻服务，包含 `ohmd`、`fifo-to-initctl`、`timed`、`policy-cfd` 和 `qmkeyd`。反馈回放另加 immvibed、ngfd 和 mfeedbackd。预启动的原版 `celluid` 和 `devicelockd` 分别在 `VIDEO_END`、`PIN_CODE_DONE` 后响应会话总线调用。离线验收跟到 `DEVICE_LOCK_DONE`，原版 `group-hal` 启动 `csd` 与 `sscd`，回放核对离线状态和 `liblockui.so` 的 Qt 插件接口。离线回放保持基带和网络组关闭。单独的在线镜像已接通 6T 实体基带与原版 SIM1 插件。下一步是让 SSC 和 CSNet 持续报告基带和网络状态。锁码界面待验证。图库验收从第一次查询默认动作前开始跟踪进程退出和名称归属。加载队列由原版 `GROUP_DESKTOP_DONE` 事件触发。独立诊断在 Xorg 和 Home 保持运行时验证输入法恢复与 `mcompositor-restarted` 联动。另一项诊断逐个重启四个服务，检查 OHM 在两条总线上恢复策略服务，以及 sysuid 内原有的三个按键订阅在 `qmkeyd` 重启后继续收到通知。完整启动链、X 服务恢复和实体音量键仍需单独验证。构建默认值和常驻系统保持不变。
 
 ## 第二阶段　先解决覆盖范围和容量
 

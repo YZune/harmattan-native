@@ -141,6 +141,18 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
                     text.replace('libohm_vibra.so=1', 'libohm_vibra.so=0')):
             self.assertRaises(ValueError, feedback.check_runtime, bad, desktop=True)
 
+    def test_upstart_panel_uses_the_kernel_touchsense_pid(self):
+        text = re.sub(r'^.*(?:Keyboard|ngf-check|VIBRA (?:unlocked|notification|note|text)).*\n',
+                      '', capture(), flags=re.M)
+        inner = int(re.search(r'^OWNER TouchSense pid=(\d+) ', text, re.M)[1])
+        panel = re.sub(r'^(VIBRA \w+ pid=)\d+', r'\g<1>382', text, flags=re.M)
+        self.assertEqual(feedback.check_runtime(panel, desktop=True, upstart_owner=(382, inner)),
+                         feedback.check_runtime(text, desktop=True))
+        for owner in (None, (381, inner), (382, inner+1), (inner, 382)):
+            with self.subTest(owner=owner), self.assertRaises(ValueError):
+                feedback.check_runtime(panel, desktop=True, upstart_owner=owner)
+        self.assertRaises(ValueError, feedback.check_runtime, text, desktop=True, upstart_owner=(inner, inner))
+
     def test_manual_readbacks_are_not_a_notification_or_keyboard_replay(self):
         text = re.sub(r'^.*(?:Keyboard|ngf-check).*\n', '', capture(), flags=re.M)
         text = re.sub(r'VIBRA (unlocked|notification|note|text) ', 'VIBRA manual ', text)

@@ -1242,6 +1242,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             'missing display fix')
     report = (session/'report.txt').read_bytes()
     limit = report_limit(meta.get('workload'), motion=meta.get('motion_check') and meta['mode'] == 'ui-check',
+                         modem_jobs=meta.get("upstart") == "hal-online",
                          ui=wide_ui_report(meta), web=(meta.get('hardware') or {}).get('wcn_web'),
                          interactive=(meta.get('hardware') or {}).get('wcn_interactive') or
                          wcn739.mobile_live((meta.get('hardware') or {}).get('wcn739'),

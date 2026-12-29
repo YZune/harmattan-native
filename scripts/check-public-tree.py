@@ -86,7 +86,7 @@ def allowed(name):
             'ports/fajita/camera/main.rs', 'ports/fajita/camera/camss.rs', 'ports/fajita/camera/pixels.rs',
             'ports/fajita/camera/lib.rs', 'ports/fajita/camera/probe.rs',
             'ports/fajita/camera/flash.rs', 'ports/fajita/camera/source.rs',
-            'ports/fajita/position.rs', 'ports/fajita/gallery.rs',
+            'ports/fajita/position.rs', 'ports/fajita/gallery.rs', 'ports/fajita/uim/lib.rs',
             'ports/fajita/cellular/lib.rs', 'ports/fajita/cellular/bus.rs', 'ports/fajita/cellular/replay.rs',
             'ports/fajita/baseband/lib.rs', 'ports/fajita/baseband/qrtr.rs', 'ports/fajita/baseband/qmi.rs',
             'ports/fajita/baseband/data.rs', 'ports/fajita/baseband/rmnet.rs', 'ports/fajita/baseband/daily.rs',

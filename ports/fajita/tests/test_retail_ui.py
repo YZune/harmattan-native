@@ -186,6 +186,19 @@ class RetailUI(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ui.card_counts(meta, data.replace(a, b))
 
+    def test_online_panel_inspects_home_without_ui_replay_metrics(self):
+        import upstart
+        meta = dict(mode='panel', card_cache=True, card_filter=True, upstart=upstart.ONLINE)
+        owner = ('PROCESS HomePaint /usr/bin/meegotouchhome pid=23 QtGui=1 libfajita-paint.so=1 emulation=0\n'
+                 'OWNER HomePaint pid=23 uid=1000 gid=1000\n')
+        gpu = 'GPU cards=0 declined=0\n'
+        self.assertEqual(ui.card_counts(meta, owner+gpu), dict(delivered=0, declined=0))
+        for report in (owner, gpu, owner*2+gpu, owner+gpu*2, owner.replace('uid=1000', 'uid=0')+gpu,
+                       owner.replace('so=1', 'so=0')+gpu, owner+gpu+'CARDS cached=0 filtered=0 invalidated=0\n'):
+            self.assertRaises(ValueError, ui.card_counts, meta, report)
+        for change in (dict(upstart='hal'), dict(upstart=None), dict(card_cache=False), dict(mode='ui-check')):
+            self.assertRaises(ValueError, ui.card_counts, meta | change, owner+gpu)
+
     def test_card_checks_are_not_presented_textures(self):
         meta = dict(mode='ui-check', card_cache=True, card_filter=True, card_worker=True, desktop_check=True)
         start = ('PROCESS HomePaint /usr/bin/meegotouchhome pid=23 QtGui=1 libfajita-paint.so=1 emulation=0\n'

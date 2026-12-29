@@ -28,7 +28,12 @@ static void start_session_jobs(void) {
     process_report(up_owners[UP_SSC], "ModemState", "libisi.so.1");
     process_report(up_owners[UP_MCE], "OfflineRadio", "libradiostates.so");
     process_report(up_owners[UP_DEVLOCK], "LockAngle", "libfajita-lock-orientation.so");
-    run("Offline session", (char *[]){"/bin/bus-check", "offline", "session", NULL}, NULL);
+#ifdef WCN739_ONLINE
+    process_report(up_owners[UP_CSD], "UIM", "libfajita-uim.so");
+    run("Modem session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
+#else
+    run("Offline session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
+#endif
     run("Lock plugin", (char *[]){"/bin/bus-check", "lock-plugin", NULL}, NULL);
     process_report(up_owners[UP_CELL], "CellUI", "libcellular-qt.so.1");
     process_report(up_owners[UP_DEVLOCK], "DeviceLock", "libMssfCryptoQt.so.0");
@@ -64,6 +69,13 @@ static void start_session_jobs(void) {
 }
 
 static void report_session_jobs(void) {
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+    /* The panel has no /run/ui-inspect replay trigger. Read the same
+     * module mappings directly from the jobs in the session snapshot. */
+    process_report(up_owners[UP_IME], "Keyboard", "libmeego-keyboard.so");
+    process_report(up_owners[UP_IME], "KeyboardRaster", "libfajita-raster.so");
+    process_report(up_owners[UP_HOME], "HomePaint", "libfajita-paint.so");
+#endif
     process_report(miner, "FileMiner", "libtracker-miner-0.10.so");
     process_report(session_agent, "SessionAgent", "libdbus-1.so.3");
     process_report(policy_pid, "PlaybackPolicy", "libohm_media.so");

@@ -965,6 +965,76 @@ fn primary_then_online() {
     print!("{}", io.events);
 }
 
+#[cfg(pr13_upstart)]
+pub(super) mod uim_io {
+    use super::Result;
+
+    pub struct Uim {
+        pub primary: bool,
+        pub stamp: Option<i64>,
+        pub writes: usize,
+    }
+
+    impl Uim {
+        pub const fn new() -> Self {
+            Self {
+                primary: false,
+                stamp: None,
+                writes: 0,
+            }
+        }
+
+        pub fn publish(&mut self, time: i64) -> Result<()> {
+            self.writes += 1;
+            self.stamp = Some(time);
+            Ok(())
+        }
+
+        pub fn withdraw(&mut self) -> Result<()> {
+            self.stamp = None;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(pr13_upstart)]
+#[test]
+fn uim_requires_both_card_reads_and_withdraws_on_loss() {
+    for (first, second, interrupted) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let mut io = Mock {
+            allow_online: true,
+            ..Mock::default()
+        };
+        let mut obs = start_online(&mut io);
+        if !first {
+            io.replies[0].1 = response(12, 0x2f, &[OK, (0x10, &card(7, 3))]);
+        }
+        advance(&mut obs, &mut io, 1000 + SNAPSHOT_MS + 100);
+        assert!(matches!(obs.phase, Phase::Query(Batch::Snapshot, 1, _)));
+        assert_eq!(obs.uim.writes, 0);
+        if !second {
+            io.replies[0].1 = normal(1); // ready, but no selected primary
+        }
+        let seen = obs.last + 100;
+        advance(&mut obs, &mut io, 201500);
+        assert_eq!(obs.uim.stamp, (first && second).then_some(seen));
+        if interrupted {
+            assert!(!obs.tick(&mut io, 201600, LOCAL, 0));
+            assert_eq!(obs.phase, Phase::Stopped);
+        } else {
+            advance(&mut obs, &mut io, 1000 + STABLE_MS);
+            assert_eq!(obs.phase, Phase::Stable);
+        }
+        assert_eq!(obs.uim.stamp, None);
+        assert_eq!(obs.uim.writes, usize::from(first && second));
+    }
+}
+
 #[test]
 fn online_requires_primary_and_no_restriction() {
     for fault in 0..6 {

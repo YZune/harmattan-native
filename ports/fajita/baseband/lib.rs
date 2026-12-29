@@ -116,6 +116,8 @@ enum Phase {
 }
 
 struct Observer {
+    #[cfg(pr13_upstart)]
+    uim: linux::Uim,
     inventory: Inventory,
     #[cfg(ims)]
     ims: ims::Observer,
@@ -141,6 +143,8 @@ struct Observer {
 impl Observer {
     const fn new() -> Self {
         Self {
+            #[cfg(pr13_upstart)]
+            uim: linux::Uim::new(),
             inventory: Inventory::new(),
             #[cfg(ims)]
             ims: ims::Observer::new(),
@@ -187,6 +191,8 @@ impl Observer {
             self.session.abort(io, &self.inventory);
             #[cfg(ims)]
             self.ims.abort(io, &self.inventory);
+            #[cfg(pr13_upstart)]
+            let _ = self.uim.withdraw();
             self.phase = Phase::Stopped;
             io.close(Channel::Status);
             io.close(Channel::Registry);
@@ -334,6 +340,8 @@ impl Observer {
                     Phase::Watch if elapsed >= STABLE_MS => {
                         #[cfg(ims)]
                         self.ims.stop(io)?;
+                        #[cfg(pr13_upstart)]
+                        self.uim.withdraw()?;
                         io.report(format_args!("BASEBAND stable=1\n"))?;
                         self.phase = Phase::Stable;
                     }
@@ -482,6 +490,10 @@ impl Observer {
                 self.phase = Phase::WaitOnline;
                 return Ok(());
             }
+            #[cfg(pr13_upstart)]
+            {
+                self.uim.primary = ready;
+            }
             if ready && self.mode_allows_online {
                 let dms = self.inventory.target(qrtr::DMS)?;
                 self.phase = Phase::RequestOnline(dms);
@@ -546,6 +558,14 @@ impl Observer {
                 }
             );
         }
+        #[cfg(pr13_upstart)]
+        if batch == Batch::Snapshot
+            && read == Read::Card
+            && self.uim.primary
+            && qmi::eligible(&status) == 2
+        {
+            self.uim.publish(self.last)?;
+        }
         self.query(io, batch, i + 1, elapsed, status.locked())
     }
 }
@@ -575,3 +595,7 @@ impl<const N: usize> Drop for Buffer<N> {
         }
     }
 }
+
+// In host tests the QRTR state machine never writes to the host /run.
+#[cfg(all(test, pr13_upstart))]
+use tests::uim_io as linux;

@@ -1,5 +1,5 @@
-/* The original DSME and MCE run without root. No OMAP, radio, runlevel
- * or watchdog module is present. MCE reads light and proximity from
+/* The original DSME and MCE run without root. The radio state plugin
+ * has no modem control. MCE reads light and proximity from
  * the board driver separately from the two private evdev streams. */
 #include "apds_sample.h"
 #include "accel_sample.h"
@@ -66,7 +66,8 @@ static int sensors_ready(void) {
 }
 
 static int mode_devices(void) {
-#if defined(WCN739_STATION) || defined(WCN739_MOBILE)
+#if defined(WCN739_STATION) || defined(WCN739_MOBILE) || (defined(PR13_UPSTART) && defined(WCN739_ONLINE))
+    /* libradiostates discards the INI settings if either atomic save fails. */
     if (mkdir("/var/lib/mce", 0700) || chown("/var/lib/mce", 1000, 1000))
         return 0;
 #endif

@@ -26,8 +26,8 @@ static int lock_plugin() {
     return 0;
 }
 
-/* Only observe the existing providers. No SIM data, activation or writes. */
-static int offline_services(const char *phase) {
+/* Query status only. No subscriber identifiers, auto-activation or writes. */
+static int hal_services(const char *phase) {
     QDBusConnection bus = QDBusConnection::systemBus();
     QDBusConnectionInterface *info = bus.interface();
     if (!info)
@@ -55,6 +55,15 @@ static int offline_services(const char *phase) {
         QLatin1String("/com/nokia/csd/sim"), QLatin1String("com.nokia.csd.SIM"), QLatin1String("GetSIMStatus"));
     sim.setAutoStartService(false);
     QDBusMessage reply = bus.call(sim, QDBus::Block, 1500);
+    const char *status = "ModemNotReady";
+#ifdef WCN739_ONLINE
+    if (!strcmp(phase, "snapshot")) {
+        QDBusReply<QString> state = reply;
+        if (!state.isValid() || state.value() != QLatin1String("Ok"))
+            return 40;
+        status = "Ok";
+    } else
+#endif
     if (reply.type() != QDBusMessage::ErrorMessage ||
         reply.errorName() != QLatin1String("com.nokia.csd.SIM.Error.ModemNotReady"))
         return 38;
@@ -63,14 +72,19 @@ static int offline_services(const char *phase) {
         QLatin1String("get_radio_states"));
     radio.setAutoStartService(false);
     QDBusReply<uint> radios = bus.call(radio, QDBus::Block, 1500);
-    if (!radios.isValid() || radios.value())
+#ifdef WCN739_ONLINE
+    const uint expected = 3; // master and cellular, no WLAN
+#else
+    const uint expected = 0;
+#endif
+    if (!radios.isValid())
         return 39;
-    printf("HAL phase=%s sim=%u ssc=%u phone=%u mce=%u csnet=0 status=ModemNotReady "
-           "modem=%s power=%s phonet=%s radios=%u\n", phase, pids[0], pids[1], pids[2], pids[3],
+    printf("HAL phase=%s sim=%u ssc=%u phone=%u mce=%u csnet=0 status=%s "
+           "modem=%s power=%s phonet=%s radios=%u\n", phase, pids[0], pids[1], pids[2], pids[3], status,
            qPrintable(fields.value(QLatin1String("ModemState")).toString()),
            qPrintable(fields.value(QLatin1String("PowerState")).toString()),
            qPrintable(fields.value(QLatin1String("PhonetState")).toString()), radios.value());
-    return 0;
+    return radios.value() == expected ? 0 : 41;
 }
 #endif
 
@@ -280,9 +294,13 @@ int main(int argc, char **argv) {
 #ifdef PR13_UPSTART
     if (argc == 2 && getuid() == 1000 && QLatin1String("lock-plugin") == QString::fromLatin1(argv[1]))
         return lock_plugin();
-    if (argc == 3 && getuid() == 1000 && QLatin1String("offline") == QString::fromLatin1(argv[1]) &&
-        (!strcmp(argv[2], "session") || !strcmp(argv[2], "final")))
-        return offline_services(argv[2]);
+    if (argc == 3 && getuid() == 1000 && QLatin1String("hal") == QString::fromLatin1(argv[1]) &&
+        (!strcmp(argv[2], "session") || !strcmp(argv[2], "final")
+#ifdef WCN739_ONLINE
+         || !strcmp(argv[2], "snapshot")
+#endif
+        ))
+        return hal_services(argv[2]);
 #endif
 #ifdef GALLERY_TRACE
     if (argc == 2 && getuid() == 1000 && !strcmp(argv[1], "gallery")) {

@@ -241,6 +241,8 @@ python3.12 -B scripts/scratch.py check
 
 **中国移动 LTE 注册成功。** 在一次直接 RAM 启动中，第 30 秒仍为 `shutting-down` 和 `searching`。主用 GW 激活后，第 60 秒确认 USIM 就绪，基带接受一次在线请求。第 120 和 200 秒均为 `online`、`registered`、`cmcc=matched`、LTE、非漫游，电路域和分组域均已附着。上轮只激活 USIM 时，两个对应时间点均未注册。两次注册读数无法说明期间是否有过中断。数据接口保持关闭。两项 IMSA 请求仍返回 `invalid-operation`，IMS 注册状态未知。
 
+[原版 Upstart 组合验证](upstart.zh-CN.md#实体基带与原版-sim1-插件)在此直接在线路径增加 `--pr13-upstart`，并在独立配对文件中指定 `upstart="hal-online"`。硬件请求保持不变，数据接口保持关闭。用 NAS 判断网络注册，用原版 CSD 系统总线接口确认 SIM 就绪。MCE 无线开关值本身无法确认这两项结果。
+
 ### IMS 数据请求观察
 
 [Rust 适配器](baseband/ims.rs) 在请求射频上线之前发布 IMS Data v1（QRTR 服务号 770），通过独立查询确认本机可见。只处理同一基带节点的请求。收到普通 `ims` IPv6 请求时，重新核对在线模式、唯一就绪的第一张主用 USIM、中国移动 LTE 本网注册和分组域附着。通过后限建一条 WDS 连接。格式协商后在复用通道 1 上创建临时 QMAP 接口。取得可用 IPv6 地址后，先启用 `rmnet_ipa0` 和 `rmnet0`（IP 层 MTU 为 1492 字节），再回复成功并把地址通知基带。WDS 停止后关闭链路并移除复用接口。收到对应释放请求或到达会话期限即停止。不改默认路由、DNS 或持久配置，不记录地址、配置编号、连接标识或用户信息。协议参考 [81voltd](https://manpages.debian.org/testing/81voltd/81voltd.1.en.html) 和 [libqmi IMSDCM](https://github.com/linux-mobile-broadband/libqmi/blob/main/data/qmi-service-imsdcm.json)。

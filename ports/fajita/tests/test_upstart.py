@@ -542,6 +542,24 @@ class Upstart(unittest.TestCase):
             with self.assertRaises(ValueError):
                 station.offline_radios(settings+b'ExtraRadioState=true\n')
 
+    def test_modem_driver_scope_and_mce_states(self):
+        from unittest.mock import patch
+        import wcn_station as station
+        ini = b''.join(key+b'RadioState=true\n' for key in (b'Master', b'Cellular', b'WLAN'))
+        ini += b''.join(key+b'RadioState=false\n' for key in (b'Bluetooth', b'NFC', b'FMTX'))
+        with patch.dict(station.PINS, {station.RADIOS: ('/settings', board.sha(ini))}):
+            self.assertEqual(station.modem_radios(ini), ini.replace(b'WLANRadioState=true', b'WLANRadioState=false'))
+            self.assertRaises(ValueError, station.modem_radios, ini+b'ExtraRadioState=true\n')
+            self.assertNotIn(b'=true', station.offline_radios(ini))
+        script = CSD.replace(b'exec $DAEMON', b'    exec ${NICE:+nice} $DAEMON')
+        with patch.dict(stock.HAL_INPUTS, {'usr/lib/csd/csd.sh': board.sha(script)}):
+            offline = board.csd_script(script)
+            self.assertNotIn(b'LD_PRELOAD', offline)
+            live = board.csd_script(script, modem=True)
+            export = b'    export LD_PRELOAD=/usr/lib/libfajita-uim.so\n'
+            self.assertIn(export+b'    exec ', live)
+            self.assertEqual(live.replace(export, b''), offline)
+
     def test_only_the_hal_feedback_replay_defers_the_photo_library(self):
         import retail_ui
         for generation in ('cell', 'hal', 'hal-graphics', 'hal-recovery'):
@@ -571,7 +589,7 @@ class Upstart(unittest.TestCase):
         import toolchain
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder)/'roles'
-            for crate in ('upstart', 'qmkeys'):
+            for crate in ('upstart', 'qmkeys', 'uim'):
                 subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test',
                                 Path(board.__file__).parent/crate/'lib.rs', '-o', binary], check=True)
                 subprocess.run([binary], check=True, capture_output=True)

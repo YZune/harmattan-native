@@ -580,11 +580,20 @@ def card_counts(meta, text):
         server = dict(delivered=int(row[1]), declined=int(row[2]))
     else:
         require(not filters, 'unexpected GPU card renderer')
-    if not meta.get('card_cache') or meta.get('mode') != 'ui-check':
+    # The online panel inspects Home as an Upstart job. Only a UI replay
+    # requests the cache counters from inside the ARM32 process.
+    import upstart
+    panel = meta.get('upstart') == upstart.ONLINE
+    if panel:
+        require(meta.get('mode') == 'panel' and meta.get('card_cache') is True and
+                filtered is True and not lines, 'unexpected Upstart panel card metrics')
+    elif not meta.get('card_cache') or meta.get('mode') != 'ui-check':
         require(not lines and not re.search(r'^(PROCESS|OWNER) HomePaint ', text, re.M),
                 'unexpected card metrics')
         return server or None
     client_owners(text, {'HomePaint': ('usr/bin/meegotouchhome', 'libfajita-paint.so')})
+    if panel:
+        return server
     expected = meta.get('desktop_check') or meta.get('apps_check') or meta.get('motion_check')
     if not lines and not expected:
         return dict(cached=0, filtered=0, invalidated=0, **server)

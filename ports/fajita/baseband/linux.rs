@@ -167,6 +167,60 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     unsafe { abort() }
 }
 
+// One bounded observation in the root-owned RAM directory. Only the
+// monotonic sample time crosses into the ARM32 namespace.
+#[cfg(pr13_upstart)]
+pub struct Uim {
+    pub primary: bool,
+    published: bool,
+}
+
+#[cfg(pr13_upstart)]
+impl Uim {
+    const PATH: &'static core::ffi::CStr = c"/run/csd-uim";
+
+    pub const fn new() -> Self {
+        Self {
+            primary: false,
+            published: false,
+        }
+    }
+
+    pub fn publish(&mut self, time: i64) -> Result<()> {
+        unsafe extern "C" {
+            fn open(path: *const core::ffi::c_char, flags: i32, ...) -> i32;
+            fn fchmod(fd: i32, mode: u32) -> i32;
+        }
+        // SAFETY: fixed O_CLOEXEC | O_EXCL | O_CREAT | O_WRONLY file.
+        // Keep it private until the complete timestamp has been written.
+        let fd = unsafe { open(Self::PATH.as_ptr(), 0x800c1, 0o600u32) };
+        if fd < 0 {
+            return Err("uim-open");
+        }
+        self.published = true;
+        let data = time.to_le_bytes();
+        let sent = unsafe {
+            write(fd, data.as_ptr(), data.len()) == data.len() as isize && fchmod(fd, 0o444) == 0
+        };
+        if unsafe { close(fd) } != 0 || !sent {
+            return Err("uim-publish");
+        }
+        Ok(())
+    }
+
+    pub fn withdraw(&mut self) -> Result<()> {
+        unsafe extern "C" {
+            fn unlink(path: *const core::ffi::c_char) -> i32;
+        }
+        // SAFETY: only the fixed file created above, never a caller path.
+        if self.published && unsafe { unlink(Self::PATH.as_ptr()) } != 0 {
+            return Err("uim-withdraw");
+        }
+        self.published = false;
+        Ok(())
+    }
+}
+
 #[cfg(any(ims, data))]
 pub use ipa::*;
 #[cfg(any(ims, data))]

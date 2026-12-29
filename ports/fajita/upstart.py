@@ -1,4 +1,4 @@
-"""Board projection of the locked PR1.3 Upstart jobs for the paired offline desktop."""
+"""Board projection of the locked PR1.3 Upstart jobs for paired RAM sessions."""
 import argparse
 import json
 from pathlib import Path
@@ -262,7 +262,7 @@ def fifo_jobs(result, job):
                          '  initctl status '+PLAYER+' >> /run/up-video\nend script\n')
 
 
-def csd_script(data):
+def csd_script(data, *, modem=False):
     # Keep the original defaults, variant lookup, plugin discovery and -z
     # command. Upstart owns OOM adjustment. A stale PID must never trigger
     # an N9 baseband reset on the 6T, even after a service failure.
@@ -273,6 +273,10 @@ def csd_script(data):
     adjust, console, launch = tail.partition(b'    test "$CONSOLE"')
     require(reset and pid and oom and console and b'cmt-reset' in crash and b'/oom_adj' in adjust and
             b'for PLUGIN in $PLUGINDIR/' in start and b'$DAEMON -z' in launch, 'unexpected CSD script')
+    if modem:
+        command = b'    exec ${NICE:'
+        require(launch.count(command) == 1, 'unexpected CSD exec')
+        launch = launch.replace(command, b'    export LD_PRELOAD=/usr/lib/libfajita-uim.so\n'+command)
     return start+pid+prepare+console+launch
 
 
@@ -439,7 +443,7 @@ def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False, fifo=
         result[name] = result[name].replace('start on fajita-home-started', 'start on GROUP_DESKTOP_DONE')
 
 
-def projection(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False):
+def projection(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False, modem=False):
     def job(name):
         return tree.resolve(original.PREFIX+name+'.conf').decode()
 
@@ -474,6 +478,7 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
     if hal:
         require(cell, 'HAL group requires Cell UI')
         hal_jobs(result, job)
+    require(not modem or hal, 'UIM requires the original CSD job')
     require(not cell or fifo, 'Cell UI requires the FIFO')
     require(not fifo or ohm, 'FIFO requires the OHM generation')
     require(not ohm or policy, 'OHM requires the policy jobs')
@@ -510,7 +515,7 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
         scripts = {ROOT+name+'.sh': launch_script(job(name), target)
                    for name, (_, target) in LAUNCHES.items()}
     if hal:
-        scripts[ROOT+'csd.sh'] = csd_script(tree.resolve('usr/lib/csd/csd.sh'))
+        scripts[ROOT+'csd.sh'] = csd_script(tree.resolve('usr/lib/csd/csd.sh'), modem=modem)
     selected += ['mandatory /etc/init/'+n+'.conf' for n in result]
     manifest = [line for line in selected if line in mandatory]
     require(len(manifest) == (50 if hal else 45 if cell else 39 if fifo else 37 if ohm else 35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
@@ -518,32 +523,42 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
         'etc/board-init.conf': ('\n'.join(manifest)+'\n').encode()}
 
 
-def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False):
+def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False, modem=False):
     for alias in ('start', 'stop'):
         tree.link('sbin/'+alias, '/sbin/initctl', relative=True)
-    for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, hal=hal).items():
+    for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, hal=hal, modem=modem).items():
         tree.file(path, value)
 
 
-HAL_MODES = ('hal', 'hal-graphics', 'hal-recovery')
+ONLINE = 'hal-online'
+HAL_MODES = (ONLINE, 'hal', 'hal-graphics', 'hal-recovery')
 CELL_MODES = ('cell', 'cell-graphics', 'cell-recovery', *HAL_MODES)
 FIFO_MODES = ('fifo', 'fifo-graphics', 'fifo-recovery', *CELL_MODES)
 OHM_MODES = ('ohm', 'ohm-graphics', 'ohm-recovery', *FIFO_MODES)
 GRAPHICS_RECOVERY = ('recovery', 'ohm-graphics', 'fifo-graphics', 'cell-graphics', 'hal-graphics')
 SERVICE_RECOVERY = ('policy-recovery', 'ohm-recovery', 'fifo-recovery', 'cell-recovery', 'hal-recovery')
 RECOVERY_MODES = (*GRAPHICS_RECOVERY, *SERVICE_RECOVERY)
-POLICY_MODES = ('policy', 'ohm', 'fifo', 'cell', 'hal', *RECOVERY_MODES)
+POLICY_MODES = ('policy', 'ohm', 'fifo', 'cell', 'hal', ONLINE, *RECOVERY_MODES)
 SHELL_MODES = ('shell', *POLICY_MODES)
 GENERATIONS = ('system', 'desktop', *SHELL_MODES)
 
 
 def feedback_pack(meta):
-    return meta.get('upstart') == 'hal' and meta.get('probe') == 'feedback'
+    return meta.get('upstart') == ONLINE or (meta.get('upstart') == 'hal' and meta.get('probe') == 'feedback')
 
 
 def check_mode(meta):
     hw = meta.get('hardware') or {}
     generation = meta.get('upstart')
+    if generation == ONLINE:
+        import wcn739
+        require(meta.get('mode') == 'panel' and meta.get('feedback') is True and meta.get('chinese') is True and
+                meta.get('kernel_release') == linux739.RELEASE and meta.get('kernel_source') == 'argument' and
+                wcn739.paired_stage(hw) == 'online' and not (linux739.REPLAY_META |
+                {'pr13_layer', 'maintenance', 'performance', 'live_session', 'companion', 'rescue_copy',
+                 'mydocs', 'camera', 'power_check'}).intersection(meta),
+                'Upstart modem needs a dedicated online RAM panel')
+        return
     probes = ('history',)
     if generation in RECOVERY_MODES:
         require('pr13_layer' not in meta, 'recovery needs a separate replay')
@@ -566,6 +581,15 @@ def check_mode(meta):
 
 def verify(tree, meta):
     enabled = 'upstart' in meta
+    modem = meta.get('upstart') == ONLINE
+    adapter = 'usr/lib/libfajita-uim.so'
+    publisher = 'bin/hardware' in tree.rows and b'/run/csd-uim' in tree.resolve('bin/hardware')
+    require((adapter in tree.rows) == modem and publisher == modem,
+            'wrong SIM driver for Upstart mode')
+    if modem:
+        require(b'/run/csd-uim' in tree.resolve(adapter) and
+                all(k in tree.resolve('init') for k in (b'Modem snapshot', b'/var/lib/mce', b'KeyboardRaster', b'HomePaint')),
+                'missing paired SIM observation or RAM radio state')
     require(all((key in tree.rows) == enabled for key in ('sbin/init', 'sbin/initctl',
                                                        'etc/board-init.conf', ROOT.rstrip('/'))) and
             (b'/sbin/initctl' in tree.resolve('init')) == enabled,
@@ -608,7 +632,7 @@ def verify(tree, meta):
         require(client.startswith(b'\x7fELF\x01') and b'/tmp/qmkeyd' in client and
                 b'MeeGo::QmKeysPrivate' in client and (b'KEYLINK ' in client) == (meta['upstart'] in SERVICE_RECOVERY),
                 'wrong Qt key client adapter')
-    history = meta['upstart'] in ('policy', 'ohm', 'fifo', 'cell', 'hal') and meta['probe'] == 'history'
+    history = meta['upstart'] in ('policy', 'ohm', 'fifo', 'cell', 'hal') and meta.get('probe') == 'history'
     require((b'/proc/self/fd/%d/cpu%d/cpu_capacity' in tree.resolve('init')) == history and
             (b'WM sample=' in tree.resolve('bin/xbridge')) == history,
             'unexpected history CPU or X observation adapter')
@@ -625,7 +649,7 @@ def verify(tree, meta):
     policy = meta['upstart'] in POLICY_MODES
     shell = meta['upstart'] in SHELL_MODES
     desktop = shell or meta['upstart'] == 'desktop'
-    haptics = meta['probe'] == 'feedback'
+    haptics = meta.get('upstart') == ONLINE or meta.get('probe') == 'feedback'
     require((b'fajita-welcome-ready' in tree.resolve('init')) == (shell and not cell), 'wrong shell generation')
     system = desktop or meta['upstart'] == 'system'
     require((b'fajita-desktop-ready' in tree.resolve('init')) == desktop, 'wrong desktop job generation')
@@ -651,11 +675,11 @@ def verify(tree, meta):
     for path, digest in inputs.items():
         require(sha(tree.resolve(path)) == digest and
                 meta['sources'].get(path) == dict(source='/'+path, sha256=digest), 'wrong Upstart input '+path)
-    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, hal=hal)
+    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, hal=hal, modem=modem)
 
 
-def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False):
-    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, hal=hal)
+def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False, modem=False):
+    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, hal=hal, modem=modem)
     for alias in ('sbin/start', 'sbin/stop'):
         require(alias in tree.rows and tree.rows[alias].mode == 0o120777 and
                 tree.target(alias) == 'sbin/initctl', 'unbound initctl alias')
@@ -840,23 +864,47 @@ def launch_receipt(text, once):
                 lock_ms=(answer-lock)*10, done_ms=(done-start)*10)
 
 
-def hal_receipt(text, owners, process, once):
+def hal_receipt(text, owners, process, once, *, modem=False):
     csd, ssc, mce, cell, lock = (owners[n][1] for n in ('csd', 'sscd', 'mce', CELL, DEVLOCK))
     require(owners['dsme'][1] < csd < ssc < owners[FIFO][1], 'wrong group-hal service order')
     require(process('CellularNetwork', HAL_JOBS['csd'][1], 1000, r'libcsd-csnet\.so') == csd and
             process('OfflineRadio', HAL_JOBS['mce'][1], 1000, r'libradiostates\.so') == mce and
             process('LockAngle', HAL_JOBS[DEVLOCK][1], 1000, r'libfajita-lock-orientation\.so') == lock,
             'wrong offline module owner')
-    # No modem transport is admitted here. An absent provider, a bus denial
-    # and the real SIM plugin's ModemNotReady are three different outcomes.
-    state = (f'sim={csd} ssc={ssc} phone={ssc} mce={mce} csnet=0 status=ModemNotReady '
-             'modem=Starting power=None phonet=None radios=0')
+    # SSC remains the N9 Phonet observer. Its state is independent of the
+    # QMI operating mode and of the SIM1 status delivered through CSD.
+    prefix = f'sim={csd} ssc={ssc} phone={ssc} mce={mce} csnet=0 status='
+    suffix = f'modem=Starting power=None phonet=None radios={3 if modem else 0}'
+    state = prefix+'ModemNotReady '+suffix
     plugin = 'HAL plugin=LockUIPlugin interface=1 bound=1'
     session = 'HAL phase=session '+state
     final = 'HAL phase=final '+state
-    require(re.findall(r'^HAL .+$', text, re.M) == [session, plugin, final] and
-            '[OK] Offline session rc=0\n'+session in text and '[OK] Offline final rc=0\n'+final in text and
-            '[OK] Lock plugin rc=0\n'+plugin in text, 'wrong offline source or lock UI binding')
+    snapshot = 'HAL phase=snapshot '+prefix+'Ok '+suffix
+    label = 'Modem' if modem else 'Offline'
+    require(re.findall(r'^HAL .+$', text, re.M) == [session, plugin, *([snapshot] if modem else []), final] and
+            f'[OK] {label} session rc=0\n'+session in text and f'[OK] {label} final rc=0\n'+final in text and
+            '[OK] Lock plugin rc=0\n'+plugin in text, 'wrong HAL source or lock UI binding')
+    if modem:
+        import baseband
+        require(process('UIM', HAL_JOBS['csd'][1], 1000, r'libfajita-uim\.so') == csd and
+                '[OK] Modem snapshot rc=0\n'+snapshot in text and
+                not re.search(r'^(?:WM (?:flight_decline|sim_banner_ms)=|CONTACT |UI_TEST )', text, re.M),
+                'wrong SIM driver owner or unexpected input')
+        status = baseband.observation(text, causes=True, gw=True, activation=True, rf=True, online=True)
+        for name in ('primary', 'uim'):
+            card = status[name]
+            require(card.get('gw_primary') == 'first' and card.get('gw_secondary') == 'none' and
+                    card['cards'][0] == 'ready' and (len(card['cards']) == 1 or card['cards'][1] in
+                    ('absent', 'error-no-atr')), 'CSD status lacks primary UIM evidence')
+        require(status['online'] in ('accepted', 'skipped') and all(
+                status['dms'+key].get('mode') == 'online' and
+                status['nas'+key].get('state') == 'registered' for key in ('', '_late')),
+                'modem registration unconfirmed')
+        order = [text.find(tag) for tag in ('UP end=session', session, plugin, 'FIFO VIDEO_END=', 'MODEM host_check=1',
+                 'BASEBAND primary=', 'BASEBAND uim=', 'BASEBAND nas_late=', 'BASEBAND complete=1',
+                 snapshot, 'BASEBAND stable=1', final, 'CELL ')]
+        require(min(order) >= 0 and order == sorted(order), 'unexpected SIM observation window')
+        return dict(sim='Ok', modem='online', registered=True, csnet=False, radios=3, plugin='LockUIPlugin')
     prompt = once('WM flight_decline=', rf'{cell} ms=(\d+)')
     delay = int(prompt[1])
     banner = int(once('WM sim_banner_ms=', r'(\d+)')[1])
@@ -873,6 +921,9 @@ def receipt(text, meta):
     cell = meta.get('upstart') in CELL_MODES
     fifo = meta.get('upstart') in FIFO_MODES
     ohm = meta.get('upstart') in OHM_MODES
+    if meta.get('upstart') != ONLINE:
+        require(not re.search(r'^(?:(?:PROCESS|OWNER) UIM |HAL phase=snapshot |\[OK\] Modem snapshot )',
+                              text, re.M), 'unexpected SIM observation')
     policy_test = meta.get('upstart') in SERVICE_RECOVERY
     if not hal:
         require(not re.search(r'^(?:HAL |WM (?:flight_decline|sim_banner_ms)=|(?:PROCESS|OWNER) (?:CellularNetwork|ModemState|OfflineRadio|LockAngle) )',
@@ -897,7 +948,7 @@ def receipt(text, meta):
     policy = meta.get('upstart') in POLICY_MODES
     shell = meta.get('upstart') in SHELL_MODES
     desktop = shell or meta.get('upstart') == 'desktop'
-    haptics = shell and meta.get('probe') == 'feedback'
+    haptics = shell and (meta.get('upstart') == ONLINE or meta.get('probe') == 'feedback')
     if not desktop:
         require(not re.search(r'^DESK ', text, re.M), 'unexpected desktop handoff')
     if not desktop and meta.get('upstart') != 'system':
@@ -1115,7 +1166,7 @@ def receipt(text, meta):
         require(min(points) >= 0 and points == sorted(points) and
                 len(re.findall('^POLICY ', text, re.M)) == 5,
                 'unexpected policy fault sequence')
-    if meta['probe'] == 'history':
+    if meta.get('probe') == 'history':
         known = {i for _, i in owners.values()}
         for step, name in enumerate(('again1', 'again2', 'again3', 'limited', 'manual')):
             row = once(f'UP clipboard={step} ', r'outer=(\d+) inner=(\d+)')
@@ -1147,7 +1198,7 @@ def receipt(text, meta):
     stop = 'xomap stop/waiting' if desktop else 'xsession stop/waiting'
     for phase in blocks:
         current = owners | replacements if phase == 'final' else owners
-        if phase == ('welcome' if shell else 'session' if desktop else 'home') and meta['probe'] == 'media':
+        if phase == ('welcome' if shell else 'session' if desktop else 'home') and meta.get('probe') == 'media':
             from core.pr13.media_actions import mounts
             expected.append(f'UP media={len(mounts(True))} ro=1')
         if phase in counts:
@@ -1239,9 +1290,10 @@ def receipt(text, meta):
     order = [text.find(point) for point in points]
     require(min(order) >= 0 and order == sorted(order), 'wrong Upstart handoff order')
     result = dict(guest_pid=1, services=list(owners), jobs_stopped=len(owners)+len(groups),
-                  clipboard_recovery=meta['probe'] == 'history', media_binds=meta.get('probe') == 'media')
+                  clipboard_recovery=meta.get('probe') == 'history', media_binds=meta.get('probe') == 'media')
     if hal:
-        result['offline'] = hal_receipt(text, owners, process, once)
+        modem = meta['upstart'] == ONLINE
+        result['modem' if modem else 'offline'] = hal_receipt(text, owners, process, once, modem=modem)
     if cell:
         result['ui_startup'] = startup_metrics
     if policy_test:

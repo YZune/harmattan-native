@@ -83,6 +83,13 @@ def select_offline_radios(retail):
         retail.include(PINS[name][0], ORIGINAL if name == RADIOS else name, executable=name == MODULE)
 
 
+def modem_radios(data):
+    require(sha(data) == PINS[RADIOS][1] and data.count(b'RadioState=true') == 3 and
+            all(key+b'RadioState=true' in data for key in (b'Master', b'Cellular', b'WLAN')),
+            'wrong PR1.3 radio defaults')
+    return data.replace(b'WLANRadioState=true', b'WLANRadioState=false')
+
+
 def offline_radios(data):
     require(sha(data) == PINS[RADIOS][1], 'wrong MCE defaults')
     disabled = data.replace(b'=true', b'=false')
@@ -131,8 +138,10 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
     require((CLIENT in tree.rows) == (enabled and not resident) and (HOOK in tree.rows) == (enabled or daily) and (RADIOS in tree.rows) == (enabled or mobile or offline),
             'wrong WLAN radio or lease setup')
     if offline:
-        require(not (enabled or mobile or daily) and tree.resolve(RADIOS) == offline_radios(tree.resolve(ORIGINAL)),
-                'offline MCE must keep all radios disabled')
+        import upstart
+        defaults = modem_radios if meta.get('upstart') == upstart.ONLINE else offline_radios
+        require(not (enabled or mobile or daily) and tree.resolve(RADIOS) == defaults(tree.resolve(ORIGINAL)),
+                'unexpected MCE radio state')
     info = meta.get('hardware') or {}
     settings = info.get('wcn_settings', False)
     context = settings or mobile

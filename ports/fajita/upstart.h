@@ -2,9 +2,14 @@
  * All D-Bus peers share the original init's PID namespace. Only the board
  * session worker retains the hardware mounts and the outer proc descriptor. */
 #ifdef PR13_UPSTART
-#if !defined(UI_CHECK) || !defined(FAJITA_LINUX_739) || defined(WITH_RESIDENT) || defined(WITH_WIFI) || \
-    (!defined(PROBE_HISTORY) && !defined(PROBE_MEDIA) && !defined(PROBE_KEYBOARD) && !defined(PROBE_FEEDBACK))
-#error Upstart requires a dedicated offline 7.3.9 session
+#if !defined(FAJITA_LINUX_739) || defined(WITH_RESIDENT) || defined(WITH_WIFI)
+#error Upstart requires a dedicated 7.3.9 RAM session
+#elif defined(WITH_RADIO_GUARD)
+#if !defined(WCN739_ONLINE) || defined(WCN739_RMNET) || defined(WCN739_WLAN) || defined(UI_CHECK)
+#error Only the online status panel can pair Upstart with a powered modem
+#endif
+#elif !defined(UI_CHECK) || (!defined(PROBE_HISTORY) && !defined(PROBE_MEDIA) && !defined(PROBE_KEYBOARD) && !defined(PROBE_FEEDBACK))
+#error Upstart requires a dedicated offline replay
 #endif
 #include <sys/un.h>
 static pid_t up_pid;

@@ -9,7 +9,7 @@ import subprocess
 from shared import cross
 from adapters.graphics import bridge
 from adapters.graphics.bridge import EGL_TARGET, RUST_TARGET, gles_env
-from image import require
+from image import require, sha
 from tools.host.elf import elf_reports
 
 SRC = Path(__file__).resolve().parent
@@ -47,7 +47,7 @@ def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, activation
                     *(['--cfg', 'mobile'] if mobile else []),
                     *(['--cfg', 'daily'] if daily else []),
                     *(['--cfg', 'mobile_live'] if live_ms or (daily and mobile) else []),
-                    *(['-Crelocation-model=pic'] if name in ('camera', 'qmkeys') else []),
+                    *(['-Crelocation-model=pic'] if name in ('camera', 'qmkeys', 'uim') else []),
                     SRC/name/'lib.rs', '-o', output], check=True,
                    env=env)
     return output
@@ -295,6 +295,19 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,-s',
                         '-Wl,-soname,libfajita-lock-orientation.so', SRC/'lock-orientation.c',
                         *libraries('lib/libmeegotouchcore.so.0'))
+            if '-DWCN739_ONLINE=1' in flags:
+                uim = rust_library(scratch, 'uim', target=EGL_TARGET)
+                # Linker arguments enter the compiler cache key verbatim.
+                script = (b'GLIBC_2.4 { global: dlopen; };\n'
+                          b'UIM_1 { global: pn_route_subscribe; pn_route_unsubscribe; '
+                          b'isi_sim_*; sim_get_status; local: *; };\n')
+                exports = scratch/('uim-'+sha(script)+'.exports')
+                exports.write_bytes(script)
+                compile_one('usr/lib/libfajita-uim.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                            '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,--gc-sections,-s',
+                            '-Wl,-soname,libfajita-uim.so,--version-script='+str(exports), SRC/'uim.c', uim,
+                            *libraries('lib/libglib-2.0.so.0', 'lib/libdl.so.2', 'lib/librt.so.1',
+                                       'lib/libgcc_s.so.1', 'lib/libc.so.6'))
             client = rust_library(scratch, 'qmkeys', target=EGL_TARGET)
             obj = qt_object(touch_sysroot, 'qmkeys', '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE',
                             *[f for f in flags if f == '-DPR13_POLICY_RECOVERY=1'])
@@ -417,6 +430,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                    'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DPR13_UPSTART=1' in flags:
             bus_flags.append('-DPR13_UPSTART=1')
+            if '-DWCN739_ONLINE=1' in flags:
+                bus_flags.append('-DWCN739_ONLINE=1')
         if trace:
             bus_flags.append('-DGALLERY_TRACE=1')
         obj = qt_object(touch_sysroot, 'bus-check', '-fno-pie', '-fno-use-cxa-atexit',
@@ -574,6 +589,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 online = cellular or voice or ims or '-DWCN739_ONLINE=1' in flags
                 if activation or online or '-DWCN739_BASEBAND=1' in flags:
                     adapter = [rust_library(scratch, 'baseband', activation=activation, online=online, data=cellular,
+                                            upstart='-DPR13_UPSTART=1' in flags,
                                             voice=voice, ims=ims or voice, phone=phone, inbound=inbound,
                                             mobile='-DWCN739_MOBILE=1' in flags, live_ms=live_ms, daily=daily)]
                 elif any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
@@ -722,6 +738,13 @@ def check_elf(tree):
             todo.append(adapter)
         if name in ('usr/lib/csd/plugins/libcsd-csnet.so', 'usr/lib/csd/plugins/libcsd-sim1.so'):
             todo.append('usr/sbin/csd')
+            if name.endswith('/libcsd-sim1.so') and 'usr/lib/libfajita-uim.so' in defs:
+                uim = defs['usr/lib/libfajita-uim.so']
+                hooks = {'pn_route_subscribe', 'pn_route_unsubscribe', 'isi_sim_init', 'isi_sim_get_callbacks',
+                         'isi_sim_start', 'isi_sim_stop', 'isi_sim_cleanup', 'sim_get_status'}
+                require(uim[0] == arch == 1 and hooks <= set(defs[name][2]) and hooks <= set(uim[3]) and
+                        'cmt_route_status' in defs[name][3] and 'dlopen@GLIBC_2.4' in uim[3] and
+                        'dlopen@GLIBC_2.4' in defs['usr/sbin/csd'][2], 'wrong UIM driver bindings')
         # The policy daemon exports the OHM API to its modules.
         if name.startswith('usr/lib/ohm/') or name == 'usr/lib/prolog/extensions/fact.so':
             todo.append('usr/sbin/ohmd')

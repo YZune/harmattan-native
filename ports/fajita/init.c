@@ -38,7 +38,8 @@ static int cellular_pair[2] = {-1, -1};
 static int vt = -1;
 /* Offline motion logs include the per-swap paths and page readbacks.
  * Workload logs include every observed task. Keep the ordinary bound. */
-#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE_LIVE) || (defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP))
+#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE_LIVE) || \
+    (defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP)) || (defined(PR13_UPSTART) && defined(WCN739_ONLINE))
 /* The extended session preserves every USB prefix and ten-second lease. */
 static char report[131072];
 #elif defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(PR13_UPSTART)
@@ -994,7 +995,11 @@ int main(void) {
             int recovery = 0;
 #endif
             if (up_pid > 1)
-                run("Offline final", (char *[]){"/bin/bus-check", "offline", "final", NULL}, NULL);
+#ifdef WCN739_ONLINE
+                run("Modem final", (char *[]){"/bin/bus-check", "hal", "final", NULL}, NULL);
+#else
+                run("Offline final", (char *[]){"/bin/bus-check", "hal", "final", NULL}, NULL);
+#endif
             if (up_pid > 1 && !up_shutdown(recovery))
                 say("UP shutdown=failed\n");
             else if (up_pid > 1)
@@ -1013,6 +1018,16 @@ int main(void) {
 #ifdef WITH_HARDWARE
         if (sampled && !finish_at) {
             monitor_hardware();
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+            /* The last scheduled NAS read still falls inside the UIM
+             * observation window. No extra modem request is sent. */
+            static int observed;
+            if (!observed && host_granted && !host_fault() && host_connected() &&
+                strstr(report, "\nBASEBAND complete=1 ")) {
+                observed = 1;
+                run("Modem snapshot", (char *[]){"/bin/bus-check", "hal", "snapshot", NULL}, NULL);
+            }
+#endif
 #ifdef WITH_PERFORMANCE
             if (hardware_service > 0 && bridge > 0)
                 performance_poll(port, cpid, xpid, bridge, system_ui);

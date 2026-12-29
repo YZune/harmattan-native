@@ -10,7 +10,7 @@
 python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 ```
 
-`jobs.tsv` 逐项记录 147 个任务的 SHA-256、审查分组和变量。`edges.tsv` 包含 370 条静态引用，覆盖任务条件、命令、运行级别、加载列表和两个辅助脚本。保留条件表达式，区分明确的调用、变量候选值和运行时枚举。六项回放合计使用原版 33 个服务定义、15 个组或辅助任务。服务定义包括短时运行的播放器和只在反馈回放启用的 3 个服务。其余 99 项标为 `excluded`，仅表示未交给本次 Upstart。现有板级启动和按需激活情况需另查。
+`jobs.tsv` 逐项记录 147 个任务的 SHA-256、审查分组和变量。`edges.tsv` 包含 370 条静态引用，覆盖任务条件、命令、运行级别、加载列表和两个辅助脚本。保留条件表达式，区分明确的调用、变量候选值和运行时枚举。六项离线回放和在线诊断合计使用原版 33 个服务定义、15 个组或辅助任务。服务定义包括短时运行的播放器和在反馈回放和在线诊断中启用的 3 个反馈服务。其余 99 项标为 `excluded`，仅表示未交给本次 Upstart。现有板级启动和按需激活情况需另查。
 
 | 原版路径 | 关键依赖和 6T 边界 |
 | --- | --- |
@@ -22,15 +22,15 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 | 解锁与首启 | FIFO 把 `VIDEO_END` 交给 celluid 启动任务。`PIN_CODE_DONE` 进入设备锁流程，`DEVICE_LOCK_DONE` 才触发网络组。`NETWORKS_STARTED` 进入首启判断，`MSTARTUP_DONE` 启动网络应用组。无 SIM、PIN、锁码和首次配置各自需要实际产生的事件。 |
 | 完成条件 | `NETWORK_APPS_STARTED` 触发运营商步骤。运营商完成后还需 `CONNDLGS_READY` 才能进入 Cherry 和滑动教程。教程完成后启动桌面并发出 `DESKTOP_VISIBLE`。它与 `LOAD_LAUNCHER_DONE`、`NETWORK_APPS_STARTED` 同时满足才有 `BASE_BOOT_DONE`。第三方应用组动态读取 `/etc/init/apps`，随后 `EXT_APPS_STARTED → init-done → INIT_DONE`。 |
 
-缺少板级就绪条件时，要从最早的缺口排查。原版的擦除、刷写、持久化锁定设置、联网、重启与首次启动写入均未放入实验。未发送虚构的 BME、解锁、联网或整机完成信号。
+缺少板级就绪条件时，要从最早的缺口排查。原版的擦除、刷写、持久化锁定设置、`group-networks`、重启与首次启动写入均未放入实验。未发送虚构的 BME、解锁、联网或整机完成信号。
 
 ## 系统与会话任务
 
-仅下列六项配对的 Linux 7.3.9 离线 RAM 回放启用此路径。普通构建、常驻系统和其他机型沿用原有启动方式。
+在配对 6T 的 Linux 7.3.9 临时 RAM 环境中，六项离线回放和一项独立的在线诊断使用此路径。普通构建、常驻系统和其他机型沿用原有启动方式。
 
 板级 PID 1 准备内存文件系统，保留独立超时保护和返回引导程序的职责。**两条总线启动前**，它先在独立的 PID、挂载和 UTS 命名空间里启动原版 ARM32 `/sbin/init`，作为内部 PID 1。桌面工作进程加入内部 PID 命名空间，保留自己的硬件挂载。这样两条总线、桌面和托管服务能识别彼此的进程号。若客户端留在总线守护进程的 PID 命名空间之外，查询它的进程号可能得到 0。桌面工作进程保留外层 proc 目录描述符以核对父子关系。各方共用内存中的 `/dev/shm`。Xorg 保留独立网络命名空间，其他客户端共用离线网络命名空间。
 
-[构建器](upstart.py)用锁定的 N9 零售卷核验原版任务、启动器脚本、init、initctl、libnih、libnih-dbus 和加载脚本。48 个任务（反馈回放为 51 个）和 50 条适用的强制检查分别只读挂入内部 `/etc/init` 与 `/etc/init.conf`。总数包含分别记录 `VIDEO_END`、播放器退出结果和 `DEVICE_LOCK_DONE` 的三个板级任务。每个服务的任务名和程序路径固定配对。FIFO 读取脚本在内部以 root 运行。对用户服务，适配程序清空附加组，切换到 UID/GID 1000，再用原版程序替换当前进程。服务主进程是原版 init 的直接子进程。原版二进制、素材和零售卷均保持不变。
+[构建器](upstart.py)用锁定的 N9 零售卷核验原版任务、启动器脚本、init、initctl、libnih、libnih-dbus 和加载脚本。48 个任务（反馈回放或在线诊断为 51 个）和 50 条适用的强制检查分别只读挂入内部 `/etc/init` 与 `/etc/init.conf`。总数包含分别记录 `VIDEO_END`、播放器退出结果和 `DEVICE_LOCK_DONE` 的三个板级任务。每个服务的任务名和程序路径固定配对。FIFO 读取脚本在内部以 root 运行。对用户服务，适配程序清空附加组，切换到 UID/GID 1000，再用原版程序替换当前进程。服务主进程是原版 init 的直接子进程。原版二进制、素材和零售卷均保持不变。
 
 | 触发条件 | 原版启动链 | 6T 适配边界 |
 | --- | --- | --- |
@@ -42,7 +42,7 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 | 同一个设备就绪事件 | `group-hal` 依次启动 `csd` 和 `sscd`。两个组各自完成后才开始桌面。 | N9 的两个组都等待 `started stserver-normal`。6T 沿用 `group-mce` 的前置条件。未在此组内启动 N9 的 hal、pulseaudio 和 infoserver。 |
 | `started xomap`、`stopped tracker-init RESULT=ok` 与 `fajita-desktop-ready` | `xsession` 在普通用户路径发出 `XSESSION_DEFAULT_STARTING`。 | 先准备启动动画 FIFO、渲染进程和传递描述符的套接字。板级继续配置用户环境，尚未接入 Aegis 及完整的 Xsession 脚本。 |
 | `XSESSION_DEFAULT_STARTING` | `xsession/group-desktop` 异步请求 `mprogressindicator` 和 `fifo-to-initctl`，随后启动 `timed`、`mthemedaemon`、`policy-cfd`、`applauncherd PAR1=--boot-mode` 和 `mcompositor`。等一秒启动 `sysuid`、`qmkeyd` 和 `devicelockd PAR1=-prestart`，再等一秒启动 `mpi-animation`、`meego-im-uiserver` 和 `mthome PAR1=-prestart`。 | 保留原版主题套接字别名和启动器脚本预留的 50 字节参数空间。开机模式推迟 booster 缓存预热，键盘启动后核对 `/tmp/boostm`。 |
-| Home 预启动三秒后 | 发出 `DESKTOP_READY`，启动 `celluid PAR1=-prestart`，等一秒。在反馈回放中依次启动 `immvibed`、`ngfd` 和 `mfeedbackd`，最后两次各等一秒，发出 `GROUP_DESKTOP_DONE`。 | 只有反馈回放提供 6T 振动驱动和对应的设备节点。 |
+| Home 预启动三秒后 | 发出 `DESKTOP_READY`，启动 `celluid PAR1=-prestart`，等一秒。在反馈回放和在线诊断中依次启动 `immvibed`、`ngfd` 和 `mfeedbackd`，最后两次各等一秒，发出 `GROUP_DESKTOP_DONE`。 | 这两种镜像都提供 6T 振动驱动和对应的设备节点。在线诊断只检查进程归属和马达的初末状态。 |
 | `GROUP_DESKTOP_DONE` | 原版加载脚本依次启动文件索引、OHM 会话代理、contactsd、commhistoryd、剪贴板和 SmartSearch。网络应用组只启动离线 FeedEngine。 | 本次用这个事件代替 `BASE_BOOT_DONE` 触发 `signal-applauncherd`，离线 FeedEngine 也共用这个事件。不发出 `BASE_BOOT_DONE` 或 `MSTARTUP_DONE`。 |
 
 ### 让 Upstart 启动桌面
@@ -90,7 +90,7 @@ Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。确认 `start/
 
 上一批只启动两个界面服务，`celluid` 的 Qt 单次定时器在 10,000 毫秒后触发 `QueryManager::startResponseTimeout()`。本批恢复提供状态的用户空间服务。保留原版 `csd.sh` 的配置读取、插件枚举和 `-z` 命令，按原版默认值启用 SIM1 和 CSNet。由 Upstart 设置 OOM 优先级，在 RAM 中管理 PID 文件，略去脚本中的第二次 OOM 写入和 N9 基带复位分支。SSC 使用原版前台参数 `--no-info -f`。两者各自进入独立网络命名空间，随后以 UID 1000 运行。CSD 保留 `expect stop`。300 秒内的重启上限保持原值，CSD 为 10 次，SSC 为 3 次。两者随 `core_shutdown` 停止。
 
-| 观察点 | 会话开始和退出前均须满足 |
+| 离线观察点 | 会话开始和退出前均须满足 |
 | --- | --- |
 | CSD | SIM 服务名归属原版 CSD。两个插件均已映射。`GetSIMStatus` 返回原版 `ModemNotReady`。无 Phonet 连接时未观察到 CSNet 注册总线名。 |
 | SSC | `com.nokia.SSC.Modem`、`com.nokia.phone.SSC` 归属同一个 sscd。调制解调器状态为 `Starting`，电源和 Phonet 状态均为 `None`。 |
@@ -101,6 +101,15 @@ Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。确认 `start/
 仅在中文离线回放中，[测试输入](ui_check.h)核对原版 Cell UI 窗口及其进程。[Rust](scanout/offline.rs) 连续两次匹配提示字形轮廓和两个按钮的原始像素后，回放只点击一次“否”。确认原版“SIM 卡有问题”横幅后才进入桌面回放。保留原有 6 秒桌面等待上限、整轮截止时间和像素检查。横幅反映本次离线状态，不能据此判断实体 SIM 卡是否故障。
 
 原版 `liblockui.so` 引用的 `LockWindow::setOrientationAngle(M::OrientationAngle)` 在锁定的零售卷中没有对应导出。Qt 元调用把同一窗口指针和角度传给这个槽。[ARM32 绑定](lock-orientation.c)只把两个参数转给原版 `MWindow` 的同名方法。设备锁服务单独预加载此绑定，原版插件仍按需加载。镜像校验检查强引用与导出，另一个普通用户进程通过 [Qt 4](bus-check.cpp) 立即解析全部符号、实例化 `LockUIPlugin` 并核对接口。临时用户目录未设置锁码，不触发锁码界面。sysuid 锁屏回放覆盖另一组件。
+
+### 实体基带与原版 SIM1 插件
+
+在单独的 7.3.9 [射频在线诊断](hardware.zh-CN.md#直接请求射频在线)中使用 `--pr13-upstart --wcn-739 online --session-seconds 300 --chinese`。显式指定诊断用无线内核包。配对配置绑定两份镜像摘要、`upstart="hal-online"`、`wcn739="online"` 和 `wifi_calibration_readonly=true`。使用一次性的 `--wcn-online-once`。此路径直接启动，不使用独立的未上电预检镜像、离线回放参数、脚本输入或抓屏。保留机型、配对、电池、双槽、USB、硬件状态和一次性上电检查。诊断可能注册到运营商网络。全程保持数据接口关闭，不启用 WLAN、通话、短信或 IMS 数据承载。
+
+1. 原版 `group-hal`、`group-mce` 和桌面任务按原有事件启动。MCE 只开启总开关和蜂窝开关，读取值为 3。原版模块需要在 RAM 的 `/var/lib/mce` 中原子保存两项状态。硬件进程独自管理基带和 QMI，CSD、SSC 保持各自的隔离网络。MCE 的开关值表示策略，网络注册另查 NAS。
+2. [基带观察器](baseband/lib.rs)在约 60 秒核对唯一已选中的主 USIM，约 120 秒再次核对 UIM 卡状态和主、副 GW 选择。只有两次都就绪才在受保护的 RAM 目录发布只读的 8 字节单调时间戳。卡标识、号码、位置和 PIN 不会传给 CSD。约 220 秒撤回样本，硬件错误也会撤回。即使发布者意外退出，[Rust 驱动](uim/lib.rs)也会在样本达到 100 秒时停用它。
+3. 仅 CSD 启动命令加载 [ARM32 接口](uim.c)。原版加载器对插件使用 `RTLD_NOW | RTLD_DEEPBIND`。仅 SIM1 使用 `RTLD_NOW` 让驱动符号按正常顺序解析。原版插件注册路由、填入回调表、自行发送 `SIMStatus` 并应答 `GetSIMStatus`。驱动在同一个 GLib 事件循环中观察样本，每次读取状态时重新核对有效期。系统总线仍只放行此前的只读接口。
+4. 会话开始、第二次 NAS 采样后、会话结束前分别核对同一 CSD 的 `ModemNotReady → Ok → ModemNotReady`。最后一次读数表示样本已撤回。DMS 与 NAS 另在约 120 秒和 200 秒分别验证射频在线和运营商注册。保留九份任务快照及 128 KiB 的诊断报告上限。SSC 的 Phonet 状态和 CSNet 仍待适配。
 
 ### OHM、时钟与按键
 
@@ -138,6 +147,8 @@ PR1.3 收到 `stopping xsession/mcompositor` 后停止输入法。只有合成�
 结束时，`stop xomap` 产生 `stopping xomap`，触发 `xsession` 停止，依次停止会话任务，移除三个总线发布文件。随后 `core_shutdown` 停止 `group-x`、GConf 和 sensord，`dsme_shutdown` 停止 DSME 和系统总线，后者通过 `stopping dbus` 停止 MCE 和 OHM。要求全部 40 个任务（反馈回放为 43 个）回到等待状态，受管服务进程全部退出。
 
 ## 构建和验收
+
+实体基带会话按上文[在线诊断说明](#实体基带与原版-sim1-插件)构建和启动。下表仅用于离线回放。
 
 使用[已配对 6T 的流程](README.zh-CN.md)，在离线 7.3.9 中文桌面构建命令中加入以下一组参数。每个实验使用新目录。媒体回放还要准备[第二阶段的完整只读载荷](pr13-layer.zh-CN.md)。
 
@@ -199,6 +210,18 @@ PR1.3 收到 `stopping xsession/mcompositor` 后停止输入法。只有合成�
 4. 同步等待插件会卡住桌面启动。该轮原版 init 已启动八个早期服务，未返回图像。改为启动桌面时异步接收请求，最迟在原有欢迎检查时等待 1,200 毫秒。核对原版信号回执，保留原来的动画时间窗口。
 5. 接入插件并异步接收后，首次完整卷回放多派发了一次图库启动请求。第二个进程拥有总线名并显示两张照片。相同代码的一次独立回放通过。未确认第一个进程未取得服务名的原因，保留单次冷启动的验收规则。
 6. 反馈回放中，首次检查插件请求已晚至 Home 进程交接。对端身份匹配，但回执失败，欢迎信号缺失。修正后在各个桌面任务交接前后都非阻塞检查请求，并由 Rust 记录发送结果。任何回执失败都禁止重发。原有 3 秒套接字超时、欢迎信号时限和动画检查不变。
+
+## 2026 年 12 月 29 日原版 Upstart 与 6T 实体基带联调
+
+使用配对 6T 和 Linux 7.3.9 临时 RAM 镜像，直接启动 300 秒在线诊断。未刷写或切换槽位。原版应用、CSD、SSC、SIM1 插件和 MCE 二进制保持不变。
+
+- 第一次运行中，两次 NAS 读数都显示已注册，原版无线状态检查却在三个阶段均失败，未收到 `DEVICE_LOCK_DONE`。原版 MCE 在保存开关状态失败时会清零两组状态。在线镜像漏建了 `/var/lib/mce`。保留失败记录，在 RAM 中补齐该目录，并区分查询失败和读数错误。
+- 第二次运行中，MCE 三次均读回 3，收到设备锁完成事件。在线诊断没有离线回放的检查触发器，缺少输入法和 Home 的模块记录，保留为失败。最终版本直接从 Upstart 的会话快照核对这三个模块，并核对振动驱动记录的外层 PID 和原版服务的内层 PID。
+- 第三次运行正常返回后，主机把 Home 的模块记录误判为卡片缓存计数。在线诊断需要 Home 模块归属记录，仍禁止离线回放专用的缓存计数。保留原始失败日志。修正主机校验器后，在同一份未修改的采集上重新核对了配对返回、镜像、着色器、图形和硬件，结果均通过。
+- MCE 三次均读回 3。第 60 秒左右主 USIM 已就绪，基带接受在线请求。第 120 和 200 秒左右两次采样均为中国移动 LTE 已注册、非漫游、电路域和分组域均已附着。两次采样之间的连续性未测。28 次硬件监测覆盖 271,457 毫秒，数据接口均保持关闭。
+- 同一原版 CSD 在样本有效时返回 `Ok`，发布前和撤回后均返回 `ModemNotReady`。两次启动调用均首次应答，Cell UI 启动调用发出后 10,050 毫秒收到 `DEVICE_LOCK_DONE`，没有脚本或触摸输入。该事件早于第一次就绪采样，耗时接近原版 10 秒超时，无法证明 Cell UI 收到了就绪状态。原版 Upstart 管理 32 个常驻服务，退出时核对 51 项均已停止。DSME 心跳 25 / 25。收齐 124 份 USB 报告，345 秒返回，内核检查通过，双槽状态保持不变。
+- 在线镜像、硬件包和清单均逐字节复现，离线反馈回放的独立重建也一致。按新校验器复核六份已保存的离线回放和一份独立在线诊断。28 个基于实测报告的反例均被拒绝。公开主机套件运行 1,016 项，跳过的三项原版资源测试在 187 项零售卷专项中通过。48 项启用 Upstart 接口的 Rust 基带测试覆盖了任一次读卡未确认主卡、正常撤回及中断撤回等情况。
+- 本轮为 L3 专项，默认构建和常驻系统的启动方式均未改变。SSC 仍报告 `Starting`，CSNet 尚未注册总线名。状态栏、持续服务、SIM PIN、锁码界面、人工目视与触摸、常驻系统和含 Power 的 L4 仍待验证。本次没有测试通话、短信、移动数据或 IMS。
 
 ## 2026 年 12 月 29 日原版蜂窝状态与设备锁插件验收
 
@@ -396,4 +419,4 @@ PR1.3 收到 `stopping xsession/mcompositor` 后停止输入法。只有合成�
 
 ## 下一批
 
-若图库再次重复派发，先根据已有跟踪中的退出码或信号和名称变化缩小故障范围，再决定是否需要调整驱动。下一步追踪缺少 Phonet 时 CSNet 的注册条件和 `group-networks` 的实际依赖。区分调制解调器未就绪、无卡和需要 PIN 三种状态。离线回放继续隔离蜂窝激活。核对两条总线上的按需激活及依赖客户端。另行验证 Xorg、Home 故障，以及渲染或打字过程中的恢复。保留当前默认启动和全部异常退出记录。完整 `INIT_DONE`、锁码输入、首启和关机充电均待单独验收。
+若图库再次重复派发，先根据已有跟踪中的退出码或信号和名称变化缩小故障范围，再决定是否需要调整驱动。基带接入的下一步是让 SSC 和原版 CSNet 插件持续接收真实的状态变化。先追踪 `csd_csnet_start` 的客户端初始化、Phonet 路由订阅、对象注册及 `csd_service_started`，定位总线名缺失的原因。原版 `xsession/group-networks` 收到 `DEVICE_LOCK_DONE` 后依次请求启动 `bluetoothd` 和 `icd2`，即使启动失败也会在一秒后发出 `NETWORKS_STARTED`。恢复这组任务时，应另查服务归属和实际联网状态。区分调制解调器未就绪、无卡和需要 PIN 三种状态。离线回放继续隔离蜂窝激活。核对两条总线上的按需激活及依赖客户端。另行验证 Xorg、Home 故障，以及渲染或打字过程中的恢复。保留当前默认启动和全部异常退出记录。完整 `INIT_DONE`、锁码输入、首启和关机充电均待单独验收。

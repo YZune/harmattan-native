@@ -136,7 +136,8 @@ def check_runtime(text, *, manual=False, desktop=False, upstart_owner=None):
         # The driver exports current->tgid in the initial namespace. Both
         # snapshots and initctl have already authenticated this same job.
         outer, inner = upstart_owner
-        require(replay and outer > 1 and inner == int(pid), 'wrong TouchSense PID namespace')
+        require((replay or desktop) and outer > 1 and outer != inner and inner == int(pid),
+                'wrong TouchSense PID namespace')
         pid = str(outer)
     rows = re.findall(r'^VIBRA (.*)$', text, re.M)
     require(rows[:3] == ['preparing', 'evdev=1', 'device=1'] and

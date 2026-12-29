@@ -102,6 +102,59 @@ class Baseband(unittest.TestCase):
             marker = 'QMI rejected cause='
             cls.causes = {line.partition(marker)[2] for line in output.splitlines() if marker in line}
 
+    def test_upstart_publishes_only_confirmed_card_samples(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            test = Path(tmp)/'upstart-observer'
+            subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test', '--cfg', 'pr13_upstart',
+                            SRC/'baseband/lib.rs', '-o', test], check=True)
+            subprocess.run([test], check=True, capture_output=True)
+
+    def test_online_upstart_requires_paired_sim_observation(self):
+        import upstart
+        from test_upstart import example
+        meta, profile = fixture('online')
+        meta.update(upstart=upstart.ONLINE, chinese=True)
+        upstart.check_mode(meta)
+        self.assertRaises(ValueError, paired_boot.check_target, profile, meta, panel=True)
+        profile.update(upstart=upstart.ONLINE)
+        paired_boot.check_target(profile, meta, panel=True)
+        self.assertIsNone(paired_boot.check_preflight(profile, meta, None))
+        for stage in ('preflight', 'baseband', 'activation', 'data', 'daily', 'station'):
+            with self.subTest(stage=stage), self.assertRaises(ValueError):
+                upstart.check_mode(meta | dict(hardware=stage_meta(stage)['hardware']))
+        for update in (dict(mode='ui-check'), dict(probe='keyboard'), dict(pr13_layer={}),
+                       dict(maintenance={}), dict(feedback=False), dict(upstart='hal')):
+            with self.assertRaises(ValueError):
+                upstart.check_mode(meta | update)
+        jobs = example(False, system=True, desktop=True, shell=True, policy=True, ohm=True,
+                       fifo=True, cell=True, hal=True, haptics=True, media=False)
+        jobs = jobs.replace('Offline session', 'Modem session').replace('Offline final', 'Modem final')
+        jobs = jobs.replace('radios=0', 'radios=3')
+        radio = []
+        for line in self.online.splitlines():
+            if line.startswith(('BASEBAND nas=', 'BASEBAND nas_late=')):
+                line = (line.split('=')[0] + '=ok state=registered cs=attached ps=attached '
+                        'radio=lte roaming=no cmcc=matched')
+            if line.startswith(('BASEBAND ', 'MODEM monitor ', 'MODEM host_check=')):
+                radio.append(line)
+        initial = next(line for line in jobs.splitlines() if line.startswith('HAL phase=session'))
+        snapshot = initial.replace('session', 'snapshot').replace('ModemNotReady', 'Ok')
+        at = radio.index('BASEBAND stable=1')
+        radio[at:at] = ['[OK] Modem snapshot rc=0', snapshot]
+        jobs = jobs[:jobs.index('WM flight_decline=')] + '\n'.join(radio)+'\n'+jobs[jobs.index('[OK] Modem final'):]
+        jobs = jobs.replace('[OK] Modem session', 'PROCESS UIM /usr/sbin/csd pid=15 QtGui=0 libfajita-uim.so=1 '
+                            'emulation=0\nOWNER UIM pid=15 uid=1000 gid=1000\n[OK] Modem session')
+        self.assertEqual(upstart.receipt(jobs, meta)['modem']['sim'], 'Ok')
+        for token in ('status=Ok', 'HAL phase=snapshot', 'HAL phase=final', 'sim=15', 'libfajita-uim.so=1',
+                      'radios=3', 'ModemNotReady', 'gw_primary=first', 'cards=ready', 'BASEBAND nas_late=',
+                      'MODEM host_check=1', 'BASEBAND complete=1'):
+            self.assertIn(token, jobs)
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                upstart.receipt(jobs.replace(token, 'wrong', 1), meta)
+        for extra in (snapshot, 'CONTACT count=1', 'WM flight_decline=20 ms=10'):
+            with self.assertRaises(ValueError):
+                upstart.receipt(jobs+extra+'\n', meta)
+
     def test_host_vocabulary_matches_rust(self):
         self.assertEqual(self.causes, set(baseband.GW_REJECTION.split('|')))
         for name in self.causes:

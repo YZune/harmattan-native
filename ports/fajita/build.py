@@ -272,10 +272,12 @@ def assemble(args, stack):
             'choose one recovery diagnostic with the isolated Upstart keyboard replay')
     if boot_jobs:
         import upstart
-        require(args.offline and retail_mode and args.panel_usb and probe in ('history', 'media', 'keyboard', 'feedback') and
+        replay = args.offline and not wcn and probe in ('history', 'media', 'keyboard', 'feedback')
+        modem = wcn == 'online' and not args.offline and not probe and args.chinese and args.session_seconds == 300
+        require((replay or modem) and retail_mode and args.panel_usb and
                 not any((resident_mode, args.storage_survey, companion, performance, manual_feedback, ui_check,
-                         retina, wcn, getattr(args, 'camera', None), getattr(args, 'install_plan', None))),
-                '--pr13-upstart requires an isolated offline keyboard, feedback, history or media replay')
+                         retina, getattr(args, 'camera', None), getattr(args, 'install_plan', None))),
+                '--pr13-upstart requires an isolated offline replay or a dedicated 300 s online panel')
     layer = getattr(args, 'pr13_layer', None)
     media = getattr(args, 'pr13_media', False) or probe == 'media'
     require(not media or layer, 'media projection requires --pr13-layer')
@@ -657,7 +659,8 @@ def assemble(args, stack):
                 feedback.install(tree)
             retail_ui.sysuid.install(tree)
             if boot_jobs:
-                tree.file(wcn_station.RADIOS, wcn_station.offline_radios(tree.resolve(wcn_station.ORIGINAL)))
+                defaults = wcn_station.modem_radios if wcn else wcn_station.offline_radios
+                tree.file(wcn_station.RADIOS, defaults(tree.resolve(wcn_station.ORIGINAL)))
             retail_ui.device_mode.install(tree, station=boot_jobs or wcn in ('station', *wcn739.CELLULAR_WLAN))
             if wcn in wcn739.CELLULAR_WLAN:
                 tree.directory('etc/ssl/certs')
@@ -667,7 +670,8 @@ def assemble(args, stack):
                 wcn_station.install(tree, web=network, resident=resident_mode)
             desktop.install(tree, music=apps_check)
             if boot_jobs:
-                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True, fifo=True, cell=True, hal=True)
+                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True, fifo=True, cell=True, hal=True,
+                                modem=wcn == 'online')
             if probe == 'media':
                 tree.file('etc/MediaTest.m3u', desktop.MEDIA_LIST)
             if resident_mode:
@@ -823,7 +827,7 @@ def assemble(args, stack):
         if desktop_check or apps_check:
             report['workload'] = True
     if boot_jobs:
-        report['upstart'] = 'hal-graphics' if graphics_recovery else 'hal-recovery' if policy_recovery else 'hal'
+        report['upstart'] = upstart.ONLINE if wcn else 'hal-graphics' if graphics_recovery else 'hal-recovery' if policy_recovery else 'hal'
     if layer:
         report['pr13_layer'] = layer_info
     report['kernel_release'] = release
