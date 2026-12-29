@@ -332,7 +332,7 @@ PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibe
 
 ## 会话服务
 
-下面描述默认启动路径。[第三阶段离线 RAM 实验](upstart.zh-CN.md)用原版 Upstart 管理两条总线、GConf、加载五个模块的 DSME 服务端、MCE、sensord 和七个会话服务。`group-x` 启动 Xorg。`xsession/group-desktop` 启动动画播放器、主题服务、处于开机模式的 applauncherd、mcompositor、sysuid、动画信号任务、输入法和 Home。反馈回放还启动 immvibed、ngfd 和 mfeedbackd。板级适配提供心跳、设备接口和图形通道，并调用 Home 的显示方法。`GROUP_DESKTOP_DONE` 触发加载队列和将 applauncherd 切回普通模式的任务。
+下面描述默认启动路径。[第三阶段离线 RAM 实验](upstart.zh-CN.md)用原版 Upstart 管理两条总线、GConf、加载五个模块的 DSME 服务端、MCE、sensord 和七个会话服务。`group-x` 启动 Xorg。`xsession/group-desktop` 启动动画播放器、timed、主题服务、policy-cfd、处于开机模式的 applauncherd、mcompositor、sysuid、qmkeyd、动画信号任务、输入法和 Home。反馈回放还启动 immvibed、ngfd 和 mfeedbackd。板级适配提供 OHM、心跳、时钟适配、隔离的音量键输入和图形通道，并调用 Home 的显示方法。`GROUP_DESKTOP_DONE` 触发加载队列和将 applauncherd 切回普通模式的任务。合成器重启时发出原版 `mcompositor-restarted` 事件，重新启动输入法。独立的服务恢复诊断核对两个新的总线名属主，以及新客户端连接时 `qmkeyd2` 打开的输入节点。
 
 [输入清单](xsession.py)锁定 PR1.3 的 `/etc/init/xsession` 任务、原版程序、本地联系人插件和 CommHistory 激活文件。PID 1 导出会话总线的 PID 和地址，写入 `/tmp/session_bus_address.user`。启动 Home 后，以 UID 1000 按 `group-load-launcher` 的顺序启动[离线任务](xsession.h)。索引器、OHM 代理、contactsd 和 smartsearch 保留原版 nice 值 5。PID 1 直接监测进程退出，RAM 环境暂未恢复 Upstart 按负载间隔启动、自动重启进程和重启系统的策略。
 

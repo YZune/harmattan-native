@@ -266,6 +266,11 @@ def assemble(args):
                 (ui_check or probe or performance or resident_mode or args.storage_survey),
                 'use a separate paired offline desktop for manual feedback')
     boot_jobs = getattr(args, 'pr13_upstart', False)
+    graphics_recovery = getattr(args, 'pr13_graphics_recovery', False)
+    policy_recovery = getattr(args, 'pr13_policy_recovery', False)
+    require(not (graphics_recovery or policy_recovery) or
+            (boot_jobs and probe == 'keyboard' and not (graphics_recovery and policy_recovery)),
+            'choose one recovery diagnostic with the isolated Upstart keyboard replay')
     if boot_jobs:
         import upstart
         require(args.offline and retail_mode and args.panel_usb and probe in ('history', 'media', 'keyboard', 'feedback') and
@@ -440,6 +445,10 @@ def assemble(args):
         flags.append('-DWITH_RESCUE_COPY=1')
     if boot_jobs:
         flags.append('-DPR13_UPSTART=1')
+        if graphics_recovery:
+            flags.append('-DPR13_GRAPHICS_RECOVERY=1')
+        if policy_recovery:
+            flags.append('-DPR13_POLICY_RECOVERY=1')
     if layer:
         flags.append(f'-DPR13_LAYER_SECONDS={pr13_layer.SECONDS}')
         if media:
@@ -655,7 +664,7 @@ def assemble(args):
                 wcn_station.install(tree, web=network, resident=resident_mode)
             desktop.install(tree, music=apps_check)
             if boot_jobs:
-                upstart.install(tree, desktop=True, shell=True, haptics=haptics)
+                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True)
             if probe == 'media':
                 tree.file('etc/MediaTest.m3u', desktop.MEDIA_LIST)
             if resident_mode:
@@ -810,7 +819,7 @@ def assemble(args):
         if desktop_check or apps_check:
             report['workload'] = True
     if boot_jobs:
-        report['upstart'] = 'shell'
+        report['upstart'] = 'recovery' if graphics_recovery else 'policy-recovery' if policy_recovery else 'policy'
     if layer:
         report['pr13_layer'] = layer_info
     report['kernel_release'] = release
@@ -838,6 +847,10 @@ def main(argv=None):
                         help='use the host xz command for a faster, slightly larger XZ image')
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
+    parser.add_argument('--pr13-policy-recovery', action='store_true',
+                        help='test retail timed, policy-cfd and qmkeyd respawn after the keyboard replay')
+    parser.add_argument('--pr13-graphics-recovery', action='store_true',
+                        help='exercise supervised compositor and keyboard restart before the keyboard replay')
     parser.add_argument('--pr13-upstart', action='store_true', help='run the reviewed system and session jobs with retail Upstart')
     parser.add_argument('--pr13-media', action='store_true', help='bind original PR1.3 media actions from the RAM layer')
     parser.add_argument('--pr13-layer', type=Path, metavar='FILE',

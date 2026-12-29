@@ -2,7 +2,7 @@
 
 [English](pr13-port-plan.md) · [第一阶段审计](../ports/fajita/pr13-audit.zh-CN.md) · [共用系统会话](layering.zh-CN.md#第三阶段共用系统会话)
 
-**目标。** 以锁定的 Nokia N9 零售文件系统为完整清单。用户空间默认继承原版应用、服务、插件、注册和触发条件。按机型记录每一项差异。开机任务、按需任务、首次启动和故障恢复分别验证。第一阶段已完成离线盘点。[第二阶段实验](../ports/fajita/pr13-layer.zh-CN.md)记录只读承载和三个媒体入口的结果。[第三阶段](../ports/fajita/upstart.zh-CN.md)在隔离的 RAM 会话中用原版 Upstart 管理启动动画和 20 个常驻服务，覆盖两条总线、设备服务和桌面。反馈回放另加 immvibed、ngfd 和 mfeedbackd。加载队列由原版 `GROUP_DESKTOP_DONE` 事件触发。完整启动链和图形进程崩溃后的恢复仍待完成，构建默认值和常驻系统保持不变。
+**目标。** 以锁定的 Nokia N9 零售文件系统为完整清单。用户空间默认继承原版应用、服务、插件、注册和触发条件。按机型记录每一项差异。开机任务、按需任务、首次启动和故障恢复分别验证。第一阶段已完成离线盘点。[第二阶段实验](../ports/fajita/pr13-layer.zh-CN.md)记录只读承载和三个媒体入口的结果。[第三阶段](../ports/fajita/upstart.zh-CN.md)在隔离的 RAM 会话中用原版 Upstart 管理启动动画和 23 个常驻服务，包含 `timed`、`policy-cfd` 和 `qmkeyd`。反馈回放另加 immvibed、ngfd 和 mfeedbackd。加载队列由原版 `GROUP_DESKTOP_DONE` 事件触发。独立诊断在 Xorg 和 Home 保持运行时验证输入法恢复与 `mcompositor-restarted` 联动。另一项诊断验证三个服务独立重启与按键重新订阅。完整启动链、X 服务恢复和已有音量客户端重连仍需单独验证。构建默认值和常驻系统保持不变。
 
 ## 第二阶段　先解决覆盖范围和容量
 

@@ -426,7 +426,12 @@ static int driver_content(void) {
 #ifdef WITH_MCOMPOSITOR
 #include "startup_sample.h"
 static int startup_active(void) {
+#ifdef PR13_GRAPHICS_RECOVERY
+    /* Only the diagnostic delays UI input until both new bus owners exist. */
+    return !ready && access("/tmp/graphics-ready", F_OK);
+#else
     return !ready && access("/tmp/mpi-done", F_OK);
+#endif
 }
 
 static void startup_scan(const XImage *im) {

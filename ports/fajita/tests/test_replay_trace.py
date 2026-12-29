@@ -78,6 +78,31 @@ class TraceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 trace.check(self.out, self.report.replace(trace.checksum(self.data), trace.checksum(data)))
 
+    def test_restart_needs_two_complete_streams_before_and_after_the_new_owner(self):
+        evidence = dict(before_restart=dict(swaps_at_least=4), swaps_at_least=3)
+
+        def check(serials, *, restart=evidence, early_step=False, reverse_time=False):
+            swaps = [('swap', 3 if reverse_time and i == 2 else i+3, value, 9, 1000)
+                     for i, value in enumerate(serials)]
+            rows = self.rows[:2]+swaps+[self.rows[2]]+self.rows[4:]
+            if early_step:
+                rows.insert(2, rows.pop(2+len(swaps)))
+            data = encode(rows)
+            (self.out/'trace.bin').write_bytes(data)
+            report = self.report.replace('count=8', f'count={len(rows)}').replace(
+                trace.checksum(self.data), trace.checksum(data))
+            trace.check(self.out, report, restart=restart)
+
+        valid = [3, 4, 1, 2, 3]
+        check(valid)
+        for invalid in ([3, 4, 5, 6], [2, 3, 1, 2, 3], [3, 4, 2, 3], [3, 4, 1, 2], [3, 4, 1, 1, 2, 3],
+                        [3, 4, 1, 3, 4], [3, 4, 1, 2, 3, 1, 2, 3]):
+            with self.assertRaises(ValueError):
+                check(invalid)
+        for kwargs in [dict(restart=None), dict(early_step=True), dict(reverse_time=True)]:
+            with self.assertRaises(ValueError):
+                check(valid, **kwargs)
+
     def test_partial_or_wrapped_ring(self):
         (self.out/'report.txt').write_text('EXIT bridge=11\nUI_TEST failed=foreground\n')
         self.assertIn('no ring captured', trace.index(self.out)['faults'])

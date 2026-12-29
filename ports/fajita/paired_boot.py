@@ -21,6 +21,7 @@ import layout
 import linux739
 import wcn739
 import receiver
+import upstart
 import retail_ui
 import probe_groups
 import sensors
@@ -596,7 +597,7 @@ def check_target(profile, meta, *, panel=False):
     require(('upstart' in profile) == ('upstart' in meta) and
             ('upstart' not in meta or (panel and (
                 profile['upstart'] is True and meta['upstart'] is True or
-                profile['upstart'] == meta['upstart'] in ('system', 'desktop', 'shell')))),
+                profile['upstart'] == meta['upstart'] in upstart.GENERATIONS))),
             'unpaired Upstart experiment')
     require(('pr13_sha256' in profile) == ('pr13_layer' in meta), 'unpaired PR1.3 layer')
     if 'pr13_layer' in meta:

@@ -427,6 +427,14 @@ static int user_service(int argc, char **argv) {
             execl(argv[1], argv[1], "--force-stderr", "--quiet", (char *)NULL);
             return 127;
         }
+        /* No descriptors for the clock, context or key reader. The same
+         * path works on every retail respawn, with console output in RAM. */
+        if (i == UP_TIMED && setenv("LD_PRELOAD", "/usr/lib/libfajita-time-device.so", 1))
+            return 125;
+        if (i == UP_CONTEXT) {
+            execl(argv[1], argv[1], "-c", "/etc/pcfd.conf", (char *)NULL);
+            return 127;
+        }
         session_client(argv[1]);
         execl(argv[1], argv[1], (char *)NULL);
         return 127;
@@ -928,6 +936,8 @@ int main(void) {
             }
             int recovery = strstr(report, "\nEXIT bridge=0\n") && strstr(report, "\nEXIT history-check=0\n") &&
                            strstr(report, "label=final_home front=home ");
+#elif defined(PR13_POLICY_RECOVERY)
+            int recovery = strstr(report, "\nEXIT bridge=0\n") ? 2 : -1;
 #else
             int recovery = 0;
 #endif

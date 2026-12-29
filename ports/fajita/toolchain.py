@@ -451,7 +451,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             import upstart
             if '-DPR13_MEDIA=1' in flags:
                 opts = (*opts, media_entries())
-            slots = upstart.SHELL | upstart.FEEDBACK | upstart.ANIMATION
+            slots = upstart.POLICY | upstart.FEEDBACK | upstart.ANIMATION
             enabled = [n not in upstart.FEEDBACK or '-DWITH_FEEDBACK=1' in flags for n in slots]
             opts = (*opts, '-DUPSTART_NAMES='+','.join(
                 f'"{n}"' if on else '""' for n, on in zip(slots, enabled, strict=True)),

@@ -849,10 +849,16 @@ static void start_view(void) {
 #ifdef WITH_FEEDBACK
     prepare_feedback();
 #endif
+#ifdef PR13_UPSTART
+    if (!volume_input())
+        return;
+#endif
     start_policy();
+#ifndef PR13_UPSTART
     timed_pid = launch("/tmp/timed.log", (char *[]){"/usr/bin/timed", NULL});
     if (timed_pid <= 0)
         return;
+#endif
 #ifdef WCN739_RESIDENT
     if (pipe2(wlan_request, O_CLOEXEC | O_NONBLOCK))
         return;
@@ -1035,6 +1041,10 @@ static void start_view(void) {
                                           0});
 #endif
     unsetenv("QT_IM_MODULE");
+#ifdef PR13_UPSTART
+    if (!jobs_keyboard_id(ime))
+        return;
+#else
     if (ime > 0) {
         char pid[40];
         snprintf(pid, sizeof pid, "%d", ime);
@@ -1044,6 +1054,7 @@ static void start_view(void) {
             close(f);
         }
     }
+#endif
     usleep(700000);
 #ifndef PR13_UPSTART
     child_status(&ime, "Maliit");
@@ -1145,8 +1156,8 @@ static void start_view(void) {
 #ifndef PR13_UPSTART
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
-#endif
     child_status(&timed_pid, "timed");
+#endif
     process_report(timed_pid, "TimeService", "libtimed.so.0");
     process_report(timed_pid, "TimeDevice", "libfajita-time-device.so");
     run("PR1.3 timed owner",
@@ -1271,6 +1282,13 @@ static void check_view(void) {
 #ifdef WITH_MCOMPOSITOR
     poll_compositor(0);
     poll_indicator();
+#ifdef PR13_UPSTART
+    if (!jobs_monitor()) {
+        say("Early return: graphics reattachment failed\n");
+        exited = 1;
+        return;
+    }
+#endif
     child_status(&mpi_worker, "startup-renderer");
 #ifndef PR13_UPSTART
     child_status(&compositor_pid, "mcompositor");
@@ -1367,8 +1385,8 @@ static void check_view(void) {
 #ifndef PR13_UPSTART
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
-#endif
     child_status(&timed_pid, "timed");
+#endif
 #if defined(HOT_KERNEL) || defined(HOT_DISPLAY)
     if (bridge > 0 && !module_trials()) {
         say("Early return: RAM module trial failed\n");

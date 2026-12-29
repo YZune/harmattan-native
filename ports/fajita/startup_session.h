@@ -150,6 +150,10 @@ static void indicator_log(int renderer) {
     say("MPI log=%d textures=%u swaps=%u errors=%u\n", renderer, textures, swaps, errors);
 }
 
+#ifdef PR13_GRAPHICS_RECOVERY
+static int recovery_due;
+#endif
+
 static void poll_indicator(void) {
     static int reported, done;
     if (!mpi_start || done)
@@ -227,6 +231,8 @@ static void poll_indicator(void) {
     done = 1;
     if (mpi_fifo >= 0)
         close(mpi_fifo);
+    /* The audio monitor must observe the real end of the player even
+     * when the diagnostic still has to reconnect graphics clients. */
     int fd = open("/tmp/mpi-done", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd >= 0)
         close(fd);
@@ -242,6 +248,10 @@ static void poll_indicator(void) {
     indicator_log(1);
     indicator_log(0);
     say("MPI eos=%d errors=%d\n", mpi_eos, mpi_error);
-    if (mpi_end && success && mpi_eos == 1 && !mpi_error)
+    if (mpi_end && success && mpi_eos == 1 && !mpi_error) {
         say("AUDIO arm32=0\n");
+#ifdef PR13_GRAPHICS_RECOVERY
+        recovery_due = 1;
+#endif
+    }
 }

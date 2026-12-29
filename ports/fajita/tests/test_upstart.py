@@ -18,10 +18,13 @@ def meta():
                 hardware=dict(desktop=True, mcompositor=True, wifi=False))
 
 
-def source(system=False, desktop=False, shell=False, haptics=False):
+def source(system=False, desktop=False, shell=False, haptics=False, policy=False):
     tree = Tree()
     mandatory = ['mandatorybinary /sbin/initctl', 'mandatorybinary /usr/lib/gconf2/gconfd-2',
                  'mandatory /etc/init/xsession/load-launcher.sh']
+    if policy:
+        for name in (board.TIMED, board.KEYS):
+            mandatory.extend(('mandatorybinary '+board.POLICY[name][1], 'mandatory /etc/init/'+name+'.conf'))
     if shell:
         for name in (board.THEME, board.SYSUI):
             mandatory.extend(('mandatorybinary '+board.SHELL[name][1], 'mandatory /etc/init/'+name+'.conf'))
@@ -49,9 +52,10 @@ def source(system=False, desktop=False, shell=False, haptics=False):
         tree.file('etc/init/group-mce.conf', b'start on started stserver-normal\nstart mce\nstart sensord\n')
         tree.file('etc/init/xsession/group-desktop.conf',
                   b'start on XSESSION_DEFAULT_STARTING\nstop on stopping xsession\nstart xsession/dbus\n'
-                  b'start --no-wait xsession/mprogressindicator || true\nstart xsession/mthemedaemon || true\n'
+                  b'start --no-wait xsession/mprogressindicator || true\nstart xsession/timed || true\n'
+                  b'start xsession/mthemedaemon || true\nstart xsession/policy-cfd || true\n'
                   b'start xsession/applauncherd PAR1=--boot-mode || true\nstart xsession/mcompositor || true\n'
-                  b'sleep 1\nstart xsession/sysuid || true\nsleep 1\nstart xsession/mpi-animation || true\n'
+                  b'sleep 1\nstart xsession/sysuid || true\nstart xsession/qmkeyd || true\nsleep 1\nstart xsession/mpi-animation || true\n'
                   b'start xsession/meego-im-uiserver || true\n'
                   b'start xsession/mthome PAR1=-prestart || true\nsleep 3\ninitctl emit --no-wait DESKTOP_READY\n'
                   b'sleep 1\nstart xsession/immvibed || true\nstart xsession/ngfd || true\n'
@@ -75,6 +79,10 @@ def source(system=False, desktop=False, shell=False, haptics=False):
         for name, (_, program) in board.GRAPHICS.items():
             stop = 'sgx' if name == 'xomap' else 'xsession'
             data = f'stop on stopping {stop}\nrespawn\nrespawn limit 3 300\nreboot\n'
+            if name == 'xsession/mcompositor':
+                data += 'if [ $UPSTART_JOB_RESPAWNED -eq 1 ]; then\ninitctl emit  --no-wait mcompositor-restarted\nfi\n'
+            if name == 'xsession/meego-im-uiserver':
+                data = 'start on mcompositor-restarted\n'+data.replace('stopping xsession', 'stopping xsession/mcompositor')
             if name in ('xomap', 'xsession/mthome'):
                 data += 'expect stop\n'
             tree.file('etc/init/'+name+'.conf', (data+'exec '+program+' -sigstop\n').encode())
@@ -87,17 +95,30 @@ def source(system=False, desktop=False, shell=False, haptics=False):
             tree.file('etc/init/'+name+'.conf', text.encode())
         for name, signal in zip(board.SIGNALS, ('-16', '-SIGUSR2', '-SIGUSR1'), strict=True):
             tree.file('etc/init/'+name+'.conf', ('stop on stopping xsession\nkill '+signal+'\n').encode())
-    board.install(tree, system=system, desktop=desktop, shell=shell, haptics=haptics)
+    if policy:
+        for name, entry in ((board.TIMED, 'DAEMON=/usr/bin/timed\nexec $DAEMON $TIMED_OPTS'),
+                            (board.CONTEXT, 'exec /usr/sbin/pcfd -c /etc/pcfd.conf'),
+                            (board.KEYS, 'exec /usr/sbin/qmkeyd2')):
+            stop = 'stopping xsession' if name == board.CONTEXT else 'core_shutdown'
+            text = f'stop on {stop}\nrespawn\nrespawn limit 3 300\nreboot\noom -2\n{entry}\n'
+            tree.file('etc/init/'+name+'.conf', text.encode())
+    board.install(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy)
     return tree
 
 
-def example(history=True, system=False, desktop=False, *, shell=False, haptics=False):
+def example(history=True, system=False, desktop=False, *, shell=False, haptics=False, policy=False, rejoin=False,
+            media=True):
     services = board.DESKTOP if desktop else board.HANDOFF if system else board.SERVICES
     group_names = board.DESKTOP_GROUPS if desktop else board.SYSTEM_GROUPS if system else board.GROUPS
     if shell:
-        services = board.SHELL | (board.FEEDBACK if haptics else {})
+        services = (board.POLICY if policy else board.SHELL) | (board.FEEDBACK if haptics else {})
         group_names = (*board.SHELL_GROUPS, board.PLAYER, board.PLAYER_RESULT)
     rows = []
+    wm, ime = 'xsession/mcompositor', 'xsession/meego-im-uiserver'
+    replacements = {wm: (105, 62), ime: (107, 64)} if rejoin else {}
+
+    def inner(job):
+        return 7+list(services).index(job)
 
     def process(role, path, pid, module='lib', uid=1000):
         rows.append(f'PROCESS {role} {path} pid={pid} QtGui=0 {module}=1 emulation=0')
@@ -117,8 +138,11 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
         lines = []
         for index, name in enumerate(services):
             if index < count:
-                rows.append(f'UP owner={phase} job={name} outer={30+index} inner={7+index} parent=18')
-                lines.append(f'{name} start/running, process {7+index}')
+                outer, pid = 30+index, 7+index
+                if phase == 'final' and name in replacements:
+                    outer, pid = replacements[name]
+                rows.append(f'UP owner={phase} job={name} outer={outer} inner={pid} parent=18')
+                lines.append(f'{name} start/running, process {pid}')
             else:
                 lines.append(name+' stop/waiting')
         for name in group_names:
@@ -157,21 +181,29 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
         if shell:
             running.extend(['xsession', 'xsession/group-desktop', *board.SIGNALS])
             ctl('desktop')
+            def dispatch(name, group='default', channels=0):
+                rows.append(f'DESK job={name} pid={inner(name)} group={group} channels={channels}')
+
             rows.extend(['DESK job=xsession/mprogressindicator pid=60 group=default channels=2',
-                         'MPI start=60 renderer=51', 'DESK job=xsession/mthemedaemon pid=14 group=default channels=0',
-                         'THEME pid=14 ready=1', 'DESK job=xsession/applauncherd pid=15 group=apps channels=0',
-                         'DESK job=xsession/mcompositor pid=16 group=ui channels=2',
-                         'WM start=16 renderer=53 hub=54', 'DESK job=xsession/sysuid pid=17 group=ui channels=0',
-                         'System UI pid=17', 'MPI animation=1',
-                         'DESK job=xsession/meego-im-uiserver pid=18 group=ui channels=0',
-                         'LAUNCHER pid=15 ready=1', 'DESK job=xsession/mthome pid=19 group=ui channels=1',
-                         'DESK player outer=100 inner=60 parent=18'])
+                         'MPI start=60 renderer=51'])
+            dispatch(board.THEME)
+            rows.append(f'THEME pid={inner(board.THEME)} ready=1')
+            dispatch(board.APP_LAUNCHER, 'apps')
+            dispatch(wm, 'ui', 2)
+            rows.append(f'WM start={inner(wm)} renderer=53 hub=54')
+            dispatch(board.SYSUI, 'ui')
+            rows.append(f'System UI pid={inner(board.SYSUI)}')
+            rows.append('MPI animation=1')
+            dispatch(ime, 'ui')
+            rows.append(f'LAUNCHER pid={inner(board.APP_LAUNCHER)} ready=1')
+            dispatch('xsession/mthome', 'ui', 1)
+            rows.append('DESK player outer=100 inner=60 parent=18')
             ctl('player', ['xsession/mprogressindicator start/running, process 60'])
-            rows.extend(['[OK] Desktop Home launch rc=0', 'X pid=10 Home pid=19 bridge pid=56',
-                         'DESK ready ms=3004', 'DESK normal pid=15 sent=1'])
+            rows.extend(['[OK] Desktop Home launch rc=0', f"X pid=10 Home pid={inner('xsession/mthome')} bridge pid=56",
+                         'DESK ready ms=3004', f'DESK normal pid={inner(board.APP_LAUNCHER)} sent=1'])
             if haptics:
-                for idx, name in enumerate(board.FEEDBACK):
-                    rows.append(f'DESK job={name} pid={27+idx} group=default channels=0')
+                for name in board.FEEDBACK:
+                    dispatch(name)
         elif desktop:
             running.extend(['xsession', 'xsession/group-desktop'])
             rows.extend(['THEME pid=94 ready=1', 'MPI start=52 renderer=51'])
@@ -186,7 +218,7 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
         process('SessionBus', '/bin/dbus-daemon', 19)
         rows.append('SESSION_BUS=PASS')
         running.append('xsession')
-    if not history and not haptics:
+    if media and not history and not haptics and not rejoin:
         from core.pr13.media_actions import mounts
         rows.append(f'UP media={len(mounts(True))} ro=1')
     if not desktop:
@@ -206,21 +238,58 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
             modules.extend(['libQtSvg.so.4', 'libapplauncherd.so', 'libmcompositor.so.1',
                             'libsysuid-screenlock-nokia.so', 'libmeego-keyboard.so', 'libfajita-paint.so'])
             modules.extend(['lib']*7 + ['pparam_Maemo_RM-696.so', 'libngfd_dbus.so', 'libmeegofeedback-vibra.so'])
+            if policy:
+                for name, module in ((board.TIMED, 'libtimed.so.0'), (board.CONTEXT, 'libcontextprovider.so.0'),
+                                     (board.KEYS, 'libQtNetwork.so.4')):
+                    modules.insert(inner(name)-7, module)
+                names[board.CONTEXT] = 'system com.nokia.policy.pcfd'
+                process('TimeDevice', '/usr/bin/timed', inner(board.TIMED), 'libfajita-time-device.so')
+                rows.extend(['[OK] PR1.3 timed owner rc=0', str(inner(board.TIMED)), 'POLICY input=1 manager=1 context=1'])
             process('Startup', '/usr/bin/MProgressIndicator', 60, 'libGLESv2.so')
         else:
             modules.extend(['libmcompositor.so.1', 'libmeego-keyboard.so', 'libfajita-paint.so'])
         names['xsession/mcompositor'] = 'session org.maemo.mcompositor.context'
         process('XInput', '/usr/bin/Xorg', 10, 'mtev.so')
-        process('Swipe', '/usr/bin/mcompositor', 16 if shell else 14, 'libnokiaswipeextension.so')
-        process('KeyboardRaster', '/usr/bin/meego-im-uiserver', 18 if shell else 15, 'libfajita-raster.so')
+        process('Swipe', '/usr/bin/mcompositor', inner(wm), 'libnokiaswipeextension.so')
+        if not rejoin:
+            process('KeyboardRaster', '/usr/bin/meego-im-uiserver', inner(ime), 'libfajita-raster.so')
     for index, (name, (role, path)) in enumerate(services.items()):
         pid = (7 if system else 30)+index
+        if rejoin and name == ime:
+            continue
         process(role, path, pid, modules[index] if index < len(modules) else 'lib')
         if name in names:
             rows.append(f'BUS {names[name]} pid={pid} other=0')
     rows.append('XSESSION ready=1 mute=0 imports=0 recover=1 text=7 media=2')
     if shell:
         rows.extend(['DESK stopped ok=1 gone=1 requested=1', 'MPI reaped=1'])
+    if rejoin:
+        process('AppGLHub', '/bin/app-gles-hub', 54, 'ld-musl-aarch64.so.1')
+        process('Freedreno', '/bin/gles-worker', 53, 'libgallium-25.2.7.so')
+        rows.append('MPI eos=1 errors=0')
+        process('InitialKeyboard', '/usr/bin/meego-im-uiserver', inner(ime), 'libmeego-keyboard.so')
+        process('InitialRaster', '/usr/bin/meego-im-uiserver', inner(ime), 'libfajita-raster.so')
+        rows.extend([f'REJOIN injected={ime} pid={inner(ime)}', f'REJOIN job={ime} pid=59 group=ui channels=0'])
+        ctl('ime-rejoined', [f'{ime} start/running, process 59'])
+        rows.append(f'REJOIN owner={ime} outer=104 inner=59 parent=18')
+        process('RestartedKeyboard', '/usr/bin/meego-im-uiserver', 59, 'libmeego-keyboard.so')
+        process('RestartedRaster', '/usr/bin/meego-im-uiserver', 59, 'libfajita-raster.so')
+        rows.extend(['[OK] Recovered IME owner rc=0', '59', f'REJOIN injected={wm} pid={inner(wm)}',
+                     'WM gl_log lines=18 skipped=0 complete=1', 'REJOIN retired=53 idle=1',
+                     f'REJOIN job={wm} pid=62 group=ui channels=2', 'WM start=62 renderer=61 hub=54',
+                     f'REJOIN job={ime} pid=64 group=ui channels=0'])
+        ctl('wm-rejoined', [f'{wm} start/running, process 62'])
+        rows.extend(['REJOIN event=mcompositor-restarted pid=62', f'REJOIN owner={wm} outer=105 inner=62 parent=18'])
+        ctl('ime-followed', [f'{ime} start/running, process 64'])
+        rows.extend([f'REJOIN owner={ime} outer=107 inner=64 parent=18',
+                     '[OK] Recovered WM owner rc=0', '62', '[OK] Dependent IME owner rc=0', '64'])
+        for role, module in [('Compositor', 'libmcompositor.so.1'), ('Swipe', 'libnokiaswipeextension.so'),
+                             ('Graphics', 'libGLESv2.so')]:
+            process('Recovered'+role, '/usr/bin/mcompositor', 62, module)
+        process('RecoveredFreedreno', '/bin/gles-worker', 61, 'libgallium-25.2.7.so')
+        rows.extend(['REJOIN ready=1', 'WM key_shadow=note pid=64', 'WM key_shadow=text pid=64'])
+        process('Keyboard', '/usr/bin/meego-im-uiserver', 64, 'libmeego-keyboard.so')
+        process('KeyboardRaster', '/usr/bin/meego-im-uiserver', 64, 'libfajita-raster.so')
     rows.append('END status=0 updates=1')
     snapshot('final', len(services), running)
     if history:
@@ -391,9 +460,14 @@ class Upstart(unittest.TestCase):
     def test_upstart_report_capacity(self):
         import receiver
         for generation, probes in [('system', ('history', 'media')), ('desktop', ('history', 'media', 'keyboard')),
-                                   ('shell', ('history', 'media', 'keyboard', 'feedback'))]:
+                                   ('shell', ('history', 'media', 'keyboard', 'feedback')),
+                                   ('policy', ('history', 'media', 'keyboard', 'feedback')), ('recovery', ('keyboard',)),
+                                   ('policy-recovery', ('keyboard',))]:
             for probe in probes:
                 self.assertTrue(receiver.wide_ui_report(meta() | dict(upstart=generation, probe=probe)))
+        for mode in board.RECOVERY_MODES:
+            for probe in ('feedback', 'history', 'media'):
+                self.assertFalse(receiver.wide_ui_report(meta() | dict(upstart=mode, probe=probe)))
         current = meta() | dict(upstart='desktop')
         for manifest in (meta(), current | dict(upstart='other'), current | dict(mode='panel'),
                          current | dict(desktop_check=True), current | dict(probe='phone'),
@@ -436,6 +510,127 @@ class Upstart(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(ValueError):
                 board.receipt(text.replace(old, new, 1), candidate)
 
+    def test_policy_and_replacement_owners(self):
+        candidate = meta() | dict(upstart='policy')
+        for haptics in (False, True):
+            text = example(not haptics, True, True, shell=True, policy=True, haptics=haptics)
+            result = board.receipt(text, candidate | dict(probe='feedback' if haptics else 'history'))
+            self.assertEqual((len(result['services']), result['jobs_stopped']), (26, 40) if haptics else (23, 37))
+        text = example(False, True, True, shell=True, policy=True, rejoin=True)
+        manifest = candidate | dict(upstart='recovery', probe='keyboard')
+        result = board.receipt(text, manifest)
+        self.assertEqual(result['graphics_recovery'], ['xsession/mcompositor', 'xsession/meego-im-uiserver'])
+        with self.assertRaises(ValueError):
+            board.receipt(text, manifest | dict(upstart='policy'))
+        for old, new in [('POLICY input=1', 'POLICY input=0'), ('timed owner rc=0\n14', 'timed owner rc=0\n15'),
+                         ('com.nokia.policy.pcfd pid=16', 'com.nokia.policy.pcfd pid=17'),
+                         ('REJOIN retired=53', 'REJOIN retired=61'), ('renderer=61 hub=54', 'renderer=53 hub=54'),
+                         ('renderer=61 hub=54', 'renderer=61 hub=55'), ('outer=105 inner=62', 'outer=41 inner=62'),
+                         ('Recovered WM owner rc=0\n62', 'Recovered WM owner rc=0\n18'),
+                         ('Recovered IME owner rc=0\n59', 'Recovered IME owner rc=0\n21'),
+                         ('Dependent IME owner rc=0\n64', 'Dependent IME owner rc=0\n59'),
+                         ('REJOIN event=mcompositor-restarted pid=62', 'REJOIN event=mcompositor-restarted pid=18'),
+                         ('pid=62 group=ui channels=2', 'pid=62 group=ui channels=0'),
+                         ('UP owner=final job=xomap outer=33', 'UP owner=final job=xomap outer=34'),
+                         ('UP end=ime-rejoined', 'UP end=wrong'), ('REJOIN ready=1', 'REJOIN ready=0')]:
+            self.assertIn(old, text)
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                board.receipt(text.replace(old, new, 1), manifest)
+
+    def test_history_requires_live_window_and_real_close(self):
+        report = ('CPU render_mask=f0 clients=5\nCPU phone=338 core=4 threads=11\n'
+                  'UI_TEST image=4 label=phone front=call-history window=1a lock=0\n' +
+                  ''.join(f'WM sample=call-history id=1a listed=1 state={s}\n' for s in (2, 0, 2)))
+        steps = [('map', 0), ('step', 7), ('step', 6), ('step', 7), ('unmap', 0),
+                 ('step', 6), ('map', 0), ('step', 7)]
+        events = [dict(seq=i, kind=k, action=a, window=12 if a == 6 else 26)
+                  for i, (k, a) in enumerate(steps)]
+        board.check_phone_handoff(report, events)
+        board.check_phone_handoff(report.replace('listed=1 state=0', 'listed=0 state=0'), events)
+        with self.assertRaises(ValueError):
+            board.check_phone_handoff(report.replace('core=4', 'core=0'), events)
+        for change in ('state=-1', 'state=1', 'state=2', 'state=0 extra'):
+            with self.assertRaises(ValueError):
+                board.check_phone_handoff(report.replace('state=0', change), events)
+        for i, edits in ((4, dict(kind='destroy')), (4, dict(seq=6)), (5, dict(action=2)),
+                         (6, dict(window=27)), (6, dict(seq=5)), (3, dict(window=12))):
+            with self.subTest(i=i, edits=edits), self.assertRaises(ValueError):
+                board.check_phone_handoff(report, [*events[:i], events[i] | edits, *events[i+1:]])
+
+    def test_direct_policy_respawn(self):
+        candidate = meta() | dict(upstart='policy-recovery', probe='keyboard')
+        text = example(False, True, True, shell=True, policy=True, media=False)
+        records = []
+        for name, label, old, new, role, module in (
+                (board.TIMED, 'time', 14, 72, 'RenewedTime', 'libtimed.so.0'),
+                (board.CONTEXT, 'context', 16, 73, 'RenewedContext', 'libcontextprovider.so.0'),
+                (board.KEYS, 'keys', 20, 74, 'RenewedKeys', 'libQtNetwork.so.4')):
+            records.append(f'POLICY restarted={name} old={old} outer={new+70} inner={new} parent=18')
+            for kind, lib in [(role, module)]+([('RenewedClock', 'libfajita-time-device.so')] if old == 14 else []):
+                records.extend([f'PROCESS {kind} {board.POLICY[name][1]} pid={new} QtGui=0 {lib}=1 emulation=0',
+                                f'OWNER {kind} pid={new} uid=1000 gid=1000'])
+            records.extend([f'POLICY reopened=1 peer={new} previous=0'] if old == 20 else
+                           [f'[OK] Renewed {label} owner rc=0', str(new)])
+            records.extend([f'UP control={label}-restarted rc=0', f'{name} start/running, process {new}',
+                            f'UP end={label}-restarted'])
+        text = text.replace('UP end=final\n', 'UP end=final\n'+'\n'.join(records)+'\n')
+        result = board.receipt(text, candidate)
+        self.assertEqual(result['policy_recovery'], [board.TIMED, board.CONTEXT, board.KEYS])
+        self.assertFalse(result['key_input_before_subscription'])
+        report = board.desktop_service_report(text + 'EXIT ohmd=1\n', result)
+        self.assertEqual([line for line in report.splitlines() if line.startswith('POLICY ')],
+                         ['POLICY input=1 manager=1 context=1'])
+        self.assertTrue(report.endswith('EXIT ohmd=1\n'))
+        self.assertEqual(board.desktop_service_report(text, None), text)
+        with self.assertRaises(ValueError):
+            board.receipt(text+'POLICY reopened=1 peer=74 previous=0\n', candidate)
+        with self.assertRaises(ValueError):
+            board.desktop_service_report(text.replace('POLICY reopened=', 'OTHER '), result)
+        self.assertFalse(result['clipboard_recovery'])
+        with self.assertRaises(ValueError):
+            board.receipt(text, candidate | dict(upstart='policy'))
+        for old, new in [('peer=74', 'peer=20'), ('old=14', 'old=72'), ('outer=143', 'outer=142'), ('reopened=1', 'reopened=0'),
+                         ('Renewed time owner rc=0\n72', 'Renewed time owner rc=0\n14'),
+                         ('Renewed context owner rc=0\n73', 'Renewed context owner rc=0\n16'),
+                         ('UP control=keys-restarted rc=0', 'UP control=keys-restarted rc=1')]:
+            self.assertIn(old, text)
+            with self.assertRaises(ValueError):
+                board.receipt(text.replace(old, new), candidate)
+
+    def test_policy_jobs(self):
+        for haptics in (False, True):
+            tree = source(True, True, True, haptics, policy=True)
+            options = dict(system=True, desktop=True, shell=True, haptics=haptics, policy=True)
+            board.check_jobs(tree, **options)
+            data = board.projection(tree, **options)
+            self.assertEqual(len(data), 41 if haptics else 38)
+            wm = data[board.ROOT+'xsession/mcompositor.conf']
+            self.assertIn(b'if [ $UPSTART_JOB_RESPAWNED -eq 1 ]; then', wm)
+            self.assertIn(b'initctl emit --no-wait mcompositor-restarted', wm)
+            ime = data[board.ROOT+'xsession/meego-im-uiserver.conf']
+            self.assertIn(b'start on mcompositor-restarted', ime)
+            self.assertIn(b'stop on stopping xsession/mcompositor', ime)
+            self.assertEqual(len(data['etc/board-init.conf'].splitlines()), 35)
+            group = data[board.ROOT+'xsession/group-desktop.conf']
+            steps = [group.index(name.encode()) for name in (board.PLAYER, board.TIMED, board.THEME,
+                     board.CONTEXT, board.APP_LAUNCHER, 'xsession/mcompositor', board.SYSUI, board.KEYS,
+                     board.SIGNALS[0], 'xsession/meego-im-uiserver', 'xsession/mthome')]
+            self.assertEqual(steps, sorted(steps))
+            for name in (board.TIMED, board.CONTEXT, board.KEYS):
+                job = data[board.ROOT+name+'.conf']
+                self.assertIn(b'respawn limit 3 300\noom -2\n', job)
+                self.assertNotIn(b'reboot', job)
+                self.assertIn(('exec /init '+board.POLICY[name][1]+'\n').encode(), job)
+                self.assertIn(b'stop on stopping xsession' if name == board.CONTEXT else b'stop on core_shutdown', job)
+            with self.assertRaises(ValueError):
+                board.check_jobs(tree, **(options | dict(policy=False)))
+        board.check_mode(meta() | dict(upstart='recovery', probe='keyboard'))
+        for probe in ('history', 'feedback', 'media'):
+            with self.assertRaises(ValueError):
+                board.check_mode(meta() | dict(upstart='recovery', probe=probe))
+        with self.assertRaises(ValueError):
+            board.check_mode(meta() | dict(upstart='recovery', probe='media', pr13_layer={}))
+
     def test_shell_jobs(self):
         for haptics in (False, True):
             tree = source(True, True, True, haptics)
@@ -468,6 +663,13 @@ class Upstart(unittest.TestCase):
         board.check_mode(meta())
         board.check_mode(meta() | dict(upstart='system'))
         board.check_mode(meta() | dict(upstart='desktop', probe='keyboard'))
+        for mode in board.RECOVERY_MODES:
+            diagnostic = meta() | dict(upstart=mode, probe='keyboard')
+            board.check_mode(diagnostic)
+            for other in (dict(probe='history'), dict(probe='feedback'), dict(pr13_layer={}),
+                          dict(probe='media', pr13_layer={})):
+                with self.subTest(mode=mode, other=other), self.assertRaises(ValueError):
+                    board.check_mode(diagnostic | other)
         board.check_mode(meta() | dict(upstart='shell', probe='feedback'))
         board.check_mode(meta() | dict(upstart='shell', probe='media', pr13_layer={}))
         for params in (dict(upstart='system', probe='keyboard'),
@@ -501,9 +703,17 @@ class Upstart(unittest.TestCase):
                                   (profile | dict(upstart='desktop'), meta() | dict(upstart='system')),
                                   (profile | dict(upstart='desktop'), meta() | dict(upstart='shell')),
                                   (profile | dict(upstart='shell'), meta() | dict(upstart='desktop')),
+                                  (profile | dict(upstart='shell'), meta() | dict(upstart='policy')),
                                   (profile | dict(upstart='desktop'), meta())]:
             with self.assertRaisesRegex(ValueError, 'unpaired Upstart'):
                 paired_boot.check_target(request, manifest, panel=True)
+        for pinned in board.POLICY_MODES:
+            for actual in board.POLICY_MODES:
+                if pinned == actual:
+                    continue
+                with self.subTest(pinned=pinned, actual=actual), self.assertRaisesRegex(ValueError, 'unpaired Upstart'):
+                    paired_boot.check_target(profile | dict(upstart=pinned),
+                                             meta() | dict(upstart=actual, probe='keyboard'), panel=True)
 
     def test_cross_check_lifecycle(self):
         text = example()
@@ -554,7 +764,7 @@ class Upstart(unittest.TestCase):
                 jobs = list(csv.DictReader(stream, delimiter='\t'))
             self.assertEqual(len(jobs), 147)
             self.assertEqual({j['job'] for j in jobs if j['projection'] != 'excluded'},
-                             set(board.SHELL | board.FEEDBACK | board.ANIMATION) | set(board.SHELL_GROUPS))
+                             set(board.POLICY | board.FEEDBACK | board.ANIMATION) | set(board.SHELL_GROUPS))
             data = (output/'edges.tsv').read_text()
             self.assertIn('xsession\tpossible emit\tXSESSION_DEFAULT_STARTING\n', data)
             self.assertIn('xsession/init-done\temit\tINIT_DONE\n', data)

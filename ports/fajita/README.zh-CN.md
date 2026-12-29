@@ -2,7 +2,7 @@
 
 [English](README.md) · [输入锁](inputs.json) · [原始介质](../../docs/guest-media.json) · [项目声明](../../NOTICE)
 
-[PR1.3 差异审计](pr13-audit.zh-CN.md)对照原版文件系统和五种构建的启动任务、应用入口。[后续移植方案](../../docs/pr13-port-plan.zh-CN.md)说明如何恢复缺失的跨应用动作和验证原版启动流程。[第二阶段实验](pr13-layer.zh-CN.md)记录完整只读层与媒体入口实测。[第三阶段实验](upstart.zh-CN.md)在专用离线 RAM 回放中用原版 Upstart 管理 20 个常驻服务和启动动画播放器，反馈回放另加 3 个服务。适配后的 `group-desktop` 按原版顺序启动主题服务、处于开机模式的 applauncherd、mcompositor、sysuid、输入法和 Home。
+[PR1.3 差异审计](pr13-audit.zh-CN.md)对照原版文件系统和五种构建的启动任务、应用入口。[后续移植方案](../../docs/pr13-port-plan.zh-CN.md)说明如何恢复缺失的跨应用动作和验证原版启动流程。[第二阶段实验](pr13-layer.zh-CN.md)记录完整只读层与媒体入口实测。[第三阶段实验](upstart.zh-CN.md)在专用离线 RAM 回放中用原版 Upstart 管理 23 个常驻服务和启动动画播放器，反馈回放另加 3 个服务。原版桌面组在各自原有的位置启动 `timed`、`policy-cfd`、`qmkeyd`。另有两组键盘回放，分别验证三个服务独立重启，以及输入法和合成器恢复。
 
 默认构建用于在 **OnePlus 6T（fajita）** 上临时启动。手机从 RAM 运行适配 SDM845 的 64 位 Linux 内核，直接执行诺基亚 N9 固件中的 32 位 ARM 程序。安装在手机里的系统无需参与。构建、启动和验证均不运行 QEMU。
 

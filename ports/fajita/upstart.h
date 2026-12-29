@@ -45,13 +45,42 @@ static int up_media(void) {
 }
 #endif
 
+#ifdef PROBE_HISTORY
+/* launcher-compat reads the kernel capacity of each allowed CPU before
+ * confining Phone to a single core. Bind those read-only files only.
+ * The real sysfs directory is closed before starting retail init. */
+static int up_capacity_files(int cpu) {
+    if (cpu < 0 || mkdir("/sys/devices", 0755) || mkdir("/sys/devices/system", 0755) ||
+        mkdir("/sys/devices/system/cpu", 0755))
+        return 0;
+    for (int i = 0; i < 8; ++i) {
+        char from[80], to[80];
+        snprintf(from, sizeof from, "/proc/self/fd/%d/cpu%d/cpu_capacity", cpu, i);
+        snprintf(to, sizeof to, "/sys/devices/system/cpu/cpu%d", i);
+        if (mkdir(to, 0755))
+            return 0;
+        snprintf(to, sizeof to, "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
+        if (mknod(to, S_IFREG | 0444, 0) || mount(from, to, NULL, MS_BIND, NULL) ||
+            mount(NULL, to, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOEXEC | MS_NOSUID | MS_NODEV, NULL))
+            return 0;
+    }
+    return !close(cpu);
+}
+#endif
+
 static int up_child(void *unused) {
     (void)unused;
+#ifdef PROBE_HISTORY
+    int cpu = open("/sys/devices/system/cpu", O_PATH | O_CLOEXEC | O_DIRECTORY);
+#endif
     if (getpid() != 1 || mount(NULL, "/", NULL, MS_SLAVE|MS_REC, NULL) ||
         mount("proc", "/proc", "proc", MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL) ||
         mount("tmpfs", "/sys", "tmpfs", MS_NOSUID|MS_NODEV|MS_NOEXEC, "size=4k") ||
         mkdir("/sys/class", 0755) || mkdir("/sys/class/backlight", 0755) ||
         symlink("/run/up-input", "/sys/class/input") ||
+#ifdef PROBE_HISTORY
+        !up_capacity_files(cpu) ||
+#endif
         mount(NULL, "/sys", NULL, MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC|MS_RDONLY, NULL) ||
         !up_bind("/etc/board-jobs", "/etc/init") || !up_bind("/etc/board-init.conf", "/etc/init.conf"))
         return 71;
@@ -114,8 +143,9 @@ int up_ctl(const char *what, char *const argv[], char *buf, size_t size) {
 /* /proc enumeration and the synchronous Rust observer share this ABI. */
 struct up_owner { int outer, inner; };
 struct up_snapshot { struct up_owner rows[UP_COUNT+1]; };
-_Static_assert(UP_COUNT == 24, "Upstart PID table size");
+_Static_assert(UP_COUNT == 27, "Upstart PID table size");
 static pid_t up_owners[UP_COUNT];
+static struct up_snapshot up_live;
 extern int up_boot(void), up_desktop(void), up_mode(void), up_sensors(void), up_session(void), up_shutdown(int);
 extern int up_bus_slot(const void *, size_t);
 extern int up_session_info(int, const char *, const char *, const char *);
@@ -123,7 +153,17 @@ extern int up_record(struct up_snapshot *, size_t, int, int, const void *, size_
 
 /* An offline recovery diagnostic. Pin the task before checking its executable.
  * Never fall back to sending a signal by a potentially recycled process ID. */
-int up_fault(int pid) {
+int up_fault(int slot, int pid) {
+    const char *program = "/usr/bin/clipboard";
+    if (slot != -1) {
+#ifdef PR13_POLICY_RECOVERY
+        if (slot != UP_TIMED && slot != UP_CONTEXT && slot != UP_KEYS)
+            return 0;
+        program = up_programs[slot];
+#else
+        return 0;
+#endif
+    }
     if (pid <= 1)
         return 0;
     int fd = syscall(SYS_pidfd_open, pid, 0);
@@ -131,10 +171,77 @@ int up_fault(int pid) {
         return 0;
     char path[64], exe[128] = {0};
     snprintf(path, sizeof path, "/proc/%d/exe", pid);
-    int ok = readlink(path, exe, sizeof exe-1) > 0 && !strcmp(exe, "/usr/bin/clipboard") &&
+    int ok = readlink(path, exe, sizeof exe-1) > 0 && !strcmp(exe, program) &&
              !syscall(SYS_pidfd_send_signal, fd, SIGKILL, NULL, 0);
     close(fd);
     return ok;
+}
+
+extern int up_peer(int, int, unsigned, unsigned);
+
+/* The retail daemon opens the keypad on newConnection. Exercise that path
+ * with an empty subscription. Never read, send or relay a key event. */
+int up_key_subscribe(void) {
+#ifdef PR13_POLICY_RECOVERY
+    const struct sockaddr_un sa = {.sun_family = AF_UNIX, .sun_path = "/tmp/qmkeyd"};
+    struct ucred peer;
+    socklen_t len = sizeof peer;
+    int fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
+    if (fd >= 0) {
+        if (!connect(fd, (const struct sockaddr *)&sa, sizeof sa) &&
+            !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) && len == sizeof peer &&
+            up_peer(key_pid, peer.pid, peer.uid, peer.gid))
+            return fd;
+        close(fd);
+    }
+#endif
+    return -1;
+}
+
+int up_key_ready(void) {
+    return key_reader_ready();
+}
+
+int up_key_end(int fd, int previous, int ready) {
+#ifdef PR13_POLICY_RECOVERY
+    say("POLICY reopened=%d peer=%d previous=%d\n", ready, key_pid, previous);
+#else
+    (void)previous;
+    (void)ready;
+#endif
+    return close(fd);
+}
+
+int up_policy_return(int slot, const struct up_owner *row) {
+#ifdef PR13_POLICY_RECOVERY
+#ifndef PROBE_KEYBOARD
+#error Service fault injection requires a dedicated offline keyboard replay
+#endif
+    int pid = row->inner;
+    say("POLICY restarted=%s old=%d outer=%d inner=%d parent=%d\n", up_names[slot], up_owners[slot],
+        row->outer, pid, up_pid);
+    if (slot == UP_KEYS) {
+        key_pid = pid;
+        process_report(pid, "RenewedKeys", "libQtNetwork.so.4");
+        return 1;
+    }
+    if (slot == UP_TIMED) {
+        timed_pid = pid;
+        process_report(pid, "RenewedTime", "libtimed.so.0");
+        process_report(pid, "RenewedClock", "libfajita-time-device.so");
+    } else {
+        context_pid = pid;
+        process_report(pid, "RenewedContext", "libcontextprovider.so.0");
+    }
+    return run(slot == UP_TIMED ? "Renewed time owner" : "Renewed context owner",
+               (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                          "org.freedesktop.DBus.GetConnectionUnixProcessID",
+                          slot == UP_TIMED ? "com.nokia.time" : "com.nokia.policy.pcfd", NULL}, NULL);
+#else
+    (void)slot;
+    (void)row;
+    return 0;
+#endif
 }
 
 size_t up_count(void) {
@@ -145,7 +252,13 @@ size_t up_count(void) {
 #endif
 }
 
-void up_player(const struct up_owner *p) {
+void up_player(const struct up_snapshot *s) {
+    /* Observe the actual children at Home prestart. No one-shot board
+     * connection is needed to launch or restart these three jobs. */
+    timed_pid = s->rows[UP_TIMED].inner;
+    context_pid = s->rows[UP_CONTEXT].inner;
+    key_pid = s->rows[UP_KEYS].inner;
+    const struct up_owner *p = &s->rows[UP_PLAYER];
     say("DESK player outer=%d inner=%d parent=%d\n", p->outer, p->inner, up_pid);
 }
 
@@ -204,6 +317,11 @@ int up_scan(struct up_snapshot *s) {
 }
 
 void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
+    if (!strcmp(phase, "session")) {
+        up_live = *s;
+        /* The one-shot player has left by the time a desktop can reattach. */
+        up_live.rows[UP_PLAYER] = (struct up_owner){0};
+    }
     say("UP init=%s outer=%d inner=%d parent=1\n", phase, s->rows[UP_COUNT].outer, s->rows[UP_COUNT].inner);
     for (size_t i = 0; i < count; ++i) {
         up_owners[i] = s->rows[i].inner;
@@ -254,7 +372,6 @@ static int up_connect(void) {
            dup2(fd, 0) == 0 && dup2(fd, 1) == 1 && !close(fd);
 }
 
-extern int up_peer(int, int, unsigned, unsigned);
 static int up_heartbeat(void) {
     int fd = socket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0);
     if (fd < 0)
@@ -298,6 +415,7 @@ static int up_published(pid_t pid) {
 }
 
 #include "desktop_jobs.h"
+#include "desktop_recovery.h"
 
 static int up_spawn(void) {
     if (mkdir("/run/up-input", 0755) || !up_share_tree("/run/up-input") ||

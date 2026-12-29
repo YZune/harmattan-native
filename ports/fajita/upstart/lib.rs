@@ -4,20 +4,23 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-const SERVICES: usize = 24;
+const SERVICES: usize = 27;
 const INIT: usize = SERVICES;
-const CLIPBOARD: usize = 17;
+const CLIPBOARD: usize = 20;
 const XORG: i32 = 3;
-const THEME: i32 = 7;
-const LAUNCHER: i32 = 8;
-const COMPOSITOR: i32 = 9;
-const SYSTEM_UI: i32 = 10;
-const KEYBOARD: i32 = 11;
-const HOME: i32 = 12;
-const FEEDBACK: core::ops::RangeInclusive<i32> = 20..=22;
-const PLAYER: i32 = 23;
+const TIMED: i32 = 7;
+const THEME: i32 = 8;
+const CONTEXT: i32 = 9;
+const LAUNCHER: i32 = 10;
+const COMPOSITOR: i32 = 11;
+const SYSTEM_UI: i32 = 12;
+const KEYS: i32 = 13;
+const KEYBOARD: i32 = 14;
+const HOME: i32 = 15;
+const FEEDBACK: core::ops::RangeInclusive<i32> = 23..=25;
+const PLAYER: i32 = 26;
 
-// Each job gets a log, plus only its end of the existing board channels.
+// Only jobs needing a handoff receive a log and their own board channels.
 // No display controller, render node, USB or physical input descriptors.
 #[unsafe(no_mangle)]
 pub extern "C" fn up_channels(slot: i32) -> i32 {
@@ -75,6 +78,25 @@ fn input_number(link: &[u8]) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn up_peer(expected: i32, peer: i32, uid: u32, gid: u32) -> i32 {
     (expected > 1 && peer == expected && uid == 1000 && gid == 1000) as i32
+}
+
+fn key_subscription(
+    mut ready: impl FnMut() -> bool,
+    connect: impl FnOnce() -> i32,
+    mut wait: impl FnMut(),
+    end: impl FnOnce(i32, bool, bool) -> bool,
+) -> bool {
+    let previous = ready();
+    let fd = connect();
+    if fd < 0 {
+        return false;
+    }
+    // The PR1.3 event loop handles a connection asynchronously.
+    let reopened = (0..40).any(|_| {
+        wait();
+        ready()
+    });
+    end(fd, previous, reopened) && reopened
 }
 
 fn publication(pid: i32, number: &[u8], address: &[u8], export: &[u8]) -> bool {
@@ -195,20 +217,67 @@ impl Snapshot {
     }
 }
 
-// Only the clipboard may change in the isolated post-replay recovery test.
-fn changed(before: &Snapshot, after: &Snapshot, stopped: bool) -> bool {
-    let old = before.owners[CLIPBOARD];
-    let new = after.owners[CLIPBOARD];
+// A replacement is valid only for the requested child. In particular
+// the original init, X server, Home and both buses must all survive.
+fn changed(before: &Snapshot, after: &Snapshot, slot: usize, stopped: bool) -> bool {
+    let old = before.owners[slot];
+    let new = after.owners[slot];
     after
         .owners
         .iter()
         .enumerate()
-        .all(|(i, pid)| i == CLIPBOARD || *pid == before.owners[i])
+        .all(|(i, pid)| i == slot || *pid == before.owners[i])
         && if stopped {
             new == Owner::default()
         } else {
             new.inner > 1 && new.inner != old.inner && new.outer > 1 && new.outer != old.outer
         }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn up_replaceable(slot: i32) -> i32 {
+    i32::from(matches!(slot, COMPOSITOR | KEYBOARD))
+}
+
+// PR1.3 stops the keyboard with mcompositor, then starts it again on
+// mcompositor-restarted. An isolated keyboard failure must preserve the WM.
+fn replacement(before: &Snapshot, after: &Snapshot, wm: Option<i32>, ime: i32) -> bool {
+    let fresh = |index: usize, pid: i32| {
+        let old = before.owners[index];
+        let new = after.owners[index];
+        old.inner > 1
+            && new.inner == pid
+            && pid > 1
+            && new.outer > 1
+            && !before
+                .owners
+                .iter()
+                .any(|p| p.inner == pid || p.outer == new.outer)
+    };
+    after.owners.iter().enumerate().all(|(i, row)| {
+        if i == KEYBOARD as usize {
+            fresh(i, ime)
+        } else if let Some(pid) = wm.filter(|_| i == COMPOSITOR as usize) {
+            fresh(i, pid)
+        } else {
+            *row == before.owners[i]
+        }
+    })
+}
+
+fn main_pid(group: &[u8], status: &[u8]) -> Option<i32> {
+    let digits = status
+        .strip_prefix(group)?
+        .strip_prefix(b" start/running, process ")?
+        .strip_suffix(b"\n")?;
+    if !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    core::str::from_utf8(digits)
+        .ok()?
+        .parse::<i32>()
+        .ok()
+        .filter(|&pid| pid > 1)
 }
 
 // The task list can change between readlink(exe) and reading status. A
@@ -237,12 +306,7 @@ fn running(group: &[u8], status: &[u8]) -> bool {
         return false;
     };
     if group == b"xsession/dbus" || group == b"xsession/mthome" {
-        return state
-            .strip_prefix(b" start/running, process ")
-            .and_then(|s| s.strip_suffix(b"\n"))
-            .and_then(|s| core::str::from_utf8(s).ok())
-            .and_then(|s| s.parse::<i32>().ok())
-            .is_some_and(|pid| pid > 1);
+        return main_pid(group, status).is_some();
     }
     state == b" start/running\n"
 }
@@ -276,12 +340,22 @@ mod native {
             len: usize,
         ) -> i32;
         fn up_give(slot: i32) -> i32;
-        fn up_player(row: &Owner);
+        fn up_retire_renderer() -> i32;
+        fn up_exited(slot: i32, timeout: i32) -> i32;
+        fn up_interrupt(slot: i32, pid: i32) -> i32;
+        fn up_diagnose(slot: i32, pid: i32) -> i32;
+        fn up_reconnect(slot: i32, old: i32) -> i32;
+        fn up_joined(slot: i32, row: &Owner) -> i32;
+        fn up_player(rows: &Snapshot);
         fn up_count() -> usize;
         fn up_scan(rows: &mut Snapshot) -> i32;
         fn up_report(label: *const c_char, rows: &Snapshot, count: usize);
         fn up_wait(ms: u32);
-        fn up_fault(pid: i32) -> i32;
+        fn up_fault(slot: i32, pid: i32) -> i32;
+        fn up_key_subscribe() -> i32;
+        fn up_key_ready() -> i32;
+        fn up_key_end(fd: i32, previous: i32, ready: i32) -> i32;
+        fn up_policy_return(slot: i32, row: &Owner) -> i32;
         fn up_probe(slot: usize, row: &Owner);
     }
 
@@ -340,7 +414,7 @@ mod native {
         for (slot, arg) in argv[1..].iter_mut().zip(args) {
             *slot = arg.as_ptr();
         }
-        let mut out = [0u8; 2100];
+        let mut out = [0u8; 3072];
         // SAFETY: fixed NUL-terminated arguments and a live output buffer until waitpid.
         args.len() <= 5
             && unsafe { up_ctl(label.as_ptr(), argv.as_ptr(), out.as_mut_ptr(), out.len()) >= 0 }
@@ -353,7 +427,7 @@ mod native {
             4 => c"group-x",
             5 => c"group-dsme",
             7 => c"group-mce",
-            13 => c"xsession/mthome",
+            n if n == HOME as usize + 1 => c"xsession/mthome",
             _ => return true,
         };
         let args = [
@@ -462,7 +536,7 @@ mod native {
             let rows = sample(
                 100,
                 |s| unsafe { up_scan(s) == 1 },
-                |s| s.playing(pid) && group_ready(13),
+                |s| s.playing(pid) && group_ready(HOME as usize + 1),
                 || unsafe { up_wait(50) },
             );
             let Some(rows) = rows else {
@@ -470,7 +544,7 @@ mod native {
                 return 0;
             };
             // SAFETY: the player is live at Home prestart and has a real guest parent.
-            unsafe { up_player(&rows.owners[PLAYER as usize]) };
+            unsafe { up_player(&rows) };
             if !control(c"player", &[c"status", c"xsession/mprogressindicator"]) {
                 return 0;
             }
@@ -495,6 +569,157 @@ mod native {
         observe(c"session", persistent(), 320) as i32
     }
 
+    fn confirm(slot: i32, label: &CStr, job: &CStr, after: &Snapshot) -> bool {
+        let row = &after.owners[slot as usize];
+        let args = [
+            c"/sbin/initctl".as_ptr(),
+            c"status".as_ptr(),
+            job.as_ptr(),
+            ptr::null(),
+        ];
+        let mut response = [0u8; 192];
+        // SAFETY: fixed argv, bounded output, synchronous status and owner callbacks.
+        let len = unsafe {
+            up_ctl(
+                label.as_ptr(),
+                args.as_ptr(),
+                response.as_mut_ptr(),
+                response.len(),
+            )
+        };
+        len > 0
+            && main_pid(job.to_bytes(), &response[..len as usize]) == Some(row.inner)
+            && unsafe { up_joined(slot, row) == 1 }
+    }
+
+    // Upstart owns the restart policy. The board only renews channels for
+    // a replacement after the previous pidfd signals death.
+    fn rebind(slot: i32, live: &mut Snapshot, test: bool) -> bool {
+        let count = persistent();
+        if !live.ready(count) {
+            return false;
+        }
+        let wm = if slot == COMPOSITOR {
+            // Never let two workers publish to the same X server endpoint.
+            let mut retired = 0;
+            for _ in 0..80 {
+                retired = unsafe { up_retire_renderer() };
+                if retired != 0 {
+                    break;
+                }
+                unsafe { up_wait(10) };
+            }
+            if retired != 1 || unsafe { up_exited(KEYBOARD, 1500) } != 1 {
+                return false;
+            }
+            let pid = unsafe { up_reconnect(COMPOSITOR, live.owners[COMPOSITOR as usize].inner) };
+            if pid <= 1 {
+                return false;
+            }
+            Some(pid)
+        } else {
+            None
+        };
+        let ime = unsafe { up_reconnect(KEYBOARD, live.owners[KEYBOARD as usize].inner) };
+        if ime <= 1 {
+            return false;
+        }
+        let Some(after) = sample(
+            80,
+            |s| unsafe { up_scan(s) == 1 },
+            |s| s.ready(count) && replacement(live, s, wm, ime),
+            || unsafe { up_wait(25) },
+        ) else {
+            return false;
+        };
+        let keyboard = if wm.is_some() {
+            if !confirm(COMPOSITOR, c"wm-rejoined", c"xsession/mcompositor", &after) {
+                return false;
+            }
+            c"ime-followed"
+        } else {
+            c"ime-rejoined"
+        };
+        if !confirm(KEYBOARD, keyboard, c"xsession/meego-im-uiserver", &after) {
+            return false;
+        }
+        *live = after;
+        if test {
+            unsafe { up_wait(600) };
+            if unsafe { up_diagnose(slot, ime) } != 1 {
+                return false;
+            }
+        }
+        true
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn up_monitor(live: &mut Snapshot, test: i32) -> i32 {
+        // Service an observed compositor loss first. In the dedicated test
+        // exercise an isolated keyboard failure, then the dependent pair.
+        let roles = if test == 1 {
+            [KEYBOARD, COMPOSITOR]
+        } else {
+            [COMPOSITOR, KEYBOARD]
+        };
+        for slot in roles {
+            if test == 1
+                && (!live.ready(persistent())
+                    || unsafe { up_interrupt(slot, live.owners[slot as usize].inner) } != 1)
+            {
+                return 0;
+            }
+            match unsafe { up_exited(slot, if test == 1 { 1500 } else { 0 }) } {
+                0 if test == 0 => (),
+                1 if rebind(slot, live, test == 1) => (),
+                _ => return 0,
+            }
+        }
+        1
+    }
+
+    fn policy_recovery() -> bool {
+        let mut before = Snapshot::default();
+        if unsafe { up_scan(&mut before) } != 1 || !before.ready(persistent()) {
+            return false;
+        }
+        for (slot, label, name) in [
+            (TIMED, c"time-restarted", c"xsession/timed"),
+            (CONTEXT, c"context-restarted", c"xsession/policy-cfd"),
+            (KEYS, c"keys-restarted", c"xsession/qmkeyd"),
+        ] {
+            let index = slot as usize;
+            if unsafe { up_fault(slot, before.owners[index].inner) } != 1 {
+                return false;
+            }
+            let Some(after) = sample(
+                60,
+                |rows| unsafe { up_scan(rows) == 1 },
+                |rows| changed(&before, rows, index, false),
+                || unsafe { up_wait(25) },
+            ) else {
+                return false;
+            };
+            unsafe { up_wait(500) };
+            if unsafe { up_policy_return(slot, &after.owners[index]) } != 1
+                || (slot == KEYS
+                    && !key_subscription(
+                        || unsafe { up_key_ready() == 1 },
+                        || unsafe { up_key_subscribe() },
+                        || unsafe { up_wait(25) },
+                        |fd, previous, ready| unsafe {
+                            up_key_end(fd, previous as i32, ready as i32) == 0
+                        },
+                    ))
+                || !control(label, &[c"status", name])
+            {
+                return false;
+            }
+            before = after;
+        }
+        true
+    }
+
     fn recovery() -> bool {
         let mut before = Snapshot::default();
         // SAFETY: the supervisor is the sole caller, after the UI worker has exited.
@@ -507,7 +732,7 @@ mod native {
                 if !control(c"start", &[c"start", c"xsession/clipboard"]) {
                     return false;
                 }
-            } else if unsafe { up_fault(before.owners[CLIPBOARD].inner) } != 1 {
+            } else if unsafe { up_fault(-1, before.owners[CLIPBOARD].inner) } != 1 {
                 return false;
             }
             let Some(after) = sample(
@@ -516,7 +741,7 @@ mod native {
                     up_wait(25);
                     up_scan(rows) == 1
                 },
-                |rows| changed(&before, rows, i == 3),
+                |rows| changed(&before, rows, CLIPBOARD, i == 3),
                 || {},
             ) else {
                 return false;
@@ -535,7 +760,13 @@ mod native {
     #[unsafe(no_mangle)]
     extern "C" fn up_shutdown(replay: i32) -> i32 {
         let stable = observe(c"final", persistent(), 1);
-        let tested = stable && (replay == 0 || recovery());
+        let tested = stable
+            && match replay {
+                0 => true,
+                1 => recovery(),
+                2 => policy_recovery(),
+                _ => false,
+            };
         let stopped = control(c"stop", &[c"stop", c"xomap"]);
         let down = control(c"shutdown", &[c"emit", c"core_shutdown"]);
         let power = control(c"power", &[c"emit", c"dsme_shutdown"]);
@@ -630,34 +861,64 @@ mod tests {
             outer: 34,
             inner: 1,
         };
-        for i in 0..20 {
+        for i in 0..23 {
             s.owners[i] = Owner {
                 outer: 100 + i as i32,
                 inner: 10 + i as i32,
             };
         }
-        assert!(!s.playing(22));
+        assert!(!s.playing(25));
         s.owners[PLAYER as usize] = Owner {
             outer: 89,
             inner: 8,
         };
-        assert!(s.playing(22));
-        assert!(!s.playing(21));
-        assert!(s.matches(20, true));
-        assert!(!s.matches(23, true));
-        assert!(!s.ready(20));
+        assert!(s.playing(25));
+        assert!(!s.playing(24));
+        assert!(s.matches(23, true));
+        assert!(!s.matches(26, true));
+        assert!(!s.ready(23));
         s.owners[PLAYER as usize] = Owner::default();
-        assert!(s.ready(20));
+        assert!(s.ready(23));
+    }
+
+    #[test]
+    fn key_subscription_requires_a_live_peer_and_reopened_input() {
+        let mut samples = [false, false, true].into_iter();
+        assert!(key_subscription(
+            || samples.next().unwrap(),
+            || 9,
+            || {},
+            |fd, previous, current| (fd, previous, current) == (9, false, true)
+        ));
+        assert!(!key_subscription(
+            || true,
+            || -1,
+            || panic!(),
+            |_, _, _| panic!()
+        ));
+        let mut released = false;
+        assert!(!key_subscription(
+            || false,
+            || 7,
+            || {},
+            |fd, _, current| {
+                released = fd == 7 && !current;
+                true
+            }
+        ));
+        assert!(released);
+        assert!(!key_subscription(|| true, || 8, || {}, |_, _, _| false));
     }
 
     #[test]
     fn descriptor_and_peer_contracts() {
+        assert_eq!([TIMED, CONTEXT, KEYS].map(|s| up_channels(s)), [-1; 3]);
         assert_eq!(
             [XORG, COMPOSITOR, KEYBOARD, HOME].map(|s| up_channels(s)),
             [4, 3, 1, 2]
         );
         for slot in 0..SERVICES as i32 {
-            let allowed = matches!(slot, 3 | 7..=12 | 20..=23);
+            let allowed = matches!(slot, 3 | 8 | 10..=12 | 14 | 15 | 23..=26);
             assert_eq!(up_client(slot, slot as u8, 15, 0, 0), i32::from(allowed));
             assert_eq!(up_client(slot, slot as u8 + 1, 15, 0, 0), 0);
             assert_eq!(up_client(slot, slot as u8, 1, 0, 0), 0);
@@ -731,19 +992,77 @@ mod tests {
             outer: 88,
         };
         let mut b = Snapshot::default();
-        assert!(changed(&a, &b, true));
-        assert!(!changed(&a, &b, false));
+        assert!(changed(&a, &b, CLIPBOARD, true));
+        assert!(!changed(&a, &b, CLIPBOARD, false));
         b.owners[CLIPBOARD] = Owner {
             inner: 7,
             outer: 89,
         };
-        assert!(changed(&a, &b, false));
-        assert!(!changed(&a, &b, true));
+        assert!(changed(&a, &b, CLIPBOARD, false));
+        assert!(!changed(&a, &b, CLIPBOARD, true));
         b.owners[0] = Owner {
             inner: 8,
             outer: 90,
         };
-        assert!(!changed(&a, &b, false));
+        assert!(!changed(&a, &b, CLIPBOARD, false));
+    }
+
+    #[test]
+    fn only_matching_graphics_children_can_reattach() {
+        let job = b"xsession/mcompositor";
+        assert_eq!(
+            main_pid(job, b"xsession/mcompositor start/running, process 24\n"),
+            Some(24)
+        );
+        for row in [
+            b"xsession/mcompositor start/spawned, process 24\n".as_slice(),
+            b"xsession/mthome start/running, process 24\n",
+            b"xsession/mcompositor start/running, process +24\n",
+            b"xsession/mcompositor start/running, process 1\n",
+            b"xsession/mcompositor start/running, process 24\nsecond\n",
+        ] {
+            assert_eq!(main_pid(job, row), None);
+        }
+        let mut before = Snapshot::default();
+        let mut after = Snapshot::default();
+        for s in [&mut before, &mut after] {
+            s.owners[COMPOSITOR as usize] = Owner {
+                inner: 23,
+                outer: 90,
+            };
+            s.owners[KEYBOARD as usize] = Owner {
+                inner: 24,
+                outer: 91,
+            };
+        }
+        after.owners[KEYBOARD as usize] = Owner {
+            inner: 25,
+            outer: 92,
+        };
+        assert!(replacement(&before, &after, None, 25));
+        assert!(!replacement(&before, &after, None, 26));
+        assert!(!replacement(&before, &after, Some(23), 25));
+        after.owners[COMPOSITOR as usize] = Owner {
+            inner: 26,
+            outer: 93,
+        };
+        assert!(replacement(&before, &after, Some(26), 25));
+        assert!(!replacement(&before, &after, None, 25));
+        after.owners[KEYBOARD as usize].outer = 91;
+        assert!(!replacement(&before, &after, Some(26), 25));
+        after.owners[KEYBOARD as usize].outer = 92;
+        after.owners[XORG as usize] = Owner {
+            inner: 27,
+            outer: 94,
+        };
+        assert!(!replacement(&before, &after, Some(26), 25));
+        for slot in 0..SERVICES as i32 {
+            assert_eq!(
+                up_replaceable(slot),
+                i32::from(matches!(slot, COMPOSITOR | KEYBOARD))
+            );
+        }
+        assert_eq!(up_replaceable(-1), 0);
     }
 
     #[test]

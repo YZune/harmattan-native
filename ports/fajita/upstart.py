@@ -56,6 +56,18 @@ SHELL = {
     SYSUI: ('ScreenLock', '/usr/bin/sysuid'),
     **dict(list(DESKTOP.items())[8:]),
 }
+TIMED = 'xsession/timed'
+CONTEXT = 'xsession/policy-cfd'
+KEYS = 'xsession/qmkeyd'
+POLICY = {
+    **dict(list(SHELL.items())[:7]),
+    TIMED: ('TimeService', '/usr/bin/timed'),
+    THEME: SHELL[THEME],
+    CONTEXT: ('PolicyContext', '/usr/sbin/pcfd'),
+    **dict(list(SHELL.items())[8:11]),
+    KEYS: ('KeyService', '/usr/sbin/qmkeyd2'),
+    **dict(list(SHELL.items())[11:]),
+}
 FEEDBACK = {
     'xsession/immvibed': ('TouchSense', '/usr/sbin/immvibed'),
     'xsession/ngfd': ('Notification', '/usr/bin/ngfd'),
@@ -74,7 +86,7 @@ def select(retail):
     for path, (source, _) in EXECUTABLES.items():
         retail.include('/'+source, path, executable=True)
     # Startup audio already selects the player, wave and welcome inputs.
-    for path in original.INPUTS | original.SYSTEM_INPUTS | original.DESKTOP_INPUTS | original.SHELL_INPUTS:
+    for path in original.INPUTS | original.SYSTEM_INPUTS | original.DESKTOP_INPUTS | original.SHELL_INPUTS | original.POLICY_INPUTS:
         if path in ('etc/init/'+name+'.conf' for name in (PLAYER, *SIGNALS[:2])):
             continue
         if path != 'etc/init/xsession/dbus.conf':  # Already selected by xsession.
@@ -141,9 +153,14 @@ def system_jobs(result, job):
         result[name] = result[name].replace('start on started xsession', 'start on fajita-home-started')
 
 
-def shell_jobs(result, job, haptics):
+def shell_jobs(result, job, haptics, policy):
     """Follow group-desktop's normal user path without starting private N9 power jobs."""
     programs = {name: SHELL[name] for name in (THEME, APP_LAUNCHER, SYSUI)} | ANIMATION
+    if policy:
+        programs.update({name: POLICY[name] for name in (TIMED, CONTEXT, KEYS)})
+        require('exec /usr/sbin/pcfd -c /etc/pcfd.conf' in job(CONTEXT) and
+                'exec /usr/sbin/qmkeyd2' in job(KEYS) and 'exec $DAEMON $TIMED_OPTS' in job(TIMED),
+                'unexpected policy job arguments')
     if haptics:
         programs.update(FEEDBACK)
     for name, (_, program) in programs.items():
@@ -154,6 +171,10 @@ def shell_jobs(result, job, haptics):
         require(entry in source and sum(s.startswith('stop on ') for s in lines) == 1 and
                 ('respawn limit 3 300' in lines) == (name != PLAYER), 'changed shell job '+name)
         result[name] = COMMON+'\n'.join(lines)+'\nexec /init '+program+'\n'
+    if policy:
+        # The RAM tree prepares the cache and its private aegis directory before login.
+        result[TIMED] += ('pre-start script\n  test -x /usr/bin/timed\n'
+                          '  test -d /var/cache/timed/aegis\nend script\n')
     # The board also checks the socket type and uid before releasing the launcher.
     result[THEME] += ('pre-start exec /bin/busybox ln -sf /var/run/m.mthemedaemon /tmp/m.mthemedaemon\n')
     # Only normal completion following the genuine VIDEO_END will be accepted.
@@ -175,7 +196,7 @@ def shell_jobs(result, job, haptics):
                         '  exec /init --signal "$4"\nend script\n')
 
 
-def desktop_jobs(result, job, *, shell=False, haptics=False):
+def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False):
     """Use the retail X session events without pretending the SGX or cellular stack ran."""
     for name, (_, program) in GRAPHICS.items():
         source = job(name)
@@ -187,7 +208,21 @@ def desktop_jobs(result, job, *, shell=False, haptics=False):
         if name == 'xomap':
             require('-sigstop' in source, 'Xorg readiness not declared')
             lifecycle[lifecycle.index('stop on stopping sgx')] = 'stop on stopping group-x'
-        result[name] = COMMON+'\n'.join(lifecycle)+'\nexec /init '+program+'\n'
+        command = 'exec /init '+program+'\n'
+        if policy and name == 'xsession/mcompositor':
+            # Preserve the N9 respawn branch and its non-blocking event. The
+            # shell execs the adapter so the marker names the actual main PID.
+            condition = 'if [ $UPSTART_JOB_RESPAWNED -eq 1 ]; then'
+            emit = 'initctl emit --no-wait mcompositor-restarted'
+            require(condition in source and emit in ' '.join(source.split()), 'missing compositor restart')
+            command = ('script\n  '+condition+'\n    '+emit+'\n    echo "$$" > /run/wm-restarted\n'
+                       '  fi\n  '+command+'end script\n')
+        if policy and name == 'xsession/meego-im-uiserver':
+            trigger = 'start on mcompositor-restarted'
+            require(trigger in source and 'stop on stopping xsession/mcompositor' in lifecycle,
+                    'missing keyboard dependency')
+            lifecycle.insert(0, trigger)
+        result[name] = COMMON+'\n'.join(lifecycle)+'\n'+command
 
     # The offline pack cannot load until both buses pass ListNames. Leave
     # publication in the original bus job, but request it before Xorg.
@@ -209,13 +244,19 @@ def desktop_jobs(result, job, *, shell=False, haptics=False):
     group = list(original.lines(job('xsession/group-desktop')))
     commands = ['start on XSESSION_DEFAULT_STARTING', 'stop on stopping xsession']
     if shell:
-        shell_jobs(result, job, haptics)
-        commands += ['start --no-wait xsession/mprogressindicator || true',
-                     'start xsession/mthemedaemon || true',
-                     'start xsession/applauncherd PAR1=--boot-mode || true']
+        shell_jobs(result, job, haptics, policy)
+        commands.append('start --no-wait xsession/mprogressindicator || true')
+        if policy:
+            commands.append('start xsession/timed || true')
+        commands.append('start xsession/mthemedaemon || true')
+        if policy:
+            commands.append('start xsession/policy-cfd || true')
+        commands.append('start xsession/applauncherd PAR1=--boot-mode || true')
     commands += ['start xsession/mcompositor || true', 'sleep 1']
     if shell:
         commands.append('start xsession/sysuid || true')
+        if policy:
+            commands.append('start xsession/qmkeyd || true')
     commands.append('sleep 1')
     if shell:
         commands.append('start xsession/mpi-animation || true')
@@ -242,7 +283,7 @@ def desktop_jobs(result, job, *, shell=False, haptics=False):
         result[name] = result[name].replace('start on fajita-home-started', 'start on GROUP_DESKTOP_DONE')
 
 
-def projection(tree, *, system=False, desktop=False, shell=False, haptics=False):
+def projection(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False):
     def job(name):
         return tree.resolve(original.PREFIX+name+'.conf').decode()
 
@@ -274,10 +315,10 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False)
     result[NETWORK] = trigger+'post-start exec /sbin/start xsession/feedengine\n'
     if system:
         system_jobs(result, job)
-    require((not shell or desktop) and (not haptics or shell), 'wrong shell generation')
+    require((not shell or desktop) and (not (haptics or policy) or shell), 'wrong shell generation')
     if desktop:
         require(system, 'desktop requires the system service generation')
-        desktop_jobs(result, job, shell=shell, haptics=haptics)
+        desktop_jobs(result, job, shell=shell, haptics=haptics, policy=policy)
     mandatory = {line.strip() for line in tree.resolve('etc/init.conf').decode().splitlines()}
     selected = ['mandatorybinary /sbin/initctl', 'mandatorybinary /usr/lib/gconf2/gconfd-2',
                 'mandatory /etc/init/xsession/load-launcher.sh']
@@ -287,31 +328,42 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False)
         selected += ['mandatorybinary '+program for _, program in GRAPHICS.values()]
     if shell:
         selected += ['mandatorybinary '+SHELL[n][1] for n in (THEME, SYSUI)]
+    if policy:
+        selected += ['mandatorybinary '+POLICY[n][1] for n in (TIMED, KEYS)]
     selected += ['mandatory /etc/init/'+n+'.conf' for n in result]
     manifest = [line for line in selected if line in mandatory]
-    require(len(manifest) == (31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
+    require(len(manifest) == (35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
     return {ROOT+name+'.conf': value.encode() for name, value in result.items()} | {
         'etc/board-init.conf': ('\n'.join(manifest)+'\n').encode()}
 
 
-def install(tree, *, system=True, desktop=False, shell=False, haptics=False):
+def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False):
     for alias in ('start', 'stop'):
         tree.link('sbin/'+alias, '/sbin/initctl', relative=True)
-    for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics).items():
+    for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy).items():
         tree.file(path, value)
+
+
+RECOVERY_MODES = ('recovery', 'policy-recovery')
+POLICY_MODES = ('policy', *RECOVERY_MODES)
+SHELL_MODES = ('shell', *POLICY_MODES)
+GENERATIONS = ('system', 'desktop', *SHELL_MODES)
 
 
 def check_mode(meta):
     hw = meta.get('hardware') or {}
     generation = meta.get('upstart')
     probes = ('history',)
-    if 'pr13_layer' in meta:
+    if generation in RECOVERY_MODES:
+        require('pr13_layer' not in meta, 'recovery needs a separate replay')
+        probes = ('keyboard',)
+    elif 'pr13_layer' in meta:
         probes = ('media',)
-    elif generation == 'shell':
+    elif generation in SHELL_MODES:
         probes = ('history', 'keyboard', 'feedback')
     elif generation == 'desktop':
         probes = ('history', 'keyboard')
-    require((generation is True or generation in ('system', 'desktop', 'shell')) and meta.get('mode') == 'ui-check' and
+    require((generation is True or generation in GENERATIONS) and meta.get('mode') == 'ui-check' and
             meta.get('probe') in probes and
             meta.get('kernel_release') == linux739.RELEASE and
             hw.get('wifi') is False and hw.get('desktop') and hw.get('mcompositor') and
@@ -330,10 +382,24 @@ def verify(tree, meta):
     if not enabled:
         return
     check_mode(meta)
+    require((b'POLICY restarted=' in tree.resolve('init')) == (meta['upstart'] == 'policy-recovery'),
+            'unexpected policy fault injection')
+    history = meta['upstart'] == 'policy' and meta['probe'] == 'history'
+    require((b'/proc/self/fd/%d/cpu%d/cpu_capacity' in tree.resolve('init')) == history and
+            (b'WM sample=' in tree.resolve('bin/xbridge')) == history,
+            'unexpected history CPU or X observation adapter')
+    recovery = meta['upstart'] == 'recovery'
+    if recovery:
+        require(meta.get('trace_version') == 2 and meta.get('frame_slots') == 2 and meta.get('screen_dma') == 1,
+                'graphics recovery needs the full DMA and scanout trace')
+    require((b'REJOIN injected=' in tree.resolve('init')) == recovery and
+            all((b'/tmp/graphics-ready' in tree.resolve(path)) == recovery for path in ('init', 'bin/xbridge')),
+            'unexpected graphics fault injection')
     for path, (source, digest) in EXECUTABLES.items():
         require(tree.rows[path].mode == 0o100755 and sha(tree.resolve(path)) == digest and
                 meta['sources'][path] == dict(source='/'+source, sha256=digest), 'wrong Upstart program '+path)
-    shell = meta['upstart'] == 'shell'
+    policy = meta['upstart'] in POLICY_MODES
+    shell = meta['upstart'] in SHELL_MODES
     desktop = shell or meta['upstart'] == 'desktop'
     haptics = meta['probe'] == 'feedback'
     require((b'fajita-welcome-ready' in tree.resolve('init')) == shell, 'wrong shell generation')
@@ -343,16 +409,19 @@ def verify(tree, meta):
     inputs = original.INPUTS | (original.SYSTEM_INPUTS if system else {}) | (original.DESKTOP_INPUTS if desktop else {})
     if shell:
         inputs |= original.SHELL_INPUTS
+        require((b'/proc/1/root/dev/input/gpio-keys' in tree.resolve('init')) == policy, 'wrong policy generation')
+        if policy:
+            inputs |= original.POLICY_INPUTS
         if haptics:
             inputs |= original.FEEDBACK_INPUTS
     for path, digest in inputs.items():
         require(sha(tree.resolve(path)) == digest and
                 meta['sources'].get(path) == dict(source='/'+path, sha256=digest), 'wrong Upstart input '+path)
-    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics)
+    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy)
 
 
-def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False):
-    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics)
+def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False):
+    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy)
     for alias in ('sbin/start', 'sbin/stop'):
         require(alias in tree.rows and tree.rows[alias].mode == 0o120777 and
                 tree.target(alias) == 'sbin/initctl', 'unbound initctl alias')
@@ -378,9 +447,123 @@ BUS_NAMES = {
 }
 
 
+def graphics_receipt(text, owners, init, seen, player, process, once):
+    """Tie each replacement to its own handoff, both PID views and the surviving desktop."""
+    wm, ime = 'xsession/mcompositor', 'xsession/meego-im-uiserver'
+    starts = re.findall(r'^WM start=(\d+) renderer=(\d+) hub=(\d+)$', text, re.M)
+    require(len(starts) == text.count('WM start=') == 2, 'expected exactly two render sessions')
+    (old, worker, hub), (new, renderer, same) = [tuple(map(int, row)) for row in starts]
+    require(old == owners[wm][1] and hub == same and
+            process('Freedreno', '/bin/gles-worker', 1000, r'libgallium-25\.2\.7\.so') == worker and
+            process('AppGLHub', '/bin/app-gles-hub', 1000, r'ld-musl-aarch64\.so\.1') == hub,
+            'wrong initial graphics processes')
+    reserved = {v[1] for v in owners.values()} | {player}
+    require(len({worker, renderer, hub}) == 3 and not {worker, renderer, hub} & reserved,
+            'renderer was reused or collided with a service')
+    reserved.update((worker, renderer, hub))
+    rows = re.findall(r'^REJOIN owner=(\S+) outer=(\d+) inner=(\d+) parent=(\d+)$', text, re.M)
+    require([row[0] for row in rows] == [ime, wm, ime], 'wrong keyboard restart sequence')
+    controls = {}
+    identities = []
+    for (name, outer, inner, parent), label in zip(rows, ('ime-rejoined', 'wm-rejoined', 'ime-followed'), strict=True):
+        outer, inner = int(outer), int(inner)
+        require(int(parent) == init and outer > 1 and outer not in seen and inner > 1 and inner not in reserved,
+                'reused graphics identity '+name)
+        seen.append(outer)
+        reserved.add(inner)
+        identities.append((outer, inner))
+        controls[label] = f'{name} start/running, process {inner}'
+    (first_outer, first), (wm_outer, second), (ime_outer, third) = identities
+    replacements = {wm: identities[1], ime: identities[2]}
+    for label, pid in (('Recovered IME', first), ('Recovered WM', second), ('Dependent IME', third)):
+        require(re.findall(r'^\[OK\] '+label+r' owner rc=0\n(\d+)$', text, re.M) == [str(pid)],
+                'wrong bus owner after graphics restart '+label)
+    events = [f'REJOIN injected={ime} pid={owners[ime][1]}',
+              f'REJOIN job={ime} pid={first} group=ui channels=0',
+              f'REJOIN owner={ime} outer={first_outer} inner={first} parent={init}',
+              f'REJOIN injected={wm} pid={old}', f'REJOIN retired={worker} idle=1',
+              f'REJOIN job={wm} pid={second} group=ui channels=2',
+              f'REJOIN job={ime} pid={third} group=ui channels=0',
+              f'REJOIN event=mcompositor-restarted pid={second}',
+              f'REJOIN owner={wm} outer={wm_outer} inner={second} parent={init}',
+              f'REJOIN owner={ime} outer={ime_outer} inner={third} parent={init}', 'REJOIN ready=1']
+    require(re.findall('^REJOIN .*$', text, re.M) == events, 'unexpected graphics handoff')
+    require(process('RestartedKeyboard', GRAPHICS[ime][1], 1000, r'libmeego-keyboard\.so') ==
+            process('RestartedRaster', GRAPHICS[ime][1], 1000, r'libfajita-raster\.so') == first,
+            'wrong independent keyboard restart')
+    require(new == replacements[wm][1] and
+            process('RecoveredCompositor', GRAPHICS[wm][1], 1000, r'libmcompositor\.so\.1') ==
+            process('RecoveredSwipe', GRAPHICS[wm][1], 1000, r'libnokiaswipeextension\.so') ==
+            process('RecoveredGraphics', GRAPHICS[wm][1], 1000, r'libGLESv2\.so') == new and
+            process('RecoveredFreedreno', '/bin/gles-worker', 1000, r'libgallium-25\.2\.7\.so') == renderer,
+            'wrong replacement compositor or renderer')
+    require(process('Keyboard', GRAPHICS[ime][1], 1000, r'libmeego-keyboard\.so') ==
+            process('KeyboardRaster', GRAPHICS[ime][1], 1000, r'libfajita-raster\.so') == replacements[ime][1],
+            'wrong replacement keyboard')
+    order = ['MPI reaped=1', 'MPI eos=1 errors=0', 'PROCESS InitialKeyboard ', *events[:2],
+             'UP control=ime-rejoined ', 'UP end=ime-rejoined', events[2], '[OK] Recovered IME owner ',
+             events[3], 'WM gl_log ', events[4], events[5], f'WM start={new} renderer={renderer} hub={hub}',
+             events[6], 'UP control=wm-rejoined ', 'UP end=wm-rejoined', events[7], events[8],
+             'UP control=ime-followed ', 'UP end=ime-followed', events[9], '[OK] Recovered WM owner ',
+             '[OK] Dependent IME owner ', events[10], 'WM key_shadow=note ', 'WM key_shadow=text ', 'UP init=final ']
+    points = [text.find(item) for item in order]
+    require(min(points) >= 0 and points == sorted(points), 'graphics probe did not follow reattachment')
+    return replacements, controls
+
+
+def check_phone_handoff(text, events):
+    """Require direct X observations plus a real unmap/remap of the retained Phone window."""
+    rows = re.findall(r'^WM sample=call-history (.*)$', text, re.M)
+    frames = re.findall(r'^UI_TEST image=\d+ label=phone front=call-history window=([0-9a-f]+) ', text, re.M)
+    require(len(frames) == 1 and len(rows) == 3, 'missing Phone handoff samples')
+    window = frames[0]
+    for row, state in zip(rows, (2, 0, 2), strict=True):
+        require(re.fullmatch(rf'id={window} listed=[01] state={state}', row),
+                'wrong Phone window or X map state')
+    # The guest's masked sysfs used to make the launcher fall back to
+    # the first allowed core. Compare with the board's measured fast set.
+    masks = re.findall(r'^CPU render_mask=([0-9a-f]+) clients=5$', text, re.M)
+    pins = re.findall(r'^CPU phone=\d+ core=([0-7]) threads=[1-9]\d*$', text, re.M)
+    require(len(masks) == len(pins) == 1 and int(masks[0], 16) & (1 << int(pins[0])),
+            'Phone did not inherit a high capacity core')
+    # The first two swipes leave the same client. Only the downward
+    # close must produce an UnmapNotify, before the next open request.
+    xid = int(window, 16)
+    actions = [e for e in events if e['kind'] == 'step' and e['action'] == 7 and e['window'] == xid]
+    changes = [e for e in events if e['kind'] in ('map', 'unmap', 'destroy') and e['window'] == xid]
+    require(xid and len(actions) == 3 and [e['kind'] for e in changes] == ['map', 'unmap', 'map'],
+            'missing Phone close or window replaced')
+    first, close, last = actions
+    mapped, hidden, reopened = changes
+    opens = [e for e in events if e['kind'] == 'step' and close['seq'] < e['seq'] < last['seq']]
+    require(len(opens) == 1 and opens[0]['action'] == 6 and
+            mapped['seq'] < first['seq'] < close['seq'] < hidden['seq'] < opens[0]['seq'] <
+            reopened['seq'] < last['seq'], 'wrong Phone close and reopen order')
+
+
+def desktop_service_report(text, verified):
+    """Leave the common desktop check its single pre-fault POLICY observation."""
+    if not verified or 'policy_recovery' not in verified:
+        return text
+    # receipt() already checked all three individual replacements and the
+    # reconnect. No other status or process exit may be hidden here.
+    report, removed = re.subn(r'^POLICY (?:restarted|reopened)=.*\n', '', text, flags=re.M)
+    require(removed == 4, 'unexpected service recovery report count')
+    return report
+
+
 def receipt(text, meta):
     """Match initctl's view, kernel namespace IDs, mappings and the two bus observers."""
-    shell = meta.get('upstart') == 'shell'
+    policy_test = meta.get('upstart') == 'policy-recovery'
+    if not policy_test:
+        require(not re.search(r'^(?:POLICY (?:restarted|reopened)=|(?:PROCESS|OWNER) Renewed)', text, re.M),
+                'unexpected policy restart')
+    rejoin = meta.get('upstart') == 'recovery'
+    if not rejoin:
+        require(not re.search(r'^(?:REJOIN |(?:PROCESS|OWNER) (?:Recovered|RestartedKeyboard|RestartedRaster|InitialKeyboard|InitialRaster))', text, re.M),
+                'unexpected graphics restart')
+    policy = meta.get('upstart') in POLICY_MODES
+    shell = meta.get('upstart') in SHELL_MODES
     desktop = shell or meta.get('upstart') == 'desktop'
     haptics = shell and meta.get('probe') == 'feedback'
     if not desktop:
@@ -413,9 +596,10 @@ def receipt(text, meta):
     services = DESKTOP if desktop else HANDOFF if system else SERVICES
     groups = DESKTOP_GROUPS if desktop else SYSTEM_GROUPS if system else GROUPS
     if shell:
-        services = SHELL | (FEEDBACK if haptics else {})
+        services = (POLICY if policy else SHELL) | (FEEDBACK if haptics else {})
         groups = (*SHELL_GROUPS, PLAYER, PLAYER_RESULT)
-    routes = BUS_NAMES | {'dsme': 'system com.nokia.dsme', 'mce': 'system com.nokia.mce',
+    routes = BUS_NAMES | {CONTEXT: 'system com.nokia.policy.pcfd',
+                          'dsme': 'system com.nokia.dsme', 'mce': 'system com.nokia.mce',
                           'sensord': 'system com.nokia.SensorService',
                           'xsession/mcompositor': 'session org.maemo.mcompositor.context'}
     modules = {'dbus': r'libexpat\.so', 'xsession/dbus': r'libexpat\.so',
@@ -427,11 +611,14 @@ def receipt(text, meta):
     modules.update({THEME: r'libQtSvg\.so\.4', APP_LAUNCHER: r'libapplauncherd\.so',
                     SYSUI: r'libsysuid-screenlock-nokia\.so', 'xsession/immvibed': r'pparam_Maemo_RM-696\.so',
                     'xsession/ngfd': r'libngfd_dbus\.so', 'xsession/mfeedbackd': r'libmeegofeedback-vibra\.so'})
+    modules.update({TIMED: r'libtimed\.so\.0', CONTEXT: r'libcontextprovider\.so\.0', KEYS: r'libQtNetwork\.so\.4'})
     seen = [init]
     if not system:
         seen.extend(process(role, '/bin/dbus-daemon', 1000) for role in ('SystemBus', 'SessionBus'))
     owners = {}
     for name, (role, program) in services.items():
+        if rejoin and role == 'Keyboard':
+            role = 'InitialKeyboard'
         pid = process(role, program, 1000, modules.get(name, r'[^ ]+'))
         if name in routes:
             once('BUS '+routes[name]+' ', f'pid={pid} other=0')
@@ -448,7 +635,7 @@ def receipt(text, meta):
         once('SENSOR ready=', r'1 wait=\d+')
         accel = once('DSP accelerometer=', r'input([0-9]|1[0-5])/event\1')
         once('SENSOR input=', f'{accel[1]} poll=1')
-        order = [owners[name][1] for name in list(services)[:13 if shell else 10 if desktop else 6]]
+        order = [owners[name][1] for name in list(services)[:16 if policy else 13 if shell else 10 if desktop else 6]]
         require(order == sorted(order), 'wrong system start order')
     require(len(set(seen)) == len(seen) and len({i for _, i in owners.values()}) == len(owners) and
             min(i for _, i in owners.values()) > 1, 'duplicate or invalid service owner')
@@ -458,10 +645,11 @@ def receipt(text, meta):
             once('DESK job='+name+' ', f'pid={owners[name][1]} group=ui channels={count}')
         require(process('Swipe', GRAPHICS['xsession/mcompositor'][1], 1000, r'libnokiaswipeextension\.so') == wm and
                 process('XInput', GRAPHICS['xomap'][1], 1000, r'mtev\.so') == x and
-                process('KeyboardRaster', GRAPHICS['xsession/meego-im-uiserver'][1], 1000,
+                process('InitialRaster' if rejoin else 'KeyboardRaster', GRAPHICS['xsession/meego-im-uiserver'][1], 1000,
                         r'libfajita-raster\.so') == ime, 'inconsistent desktop modules')
         once('X pid=', rf'{x} Home pid={home} bridge pid=\d+')
-        once('WM start=', rf'{wm} renderer=\d+ hub=\d+')
+        if not rejoin:
+            once('WM start=', rf'{wm} renderer=\d+ hub=\d+')
         ready = int(once('DESK ready ms=', r'(\d+)')[1])
         welcome = int(once('MPI welcome=', r'1 ms=(\d+)')[1])
         require(0 < ready < welcome and 6000 <= welcome < 8000, 'incorrect group-desktop event timing')
@@ -481,6 +669,12 @@ def receipt(text, meta):
         once('DESK normal pid=', f'{owners[APP_LAUNCHER][1]} sent=1')
         once('DESK job='+PLAYER+' ', f'pid={player} group=default channels=2')
         extra = {THEME: 'default', APP_LAUNCHER: 'apps', SYSUI: 'ui'}
+        if policy:
+            timed = owners[TIMED][1]
+            require(process('TimeDevice', POLICY[TIMED][1], 1000, r'libfajita-time-device\.so') == timed and
+                    re.findall(r'^\[OK\] PR1\.3 timed owner rc=0\n(\d+)$', text, re.M) == [str(timed)],
+                    'wrong time adapter or D-Bus owner')
+            once('POLICY input=', '1 manager=1 context=1')
         if haptics:
             extra.update(dict.fromkeys(FEEDBACK, 'default'))
             pids = [owners[n][1] for n in FEEDBACK]
@@ -491,7 +685,42 @@ def receipt(text, meta):
     launcher = [owners[name][1] for name in list(SERVICES)[1:-1]]
     require(launcher == sorted(launcher), 'wrong load-launcher order')
 
+    replacements, controls = {}, {}
+    if rejoin:
+        replacements, controls = graphics_receipt(text, owners, init, seen, player, process, once)
     recovery = {}
+    if policy_test:
+        known = {i for _, i in owners.values()} | {player}
+        order = ['UP end=final']
+        for name, label, role in ((TIMED, 'time', 'RenewedTime'), (CONTEXT, 'context', 'RenewedContext'),
+                                  (KEYS, 'keys', 'RenewedKeys')):
+            marker = 'POLICY restarted='+name+' '
+            row = once(marker, rf'old={owners[name][1]} outer=(\d+) inner=(\d+) parent={init}')
+            outer, inner = map(int, row.groups())
+            require(outer > 1 and outer not in seen and inner not in known and
+                    process(role, POLICY[name][1], 1000, modules[name]) == inner,
+                    'wrong replacement policy owner '+name)
+            seen.append(outer)
+            known.add(inner)
+            order.extend((marker, 'PROCESS '+role+' '))
+            if name == TIMED:
+                require(process('RenewedClock', POLICY[name][1], 1000, r'libfajita-time-device\.so') == inner,
+                        'time device not reloaded')
+            if name == KEYS:
+                reopened = once('POLICY reopened=', rf'1 peer={inner} previous=([01])')
+                order.append('POLICY reopened=1')
+            else:
+                owner = f'[OK] Renewed {label} owner rc=0'
+                require(re.findall('^'+re.escape(owner)+r'\n(\d+)$', text, re.M) == [str(inner)],
+                        'missing new bus owner '+name)
+                order.append(owner)
+            phase = label+'-restarted'
+            recovery[phase] = (None, f'{name} start/running, process {inner}')
+            order.append('UP control='+phase+' ')
+        points = [text.find(item) for item in order]
+        require(min(points) >= 0 and points == sorted(points) and
+                len(re.findall('^POLICY ', text, re.M)) == 5,
+                'unexpected policy fault sequence')
     if meta['probe'] == 'history':
         known = {i for _, i in owners.values()}
         for step, name in enumerate(('again1', 'again2', 'again3', 'limited', 'manual')):
@@ -514,20 +743,21 @@ def receipt(text, meta):
     release = 'desktop' if desktop else 'home'
     power = ('power',) if system else ()
     startup = ('player', 'welcome') if shell else ()
-    blocks = ('before', 'level', 'system', *early, release, *startup, 'session', 'final', *recovery,
+    blocks = ('before', 'level', 'system', *early, release, *startup, 'session', *controls, 'final', *recovery,
               'stop', 'shutdown', *power, 'stopped')
     counts = dict(before=0, system=2 if system else 1, buses=3, x=4, dsme=4+desktop, devices=6+desktop,
                   session=len(owners), final=len(owners), stopped=0)
     expected, offset = [], 0
     stop = 'xomap stop/waiting' if desktop else 'xsession stop/waiting'
     for phase in blocks:
+        current = owners | replacements if phase == 'final' else owners
         if phase == ('welcome' if shell else 'session' if desktop else 'home') and meta['probe'] == 'media':
             from core.pr13.media_actions import mounts
             expected.append(f'UP media={len(mounts(True))} ro=1')
         if phase in counts:
             expected.append(f'UP init={phase} outer={init} inner=1 parent=1')
             active = set(list(owners)[:counts[phase]])
-            for name, (outer, inner) in owners.items():
+            for name, (outer, inner) in current.items():
                 if name in active:
                     expected.append(f'UP owner={phase} job={name} outer={outer} inner={inner} parent={init}')
         if phase in recovery and recovery[phase][0]:
@@ -538,11 +768,14 @@ def receipt(text, meta):
         require(match, 'failed or out-of-order initctl '+phase)
         offset += match.end()
         lines = match[1].splitlines()
+        if phase in controls:
+            require(lines == [controls[phase]], 'unconfirmed graphics recovery '+phase)
+            continue
         if phase == 'player':
             require(lines == [PLAYER+' start/running, process '+str(player)], 'wrong player job')
             continue
         if phase in recovery:
-            require(lines == [recovery[phase][1]], 'unconfirmed clipboard recovery '+phase)
+            require(lines == [recovery[phase][1]], 'unconfirmed recovery '+phase)
             continue
         if phase not in counts:
             require(lines == ([stop] if phase == 'stop' else []), 'unexpected '+phase+' output')
@@ -552,7 +785,7 @@ def receipt(text, meta):
         for name, state in states.items():
             wanted = 'stop/waiting'
             if name in active:
-                wanted = 'start/running, process '+str(owners[name][1])
+                wanted = 'start/running, process '+str(current[name][1])
             elif shell and name == PLAYER and phase == 'session':
                 require(state in ('stop/waiting', 'start/running, process '+str(player)), 'wrong animation owner')
                 continue
@@ -596,7 +829,12 @@ def receipt(text, meta):
     order = [text.find(point) for point in points]
     require(min(order) >= 0 and order == sorted(order), 'wrong Upstart handoff order')
     result = dict(guest_pid=1, services=list(owners), jobs_stopped=len(owners)+len(groups),
-                  clipboard_recovery=bool(recovery), media_binds=meta.get('probe') == 'media')
+                  clipboard_recovery=meta['probe'] == 'history', media_binds=meta.get('probe') == 'media')
+    if policy_test:
+        result['policy_recovery'] = [TIMED, CONTEXT, KEYS]
+        result['key_input_before_subscription'] = reopened[1] == '1'
+    if rejoin:
+        result['graphics_recovery'] = list(replacements)
     if haptics:
         result['feedback_owner'] = owners['xsession/immvibed']
     return result
@@ -627,7 +865,7 @@ def trace(rootfs, out):
         text = data.decode('utf-8')
         refs = list(original.edges(text))
         edges.extend((name, action, target) for action, target in refs)
-        role = 'service' if name in SHELL | FEEDBACK | ANIMATION else 'group' if name in SHELL_GROUPS else 'excluded'
+        role = 'service' if name in POLICY | FEEDBACK | ANIMATION else 'group' if name in SHELL_GROUPS else 'excluded'
         variables = sorted(set(re.findall(r'\$\{?([A-Z][A-Z0-9_]+)', '\n'.join(original.lines(text)))))
         jobs.append((name, queues[path], role, sha(data), ' '.join(variables)))
     for script in (original.RC, original.FIFO):

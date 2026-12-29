@@ -51,6 +51,11 @@ SHELL_INPUTS = {
     'etc/init/xsession/mwelcome.conf': '88c9bc82e9c6b45d182fbb77891fd788eb9303b63c5dff3e57606ac1b6952f67',
     'etc/init/xsession/signal-applauncherd.conf': '87d84fea259ee55b8232583db62fe60389594ff2403f541ed6ea5e308659ac55',
 }
+POLICY_INPUTS = {
+    'etc/init/xsession/timed.conf': 'e637c41263899d1186f7e958665891ace09e8ad7c49426577d4d90be7063a9e0',
+    'etc/init/xsession/policy-cfd.conf': '3a5bb767852730cacbb99d5a05ea9329f0c7910a793afc1d62f6f917f046d5a5',
+    'etc/init/xsession/qmkeyd.conf': 'f9f3485499d9b5e70ae26867d4d9cb9b7b42792817ae1ffdcff6bb301130fdc4',
+}
 FEEDBACK_INPUTS = {
     'etc/init/xsession/immvibed.conf': '765c1357df55690642390f50dd58e77fa35009c8d3f6ae7360840c9005f4480e',
     'etc/init/xsession/ngfd.conf': '25cec0d3bd054914ab5ed5b3f9c1910ddd74535d53aed413b2f21313d6fc9685',

@@ -87,8 +87,15 @@ static void prepare_screen_fds(void) {
 }
 
 static void pass_screen_fds(const char *program) {
+#ifdef PR13_UPSTART
+    /* X startup requires the shared endpoints. The bridge has taken the
+     * raster buffer by the time a replacement renderer uses its socket. */
+    if (raster_fd < 0 && !screen_renderer)
+        return;
+#else
     if (raster_fd < 0)
         return;
+#endif
     if (!strcmp(program, "/usr/bin/Xorg")) {
         pass_gles_fd(render_pair[0], SCREEN_RENDER_FD);
         pass_gles_fd(scan_pair[0], SCREEN_SCAN_FD);
@@ -142,8 +149,8 @@ static void bind_gles(const char *program) {
 static pid_t launch(const char *, char *const []);
 #ifdef PR13_UPSTART
 extern int up_graphics(int);
-enum { UP_X = 3, UP_THEME = 7, UP_LAUNCHER = 8, UP_WM = 9, UP_SYSUI = 10, UP_IME = 11,
-       UP_HOME = 12, UP_IMM = 20, UP_NGF = 21, UP_MFD = 22, UP_PLAYER = 23 };
+enum { UP_X = 3, UP_TIMED = 7, UP_THEME, UP_CONTEXT, UP_LAUNCHER, UP_WM, UP_SYSUI, UP_KEYS,
+       UP_IME, UP_HOME, UP_IMM = 23, UP_NGF, UP_MFD, UP_PLAYER };
 extern int up_welcome(void);
 #endif
 
@@ -166,8 +173,10 @@ static int start_renderer(int startup) {
                           (char *[]){"/bin/gles-worker", NULL});
 #ifdef SHARED_SCREEN
     screen_renderer = 0;
+#ifndef PR13_UPSTART
     if (!startup && raster_fd >= 0)
         close(render_pair[1]);
+#endif
 #endif
     if (startup) {
         mpi_worker = worker;
@@ -353,4 +362,8 @@ static void poll_compositor(int final) {
     if (final)
         say("WM gl_log lines=%u skipped=%u complete=%d\n", gl_report.lines, gl_report.skipped,
             !gl_report.incomplete);
+#ifdef PR13_UPSTART
+    if (final)
+        wm = gl = (struct gl_input){0};
+#endif
 }

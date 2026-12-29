@@ -1335,7 +1335,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                 'unexpected display filter report')
         require(re.findall(r'^Power key available=(.*)$', text, re.M) == ['1'], 'missing power key device')
         if meta['hardware'].get('desktop'):
-            retail_ui.check_desktop_services(text, fixtures=bool(meta.get('apps_check')))
+            services = upstart.desktop_service_report(text, upstart_info)
+            retail_ui.check_desktop_services(services, fixtures=bool(meta.get('apps_check')))
             retail_ui.check_mode_services(text)
         if meta['mode'] == 'ui-check':
             game = meta.get('angry_birds', False)
@@ -1368,7 +1369,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         import compositor
         import desktop
         import message_bus
-        result['retail_ui']['compositor'] = compositor.check_runtime(text, meta['mode'] == 'ui-check')
+        result['retail_ui']['compositor'] = compositor.check_runtime(
+            text, meta['mode'] == 'ui-check', recovery=meta.get('upstart') == 'recovery')
         result['retail_ui']['launcher'] = launcher.check_runtime(text, meta)
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
         result['retail_ui']['audio'] = retail_ui.pulse_service.check_runtime(text)
@@ -1383,7 +1385,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             linux739.check_launch_metrics(text)
             linux739.check_boost(text, replay=(meta['mode'] == 'ui-check'))
         result['retail_ui']['startup_animation'] = startup_audio.check_animation(
-            text, dispatched=meta.get('mpi_stop_dispatch', False), supervised=meta.get('upstart') == 'shell')
+            text, dispatched=meta.get('mpi_stop_dispatch', False), supervised=meta.get('upstart') in upstart.SHELL_MODES)
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = retail_ui.feedback.enabled(meta)
         result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics)
@@ -1412,7 +1414,12 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     events = [] if check_queue or 'module_trials' in meta or 'live_session' in meta else None
     if 'trace_version' in meta:
         import replay_trace
-        result['ui_trace'] = replay_trace.check(session, text, version=meta['trace_version'], retain=events)
+        restart = (result['retail_ui']['compositor'] if upstart_info and upstart_info.get('graphics_recovery')
+                   else None)
+        result['ui_trace'] = replay_trace.check(session, text, version=meta['trace_version'], retain=events,
+                                                restart=restart)
+        if meta.get('upstart') == 'policy' and meta.get('probe') == 'history':
+            upstart.check_phone_handoff(text, events)
         if check_queue:
             linux739.check_read_queue(events)
     else:
@@ -1516,6 +1523,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                                                    replay=meta['mode'] == 'ui-check')
                 if inputs:
                     timing['screen_dma'] = inputs
+                    if upstart_info and upstart_info.get('graphics_recovery'):
+                        graphics = result['retail_ui']['compositor']
+                        require(inputs['published'] >= graphics['swaps_at_least'] +
+                                graphics['before_restart']['swaps_at_least'],
+                                'replacement renderer did not publish to Xorg')
                 if meta.get('trace_version') == 2:
                     replay_trace.check_timing(events, timing)
                 if meta.get('page_flip'):

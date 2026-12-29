@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Upstart replaces the old fork/exec parent. Pass the same per-client
- * descriptors once, over a root-only socket in the volatile /run. */
+ * descriptors once per verified process over a root-only socket in /run. */
 extern int up_channels(int);
 extern int up_client(int, unsigned char, int, unsigned, unsigned);
 /* A listener per role allows the original --no-wait player and the theme
  * process to connect in either order without exchanging descriptors. */
 static int jobs_socket[UP_COUNT];
+extern int up_replaceable(int);
+static int jobs_handle[UP_COUNT];
 
 static struct sockaddr_un jobs_address(int slot) {
     struct sockaddr_un address = {.sun_family = AF_UNIX};
@@ -15,6 +17,7 @@ static struct sockaddr_un jobs_address(int slot) {
 
 static int jobs_listen(void) {
     for (int slot = 0; slot < UP_COUNT; slot++) {
+        jobs_handle[slot] = -1;
         if (!*up_names[slot] || up_channels(slot) < 1)
             continue;
         struct sockaddr_un address = jobs_address(slot);
@@ -88,9 +91,19 @@ static int jobs_attach(int client, int slot, int *fds) {
         if (wrote < 1)
             return 0;
     }
-    if (!jobs_packet(client, slot, fds, 1))
+    int watched = up_replaceable(slot);
+    int handle = watched ? syscall(SYS_pidfd_open, peer.pid, 0) : -1;
+    if ((watched && handle < 0) || !jobs_packet(client, slot, fds, 1)) {
+        if (handle >= 0)
+            close(handle);
         return 0;
-    say("DESK job=%s pid=%d group=%s channels=%d\n", up_names[slot], peer.pid, group ? group : "default", up_channels(slot)-1);
+    }
+    int again = jobs_handle[slot] >= 0;
+    if (again)
+        close(jobs_handle[slot]);
+    jobs_handle[slot] = handle;
+    say("%s job=%s pid=%d group=%s channels=%d\n", again ? "REJOIN" : "DESK", up_names[slot],
+        peer.pid, group ? group : "default", up_channels(slot)-1);
     return peer.pid;
 }
 
@@ -138,6 +151,8 @@ int up_give(int slot) {
     if (fds[0] >= 0)
         close(fds[0]);
     close(client);
+    if (pid > 1 && up_replaceable(slot))
+        return pid;
     close(jobs_socket[slot]);
     jobs_socket[slot] = -1;
     struct sockaddr_un address = jobs_address(slot);
