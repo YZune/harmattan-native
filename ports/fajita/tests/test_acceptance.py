@@ -94,6 +94,10 @@ with host_work.session(root, 'batch') as batch:
                                   compare_with=None, replay_739=None if power else 'appgl',
                                   power_check=power, run_id=None, build_cache=None)
 
+    def build(self, args, assemble):
+        with jobs.image_output(args) as build:
+            assemble(build)
+
     def assembled(self, args):
         args.out.mkdir()
         write = getattr(args, 'write_product', jobs.image_store.write_product)
@@ -108,7 +112,7 @@ with host_work.session(root, 'batch') as batch:
             raise KeyboardInterrupt
         for power in (True, False):
             with self.assertRaises(KeyboardInterrupt):
-                jobs.build_replay(self.replay(power=power), interrupted)
+                self.build(self.replay(power=power), interrupted)
             self.assertEqual(list(self.out.iterdir()), [])
             self.out.rmdir()
         self.assertFalse(self.registry.exists())
@@ -128,7 +132,7 @@ with host_work.session(root, 'batch') as batch:
                 meta = dict(sha256=sha(b'boot'), hardware=dict(sha256=sha(b'pack')))
                 (build.out/'manifest.json').write_text(json.dumps(meta))
 
-            jobs.build_replay(args, assemble)
+            self.build(args, assemble)
             self.assertEqual(jobs.image_store.recover(args.out, objects), 0)
         self.assertEqual(len(list(objects.iterdir())), 3)
 
@@ -150,9 +154,9 @@ with host_work.session(root, 'batch') as batch:
             self.assembled(build)
 
         with patch.object(verify, 'check_retail_build', return_value=(dict(run_id='old', usb_id='paired'), {}, 1)), \
-                patch.object(jobs.host_resources, 'check_space') as space:
-            jobs.build_replay(args, cold)
-        space.assert_called_once_with(args.out, 0.5, args.build_cache, 0)
+                patch.object(jobs.host_resources, 'reserve_space', wraps=jobs.host_resources.reserve_space) as space:
+            self.build(args, cold)
+        space.assert_called_once_with(args.out, 0.5, args.build_cache, 0, store=None)
         self.assertEqual(list(args.build_cache.iterdir()), [marker])
 
     def test_power_and_ram_comparisons_only_remove_identical_verified_copies(self):
@@ -171,14 +175,108 @@ with host_work.session(root, 'batch') as batch:
                 with patch.object(verify, 'check_retail_build', return_value=(meta, {}, 1)) as check:
                     if mismatch:
                         with self.assertRaisesRegex(ValueError, 'changed rebuild'):
-                            jobs.build_replay(args, self.assembled)
+                            self.build(args, self.assembled)
                         self.assertEqual((self.out/'unmatched/boot.img').read_bytes(), b'boot')
                         self.assertFalse((self.out/'matched.json').exists())
                     else:
-                        jobs.build_replay(args, self.assembled)
+                        self.build(args, self.assembled)
                         self.assertEqual({p.name for p in self.out.iterdir()},
                                          {'reference.json', 'rebuild.json', 'matched.json'})
                     self.assertEqual(check.call_count, 2)
                 self.assertTrue((ref/'request.json').is_file())
                 self.assertTrue((ref/'boot.img').is_file())
                 self.assertFalse(self.registry.exists())
+
+    def test_desktop_and_radio_across_52_runs_keep_five_unique_packs(self):
+        from image import sha
+        root = self.root/'artifacts'
+        objects = root/jobs.image_store.DIRECTORY
+        packs = set()
+        boots = set()
+        for index in range(52):
+            args = self.replay()
+            args.replay_739 = None
+            args.wcn_739 = 'voice' if index else None
+            args.out = root/f'batch-{index//4}'/f'run-{index}'
+            args.run_id = f'fixed-{index}' if index % 2 else None
+            with jobs.image_output(args) as build:
+                build.out.mkdir()
+                boot = f'boot-{index}'.encode()
+                pack = f'pack-{index % 5}'.encode()
+                build.write_product(build.out/'boot.img', boot)
+                build.write_product(build.out/'hardware.gz', pack)
+                if index >= 5:
+                    self.assertTrue((build.out/'hardware.gz').samefile(objects/sha(pack)))
+                meta = dict(sha256=sha(boot), hardware=dict(sha256=sha(pack)))
+                jobs.record(build.out/'manifest.json', meta)
+            packs.add((args.out/'hardware.gz').stat().st_ino)
+            boots.add((args.out/'boot.img').stat().st_ino)
+            self.assertEqual(jobs.image_store.recover(args.out), 0)
+        self.assertEqual((len(packs), len(boots)), (5, 52))
+        self.assertEqual(len(list(objects.iterdir())), 52*2+5)
+        self.assertFalse(self.registry.exists())
+
+    def test_resident_generated_envelopes_share_storage_but_keys_remain_private(self):
+        from image import sha
+        import rom
+        objects = self.root/jobs.image_store.DIRECTORY
+        for standalone in (False, True):
+            args = self.replay()
+            args.replay_739 = None
+            args.out = self.root/('candidate' if standalone else 'rehearsal')
+            args.standalone_a = rom.MIN_SEED if standalone else None
+            args.rehearse_rom = not standalone
+            args.companion = True
+            with jobs.image_output(args) as build:
+                build.out.mkdir()
+                key = args.out/'companion.key'
+                key.write_bytes(b'key')
+                key.chmod(0o600)
+                build.write_product(build.out/'boot.img', b'boot')
+                hw = dict(sha256=sha(b'pack'), bytes=4, resident=True)
+                hw['rom'] = rom.save(build.out, b'pack', hw, source='partition' if standalone else 'usb',
+                                     seed=args.standalone_a, write_product=build.write_product)
+                jobs.record(build.out/'manifest.json', dict(hardware=hw, sha256=sha(b'boot'),
+                                                            mode='standalone' if standalone else 'panel'))
+            self.assertEqual(key.stat().st_nlink, 1)
+            self.assertFalse((objects/sha(b'key')).exists())
+            self.assertFalse('companion.key' in json.loads((args.out/'image-set.json').read_bytes()))
+            self.assertEqual(jobs.image_store.recover(args.out), 0)
+        self.assertTrue((self.root/'candidate/system_b.img').samefile(self.root/'rehearsal/system_b.img'))
+        self.assertTrue((self.root/'candidate/boot.img').samefile(self.root/'rehearsal/boot.img'))
+
+    def test_scratch_copies_share_only_a_live_lease_and_leave_no_store(self):
+        from image import sha
+        args = self.replay()
+        args.replay_739 = None
+        args.out = self.root/(host_work.PREFIX+'fake')/'image'
+        with self.assertRaisesRegex(ValueError, 'active'):
+            self.build(args, self.assembled)
+        with host_work.session(self.root) as work:
+            for run in ('first', 'second'):
+                args.out = work/run
+                with jobs.image_output(args) as build:
+                    self.assembled(build)
+                    meta = dict(sha256=sha(b'boot'), hardware=dict(sha256=sha(b'pack')))
+                    (build.out/'manifest.json').write_text(json.dumps(meta))
+                self.assertEqual({p.name for p in args.out.iterdir()}, {'boot.img', 'hardware.gz', 'manifest.json'})
+            self.assertTrue((work/'first/hardware.gz').samefile(work/'second/hardware.gz'))
+            args.image_store = self.root/'retained'
+            with self.assertRaisesRegex(ValueError, 'disposable'):
+                self.build(args, self.assembled)
+            self.assertFalse(args.image_store.exists())
+        self.assertFalse(work.exists())
+
+    def test_store_and_output_must_be_separate_and_quota_precedes_creation(self):
+        args = self.replay()
+        args.image_store = args.out/'objects'
+        with self.assertRaisesRegex(ValueError, 'separate'):
+            self.build(args, self.assembled)
+        self.assertFalse(args.out.exists())
+        args.image_store = self.root/'objects'
+        args.out = self.root/'artifacts'/'new'
+        with patch.object(jobs.host_resources.artifacts, 'DEFAULT_GIB', 0), \
+                self.assertRaisesRegex(ValueError, 'budget'):
+            self.build(args, self.assembled)
+        self.assertFalse(args.out.exists())
+        self.assertFalse(args.image_store.exists())

@@ -47,7 +47,11 @@ def main():
     os.umask(0o077)
     require(platform.system() == 'Darwin' and sys.version_info >= (3, 12), 'use macOS and Python 3.12+')
     host_work.durable(args.out, args.build, args.resident, args.fastboot)
-    host_resources.check_space(args.out, 1)
+    with host_resources.reserve_space(args.out, 1):
+        package(args)
+
+
+def package(args):
     build = args.build.resolve(strict=True)
     meta = verify.check_build(build, check_shader=True)
     paired_boot.require_release(meta, 'Mac companion packaging')
