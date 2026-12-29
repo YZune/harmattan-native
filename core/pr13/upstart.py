@@ -56,6 +56,11 @@ POLICY_INPUTS = {
     'etc/init/xsession/policy-cfd.conf': '3a5bb767852730cacbb99d5a05ea9329f0c7910a793afc1d62f6f917f046d5a5',
     'etc/init/xsession/qmkeyd.conf': 'f9f3485499d9b5e70ae26867d4d9cb9b7b42792817ae1ffdcff6bb301130fdc4',
 }
+OHM_PLUGIN = 'usr/lib/ohm/libohm_upstart.so'
+OHM_INPUTS = {
+    OHM_PLUGIN: '903f691b415975546016301c8c8eaa7fa8a9943feefd043c07a37e583eb7e856',
+    'etc/init/ohmd.conf': '5af1a1f56a0cae85d4ac0645bcaf9ebccc3dacb7c8c37a9afb648b4a56db2b80',
+}
 FEEDBACK_INPUTS = {
     'etc/init/xsession/immvibed.conf': '765c1357df55690642390f50dd58e77fa35009c8d3f6ae7360840c9005f4480e',
     'etc/init/xsession/ngfd.conf': '25cec0d3bd054914ab5ed5b3f9c1910ddd74535d53aed413b2f21313d6fc9685',

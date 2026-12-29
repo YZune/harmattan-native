@@ -68,6 +68,13 @@ POLICY = {
     KEYS: ('KeyService', '/usr/sbin/qmkeyd2'),
     **dict(list(SHELL.items())[11:]),
 }
+OHM = {
+    **dict(list(POLICY.items())[:6]),
+    'ohmd': ('Policy', '/usr/sbin/ohmd'),
+    **dict(list(POLICY.items())[6:]),
+}
+KEY_CLIENT = 'usr/lib/libfajita-qmkeys.so'
+OHM_EVENT = 'usr/lib/libfajita-ohm-event.so'
 FEEDBACK = {
     'xsession/immvibed': ('TouchSense', '/usr/sbin/immvibed'),
     'xsession/ngfd': ('Notification', '/usr/bin/ngfd'),
@@ -86,14 +93,14 @@ def select(retail):
     for path, (source, _) in EXECUTABLES.items():
         retail.include('/'+source, path, executable=True)
     # Startup audio already selects the player, wave and welcome inputs.
-    for path in original.INPUTS | original.SYSTEM_INPUTS | original.DESKTOP_INPUTS | original.SHELL_INPUTS | original.POLICY_INPUTS:
+    for path in original.INPUTS | original.SYSTEM_INPUTS | original.DESKTOP_INPUTS | original.SHELL_INPUTS | original.POLICY_INPUTS | original.OHM_INPUTS:
         if path in ('etc/init/'+name+'.conf' for name in (PLAYER, *SIGNALS[:2])):
             continue
         if path != 'etc/init/xsession/dbus.conf':  # Already selected by xsession.
-            retail.include('/'+path)
+            retail.include('/'+path, executable=path == original.OHM_PLUGIN)
 
 
-def system_jobs(result, job):
+def system_jobs(result, job, ohm):
     """Keep the retail control flow where the corresponding board prerequisite exists."""
     for name, command in (
         ('dbus', '/usr/bin/dbus-daemon --system --nofork'),
@@ -147,8 +154,20 @@ def system_jobs(result, job):
                                         'post-start exec /sbin/start xsession/dbus\n')
     result['group-dsme'] = (COMMON+'start on runlevel [2345] and fajita-mode-ready\nstop on dsme_shutdown\n'
                             'post-start exec /sbin/start dsme\n')
+    if ohm:
+        lines = list(original.lines(job('ohmd')))
+        lifecycle = [line for line in lines if line.startswith(('stop on ', 'respawn', 'oom '))]
+        require(lifecycle == ['stop on stopping dbus', 'respawn', 'respawn limit 3 300', 'oom -10']
+                and 'export TZ=twilightzone' in lines and 'exec /usr/sbin/ohmd --no-daemon' in lines,
+                'changed OHM lifecycle or normal command')
+        order = [line for line in original.lines(job('group-mce'))
+                 if line in ('start mce', 'start ohmd', 'start sensord')]
+        require(order == ['start mce', 'start ohmd', 'start sensord'], 'changed OHM dependencies')
+        result['ohmd'] = COMMON+'\n'.join(lifecycle)+'\nexec /init /usr/sbin/ohmd\n'
+    else:
+        order = ['start mce', 'start sensord']
     result['group-mce'] = (COMMON+'start on started group-dsme and fajita-sensors-ready\nstop on core_shutdown\n'
-                           'post-start script\n  start mce\n  start sensord\nend script\n')
+                           'post-start script\n  '+'\n  '.join(order)+'\nend script\n')
     for name in (LOAD, NETWORK):
         result[name] = result[name].replace('start on started xsession', 'start on fajita-home-started')
 
@@ -283,7 +302,7 @@ def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False):
         result[name] = result[name].replace('start on fajita-home-started', 'start on GROUP_DESKTOP_DONE')
 
 
-def projection(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False):
+def projection(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False):
     def job(name):
         return tree.resolve(original.PREFIX+name+'.conf').decode()
 
@@ -314,11 +333,18 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
                     ' '.join(n.split('/')[1] for n in sequence)+'\n')
     result[NETWORK] = trigger+'post-start exec /sbin/start xsession/feedengine\n'
     if system:
-        system_jobs(result, job)
+        system_jobs(result, job, ohm)
+    require(not ohm or policy, 'OHM requires the policy jobs')
     require((not shell or desktop) and (not (haptics or policy) or shell), 'wrong shell generation')
     if desktop:
         require(system, 'desktop requires the system service generation')
         desktop_jobs(result, job, shell=shell, haptics=haptics, policy=policy)
+    if ohm:
+        # Cold boot receives ohm-running from libohm_upstart, independently
+        # of the later load-launcher session agent. No board event fallback.
+        require('ohm-running' in job(SIGNALS[1]), 'missing welcome dependency on OHM')
+        result[SIGNALS[1]] = result[SIGNALS[1]].replace(
+            'start on GROUP_DESKTOP_DONE', 'start on ohm-running and GROUP_DESKTOP_DONE')
     mandatory = {line.strip() for line in tree.resolve('etc/init.conf').decode().splitlines()}
     selected = ['mandatorybinary /sbin/initctl', 'mandatorybinary /usr/lib/gconf2/gconfd-2',
                 'mandatory /etc/init/xsession/load-launcher.sh']
@@ -330,22 +356,27 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
         selected += ['mandatorybinary '+SHELL[n][1] for n in (THEME, SYSUI)]
     if policy:
         selected += ['mandatorybinary '+POLICY[n][1] for n in (TIMED, KEYS)]
+    if ohm:
+        selected.append('mandatorybinary /usr/sbin/ohmd')
     selected += ['mandatory /etc/init/'+n+'.conf' for n in result]
     manifest = [line for line in selected if line in mandatory]
-    require(len(manifest) == (35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
+    require(len(manifest) == (37 if ohm else 35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
     return {ROOT+name+'.conf': value.encode() for name, value in result.items()} | {
         'etc/board-init.conf': ('\n'.join(manifest)+'\n').encode()}
 
 
-def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False):
+def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False, ohm=False):
     for alias in ('start', 'stop'):
         tree.link('sbin/'+alias, '/sbin/initctl', relative=True)
-    for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy).items():
+    for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm).items():
         tree.file(path, value)
 
 
-RECOVERY_MODES = ('recovery', 'policy-recovery')
-POLICY_MODES = ('policy', *RECOVERY_MODES)
+OHM_MODES = ('ohm', 'ohm-graphics', 'ohm-recovery')
+GRAPHICS_RECOVERY = ('recovery', 'ohm-graphics')
+SERVICE_RECOVERY = ('policy-recovery', 'ohm-recovery')
+RECOVERY_MODES = (*GRAPHICS_RECOVERY, *SERVICE_RECOVERY)
+POLICY_MODES = ('policy', 'ohm', *RECOVERY_MODES)
 SHELL_MODES = ('shell', *POLICY_MODES)
 GENERATIONS = ('system', 'desktop', *SHELL_MODES)
 
@@ -379,16 +410,32 @@ def verify(tree, meta):
                                                        'etc/board-init.conf', ROOT.rstrip('/'))) and
             (b'/sbin/initctl' in tree.resolve('init')) == enabled,
             'unexpected Upstart bootstrap')
+    ohm = meta.get('upstart') in OHM_MODES
+    require((KEY_CLIENT in tree.rows) == ohm and (b'/usr/lib/libfajita-qmkeys.so' in tree.resolve('init')) == ohm,
+            'wrong key client generation')
+    require((original.OHM_PLUGIN in tree.rows) == ohm and (OHM_EVENT in tree.rows) == ohm and
+            (b'/usr/lib/libfajita-ohm-event.so' in tree.resolve('init')) == ohm,
+            'wrong OHM plugin generation')
     if not enabled:
         return
     check_mode(meta)
-    require((b'POLICY restarted=' in tree.resolve('init')) == (meta['upstart'] == 'policy-recovery'),
+    require((b'POLICY restarted=' in tree.resolve('init')) == (meta['upstart'] in SERVICE_RECOVERY),
             'unexpected policy fault injection')
-    history = meta['upstart'] == 'policy' and meta['probe'] == 'history'
+    if ohm:
+        event = tree.resolve(OHM_EVENT)
+        require(tree.rows[original.OHM_PLUGIN].mode == 0o100755 and event.startswith(b'\x7fELF\x01') and
+                all(k in event for k in (b'g_spawn_async', b'/sbin/initctl', b'ohm-running', b'/run/up-ohm')) and
+                all(k in tree.resolve('init') for k in (b'ohm-event', b'ohm-running', b'/run/up-ohm')),
+                'missing private OHM event transport')
+        client = tree.resolve(KEY_CLIENT)
+        require(client.startswith(b'\x7fELF\x01') and b'/tmp/qmkeyd' in client and
+                b'MeeGo::QmKeysPrivate' in client and (b'KEYLINK ' in client) == (meta['upstart'] == 'ohm-recovery'),
+                'wrong Qt key client adapter')
+    history = meta['upstart'] in ('policy', 'ohm') and meta['probe'] == 'history'
     require((b'/proc/self/fd/%d/cpu%d/cpu_capacity' in tree.resolve('init')) == history and
             (b'WM sample=' in tree.resolve('bin/xbridge')) == history,
             'unexpected history CPU or X observation adapter')
-    recovery = meta['upstart'] == 'recovery'
+    recovery = meta['upstart'] in GRAPHICS_RECOVERY
     if recovery:
         require(meta.get('trace_version') == 2 and meta.get('frame_slots') == 2 and meta.get('screen_dma') == 1,
                 'graphics recovery needs the full DMA and scanout trace')
@@ -412,16 +459,18 @@ def verify(tree, meta):
         require((b'/proc/1/root/dev/input/gpio-keys' in tree.resolve('init')) == policy, 'wrong policy generation')
         if policy:
             inputs |= original.POLICY_INPUTS
+        if ohm:
+            inputs |= original.OHM_INPUTS
         if haptics:
             inputs |= original.FEEDBACK_INPUTS
     for path, digest in inputs.items():
         require(sha(tree.resolve(path)) == digest and
                 meta['sources'].get(path) == dict(source='/'+path, sha256=digest), 'wrong Upstart input '+path)
-    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy)
+    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm)
 
 
-def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False):
-    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy)
+def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False):
+    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm)
     for alias in ('sbin/start', 'sbin/stop'):
         require(alias in tree.rows and tree.rows[alias].mode == 0o120777 and
                 tree.target(alias) == 'sbin/initctl', 'unbound initctl alias')
@@ -541,12 +590,45 @@ def check_phone_handoff(text, events):
             reopened['seq'] < last['seq'], 'wrong Phone close and reopen order')
 
 
+def key_delivery(text, client, old, new):
+    """Require the same live sysuid subscriptions on both sides of the respawn."""
+    markers = [f'KEYS sample={i} client={client} peer={peer} input=1' for i, peer in enumerate((old, new))]
+    samples = list(re.finditer(r'^KEYS .*$', text, re.M))
+    rows = [row[0] for row in samples]
+    require(rows and rows[0] == markers[0] and rows.count(markers[1]) == 1, 'missing key input samples')
+    split = rows.index(markers[1])
+    sessions = []
+    for peer, sample in ((old, rows[1:split]), (new, rows[split+1:])):
+        connected, delivered = set(), {}
+        for line in sample:
+            match = re.fullmatch(rf'KEYS (connected|delivery) client={client} token=([1-9]\d*) peer={peer}', line)
+            require(match, 'wrong key client or peer')
+            token = int(match[2])
+            if match[1] == 'connected':
+                require(token not in connected, 'duplicate key connection')
+                connected.add(token)
+            else:
+                require(token in connected, 'key event before connection')
+                delivered[token] = delivered.get(token, 0)+1
+        # The three volume, menu and lock subscriptions in this locked sysuid
+        # build each receive one press and release. No key values are logged.
+        require(len(connected) == 3 and delivered == dict.fromkeys(connected, 2),
+                'missing or duplicate key delivery to original clients')
+        sessions.append(connected)
+    require(sessions[0] == sessions[1], 'existing key subscription replaced')
+    # A press and release have identical text. Check the last occurrence,
+    # including a release that might have arrived outside the sample window.
+    require(0 <= text.find('UP end=context-restarted') < samples[0].start() and
+            samples[split-1].start() < text.find('POLICY restarted='+KEYS+' ') < samples[split].start() and
+            samples[-1].start() < text.find('UP control=keys-restarted'), 'out-of-order key samples')
+    return len(sessions[0])
+
+
 def desktop_service_report(text, verified):
     """Leave the common desktop check its single pre-fault POLICY observation."""
     if not verified or 'policy_recovery' not in verified:
         return text
-    # receipt() already checked all three individual replacements and the
-    # reconnect. No other status or process exit may be hidden here.
+    # receipt() checked each replacement. Never hide other status or exit records.
     report, removed = re.subn(r'^POLICY (?:restarted|reopened)=.*\n', '', text, flags=re.M)
     require(removed == 4, 'unexpected service recovery report count')
     return report
@@ -554,11 +636,17 @@ def desktop_service_report(text, verified):
 
 def receipt(text, meta):
     """Match initctl's view, kernel namespace IDs, mappings and the two bus observers."""
-    policy_test = meta.get('upstart') == 'policy-recovery'
+    ohm = meta.get('upstart') in OHM_MODES
+    policy_test = meta.get('upstart') in SERVICE_RECOVERY
+    if not ohm:
+        require(not re.search(r'^(?:OHM (?:peer|forwarded)=|PROCESS OHM(?:Startup|Transport) )', text, re.M),
+                'unexpected OHM event transport')
+    if not (policy_test and ohm):
+        require(not re.search(r'^(?:KEYS |OHM playback=)', text, re.M), 'unexpected recovery observation')
     if not policy_test:
         require(not re.search(r'^(?:POLICY (?:restarted|reopened)=|(?:PROCESS|OWNER) Renewed)', text, re.M),
                 'unexpected policy restart')
-    rejoin = meta.get('upstart') == 'recovery'
+    rejoin = meta.get('upstart') in GRAPHICS_RECOVERY
     if not rejoin:
         require(not re.search(r'^(?:REJOIN |(?:PROCESS|OWNER) (?:Recovered|RestartedKeyboard|RestartedRaster|InitialKeyboard|InitialRaster))', text, re.M),
                 'unexpected graphics restart')
@@ -596,13 +684,13 @@ def receipt(text, meta):
     services = DESKTOP if desktop else HANDOFF if system else SERVICES
     groups = DESKTOP_GROUPS if desktop else SYSTEM_GROUPS if system else GROUPS
     if shell:
-        services = (POLICY if policy else SHELL) | (FEEDBACK if haptics else {})
+        services = (OHM if ohm else POLICY if policy else SHELL) | (FEEDBACK if haptics else {})
         groups = (*SHELL_GROUPS, PLAYER, PLAYER_RESULT)
-    routes = BUS_NAMES | {CONTEXT: 'system com.nokia.policy.pcfd',
+    routes = BUS_NAMES | {'ohmd': 'system org.freedesktop.ohm', CONTEXT: 'system com.nokia.policy.pcfd',
                           'dsme': 'system com.nokia.dsme', 'mce': 'system com.nokia.mce',
                           'sensord': 'system com.nokia.SensorService',
                           'xsession/mcompositor': 'session org.maemo.mcompositor.context'}
-    modules = {'dbus': r'libexpat\.so', 'xsession/dbus': r'libexpat\.so',
+    modules = {'ohmd': r'libohm_resource\.so', 'dbus': r'libexpat\.so', 'xsession/dbus': r'libexpat\.so',
                'dsme': r'/lib/dsme/dbusproxy\.so', 'mce': r'/usr/lib/mce/modules/libdisplay\.so',
                'sensord': r'libsensorfw\.so\.1', 'xomap': r'dummy_drv\.so',
                'xsession/mcompositor': r'libmcompositor\.so\.1',
@@ -627,6 +715,23 @@ def receipt(text, meta):
         require(outer > 1 and pid == (inner if system else outer), 'wrong PID view '+name)
         seen.append(outer)
         owners[name] = outer, inner
+    if ohm:
+        daemon = owners['ohmd'][1]
+        once('BUS system org.maemo.resource.manager ', f'pid={daemon} other=0')
+        once('BUS session org.maemo.Playback.Manager ', f'pid={daemon} other=0')
+        once('OHM peer=', f'{daemon} uid=1000 gid=1000')
+        once('OHM forwarded=', '1')
+        require(process('OHMTransport', OHM['ohmd'][1], 1000, r'libfajita-ohm-event\.so') == daemon and
+                process('OHMStartup', OHM['ohmd'][1], 1000, r'libohm_upstart\.so') == daemon and
+                process('PlaybackPolicy', OHM['ohmd'][1], 1000, r'libohm_media\.so') == daemon and
+                re.findall(r'^\[OK\] OHM owner rc=0\n(\d+)$', text, re.M) == [str(daemon)] and
+                text.find('UP end=devices') < text.find('[OK] OHM owner') < text.find('UP control=ohm ') and
+                text.find('UP end=desktop') < text.find('OHM peer=') < text.find('OHM forwarded=') <
+                text.find('UP control=welcome '),
+                'OHM did not own the policy chain before desktop launch')
+        for role, lib in (('KeyTransport', r'libfajita-qmkeys\.so'), ('KeyClient', r'libqmsystem2\.so\.1'),
+                          ('VolumeBar', r'libsysuid-volume-nokia\.so')):
+            require(process(role, OHM[SYSUI][1], 1000, lib) == owners[SYSUI][1], 'wrong sysuid key owner')
     if system:
         once('SESSION published=', f"{owners['xsession/dbus'][1]} address=1")
         once('DSME peer=', f"{owners['dsme'][1]} uid=1000 gid=1000")
@@ -635,7 +740,7 @@ def receipt(text, meta):
         once('SENSOR ready=', r'1 wait=\d+')
         accel = once('DSP accelerometer=', r'input([0-9]|1[0-5])/event\1')
         once('SENSOR input=', f'{accel[1]} poll=1')
-        order = [owners[name][1] for name in list(services)[:16 if policy else 13 if shell else 10 if desktop else 6]]
+        order = [owners[name][1] for name in list(services)[:17 if ohm else 16 if policy else 13 if shell else 10 if desktop else 6]]
         require(order == sorted(order), 'wrong system start order')
     require(len(set(seen)) == len(seen) and len({i for _, i in owners.values()}) == len(owners) and
             min(i for _, i in owners.values()) > 1, 'duplicate or invalid service owner')
@@ -692,21 +797,40 @@ def receipt(text, meta):
     if policy_test:
         known = {i for _, i in owners.values()} | {player}
         order = ['UP end=final']
-        for name, label, role in ((TIMED, 'time', 'RenewedTime'), (CONTEXT, 'context', 'RenewedContext'),
-                                  (KEYS, 'keys', 'RenewedKeys')):
+        faults = [(TIMED, 'time', 'RenewedTime'), (CONTEXT, 'context', 'RenewedContext'),
+                  (KEYS, 'keys', 'RenewedKeys')]
+        if ohm:
+            faults.append(('ohmd', 'ohm', 'RenewedOHM'))
+            once('OHM playback=', r'1 polls=([1-9]|1[0-9]|2[0-6])')
+        for name, label, role in faults:
             marker = 'POLICY restarted='+name+' '
             row = once(marker, rf'old={owners[name][1]} outer=(\d+) inner=(\d+) parent={init}')
             outer, inner = map(int, row.groups())
             require(outer > 1 and outer not in seen and inner not in known and
-                    process(role, POLICY[name][1], 1000, modules[name]) == inner,
+                    process(role, services[name][1], 1000, modules[name]) == inner,
                     'wrong replacement policy owner '+name)
             seen.append(outer)
             known.add(inner)
+            if name == 'ohmd':
+                order.append('OHM playback=1 ')
             order.extend((marker, 'PROCESS '+role+' '))
             if name == TIMED:
                 require(process('RenewedClock', POLICY[name][1], 1000, r'libfajita-time-device\.so') == inner,
                         'time device not reloaded')
-            if name == KEYS:
+            if name == 'ohmd':
+                require(process('RenewedStartup', OHM[name][1], 1000, r'libohm_upstart\.so') == inner,
+                        'missing renewed OHM startup plugin')
+                require(process('RenewedMedia', OHM[name][1], 1000, r'libohm_media\.so') == inner,
+                        'missing renewed media policy')
+                for service in ('OHM', 'resource', 'playback'):
+                    owner = f'[OK] Renewed {service} owner rc=0'
+                    require(re.findall('^'+re.escape(owner)+r'\n(\d+)$', text, re.M) == [str(inner)],
+                            'missing renewed '+service+' owner')
+                    order.append(owner)
+            elif name == KEYS and ohm:
+                clients = key_delivery(text, owners[SYSUI][1], owners[KEYS][1], inner)
+                order.append('KEYS sample=1 ')
+            elif name == KEYS:
                 reopened = once('POLICY reopened=', rf'1 peer={inner} previous=([01])')
                 order.append('POLICY reopened=1')
             else:
@@ -740,12 +864,14 @@ def receipt(text, meta):
             recovery[name] = (f'UP clipboard={step} outer={outer} inner={inner}', state)
     panel = ('panel', 'x') if desktop else ()
     early = ('request', 'buses', *panel, 'mode', 'dsme', 'samples', 'devices') if system else ()
+    if ohm:
+        early += ('ohm',)
     release = 'desktop' if desktop else 'home'
     power = ('power',) if system else ()
     startup = ('player', 'welcome') if shell else ()
     blocks = ('before', 'level', 'system', *early, release, *startup, 'session', *controls, 'final', *recovery,
               'stop', 'shutdown', *power, 'stopped')
-    counts = dict(before=0, system=2 if system else 1, buses=3, x=4, dsme=4+desktop, devices=6+desktop,
+    counts = dict(before=0, system=2 if system else 1, buses=3, x=4, dsme=4+desktop, devices=6+desktop+ohm,
                   session=len(owners), final=len(owners), stopped=0)
     expected, offset = [], 0
     stop = 'xomap stop/waiting' if desktop else 'xsession stop/waiting'
@@ -770,6 +896,9 @@ def receipt(text, meta):
         lines = match[1].splitlines()
         if phase in controls:
             require(lines == [controls[phase]], 'unconfirmed graphics recovery '+phase)
+            continue
+        if phase == 'ohm':
+            require(lines == ['ohmd start/running, process '+str(owners['ohmd'][1])], 'wrong OHM job')
             continue
         if phase == 'player':
             require(lines == [PLAYER+' start/running, process '+str(player)], 'wrong player job')
@@ -831,8 +960,11 @@ def receipt(text, meta):
     result = dict(guest_pid=1, services=list(owners), jobs_stopped=len(owners)+len(groups),
                   clipboard_recovery=meta['probe'] == 'history', media_binds=meta.get('probe') == 'media')
     if policy_test:
-        result['policy_recovery'] = [TIMED, CONTEXT, KEYS]
-        result['key_input_before_subscription'] = reopened[1] == '1'
+        result['policy_recovery'] = [name for name, _, _ in faults]
+        if ohm:
+            result['key_clients_reconnected'] = clients
+        else:
+            result['key_input_before_subscription'] = reopened[1] == '1'
     if rejoin:
         result['graphics_recovery'] = list(replacements)
     if haptics:
@@ -865,7 +997,7 @@ def trace(rootfs, out):
         text = data.decode('utf-8')
         refs = list(original.edges(text))
         edges.extend((name, action, target) for action, target in refs)
-        role = 'service' if name in POLICY | FEEDBACK | ANIMATION else 'group' if name in SHELL_GROUPS else 'excluded'
+        role = 'service' if name in OHM | FEEDBACK | ANIMATION else 'group' if name in SHELL_GROUPS else 'excluded'
         variables = sorted(set(re.findall(r'\$\{?([A-Z][A-Z0-9_]+)', '\n'.join(original.lines(text)))))
         jobs.append((name, queues[path], role, sha(data), ' '.join(variables)))
     for script in (original.RC, original.FIFO):

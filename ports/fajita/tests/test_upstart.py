@@ -18,10 +18,14 @@ def meta():
                 hardware=dict(desktop=True, mcompositor=True, wifi=False))
 
 
-def source(system=False, desktop=False, shell=False, haptics=False, policy=False):
+def source(system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False):
     tree = Tree()
     mandatory = ['mandatorybinary /sbin/initctl', 'mandatorybinary /usr/lib/gconf2/gconfd-2',
                  'mandatory /etc/init/xsession/load-launcher.sh']
+    if ohm:
+        mandatory.extend(('mandatorybinary /usr/sbin/ohmd', 'mandatory /etc/init/ohmd.conf'))
+        tree.file('etc/init/ohmd.conf', b'stop on stopping dbus\nrespawn\nrespawn limit 3 300\nreboot\noom -10\n'
+                  b'export TZ=twilightzone\nexec /usr/sbin/ohmd --no-daemon\n')
     if policy:
         for name in (board.TIMED, board.KEYS):
             mandatory.extend(('mandatorybinary '+board.POLICY[name][1], 'mandatory /etc/init/'+name+'.conf'))
@@ -49,7 +53,7 @@ def source(system=False, desktop=False, shell=False, haptics=False, policy=False
         tree.file('etc/init/'+name+'.conf', data.encode())
     if system:
         tree.file('etc/init/group-dsme.conf', b'start on runlevel [2345]\nstart dsme\n')
-        tree.file('etc/init/group-mce.conf', b'start on started stserver-normal\nstart mce\nstart sensord\n')
+        tree.file('etc/init/group-mce.conf', b'start on started stserver-normal\nstart mce\nstart ohmd\nstart sensord\n')
         tree.file('etc/init/xsession/group-desktop.conf',
                   b'start on XSESSION_DEFAULT_STARTING\nstop on stopping xsession\nstart xsession/dbus\n'
                   b'start --no-wait xsession/mprogressindicator || true\nstart xsession/timed || true\n'
@@ -94,7 +98,7 @@ def source(system=False, desktop=False, shell=False, haptics=False, policy=False
                 text += 'respawn\nrespawn limit 3 300\nreboot\n'
             tree.file('etc/init/'+name+'.conf', text.encode())
         for name, signal in zip(board.SIGNALS, ('-16', '-SIGUSR2', '-SIGUSR1'), strict=True):
-            tree.file('etc/init/'+name+'.conf', ('stop on stopping xsession\nkill '+signal+'\n').encode())
+            tree.file('etc/init/'+name+'.conf', ('start on ohm-running\nstop on stopping xsession\nkill '+signal+'\n').encode())
     if policy:
         for name, entry in ((board.TIMED, 'DAEMON=/usr/bin/timed\nexec $DAEMON $TIMED_OPTS'),
                             (board.CONTEXT, 'exec /usr/sbin/pcfd -c /etc/pcfd.conf'),
@@ -102,16 +106,16 @@ def source(system=False, desktop=False, shell=False, haptics=False, policy=False
             stop = 'stopping xsession' if name == board.CONTEXT else 'core_shutdown'
             text = f'stop on {stop}\nrespawn\nrespawn limit 3 300\nreboot\noom -2\n{entry}\n'
             tree.file('etc/init/'+name+'.conf', text.encode())
-    board.install(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy)
+    board.install(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm)
     return tree
 
 
 def example(history=True, system=False, desktop=False, *, shell=False, haptics=False, policy=False, rejoin=False,
-            media=True):
+            media=True, ohm=False, service_recovery=False):
     services = board.DESKTOP if desktop else board.HANDOFF if system else board.SERVICES
     group_names = board.DESKTOP_GROUPS if desktop else board.SYSTEM_GROUPS if system else board.GROUPS
     if shell:
-        services = (board.POLICY if policy else board.SHELL) | (board.FEEDBACK if haptics else {})
+        services = (board.OHM if ohm else board.POLICY if policy else board.SHELL) | (board.FEEDBACK if haptics else {})
         group_names = (*board.SHELL_GROUPS, board.PLAYER, board.PLAYER_RESULT)
     rows = []
     wm, ime = 'xsession/mcompositor', 'xsession/meego-im-uiserver'
@@ -177,10 +181,17 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
                      'SENSOR input=5 poll=1'])
         ctl('samples')
         running.append('group-mce')
-        snapshot('devices', 6+desktop, running)
+        snapshot('devices', 6+desktop+ohm, running)
+        if ohm:
+            process('OHMTransport', '/usr/sbin/ohmd', inner('ohmd'), 'libfajita-ohm-event.so')
+            rows.extend(['[OK] OHM owner rc=0', str(inner('ohmd'))])
+            process('OHMStartup', '/usr/sbin/ohmd', inner('ohmd'), 'libohm_upstart.so')
+            ctl('ohm', [f'ohmd start/running, process {inner("ohmd")}'])
         if shell:
             running.extend(['xsession', 'xsession/group-desktop', *board.SIGNALS])
             ctl('desktop')
+            if ohm:
+                rows.extend([f'OHM peer={inner("ohmd")} uid=1000 gid=1000', 'OHM forwarded=1'])
             def dispatch(name, group='default', channels=0):
                 rows.append(f'DESK job={name} pid={inner(name)} group={group} channels={channels}')
 
@@ -238,6 +249,15 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
             modules.extend(['libQtSvg.so.4', 'libapplauncherd.so', 'libmcompositor.so.1',
                             'libsysuid-screenlock-nokia.so', 'libmeego-keyboard.so', 'libfajita-paint.so'])
             modules.extend(['lib']*7 + ['pparam_Maemo_RM-696.so', 'libngfd_dbus.so', 'libmeegofeedback-vibra.so'])
+            if ohm:
+                modules.insert(inner('ohmd')-7, 'libohm_resource.so')
+                names['ohmd'] = 'system org.freedesktop.ohm'
+                process('PlaybackPolicy', '/usr/sbin/ohmd', inner('ohmd'), 'libohm_media.so')
+                for name in ('system org.maemo.resource.manager', 'session org.maemo.Playback.Manager'):
+                    rows.append(f'BUS {name} pid={inner("ohmd")} other=0')
+                for role, lib in (('KeyTransport', 'libfajita-qmkeys.so'), ('KeyClient', 'libqmsystem2.so.1'),
+                                  ('VolumeBar', 'libsysuid-volume-nokia.so')):
+                    process(role, '/usr/bin/sysuid', inner(board.SYSUI), lib)
             if policy:
                 for name, module in ((board.TIMED, 'libtimed.so.0'), (board.CONTEXT, 'libcontextprovider.so.0'),
                                      (board.KEYS, 'libQtNetwork.so.4')):
@@ -292,6 +312,42 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
         process('KeyboardRaster', '/usr/bin/meego-im-uiserver', 64, 'libfajita-raster.so')
     rows.append('END status=0 updates=1')
     snapshot('final', len(services), running)
+    if service_recovery:
+        def sample(phase, peer):
+            client = inner(board.SYSUI)
+            rows.append(f'KEYS sample={phase} client={client} peer={peer} input=1')
+            for action in ('connected', 'delivery', 'delivery'):
+                for token in (1, 2, 3):
+                    rows.append(f'KEYS {action} client={client} token={token} peer={peer}')
+
+        faults = [(board.TIMED, 'time', 'RenewedTime', 'libtimed.so.0'),
+                  (board.CONTEXT, 'context', 'RenewedContext', 'libcontextprovider.so.0'),
+                  (board.KEYS, 'keys', 'RenewedKeys', 'libQtNetwork.so.4')]
+        if ohm:
+            faults.append(('ohmd', 'ohm', 'RenewedOHM', 'libohm_resource.so'))
+        for new, (name, label, role, module) in enumerate(faults, 72):
+            if name == board.KEYS and ohm:
+                sample(0, inner(name))
+            if name == 'ohmd':
+                rows.append('OHM playback=1 polls=13')
+            rows.append(f'POLICY restarted={name} old={inner(name)} outer={new+70} inner={new} parent=18')
+            path = services[name][1]
+            process(role, path, new, module)
+            if name == board.TIMED:
+                process('RenewedClock', path, new, 'libfajita-time-device.so')
+            if name == 'ohmd':
+                process('RenewedStartup', path, new, 'libohm_upstart.so')
+                process('RenewedMedia', path, new, 'libohm_media.so')
+                for owner in ('OHM', 'resource', 'playback'):
+                    rows.extend([f'[OK] Renewed {owner} owner rc=0', str(new)])
+            elif name == board.KEYS:
+                if ohm:
+                    sample(1, new)
+                else:
+                    rows.append(f'POLICY reopened=1 peer={new} previous=0')
+            else:
+                rows.extend([f'[OK] Renewed {label} owner rc=0', str(new)])
+            ctl(label+'-restarted', [f'{name} start/running, process {new}'])
     if history:
         for index, phase in enumerate(('again1', 'again2', 'again3', 'limited', 'manual')):
             outer, inner = (0, 0) if index == 3 else (120+index, 99+index)
@@ -312,13 +368,66 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
 
 
 class Upstart(unittest.TestCase):
+    def test_ohm_event_abi(self):
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder)/'ohm-event'
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2',
+                            Path(__file__).with_name('ohm-event.c'), '-o', binary], check=True)
+            subprocess.run([binary], check=True)
+
     def test_native_owner_parser(self):
         import toolchain
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder)/'roles'
-            subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test',
-                            Path(board.__file__).parent/'upstart/lib.rs', '-o', binary], check=True)
-            subprocess.run([binary], check=True, capture_output=True)
+            for crate in ('upstart', 'qmkeys'):
+                subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test',
+                                Path(board.__file__).parent/crate/'lib.rs', '-o', binary], check=True)
+                subprocess.run([binary], check=True, capture_output=True)
+
+    def test_ohm_is_between_mce_and_sensors(self):
+        options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True)
+        tree = source(**options)
+        active = board.projection(tree, **options)
+        self.assertIn(b'start mce\n  start ohmd\n  start sensord', active[board.ROOT+'group-mce.conf'])
+        self.assertIn(b'stop on stopping dbus\nrespawn\nrespawn limit 3 300\noom -10\nexec /init /usr/sbin/ohmd',
+                      active[board.ROOT+'ohmd.conf'])
+        self.assertIn(b'start on ohm-running and GROUP_DESKTOP_DONE and fajita-welcome-ready',
+                      active[board.ROOT+board.SIGNALS[1]+'.conf'])
+        self.assertEqual(len(active['etc/board-init.conf'].splitlines()), 37)
+        self.assertNotIn(b'reboot', active[board.ROOT+'ohmd.conf'])
+        board.check_jobs(tree, **options)
+        for haptics in (False, True):
+            probe = 'feedback' if haptics else 'keyboard'
+            candidate = meta() | dict(upstart='ohm', probe=probe)
+            text = example(False, True, True, shell=True, policy=True, ohm=True, haptics=haptics, media=False)
+            result = board.receipt(text, candidate)
+            self.assertEqual(len(result['services']), 27 if haptics else 24)
+            self.assertEqual(result['jobs_stopped'], 41 if haptics else 38)
+            for old in ('OHM owner rc=0', 'org.freedesktop.ohm pid=', 'org.maemo.resource.manager pid=',
+                        'org.maemo.Playback.Manager pid=', 'UP control=ohm ', 'libfajita-qmkeys.so',
+                        'UP owner=devices job=ohmd', 'libohm_media.so', 'libohm_upstart.so',
+                        'libfajita-ohm-event.so', 'OHM peer=', 'OHM forwarded='):
+                self.assertIn(old, text)
+                with self.subTest(old=old), self.assertRaises(ValueError):
+                    board.receipt(text.replace(old, 'missing'), candidate)
+
+    def test_original_subscribers_must_receive_both_presses(self):
+        def sample(phase, peer):
+            return [f'KEYS sample={phase} client=10 peer={peer} input=1',
+                    *(f'KEYS {action} client=10 token={token} peer={peer}'
+                      for action in ('connected', 'delivery', 'delivery') for token in (1, 2, 3))]
+        rows = ['UP end=context-restarted', *sample(0, 11), 'POLICY restarted='+board.KEYS+' old=11',
+                *sample(1, 12), 'UP control=keys-restarted rc=0']
+        text = '\n'.join(rows)
+        self.assertEqual(board.key_delivery(text, 10, 11, 12), 3)
+        for bad in (text.replace('token=2 peer=12', 'token=4 peer=12'), text.replace('peer=12', 'peer=11'),
+                    text.replace('client=10', 'client=21'), text.replace('input=1', 'input=0'),
+                    text.replace(rows[-2], ''), text.replace('delivery', 'connected'),
+                    text.replace(rows[7], ''), text.replace(rows[-1], ''),
+                    '\n'.join([*rows[:10], rows[11], rows[10], *rows[12:]]),
+                    '\n'.join([*rows[:-2], rows[-1], rows[-2]])):
+            with self.assertRaises(ValueError):
+                board.key_delivery(bad, 10, 11, 12)
 
     def test_declared_and_conditional_edges(self):
         text = ('# start cold\nstart on started xomap and stopped tracker-init\n'
@@ -462,7 +571,8 @@ class Upstart(unittest.TestCase):
         for generation, probes in [('system', ('history', 'media')), ('desktop', ('history', 'media', 'keyboard')),
                                    ('shell', ('history', 'media', 'keyboard', 'feedback')),
                                    ('policy', ('history', 'media', 'keyboard', 'feedback')), ('recovery', ('keyboard',)),
-                                   ('policy-recovery', ('keyboard',))]:
+                                   ('policy-recovery', ('keyboard',)), ('ohm', ('keyboard', 'history', 'media', 'feedback')),
+                                   ('ohm-graphics', ('keyboard',)), ('ohm-recovery', ('keyboard',))]:
             for probe in probes:
                 self.assertTrue(receiver.wide_ui_report(meta() | dict(upstart=generation, probe=probe)))
         for mode in board.RECOVERY_MODES:
@@ -559,21 +669,7 @@ class Upstart(unittest.TestCase):
 
     def test_direct_policy_respawn(self):
         candidate = meta() | dict(upstart='policy-recovery', probe='keyboard')
-        text = example(False, True, True, shell=True, policy=True, media=False)
-        records = []
-        for name, label, old, new, role, module in (
-                (board.TIMED, 'time', 14, 72, 'RenewedTime', 'libtimed.so.0'),
-                (board.CONTEXT, 'context', 16, 73, 'RenewedContext', 'libcontextprovider.so.0'),
-                (board.KEYS, 'keys', 20, 74, 'RenewedKeys', 'libQtNetwork.so.4')):
-            records.append(f'POLICY restarted={name} old={old} outer={new+70} inner={new} parent=18')
-            for kind, lib in [(role, module)]+([('RenewedClock', 'libfajita-time-device.so')] if old == 14 else []):
-                records.extend([f'PROCESS {kind} {board.POLICY[name][1]} pid={new} QtGui=0 {lib}=1 emulation=0',
-                                f'OWNER {kind} pid={new} uid=1000 gid=1000'])
-            records.extend([f'POLICY reopened=1 peer={new} previous=0'] if old == 20 else
-                           [f'[OK] Renewed {label} owner rc=0', str(new)])
-            records.extend([f'UP control={label}-restarted rc=0', f'{name} start/running, process {new}',
-                            f'UP end={label}-restarted'])
-        text = text.replace('UP end=final\n', 'UP end=final\n'+'\n'.join(records)+'\n')
+        text = example(False, True, True, shell=True, policy=True, media=False, service_recovery=True)
         result = board.receipt(text, candidate)
         self.assertEqual(result['policy_recovery'], [board.TIMED, board.CONTEXT, board.KEYS])
         self.assertFalse(result['key_input_before_subscription'])
@@ -596,6 +692,27 @@ class Upstart(unittest.TestCase):
             self.assertIn(old, text)
             with self.assertRaises(ValueError):
                 board.receipt(text.replace(old, new), candidate)
+
+    def test_ohm_and_existing_key_clients_after_respawn(self):
+        candidate = meta() | dict(upstart='ohm-recovery', probe='keyboard')
+        text = example(False, True, True, shell=True, policy=True, media=False, ohm=True, service_recovery=True)
+        result = board.receipt(text, candidate)
+        self.assertEqual(result['policy_recovery'], [board.TIMED, board.CONTEXT, board.KEYS, 'ohmd'])
+        self.assertEqual(result['key_clients_reconnected'], 3)
+        self.assertNotIn('key_input_before_subscription', result)
+        self.assertNotIn('POLICY restarted=', board.desktop_service_report(text, result))
+        for old, new in [('polls=13', 'polls=27'), ('RenewedMedia', 'missing'), ('RenewedStartup', 'missing'),
+                         ('ohmd start/running, process 75', 'ohmd start/running, process 13'),
+                         ('Renewed resource owner rc=0\n75', 'Renewed resource owner rc=0\n13'),
+                         ('Renewed playback owner rc=0\n75', 'Renewed playback owner rc=0\n13'),
+                         ('token=2 peer=74', 'token=4 peer=74'), ('client=20', 'client=10'),
+                         ('token=2 peer=21', 'token=2 peer=74')]:
+            self.assertIn(old, text)
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                board.receipt(text.replace(old, new), candidate)
+        for mode in ('ohm', 'ohm-graphics', 'policy-recovery'):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                board.receipt(text, candidate | dict(upstart=mode))
 
     def test_policy_jobs(self):
         for haptics in (False, True):
@@ -764,7 +881,7 @@ class Upstart(unittest.TestCase):
                 jobs = list(csv.DictReader(stream, delimiter='\t'))
             self.assertEqual(len(jobs), 147)
             self.assertEqual({j['job'] for j in jobs if j['projection'] != 'excluded'},
-                             set(board.POLICY | board.FEEDBACK | board.ANIMATION) | set(board.SHELL_GROUPS))
+                             set(board.OHM | board.FEEDBACK | board.ANIMATION) | set(board.SHELL_GROUPS))
             data = (output/'edges.tsv').read_text()
             self.assertIn('xsession\tpossible emit\tXSESSION_DEFAULT_STARTING\n', data)
             self.assertIn('xsession/init-done\temit\tINIT_DONE\n', data)

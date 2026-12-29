@@ -4,21 +4,22 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
-const SERVICES: usize = 27;
+const SERVICES: usize = 28;
 const INIT: usize = SERVICES;
-const CLIPBOARD: usize = 20;
+const CLIPBOARD: usize = 21;
 const XORG: i32 = 3;
-const TIMED: i32 = 7;
-const THEME: i32 = 8;
-const CONTEXT: i32 = 9;
-const LAUNCHER: i32 = 10;
-const COMPOSITOR: i32 = 11;
-const SYSTEM_UI: i32 = 12;
-const KEYS: i32 = 13;
-const KEYBOARD: i32 = 14;
-const HOME: i32 = 15;
-const FEEDBACK: core::ops::RangeInclusive<i32> = 23..=25;
-const PLAYER: i32 = 26;
+const OHM: i32 = 6;
+const TIMED: i32 = 8;
+const THEME: i32 = 9;
+const CONTEXT: i32 = 10;
+const LAUNCHER: i32 = 11;
+const COMPOSITOR: i32 = 12;
+const SYSTEM_UI: i32 = 13;
+const KEYS: i32 = 14;
+const KEYBOARD: i32 = 15;
+const HOME: i32 = 16;
+const FEEDBACK: core::ops::RangeInclusive<i32> = 24..=26;
+const PLAYER: i32 = 27;
 
 // Only jobs needing a handoff receive a log and their own board channels.
 // No display controller, render node, USB or physical input descriptors.
@@ -80,23 +81,80 @@ pub extern "C" fn up_peer(expected: i32, peer: i32, uid: u32, gid: u32) -> i32 {
     (expected > 1 && peer == expected && uid == 1000 && gid == 1000) as i32
 }
 
-fn key_subscription(
-    mut ready: impl FnMut() -> bool,
-    connect: impl FnOnce() -> i32,
-    mut wait: impl FnMut(),
-    end: impl FnOnce(i32, bool, bool) -> bool,
-) -> bool {
-    let previous = ready();
-    let fd = connect();
-    if fd < 0 {
-        return false;
+// One desktop worker owns the listener. A failed send cannot be retried:
+// initctl may already have delivered the event to the retail job.
+#[derive(Default)]
+struct OhmEvent(core::sync::atomic::AtomicU8);
+
+impl OhmEvent {
+    const PENDING: u8 = 0;
+    const CONSUMED: u8 = 1;
+    const DELIVERED: u8 = 2;
+
+    fn poll(
+        &self,
+        take: impl FnOnce() -> i32,
+        emit: impl FnOnce() -> Option<i32>,
+        reply: impl FnOnce(i32, i32) -> bool,
+    ) -> bool {
+        use core::sync::atomic::Ordering::Relaxed;
+        match self.0.load(Relaxed) {
+            Self::PENDING => (),
+            Self::DELIVERED => return true,
+            _ => return false,
+        }
+        let client = take();
+        if client == 0 {
+            return false;
+        }
+        self.0.store(Self::CONSUMED, Relaxed);
+        if client < 0 {
+            return false;
+        }
+        let pid = emit().filter(|id| *id > 1);
+        // Reply also closes the one-use connection on command failure.
+        if reply(client, pid.unwrap_or_default()) && pid.is_some() {
+            self.0.store(Self::DELIVERED, Relaxed);
+            return true;
+        }
+        false
     }
-    // The PR1.3 event loop handles a connection asynchronously.
-    let reopened = (0..40).any(|_| {
-        wait();
-        ready()
-    });
-    end(fd, previous, reopened) && reopened
+}
+
+// The existing volume clients must be the ones that reopen the input.
+fn key_sample(
+    mut ready: impl FnMut() -> bool,
+    mut send: impl FnMut(bool) -> bool,
+    mut wait: impl FnMut(u32),
+) -> bool {
+    for _ in 0..120 {
+        if ready() {
+            if !send(true) {
+                return false;
+            }
+            wait(100);
+            if !send(false) {
+                return false;
+            }
+            wait(250);
+            return ready();
+        }
+        wait(25);
+    }
+    false
+}
+
+// The original ohm-session-agent announces the session at second-scale
+// intervals. Never send NewSession from the board or start a second agent.
+fn playback_ready(mut present: impl FnMut(i32) -> i32, mut wait: impl FnMut()) -> bool {
+    for poll in 1..=26 {
+        match present(poll) {
+            1 => return true,
+            0 if poll < 26 => wait(),
+            _ => return false,
+        }
+    }
+    false
 }
 
 fn publication(pid: i32, number: &[u8], address: &[u8], export: &[u8]) -> bool {
@@ -338,6 +396,7 @@ mod native {
             args: *const *const c_char,
             out: *mut u8,
             len: usize,
+            child: *mut i32,
         ) -> i32;
         fn up_give(slot: i32) -> i32;
         fn up_retire_renderer() -> i32;
@@ -347,14 +406,18 @@ mod native {
         fn up_reconnect(slot: i32, old: i32) -> i32;
         fn up_joined(slot: i32, row: &Owner) -> i32;
         fn up_player(rows: &Snapshot);
+        fn up_ohm_owner() -> i32;
+        fn up_ohm_take(wait: i32) -> i32;
+        fn up_ohm_reply(client: i32, pid: i32) -> i32;
         fn up_count() -> usize;
         fn up_scan(rows: &mut Snapshot) -> i32;
         fn up_report(label: *const c_char, rows: &Snapshot, count: usize);
         fn up_wait(ms: u32);
         fn up_fault(slot: i32, pid: i32) -> i32;
-        fn up_key_subscribe() -> i32;
         fn up_key_ready() -> i32;
-        fn up_key_end(fd: i32, previous: i32, ready: i32) -> i32;
+        fn up_key_write(up: i32, down: i32) -> i32;
+        fn up_key_receipt(after: i32) -> i32;
+        fn up_playback_present(poll: i32) -> i32;
         fn up_policy_return(slot: i32, row: &Owner) -> i32;
         fn up_probe(slot: usize, row: &Owner);
     }
@@ -408,7 +471,7 @@ mod native {
         s.insert(slot, pid, init, data) as i32
     }
 
-    fn control(label: &CStr, args: &[&CStr]) -> bool {
+    fn command(label: Option<&CStr>, args: &[&CStr], child: &mut i32) -> bool {
         let mut argv = [ptr::null(); 7];
         argv[0] = c"/sbin/initctl".as_ptr();
         for (slot, arg) in argv[1..].iter_mut().zip(args) {
@@ -417,7 +480,36 @@ mod native {
         let mut out = [0u8; 3072];
         // SAFETY: fixed NUL-terminated arguments and a live output buffer until waitpid.
         args.len() <= 5
-            && unsafe { up_ctl(label.as_ptr(), argv.as_ptr(), out.as_mut_ptr(), out.len()) >= 0 }
+            && unsafe {
+                up_ctl(
+                    label.map_or(ptr::null(), CStr::as_ptr),
+                    argv.as_ptr(),
+                    out.as_mut_ptr(),
+                    out.len(),
+                    child,
+                ) >= 0
+            }
+    }
+
+    fn control(label: &CStr, args: &[&CStr]) -> bool {
+        command(Some(label), args, &mut 0)
+    }
+
+    // The plugin requests emission independently of the desktop timeline.
+    // Only mwelcome needs to wait. A completed request is never reissued.
+    #[unsafe(no_mangle)]
+    extern "C" fn up_ohm_poll(wait: i32) -> i32 {
+        static EVENT: OhmEvent = OhmEvent(core::sync::atomic::AtomicU8::new(OhmEvent::PENDING));
+        EVENT.poll(
+            // SAFETY: single desktop worker. A positive result transfers a verified descriptor.
+            || unsafe { up_ohm_take(wait) },
+            || {
+                let mut pid = 0;
+                command(None, &[c"emit", c"--no-wait", c"ohm-running"], &mut pid).then_some(pid)
+            },
+            // SAFETY: reply consumes the transferred descriptor exactly once.
+            |fd, pid| unsafe { up_ohm_reply(fd, pid) == 1 },
+        ) as i32
     }
 
     fn group_ready(count: usize) -> bool {
@@ -426,7 +518,7 @@ mod native {
             3 => c"xsession/dbus",
             4 => c"group-x",
             5 => c"group-dsme",
-            7 => c"group-mce",
+            8 => c"group-mce",
             n if n == HOME as usize + 1 => c"xsession/mthome",
             _ => return true,
         };
@@ -444,6 +536,7 @@ mod native {
                 args.as_ptr(),
                 response.as_mut_ptr(),
                 response.len(),
+                ptr::null_mut(),
             )
         };
         len > 0 && running(group.to_bytes(), &response[..len as usize])
@@ -502,7 +595,7 @@ mod native {
 
     #[unsafe(no_mangle)]
     extern "C" fn up_sensors() -> i32 {
-        (control(c"samples", &[c"emit", c"fajita-sensors-ready"]) && observe(c"devices", 7, 30))
+        (control(c"samples", &[c"emit", c"fajita-sensors-ready"]) && observe(c"devices", 8, 30))
             as i32
     }
 
@@ -510,10 +603,14 @@ mod native {
     extern "C" fn up_graphics(slot: i32) -> i32 {
         let requested = match slot {
             XORG => control(c"panel", &[c"emit", c"--no-wait", c"fajita-x-ready"]),
-            PLAYER => control(
-                c"desktop",
-                &[c"emit", c"--no-wait", c"fajita-desktop-ready"],
-            ),
+            PLAYER => {
+                (unsafe { up_ohm_owner() == 1 })
+                    && control(c"ohm", &[c"status", c"ohmd"])
+                    && control(
+                        c"desktop",
+                        &[c"emit", c"--no-wait", c"fajita-desktop-ready"],
+                    )
+            }
             THEME | LAUNCHER | COMPOSITOR | SYSTEM_UI | KEYBOARD | HOME => true,
             n if FEEDBACK.contains(&n) => true,
             _ => false,
@@ -521,8 +618,16 @@ mod native {
         if !requested {
             return 0;
         }
+        // The player loop may first run as late as the Home handshake.
+        // Service plugin requests between the blocking desktop handoffs too.
+        if slot != XORG {
+            up_ohm_poll(0);
+        }
         // SAFETY: each accepted slot has a fixed descriptor contract.
         let pid = unsafe { up_give(slot) };
+        if slot != XORG {
+            up_ohm_poll(0);
+        }
         if pid <= 1 {
             control(c"missing", &[c"list"]);
             return 0;
@@ -559,7 +664,7 @@ mod native {
 
     #[unsafe(no_mangle)]
     extern "C" fn up_welcome() -> i32 {
-        control(c"welcome", &[c"emit", c"fajita-welcome-ready"]) as i32
+        (up_ohm_poll(1200) == 1 && control(c"welcome", &[c"emit", c"fajita-welcome-ready"])) as i32
     }
 
     #[unsafe(no_mangle)]
@@ -585,6 +690,7 @@ mod native {
                 args.as_ptr(),
                 response.as_mut_ptr(),
                 response.len(),
+                ptr::null_mut(),
             )
         };
         len > 0
@@ -678,6 +784,15 @@ mod native {
         1
     }
 
+    fn key_delivery(after: bool) -> bool {
+        let ready = key_sample(
+            || unsafe { up_key_ready() == 1 },
+            |pressed| unsafe { up_key_write(after as i32, pressed as i32) == 1 },
+            |ms| unsafe { up_wait(ms) },
+        );
+        unsafe { up_key_receipt(after as i32) == 1 && ready }
+    }
+
     fn policy_recovery() -> bool {
         let mut before = Snapshot::default();
         if unsafe { up_scan(&mut before) } != 1 || !before.ready(persistent()) {
@@ -687,7 +802,11 @@ mod native {
             (TIMED, c"time-restarted", c"xsession/timed"),
             (CONTEXT, c"context-restarted", c"xsession/policy-cfd"),
             (KEYS, c"keys-restarted", c"xsession/qmkeyd"),
+            (OHM, c"ohm-restarted", c"ohmd"),
         ] {
+            if slot == KEYS && !key_delivery(false) {
+                return false;
+            }
             let index = slot as usize;
             if unsafe { up_fault(slot, before.owners[index].inner) } != 1 {
                 return false;
@@ -701,21 +820,25 @@ mod native {
                 return false;
             };
             unsafe { up_wait(500) };
+            if slot == OHM
+                && !playback_ready(
+                    |i| unsafe { up_playback_present(i) },
+                    || unsafe { up_wait(200) },
+                )
+            {
+                return false;
+            }
             if unsafe { up_policy_return(slot, &after.owners[index]) } != 1
-                || (slot == KEYS
-                    && !key_subscription(
-                        || unsafe { up_key_ready() == 1 },
-                        || unsafe { up_key_subscribe() },
-                        || unsafe { up_wait(25) },
-                        |fd, previous, ready| unsafe {
-                            up_key_end(fd, previous as i32, ready as i32) == 0
-                        },
-                    ))
+                || (slot == KEYS && !key_delivery(true))
                 || !control(label, &[c"status", name])
             {
                 return false;
             }
-            before = after;
+            let mut stable = Snapshot::default();
+            if unsafe { up_scan(&mut stable) } != 1 || stable.owners != after.owners {
+                return false;
+            }
+            before = stable;
         }
         true
     }
@@ -861,64 +984,103 @@ mod tests {
             outer: 34,
             inner: 1,
         };
-        for i in 0..23 {
+        for i in 0..24 {
             s.owners[i] = Owner {
                 outer: 100 + i as i32,
                 inner: 10 + i as i32,
             };
         }
-        assert!(!s.playing(25));
+        assert!(!s.playing(26));
         s.owners[PLAYER as usize] = Owner {
             outer: 89,
             inner: 8,
         };
-        assert!(s.playing(25));
-        assert!(!s.playing(24));
-        assert!(s.matches(23, true));
-        assert!(!s.matches(26, true));
-        assert!(!s.ready(23));
+        assert!(s.playing(26));
+        assert!(!s.playing(25));
+        assert!(s.matches(24, true));
+        assert!(!s.matches(27, true));
+        assert!(!s.ready(24));
         s.owners[PLAYER as usize] = Owner::default();
-        assert!(s.ready(23));
+        assert!(s.ready(24));
     }
 
     #[test]
-    fn key_subscription_requires_a_live_peer_and_reopened_input() {
-        let mut samples = [false, false, true].into_iter();
-        assert!(key_subscription(
+    fn ohm_waits_for_a_real_request_and_never_emits_twice() {
+        for (request, pid, sent, delivered) in [
+            (7, Some(67), true, true),
+            (7, Some(67), false, false),
+            (7, None, false, false),
+            (7, Some(1), false, false),
+            (-1, None, false, false),
+        ] {
+            let event = OhmEvent::default();
+            assert!(!event.poll(|| 0, || panic!(), |_, _| panic!()));
+            let mut closed = 0;
+            assert_eq!(
+                event.poll(
+                    || request,
+                    || {
+                        assert!(request > 0);
+                        pid
+                    },
+                    |fd, value| {
+                        assert_eq!(fd, 7);
+                        assert_eq!(value, if pid == Some(67) { 67 } else { 0 });
+                        closed += 1;
+                        sent
+                    }
+                ),
+                delivered
+            );
+            assert_eq!(closed, i32::from(request > 0));
+            assert_eq!(
+                event.poll(|| panic!(), || panic!(), |_, _| panic!()),
+                delivered
+            );
+        }
+    }
+
+    #[test]
+    fn playback_wait_is_bounded_and_only_retries_absence() {
+        assert!(playback_ready(|i| i32::from(i == 1), || panic!()));
+        let mut polls = 0;
+        assert!(playback_ready(|i| i32::from(i == 11), || polls += 1));
+        assert_eq!(polls, 10);
+        assert!(!playback_ready(|_| -1, || panic!()));
+        assert!(!playback_ready(|_| 0, || polls += 1));
+        assert_eq!(polls, 35);
+    }
+
+    #[test]
+    fn delivery_requires_reader_before_press_and_after_release() {
+        let mut samples = [false, false, true, true].into_iter();
+        let mut writes = Vec::new();
+        let mut waits = Vec::new();
+        assert!(key_sample(
             || samples.next().unwrap(),
-            || 9,
-            || {},
-            |fd, previous, current| (fd, previous, current) == (9, false, true)
-        ));
-        assert!(!key_subscription(
-            || true,
-            || -1,
-            || panic!(),
-            |_, _, _| panic!()
-        ));
-        let mut released = false;
-        assert!(!key_subscription(
-            || false,
-            || 7,
-            || {},
-            |fd, _, current| {
-                released = fd == 7 && !current;
+            |down| {
+                writes.push(down);
                 true
-            }
+            },
+            |ms| waits.push(ms)
         ));
-        assert!(released);
-        assert!(!key_subscription(|| true, || 8, || {}, |_, _, _| false));
+        assert_eq!(writes, [true, false]);
+        assert_eq!(waits, [25, 25, 100, 250]);
+        assert!(!key_sample(|| false, |_| panic!(), |_| {}));
+        assert!(!key_sample(|| true, |down| down, |_| {}));
+        let mut samples = [true, false].into_iter();
+        assert!(!key_sample(|| samples.next().unwrap(), |_| true, |_| {}));
     }
 
     #[test]
     fn descriptor_and_peer_contracts() {
-        assert_eq!([TIMED, CONTEXT, KEYS].map(|s| up_channels(s)), [-1; 3]);
+        assert_eq!([OHM, TIMED, CONTEXT, KEYS].map(|s| up_channels(s)), [-1; 4]);
         assert_eq!(
             [XORG, COMPOSITOR, KEYBOARD, HOME].map(|s| up_channels(s)),
             [4, 3, 1, 2]
         );
         for slot in 0..SERVICES as i32 {
-            let allowed = matches!(slot, 3 | 8 | 10..=12 | 14 | 15 | 23..=26);
+            let allowed = matches!(slot, 3 | 9 | 11..=13 | 15 | 16 | 24..=27);
             assert_eq!(up_client(slot, slot as u8, 15, 0, 0), i32::from(allowed));
             assert_eq!(up_client(slot, slot as u8 + 1, 15, 0, 0), 0);
             assert_eq!(up_client(slot, slot as u8, 1, 0, 0), 0);

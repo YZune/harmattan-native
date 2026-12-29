@@ -46,7 +46,7 @@ def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=
                     *(['--cfg', 'mobile'] if mobile else []),
                     *(['--cfg', 'daily'] if daily else []),
                     *(['--cfg', 'mobile_live'] if live_ms or (daily and mobile) else []),
-                    *(['-Crelocation-model=pic'] if name == 'camera' else []),
+                    *(['-Crelocation-model=pic'] if name in ('camera', 'qmkeys') else []),
                     SRC/name/'lib.rs', '-o', output], check=True,
                    env=env)
     return output
@@ -280,6 +280,19 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                         'lib/libgconf-2.so.4', 'lib/libgobject-2.0.so.0',
                                         'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libdl.so.2',
                                         'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        if '-DPR13_UPSTART=1' in flags:
+            compile_one('usr/lib/libfajita-ohm-event.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                        '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
+                        '-Wl,-soname,libfajita-ohm-event.so', SRC/'ohm-event.c',
+                        *libraries('lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+            client = rust_library(scratch, 'qmkeys', target=EGL_TARGET)
+            obj = qt_object(touch_sysroot, 'qmkeys', '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE',
+                            *[f for f in flags if f == '-DPR13_POLICY_RECOVERY=1'])
+            compile_one('usr/lib/libfajita-qmkeys.so', *arm32[:4], '-shared',
+                        '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,--gc-sections,-s',
+                        '-Wl,-soname,libfajita-qmkeys.so,--exclude-libs,ALL', obj, client,
+                        *libraries('lib/libQtNetwork.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
+                                   'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         obj = qt_object(touch_sysroot, 'video-query', '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE')
         compile_one('usr/lib/libfajita-query.so', *arm32[:4], '-shared',
                     '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,-soname,libfajita-query.so',
@@ -451,7 +464,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             import upstart
             if '-DPR13_MEDIA=1' in flags:
                 opts = (*opts, media_entries())
-            slots = upstart.POLICY | upstart.FEEDBACK | upstart.ANIMATION
+            slots = upstart.OHM | upstart.FEEDBACK | upstart.ANIMATION
             enabled = [n not in upstart.FEEDBACK or '-DWITH_FEEDBACK=1' in flags for n in slots]
             opts = (*opts, '-DUPSTART_NAMES='+','.join(
                 f'"{n}"' if on else '""' for n, on in zip(slots, enabled, strict=True)),

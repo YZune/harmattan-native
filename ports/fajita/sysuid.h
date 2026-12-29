@@ -59,31 +59,31 @@ static int key_reader_ready(void) {
 }
 
 static void poll_policy(void) {
-#ifdef PR13_UPSTART
-    child_status(&policy_pid, "ohmd");
-#else
+#ifndef PR13_UPSTART
     child_status(&key_pid, "qmkeyd2");
     child_status(&policy_pid, "ohmd");
     child_status(&context_pid, "pcfd");
 #endif
 }
 
-static void start_policy(void) {
 #ifndef PR13_UPSTART
+static void start_policy(void) {
     if (volume_input())
         key_pid = launch("/tmp/qmkey.log", (char *[]){"/usr/sbin/qmkeyd2", NULL});
-#endif
     policy_pid = launch("/tmp/ohm.log", (char *[]){"/usr/sbin/ohmd", "--no-daemon", NULL});
     usleep(150000);
-#ifndef PR13_UPSTART
     context_pid = launch("/tmp/pcfd.log", (char *[]){"/usr/sbin/pcfd", NULL});
-#endif
 }
+#endif
 
 static void sysuid_check(void) {
     process_report(system_ui, "BatteryPlugin", "battery-1.so");
     process_report(system_ui, "BatteryIPC", "libbmeipc.so.0");
     process_report(system_ui, "ScreenLock", "libsysuid-screenlock-nokia.so");
+#ifdef PR13_UPSTART
+    process_report(system_ui, "KeyTransport", "libfajita-qmkeys.so");
+    process_report(system_ui, "KeyClient", "libqmsystem2.so.1");
+#endif
     process_report(system_ui, "VolumeBar", "libsysuid-volume-nokia.so");
     process_report(key_pid, "KeyService", "libQtNetwork.so.4");
     process_report(policy_pid, "Policy", "libohm_resource.so");

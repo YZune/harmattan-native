@@ -664,7 +664,7 @@ def assemble(args):
                 wcn_station.install(tree, web=network, resident=resident_mode)
             desktop.install(tree, music=apps_check)
             if boot_jobs:
-                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True)
+                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True)
             if probe == 'media':
                 tree.file('etc/MediaTest.m3u', desktop.MEDIA_LIST)
             if resident_mode:
@@ -819,7 +819,7 @@ def assemble(args):
         if desktop_check or apps_check:
             report['workload'] = True
     if boot_jobs:
-        report['upstart'] = 'recovery' if graphics_recovery else 'policy-recovery' if policy_recovery else 'policy'
+        report['upstart'] = 'ohm-graphics' if graphics_recovery else 'ohm-recovery' if policy_recovery else 'ohm'
     if layer:
         report['pr13_layer'] = layer_info
     report['kernel_release'] = release
@@ -848,7 +848,7 @@ def main(argv=None):
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
     parser.add_argument('--pr13-policy-recovery', action='store_true',
-                        help='test retail timed, policy-cfd and qmkeyd respawn after the keyboard replay')
+                        help='test timed, policy-cfd, qmkeyd and OHM respawn and original key client delivery')
     parser.add_argument('--pr13-graphics-recovery', action='store_true',
                         help='exercise supervised compositor and keyboard restart before the keyboard replay')
     parser.add_argument('--pr13-upstart', action='store_true', help='run the reviewed system and session jobs with retail Upstart')

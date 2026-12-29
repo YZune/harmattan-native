@@ -48,7 +48,7 @@ def allowed(name):
         return False
     if name in ROOT_FILES or name in GITHUB_FILES or name in PAGES or name in LOCKS or name in PHOTOS or name in (
             'docs/mirrors.json',
-            'core/pr13/upstart.py', 'ports/fajita/upstart/lib.rs',
+            'core/pr13/upstart.py', 'ports/fajita/upstart/lib.rs', 'ports/fajita/qmkeys/lib.rs',
             'core/pr13/media_actions.py', 'tools/host/retail_layer.py', 'ports/fajita/retail_layer/lib.rs',
             'core/pr13/retail.py', 'tools/host/checks.py', 'tools/host/elf.py',
             'tools/host/host_resources.py', 'tools/host/host_work.py', 'tools/host/fdt.py',

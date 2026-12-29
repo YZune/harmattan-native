@@ -221,7 +221,7 @@ static int jobs_exec(int slot, const char *path, int prestart, int boot_mode) {
         break;
     case UP_SYSUI:
         if (setenv("QT_IM_MODULE", "MInputContext", 1) || setenv("PULSE_DBUS_SERVER", VOLUME_ADDRESS, 1) ||
-            setenv("LD_PRELOAD", RASTER_LIB, 1))
+            setenv("LD_PRELOAD", "/usr/lib/libfajita-qmkeys.so " RASTER_LIB, 1))
             return 125;
         execl(path, path, "-graphicssystem", "raster", "-target", QT_TARGET, (char *)NULL);
         break;

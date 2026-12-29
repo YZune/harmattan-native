@@ -114,7 +114,7 @@ static int up_child(void *unused) {
 }
 
 /* Use the original control client and its abstract socket in the same PID view. */
-int up_ctl(const char *what, char *const argv[], char *buf, size_t size) {
+int up_ctl(const char *what, char *const argv[], char *buf, size_t size, int *child) {
     int out = open("/run/bootctl", O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW, 0600);
     if (out < 0 || size < 2)
         return -1;
@@ -127,6 +127,13 @@ int up_ctl(const char *what, char *const argv[], char *buf, size_t size) {
         clearenv();
         setenv("PATH", "/sbin:/usr/sbin:/usr/bin:/bin", 1);
         setenv("LANG", "C", 1);
+#ifdef PR13_POLICY_RECOVERY
+        if (!strcmp(argv[0], "/usr/bin/qdbus")) {
+            as_user();
+            if (setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
+                _exit(81);
+        }
+#endif
         execv(argv[0], argv);
         _exit(84);
     }
@@ -135,6 +142,8 @@ int up_ctl(const char *what, char *const argv[], char *buf, size_t size) {
     ssize_t n = pread(out, buf, size - 1, 0);
     close(out);
     buf[n > 0 ? n : 0] = 0;
+    if (child)
+        *child = p;
     if (what)
         say("UP control=%s rc=%d\n%sUP end=%s\n", what, code, buf, what);
     return code == 0 && n >= 0 && n < (ssize_t)size - 1 ? (int)n : -1;
@@ -143,7 +152,7 @@ int up_ctl(const char *what, char *const argv[], char *buf, size_t size) {
 /* /proc enumeration and the synchronous Rust observer share this ABI. */
 struct up_owner { int outer, inner; };
 struct up_snapshot { struct up_owner rows[UP_COUNT+1]; };
-_Static_assert(UP_COUNT == 27, "Upstart PID table size");
+_Static_assert(UP_COUNT == 28, "Upstart PID table size");
 static pid_t up_owners[UP_COUNT];
 static struct up_snapshot up_live;
 extern int up_boot(void), up_desktop(void), up_mode(void), up_sensors(void), up_session(void), up_shutdown(int);
@@ -157,7 +166,7 @@ int up_fault(int slot, int pid) {
     const char *program = "/usr/bin/clipboard";
     if (slot != -1) {
 #ifdef PR13_POLICY_RECOVERY
-        if (slot != UP_TIMED && slot != UP_CONTEXT && slot != UP_KEYS)
+        if (slot != UP_TIMED && slot != UP_CONTEXT && slot != UP_KEYS && slot != UP_OHM)
             return 0;
         program = up_programs[slot];
 #else
@@ -179,37 +188,76 @@ int up_fault(int slot, int pid) {
 
 extern int up_peer(int, int, unsigned, unsigned);
 
-/* The retail daemon opens the keypad on newConnection. Exercise that path
- * with an empty subscription. Never read, send or relay a key event. */
-int up_key_subscribe(void) {
-#ifdef PR13_POLICY_RECOVERY
-    const struct sockaddr_un sa = {.sun_family = AF_UNIX, .sun_path = "/tmp/qmkeyd"};
-    struct ucred peer;
-    socklen_t len = sizeof peer;
-    int fd = socket(AF_UNIX, SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK, 0);
-    if (fd >= 0) {
-        if (!connect(fd, (const struct sockaddr *)&sa, sizeof sa) &&
-            !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &len) && len == sizeof peer &&
-            up_peer(key_pid, peer.pid, peer.uid, peer.gid))
-            return fd;
-        close(fd);
-    }
-#endif
-    return -1;
-}
-
+/* Exercise only the private ARM32 replay FIFO. No diagnostic client ever
+ * connects to qmkeyd2, including while waiting for the new reader. */
 int up_key_ready(void) {
     return key_reader_ready();
 }
 
-int up_key_end(int fd, int previous, int ready) {
+int up_key_write(int up, int down) {
 #ifdef PR13_POLICY_RECOVERY
-    say("POLICY reopened=%d peer=%d previous=%d\n", ready, key_pid, previous);
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t))
+        return 0;
+    struct arm_key { int sec, usec; unsigned short type, code; int value; };
+    struct arm_key events[] = {
+        {t.tv_sec, t.tv_nsec / 1000, EV_KEY, up ? KEY_VOLUMEUP : KEY_VOLUMEDOWN, down},
+        {t.tv_sec, t.tv_nsec / 1000, EV_SYN, SYN_REPORT, 0}
+    };
+    int fd = open(GPIO_KEYS, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    struct stat st;
+    int ok = !fstat(fd, &st) && S_ISFIFO(st.st_mode) && st.st_uid == 0 && st.st_gid == 1000 &&
+             (st.st_mode & 0777) == 0640 && write(fd, events, sizeof events) == sizeof events;
+    return !close(fd) && ok;
 #else
-    (void)previous;
-    (void)ready;
+    (void)up;
+    (void)down;
+    return 0;
 #endif
-    return close(fd);
+}
+
+int up_key_receipt(int after) {
+#ifdef PR13_POLICY_RECOVERY
+    FILE *log = fopen("/tmp/sysuid.log", "re");
+    if (!log)
+        return 0;
+    static long cursor;
+    char line[256], kind[16];
+    int client, token, peer;
+    if (fseek(log, cursor, SEEK_SET))
+        return fclose(log), 0;
+    say("KEYS sample=%d client=%d peer=%d input=%d\n", after, system_ui, key_pid, key_reader_ready());
+    while (fgets(line, sizeof line, log)) {
+        if (sscanf(line, "KEYLINK %15[a-z] client=%d token=%d peer=%d", kind, &client, &token, &peer) == 4)
+            say("KEYS %s client=%d token=%d peer=%d\n", kind, client, token, peer);
+    }
+    cursor = ftell(log);
+    return !fclose(log) && cursor >= 0;
+#else
+    (void)after;
+    return 0;
+#endif
+}
+
+/* NameHasOwner is passive. Leave the NewSession exchange entirely to the
+ * original session agent, then independently verify the actual PID. */
+int up_playback_present(int poll) {
+#ifdef PR13_POLICY_RECOVERY
+    char answer[96];
+    int len = up_ctl(NULL, (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                     "org.freedesktop.DBus.NameHasOwner", "org.maemo.Playback.Manager", NULL},
+                     answer, sizeof answer, NULL);
+    if (len == 5 && !strcmp(answer, "true\n")) {
+        say("OHM playback=1 polls=%d\n", poll);
+        return 1;
+    }
+    return len == 6 && !strcmp(answer, "false\n") ? 0 : -1;
+#else
+    (void)poll;
+    return -1;
+#endif
 }
 
 int up_policy_return(int slot, const struct up_owner *row) {
@@ -224,6 +272,21 @@ int up_policy_return(int slot, const struct up_owner *row) {
         key_pid = pid;
         process_report(pid, "RenewedKeys", "libQtNetwork.so.4");
         return 1;
+    }
+    if (slot == UP_OHM) {
+        policy_pid = pid;
+        process_report(pid, "RenewedOHM", "libohm_resource.so");
+        process_report(pid, "RenewedStartup", "libohm_upstart.so");
+        process_report(pid, "RenewedMedia", "libohm_media.so");
+        return run("Renewed OHM owner",
+                   (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                              "org.freedesktop.DBus.GetConnectionUnixProcessID", "org.freedesktop.ohm", NULL}, NULL)
+            && run("Renewed resource owner",
+                   (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                              "org.freedesktop.DBus.GetConnectionUnixProcessID", "org.maemo.resource.manager", NULL}, NULL)
+            && run("Renewed playback owner",
+                   (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                              "org.freedesktop.DBus.GetConnectionUnixProcessID", "org.maemo.Playback.Manager", NULL}, NULL);
     }
     if (slot == UP_TIMED) {
         timed_pid = pid;
@@ -242,6 +305,17 @@ int up_policy_return(int slot, const struct up_owner *row) {
     (void)row;
     return 0;
 #endif
+}
+
+/* Observe the retail event source. Only libohm_upstart emits ohm-running. */
+int up_ohm_owner(void) {
+    char expected[32];
+    process_report(up_owners[UP_OHM], "OHMStartup", "libohm_upstart.so");
+    process_report(up_owners[UP_OHM], "OHMTransport", "libfajita-ohm-event.so");
+    snprintf(expected, sizeof expected, "%d\n", up_owners[UP_OHM]);
+    return run("OHM owner", (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus",
+               "/org/freedesktop/DBus", "org.freedesktop.DBus.GetConnectionUnixProcessID",
+               "org.freedesktop.ohm", NULL}, expected);
 }
 
 size_t up_count(void) {
@@ -372,25 +446,84 @@ static int up_connect(void) {
            dup2(fd, 0) == 0 && dup2(fd, 1) == 1 && !close(fd);
 }
 
-static int up_heartbeat(void) {
+/* Accept once from the exact unprivileged child observed in this group.
+ * These are separate, fixed endpoints. Neither takes a command string. */
+static int up_group_listen(const struct sockaddr_un *address, int (*start)(void)) {
     int fd = socket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return -1;
+    if (!bind(fd, (const struct sockaddr *)address, sizeof *address) &&
+        !chown(address->sun_path, 0, 1000) && !chmod(address->sun_path, 0620) &&
+        !listen(fd, 1) && start())
+        return fd;
+    close(fd);
+    unlink(address->sun_path);
+    return -1;
+}
+
+static int up_group_peer(int fd, const struct sockaddr_un *address, int slot, const char *label) {
+    int client = accept4(fd, NULL, NULL, SOCK_CLOEXEC|SOCK_NONBLOCK);
+    close(fd);
+    unlink(address->sun_path);
+    if (client < 0)
+        return -1;
+    struct ucred peer;
+    socklen_t len = sizeof peer;
+    if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &peer, &len) ||
+        len != sizeof peer || !up_peer(up_owners[slot], peer.pid, peer.uid, peer.gid)) {
+        close(client);
+        return -1;
+    }
+    say("%s peer=%d uid=%u gid=%u\n", label, peer.pid, peer.uid, peer.gid);
+    return client;
+}
+
+static int up_heartbeat(void) {
+    int fd = up_group_listen(&pulse_address, up_mode);
     if (fd < 0)
         return 0;
     struct pollfd event = {.fd = fd, .events = POLLIN};
-    if (!bind(fd, (const struct sockaddr *)&pulse_address, sizeof pulse_address) &&
-        !chown(pulse_address.sun_path, 0, 1000) && !chmod(pulse_address.sun_path, 0620) &&
-        !listen(fd, 1) && up_mode() && poll(&event, 1, 500) == 1)
-        pulse_pair[0] = accept4(fd, NULL, NULL, SOCK_CLOEXEC|SOCK_NONBLOCK);
-    close(fd);
-    unlink(pulse_address.sun_path);
-    struct ucred peer;
-    socklen_t len = sizeof peer;
-    if (pulse_pair[0] < 0 || getsockopt(pulse_pair[0], SOL_SOCKET, SO_PEERCRED, &peer, &len) ||
-        len != sizeof peer || !up_peer(up_owners[4], peer.pid, peer.uid, peer.gid))
+    if (poll(&event, 1, 500) != 1) {
+        close(fd);
+        unlink(pulse_address.sun_path);
         return 0;
-    heartbeat = peer.pid;
-    say("DSME peer=%d uid=%u gid=%u\n", peer.pid, peer.uid, peer.gid);
+    }
+    pulse_pair[0] = up_group_peer(fd, &pulse_address, 4, "DSME");
+    if (pulse_pair[0] < 0)
+        return 0;
+    heartbeat = up_owners[4];
     return 1;
+}
+
+static const struct sockaddr_un ohm_address = {.sun_family = AF_UNIX, .sun_path = "/run/up-ohm"};
+static int ohm_listener = -1;
+
+static int up_start_policy(void) {
+    ohm_listener = up_group_listen(&ohm_address, up_sensors);
+    return ohm_listener >= 0;
+}
+
+/* Signaling can complete after the desktop starts. Consume the request
+ * while polling the player, without stalling group-mce or launching twice. */
+int up_ohm_take(int wait) {
+    if (ohm_listener < 0)
+        return ohm_listener;
+    struct pollfd event = {.fd = ohm_listener, .events = POLLIN};
+    if (poll(&event, 1, wait) == 0)
+        return 0;
+    int client = up_group_peer(ohm_listener, &ohm_address, UP_OHM, "OHM");
+    ohm_listener = -1;
+    return client;
+}
+
+int up_ohm_reply(int client, int pid) {
+    int ok = pid > 1 && send(client, &pid, sizeof pid, MSG_NOSIGNAL) == sizeof pid;
+    int error = ok ? 0 : (pid > 1 ? errno : -1);
+    int delivered = !close(client) && ok;
+    say("OHM forwarded=%d\n", delivered);
+    if (!delivered)
+        say("OHM request error=%d\n", error);
+    return delivered;
 }
 
 static int up_output(const char *path, int target) {

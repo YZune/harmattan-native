@@ -7,6 +7,7 @@ static int mpi_end, mpi_eos, mpi_error;
 
 #ifdef PR13_UPSTART
 static int mpi_handle = -1;
+extern int up_ohm_poll(int);
 #endif
 static void start_indicator(void) {
     if (mkfifo("/var/run/upstart.fifo", 0600) || chown("/var/run/upstart.fifo", 1000, 1000))
@@ -160,6 +161,8 @@ static void poll_indicator(void) {
         return;
     long now = ms();
 #ifdef PR13_UPSTART
+    if (!mpi_welcome)
+        up_ohm_poll(0);
     char result[32];
     int success = 0;
     if (!get("/run/mpi-result", result, sizeof result)) {

@@ -1370,7 +1370,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         import desktop
         import message_bus
         result['retail_ui']['compositor'] = compositor.check_runtime(
-            text, meta['mode'] == 'ui-check', recovery=meta.get('upstart') == 'recovery')
+            text, meta['mode'] == 'ui-check', recovery=meta.get('upstart') in upstart.GRAPHICS_RECOVERY)
         result['retail_ui']['launcher'] = launcher.check_runtime(text, meta)
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
         result['retail_ui']['audio'] = retail_ui.pulse_service.check_runtime(text)
@@ -1418,7 +1418,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                    else None)
         result['ui_trace'] = replay_trace.check(session, text, version=meta['trace_version'], retain=events,
                                                 restart=restart)
-        if meta.get('upstart') == 'policy' and meta.get('probe') == 'history':
+        if meta.get('upstart') in ('policy', 'ohm') and meta.get('probe') == 'history':
             upstart.check_phone_handoff(text, events)
         if check_queue:
             linux739.check_read_queue(events)

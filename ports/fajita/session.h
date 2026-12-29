@@ -852,9 +852,8 @@ static void start_view(void) {
 #ifdef PR13_UPSTART
     if (!volume_input())
         return;
-#endif
+#else
     start_policy();
-#ifndef PR13_UPSTART
     timed_pid = launch("/tmp/timed.log", (char *[]){"/usr/bin/timed", NULL});
     if (timed_pid <= 0)
         return;
@@ -864,10 +863,11 @@ static void start_view(void) {
         return;
 #endif
 #ifdef PR13_UPSTART
-    if (!up_sample_devices() || !up_sensors())
+    if (!up_sample_devices() || !up_start_policy())
         return;
     mce_pid = up_owners[5];
-    sensor_pid = up_owners[6];
+    policy_pid = up_owners[UP_OHM];
+    sensor_pid = up_owners[UP_SENSOR];
 #else
     mce_pid = launch("/tmp/mce.log", (char *[]){MCE_PROGRAM, "--force-stderr", "--quiet", NULL});
 #ifdef WCN739_RESIDENT

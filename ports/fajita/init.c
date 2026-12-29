@@ -400,6 +400,10 @@ static int user_service(int argc, char **argv) {
             return 125;
         if (!strcmp(job, "mce") && !mode_namespace())
             return 125;
+        /* libohm_upstart distinguishes first start from respawn. Preserve the
+         * retail flag across base_environment(), which clears the environment. */
+        const char *respawn = getenv("UPSTART_JOB_RESPAWNED");
+        int again = respawn && !strcmp(respawn, "1");
         as_user();
         base_environment();
         session_environment();
@@ -429,6 +433,14 @@ static int user_service(int argc, char **argv) {
         }
         /* No descriptors for the clock, context or key reader. The same
          * path works on every retail respawn, with console output in RAM. */
+        if (i == UP_OHM) {
+            if ((!again && setenv("LD_PRELOAD", "/usr/lib/libfajita-ohm-event.so", 1)) ||
+                setenv("TZ", "twilightzone", 1) || setenv("UPSTART_JOB", "ohmd", 1) ||
+                setenv("UPSTART_INSTANCE", "", 1) || setenv("UPSTART_JOB_RESPAWNED", again ? "1" : "0", 1))
+                return 125;
+            execl(argv[1], argv[1], "--no-daemon", (char *)NULL);
+            return 127;
+        }
         if (i == UP_TIMED && setenv("LD_PRELOAD", "/usr/lib/libfajita-time-device.so", 1))
             return 125;
         if (i == UP_CONTEXT) {
@@ -929,11 +941,15 @@ int main(void) {
             performance_end();
 #endif
 #ifdef PR13_UPSTART
-#ifdef PROBE_HISTORY
+#if defined(PROBE_HISTORY) || defined(PR13_POLICY_RECOVERY)
+            /* The screen service can exit first. Require the real bridge
+             * status before allowing either post-replay fault sequence. */
             for (int i = 0; i < 20 && bridge > 1; ++i) {
                 usleep(10000);
                 poll_display_exit();
             }
+#endif
+#ifdef PROBE_HISTORY
             int recovery = strstr(report, "\nEXIT bridge=0\n") && strstr(report, "\nEXIT history-check=0\n") &&
                            strstr(report, "label=final_home front=home ");
 #elif defined(PR13_POLICY_RECOVERY)
