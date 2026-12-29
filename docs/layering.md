@@ -90,6 +90,8 @@ The [Ace 3 guide](../ports/astonc/README.md) records the firmware locks, driver 
 
 ## Phase 3 · Share the system session
 
+Use the [6T inventory](../ports/fajita/pr13-audit.md) and [PR1.3 porting plan](pr13-port-plan.md) to distinguish shared retail triggers from board-specific readiness and explicit exceptions.
+
 Follow the [original service flow](../ports/fajita/services.md) as startup dependencies, process ownership and functional checks move over. The following composable profiles describe system content separately from hardware readiness. They are planned file and task lists. There are no matching command-line options yet.
 
 | Profile | Adds | Evidence to enable |
