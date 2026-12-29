@@ -32,6 +32,7 @@ from image import PAGE, Tree, sha
 import linux739
 import llvm739
 import packages
+from paired_fixture import evidence_directory
 import rescue
 import resident
 import retail_ui
@@ -522,13 +523,15 @@ class RamKernel(unittest.TestCase):
                 self.assertFalse(out.exists())
 
     def test_repeated_image_build_stops_before_writing_on_a_full_disk(self):
-        out = self.bundle.parent/'new-image'
+        # A clean export inherits the outer checkout's scratch TMPDIR.
+        root = Path(self.enterContext(evidence_directory()))
+        out = root/'new-image'
         args = self.build_args(out=out, keyboard=True, organiser=True, chinese=True, run_id=None)
         with patch('shutil.disk_usage') as disk, patch.object(os, 'umask'):
             disk.return_value.free = 256 << 20
             with self.assertRaisesRegex(ValueError, 'low space'):
                 build.create(args)
-            self.assertFalse(out.exists())
+            self.assertEqual(list(root.iterdir()), [])
 
     def test_build_modes_and_forbidden_mixes(self):
         allowed = {
