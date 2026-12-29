@@ -71,6 +71,8 @@ type Packet = (Address, Vec<u8>);
 #[derive(Default)]
 struct Mock {
     listing: VecDeque<Packet>,
+    #[cfg(pr13_upstart)]
+    serving: VecDeque<Packet>,
     replies: VecDeque<Packet>,
     sent: Vec<Packet>,
     events: String,
@@ -88,8 +90,25 @@ impl Io for Mock {
         if self.fail_send {
             return Err("send");
         }
+        #[cfg(pr13_upstart)]
+        if channel == Channel::Serving {
+            let reply = match data[1] {
+                9 => response(9, 0x2d, &[OK, (1, &[0]), (0x11, &[0])]),
+                12 => {
+                    let mut after = card(7, 3);
+                    after[..2].fill(0);
+                    response(12, 0x2f, &[OK, (0x10, &after)])
+                }
+                2 => normal(2),
+                _ => panic!("unexpected serving request"),
+            };
+            self.serving.push_back((to, reply));
+            return Ok(());
+        }
         self.sent.push((to, data.to_vec()));
         match channel {
+            #[cfg(pr13_upstart)]
+            Channel::Serving => unreachable!(),
             Channel::Wms => panic!("WMS outside daily"),
             Channel::Registry => {
                 assert_eq!(data.len(), 20);
@@ -191,6 +210,8 @@ impl Io for Mock {
             Channel::Wms => panic!("WMS outside daily"),
             Channel::Registry => &mut self.listing,
             Channel::Status => &mut self.replies,
+            #[cfg(pr13_upstart)]
+            Channel::Serving => &mut self.serving,
         };
         Ok(queue.pop_front().map(|(peer, packet)| {
             let size = packet.len().min(buf.len());
@@ -970,28 +991,26 @@ pub(super) mod uim_io {
     use super::Result;
 
     pub struct Uim {
-        pub primary: bool,
-        pub stamp: Option<i64>,
+        pub state: Option<[u8; 3]>,
         pub writes: usize,
     }
 
     impl Uim {
         pub const fn new() -> Self {
             Self {
-                primary: false,
-                stamp: None,
+                state: None,
                 writes: 0,
             }
         }
 
-        pub fn publish(&mut self, time: i64) -> Result<()> {
+        pub fn publish(&mut self, _: i64, state: [u8; 3]) -> Result<()> {
             self.writes += 1;
-            self.stamp = Some(time);
+            self.state = Some(state);
             Ok(())
         }
 
         pub fn withdraw(&mut self) -> Result<()> {
-            self.stamp = None;
+            self.state = None;
             Ok(())
         }
     }
@@ -1014,24 +1033,53 @@ fn uim_requires_both_card_reads_and_withdraws_on_loss() {
         if !first {
             io.replies[0].1 = response(12, 0x2f, &[OK, (0x10, &card(7, 3))]);
         }
-        advance(&mut obs, &mut io, 1000 + SNAPSHOT_MS + 100);
-        assert!(matches!(obs.phase, Phase::Query(Batch::Snapshot, 1, _)));
-        assert_eq!(obs.uim.writes, 0);
+        advance(&mut obs, &mut io, 61_400);
+        assert_eq!(obs.feed.output.writes, 0);
         if !second {
-            io.replies[0].1 = normal(1); // ready, but no selected primary
+            assert_eq!(io.serving[0].1[1], 12);
+            io.serving[0].1 = response(12, 0x2f, &[OK, (0x10, &card(7, 3))]);
         }
-        let seen = obs.last + 100;
-        advance(&mut obs, &mut io, 201500);
-        assert_eq!(obs.uim.stamp, (first && second).then_some(seen));
-        if interrupted {
-            assert!(!obs.tick(&mut io, 201600, LOCAL, 0));
-            assert_eq!(obs.phase, Phase::Stopped);
+        advance(&mut obs, &mut io, 62_000);
+        let expected = if first && second {
+            [2, 1, 1]
         } else {
-            advance(&mut obs, &mut io, 1000 + STABLE_MS);
-            assert_eq!(obs.phase, Phase::Stable);
+            [2, 0, 0]
+        };
+        assert_eq!(obs.feed.output.state, Some(expected));
+        advance(&mut obs, &mut io, 262_000);
+        assert_eq!(obs.phase, Phase::Stable);
+        assert_eq!(obs.feed.output.writes, 21);
+        assert_eq!(
+            obs.feed.output.state,
+            Some(if first { [2, 1, 1] } else { [2, 0, 0] })
+        );
+        if interrupted {
+            assert!(!obs.tick(&mut io, 262_100, LOCAL, 0));
+            assert_eq!(obs.feed.output.state, None);
         }
-        assert_eq!(obs.uim.stamp, None);
-        assert_eq!(obs.uim.writes, usize::from(first && second));
+    }
+}
+
+#[cfg(pr13_upstart)]
+#[test]
+fn serving_reset_on_missing_or_wrong_peer() {
+    for late in [false, true] {
+        let mut io = Mock {
+            allow_online: true,
+            ..Mock::default()
+        };
+        let mut obs = start_online(&mut io);
+        advance(&mut obs, &mut io, 71_300);
+        assert_eq!(obs.feed.output.state, Some([2, 1, 1]));
+        if late {
+            io.serving.clear();
+            advance(&mut obs, &mut io, 76_200);
+        } else {
+            io.serving[0].0.node = LOCAL;
+        }
+        let next = obs.last + 100;
+        terminal(&mut obs, &mut io, next);
+        assert_eq!(obs.feed.output.state, None);
     }
 }
 

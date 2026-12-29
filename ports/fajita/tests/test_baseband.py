@@ -109,9 +109,59 @@ class Baseband(unittest.TestCase):
                             SRC/'baseband/lib.rs', '-o', test], check=True)
             subprocess.run([test], check=True, capture_output=True)
 
+    def test_live_role_requires_its_own_paired_image(self):
+        import upstart
+        meta, profile = fixture('online')
+        meta.update(upstart=upstart.LIVE_MODEM, chinese=True)
+        upstart.check_mode(meta)
+        for old in (None, upstart.ONLINE, 'hal'):
+            with self.assertRaises(ValueError):
+                paired_boot.check_target(profile | dict(upstart=old), meta, panel=True)
+        profile.update(upstart=upstart.LIVE_MODEM)
+        paired_boot.check_target(profile, meta, panel=True)
+        self.assertIsNone(paired_boot.check_preflight(profile, meta, None))
+        for stage in ('baseband', 'activation', 'data', 'daily', 'station'):
+            with self.assertRaises(ValueError):
+                upstart.check_mode(meta | dict(hardware=stage_meta(stage)['hardware']))
+
+    def test_serving_usb_timing(self):
+        import upstart
+        first = b'SERVING ms=60500 mode=2 ready=1 registration=1'
+        second = first.replace(b'60500', b'70500')
+        bus = b'HAL phase=refresh registration=Home'
+        decision = b'BASEBAND online=accepted'
+        data = b'\n'.join((decision, first, second, bus))
+
+        def check(a, b, c, report=data):
+            times = {decision: 61100, first: a, second: b, bus: c}
+            upstart.serving_timeline(report, times.__getitem__, 1000)
+
+        check(61500, 71500, 75000)
+        for missing in (decision, first):
+            self.assertRaises(ValueError, check, 61500, 71500, 75000, data.replace(missing, b''))
+        for times in [(66500, 66500, 75000), (61500, 77000, 78000), (61500, 71500, 87500)]:
+            self.assertRaises(ValueError, check, *times)
+
+    def online_jobs(self):
+        from test_upstart import example
+        jobs = example(False, system=True, desktop=True, shell=True, policy=True, ohm=True,
+                       fifo=True, cell=True, hal=True, haptics=True, media=False)
+        jobs = jobs.replace('Offline session', 'Modem session').replace('Offline final', 'Modem final')
+        jobs = jobs.replace('radios=0', 'radios=3')
+        radio = []
+        for line in self.online.splitlines():
+            if line.startswith(('BASEBAND nas=', 'BASEBAND nas_late=')):
+                line = (line.split('=')[0] + '=ok state=registered cs=attached ps=attached '
+                        'radio=lte roaming=no cmcc=matched')
+            if line.startswith(('BASEBAND ', 'MODEM monitor ', 'MODEM host_check=')):
+                radio.append(line)
+        initial = next(line for line in jobs.splitlines() if line.startswith('HAL phase=session'))
+        jobs = jobs.replace('[OK] Modem session', 'PROCESS UIM /usr/sbin/csd pid=15 QtGui=0 libfajita-uim.so=1 '
+                            'emulation=0\nOWNER UIM pid=15 uid=1000 gid=1000\n[OK] Modem session')
+        return jobs, initial, radio
+
     def test_online_upstart_requires_paired_sim_observation(self):
         import upstart
-        from test_upstart import example
         meta, profile = fixture('online')
         meta.update(upstart=upstart.ONLINE, chinese=True)
         upstart.check_mode(meta)
@@ -126,24 +176,11 @@ class Baseband(unittest.TestCase):
                        dict(maintenance={}), dict(feedback=False), dict(upstart='hal')):
             with self.assertRaises(ValueError):
                 upstart.check_mode(meta | update)
-        jobs = example(False, system=True, desktop=True, shell=True, policy=True, ohm=True,
-                       fifo=True, cell=True, hal=True, haptics=True, media=False)
-        jobs = jobs.replace('Offline session', 'Modem session').replace('Offline final', 'Modem final')
-        jobs = jobs.replace('radios=0', 'radios=3')
-        radio = []
-        for line in self.online.splitlines():
-            if line.startswith(('BASEBAND nas=', 'BASEBAND nas_late=')):
-                line = (line.split('=')[0] + '=ok state=registered cs=attached ps=attached '
-                        'radio=lte roaming=no cmcc=matched')
-            if line.startswith(('BASEBAND ', 'MODEM monitor ', 'MODEM host_check=')):
-                radio.append(line)
-        initial = next(line for line in jobs.splitlines() if line.startswith('HAL phase=session'))
+        jobs, initial, radio = self.online_jobs()
         snapshot = initial.replace('session', 'snapshot').replace('ModemNotReady', 'Ok')
         at = radio.index('BASEBAND stable=1')
         radio[at:at] = ['[OK] Modem snapshot rc=0', snapshot]
         jobs = jobs[:jobs.index('WM flight_decline=')] + '\n'.join(radio)+'\n'+jobs[jobs.index('[OK] Modem final'):]
-        jobs = jobs.replace('[OK] Modem session', 'PROCESS UIM /usr/sbin/csd pid=15 QtGui=0 libfajita-uim.so=1 '
-                            'emulation=0\nOWNER UIM pid=15 uid=1000 gid=1000\n[OK] Modem session')
         self.assertEqual(upstart.receipt(jobs, meta)['modem']['sim'], 'Ok')
         for token in ('status=Ok', 'HAL phase=snapshot', 'HAL phase=final', 'sim=15', 'libfajita-uim.so=1',
                       'radios=3', 'ModemNotReady', 'gw_primary=first', 'cards=ready', 'BASEBAND nas_late=',
@@ -154,6 +191,46 @@ class Baseband(unittest.TestCase):
         for extra in (snapshot, 'CONTACT count=1', 'WM flight_decline=20 ms=10'):
             with self.assertRaises(ValueError):
                 upstart.receipt(jobs+extra+'\n', meta)
+
+    def test_live_modem_follows_the_same_owners_and_fresh_registration(self):
+        import upstart
+        meta, _ = fixture('online')
+        meta.update(upstart=upstart.LIVE_MODEM, chinese=True)
+        jobs, initial, radio = self.online_jobs()
+        startup = initial.replace('csnet=0', 'csnet=15')
+        online = (startup[:startup.index('status=')]+'status=Ok modem=Normal power=PowerOn phonet=None radios=3 '
+                  'card=Ready net=Registered service=Normal registration=Home coverage=FullService')
+        startup += ' card=None net=None service=None registration=Unknown coverage=Unknown'
+        jobs = jobs.replace(initial, startup)
+        jobs = jobs.replace('[OK] Modem session', 'PROCESS SSCDriver /usr/sbin/sscd pid=16 QtGui=0 libfajita-ssc.so=1 '
+                            'emulation=0\nOWNER SSCDriver pid=16 uid=1000 gid=1000\n[OK] Modem session')
+        body = []
+        for line in radio:
+            body.append(line)
+            if line.startswith('BASEBAND online='):
+                body.append('SERVING ms=60500 mode=2 ready=1 registration=1')
+            if line.startswith('MODEM monitor '):
+                ms = int(line.split('ms=')[1])
+                if ms >= 70000:
+                    body.append(f'SERVING ms={ms+500} mode=2 ready=1 registration=1')
+            for marker, phase in [('BASEBAND uim=', 'refresh'), ('BASEBAND complete=1', 'snapshot')]:
+                if line.startswith(marker):
+                    body.extend([f'[OK] Modem {phase} rc=0', online.replace('session', phase)])
+        jobs = (jobs[:jobs.index('WM flight_decline=')] + '\n'.join(body) + '\n[OK] Modem final rc=0\n' +
+                online.replace('session', 'final') + '\n' + jobs[jobs.index('CELL '):])
+        self.assertEqual(upstart.receipt(jobs, meta)['modem']['samples'], 21)
+        with self.assertRaises(ValueError):
+            upstart.receipt(jobs, meta | dict(upstart=upstart.ONLINE))
+        for token in ('csnet=15','libfajita-ssc.so=1','HAL phase=refresh', 'registration=Home', 'coverage=FullService',
+                      'card=Ready', 'power=PowerOn', 'net=Registered', 'phonet=None', 'SERVING ms=70500'):
+            self.assertIn(token, jobs)
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                upstart.receipt(jobs.replace(token, 'wrong', 1), meta)
+        for before, after in [('ready=1 registration=1', 'ready=0 registration=1'),
+                              ('registration=Home', 'registration=Roaming'), ('csnet=15', 'csnet=16'),
+                              ('roaming=no', 'roaming=yes'), ('cs=attached ps=attached', 'cs=detached ps=detached')]:
+            with self.assertRaises(ValueError):
+                upstart.receipt(jobs.replace(before, after), meta)
 
     def test_host_vocabulary_matches_rust(self):
         self.assertEqual(self.causes, set(baseband.GW_REJECTION.split('|')))

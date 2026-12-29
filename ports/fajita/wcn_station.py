@@ -139,7 +139,7 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
             'wrong WLAN radio or lease setup')
     if offline:
         import upstart
-        defaults = modem_radios if meta.get('upstart') == upstart.ONLINE else offline_radios
+        defaults = modem_radios if meta.get('upstart') in upstart.MODEM_MODES else offline_radios
         require(not (enabled or mobile or daily) and tree.resolve(RADIOS) == defaults(tree.resolve(ORIGINAL)),
                 'unexpected MCE radio state')
     info = meta.get('hardware') or {}

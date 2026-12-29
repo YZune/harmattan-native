@@ -42,8 +42,33 @@ static int hal_services(const char *phase) {
             return 35;
     }
     QDBusReply<bool> net = info->isServiceRegistered(QLatin1String("com.nokia.csd.CSNet"));
+#ifdef WCN739_ONLINE
+    const QString csnet = QLatin1String("com.nokia.csd.CSNet");
+    uint owner = 0;
+    QString registration = QLatin1String("none"), service = registration;
+    if (!net.isValid())
+        return 36;
+    if (net.value()) {
+        QDBusReply<QString> name = info->serviceOwner(csnet);
+        if (!name.isValid() || (owner=info->servicePid(name.value()).value()) != pids[0])
+            return 42;
+        for (unsigned i=0; i<2; ++i) {
+            QDBusMessage get = QDBusMessage::createMethodCall(csnet, QLatin1String("/com/nokia/csd/csnet"),
+                QLatin1String("org.freedesktop.DBus.Properties"), QLatin1String("Get"));
+            get.setAutoStartService(false);
+            get << (i ? csnet : csnet+QLatin1String(".NetworkRegistration"))
+                << QString::fromLatin1(i ? "Status" : "RegistrationStatus");
+            QDBusReply<QDBusVariant> read = bus.call(get, QDBus::Block, 1500);
+            (i ? service : registration) = read.isValid() ? read.value().variant().toString() :
+                QLatin1String("unavailable");
+        }
+        if (info->serviceOwner(csnet).value()!=name.value())
+            return 43;
+    }
+#else
     if (!net.isValid() || net.value())
         return 36;
+#endif
     QDBusMessage query = QDBusMessage::createMethodCall(QLatin1String("com.nokia.SSC.Modem"),
         QLatin1String("/com/nokia/ssc/modem"), QLatin1String("com.nokia.SSC.Modem"), QLatin1String("GetProperties"));
     query.setAutoStartService(false);
@@ -57,7 +82,7 @@ static int hal_services(const char *phase) {
     QDBusMessage reply = bus.call(sim, QDBus::Block, 1500);
     const char *status = "ModemNotReady";
 #ifdef WCN739_ONLINE
-    if (!strcmp(phase, "snapshot")) {
+    if (strcmp(phase, "session") && reply.type() == QDBusMessage::ReplyMessage) {
         QDBusReply<QString> state = reply;
         if (!state.isValid() || state.value() != QLatin1String("Ok"))
             return 40;
@@ -79,11 +104,24 @@ static int hal_services(const char *phase) {
 #endif
     if (!radios.isValid())
         return 39;
+#ifdef WCN739_ONLINE
+    printf("HAL phase=%s sim=%u ssc=%u phone=%u mce=%u csnet=%u status=%s "
+           "modem=%s power=%s phonet=%s radios=%u card=%s net=%s service=%s registration=%s coverage=%s\n",
+           phase,pids[0],pids[1],pids[2],pids[3],owner,status,
+           qPrintable(fields.value(QLatin1String("ModemState")).toString()),
+           qPrintable(fields.value(QLatin1String("PowerState")).toString()),
+           qPrintable(fields.value(QLatin1String("PhonetState")).toString()),radios.value(),
+           qPrintable(fields.value(QLatin1String("SimState")).toString()),
+           qPrintable(fields.value(QLatin1String("NetState")).toString()),
+           qPrintable(fields.value(QLatin1String("ServiceState")).toString()),
+           qPrintable(registration),qPrintable(service));
+#else
     printf("HAL phase=%s sim=%u ssc=%u phone=%u mce=%u csnet=0 status=%s "
            "modem=%s power=%s phonet=%s radios=%u\n", phase, pids[0], pids[1], pids[2], pids[3], status,
            qPrintable(fields.value(QLatin1String("ModemState")).toString()),
            qPrintable(fields.value(QLatin1String("PowerState")).toString()),
            qPrintable(fields.value(QLatin1String("PhonetState")).toString()), radios.value());
+#endif
     return radios.value() == expected ? 0 : 41;
 }
 #endif
@@ -297,7 +335,7 @@ int main(int argc, char **argv) {
     if (argc == 3 && getuid() == 1000 && QLatin1String("hal") == QString::fromLatin1(argv[1]) &&
         (!strcmp(argv[2], "session") || !strcmp(argv[2], "final")
 #ifdef WCN739_ONLINE
-         || !strcmp(argv[2], "snapshot")
+         || !strcmp(argv[2], "snapshot") || !strcmp(argv[2], "refresh")
 #endif
         ))
         return hal_services(argv[2]);

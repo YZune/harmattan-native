@@ -17,6 +17,8 @@ mod mobile;
 #[cfg(inbound)]
 mod pickup;
 mod qmi;
+#[cfg(pr13_upstart)]
+mod serving;
 #[cfg(any(test, daily))]
 mod sms;
 mod qrtr;
@@ -49,6 +51,8 @@ const TIMEOUT_MS: i64 = 5_000;
 enum Channel {
     Registry,
     Status,
+    #[cfg(pr13_upstart)]
+    Serving,
     #[cfg(daily)]
     Voice,
     #[cfg(any(test, daily))]
@@ -117,7 +121,7 @@ enum Phase {
 
 struct Observer {
     #[cfg(pr13_upstart)]
-    uim: linux::Uim,
+    feed: serving::Feed,
     inventory: Inventory,
     #[cfg(ims)]
     ims: ims::Observer,
@@ -144,7 +148,7 @@ impl Observer {
     const fn new() -> Self {
         Self {
             #[cfg(pr13_upstart)]
-            uim: linux::Uim::new(),
+            feed: serving::Feed::new(),
             inventory: Inventory::new(),
             #[cfg(ims)]
             ims: ims::Observer::new(),
@@ -192,7 +196,10 @@ impl Observer {
             #[cfg(ims)]
             self.ims.abort(io, &self.inventory);
             #[cfg(pr13_upstart)]
-            let _ = self.uim.withdraw();
+            {
+                io.close(Channel::Serving);
+                let _ = self.feed.output.withdraw();
+            }
             self.phase = Phase::Stopped;
             io.close(Channel::Status);
             io.close(Channel::Registry);
@@ -265,6 +272,8 @@ impl Observer {
                 self.session.sync(&mut self.ims, elapsed);
                 #[cfg(ims)]
                 self.ims.poll(io, local, &self.inventory, elapsed)?;
+                #[cfg(pr13_upstart)]
+                self.feed.step(io, &self.inventory, now, elapsed)?;
                 match self.phase {
                     Phase::Listing(i) if pending.is_none() => {
                         if i + 1 < lookups.len() {
@@ -340,8 +349,6 @@ impl Observer {
                     Phase::Watch if elapsed >= STABLE_MS => {
                         #[cfg(ims)]
                         self.ims.stop(io)?;
-                        #[cfg(pr13_upstart)]
-                        self.uim.withdraw()?;
                         io.report(format_args!("BASEBAND stable=1\n"))?;
                         self.phase = Phase::Stable;
                     }
@@ -492,7 +499,7 @@ impl Observer {
             }
             #[cfg(pr13_upstart)]
             {
-                self.uim.primary = ready;
+                self.feed.primary = ready;
             }
             if ready && self.mode_allows_online {
                 let dms = self.inventory.target(qrtr::DMS)?;
@@ -516,6 +523,10 @@ impl Observer {
             if result == "pin-restricted" {
                 return Err("card");
             }
+        }
+        #[cfg(pr13_upstart)]
+        {
+            self.feed.started = true;
         }
         self.deadline = elapsed;
         self.phase = Phase::Settle;
@@ -557,14 +568,6 @@ impl Observer {
                     reasons: None | Some(0),
                 }
             );
-        }
-        #[cfg(pr13_upstart)]
-        if batch == Batch::Snapshot
-            && read == Read::Card
-            && self.uim.primary
-            && qmi::eligible(&status) == 2
-        {
-            self.uim.publish(self.last)?;
         }
         self.query(io, batch, i + 1, elapsed, status.locked())
     }

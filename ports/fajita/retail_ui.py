@@ -583,7 +583,7 @@ def card_counts(meta, text):
     # The online panel inspects Home as an Upstart job. Only a UI replay
     # requests the cache counters from inside the ARM32 process.
     import upstart
-    panel = meta.get('upstart') == upstart.ONLINE
+    panel = meta.get('upstart') in upstart.MODEM_MODES
     if panel:
         require(meta.get('mode') == 'panel' and meta.get('card_cache') is True and
                 filtered is True and not lines, 'unexpected Upstart panel card metrics')

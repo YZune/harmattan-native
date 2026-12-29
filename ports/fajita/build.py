@@ -827,7 +827,7 @@ def assemble(args, stack):
         if desktop_check or apps_check:
             report['workload'] = True
     if boot_jobs:
-        report['upstart'] = upstart.ONLINE if wcn else 'hal-graphics' if graphics_recovery else 'hal-recovery' if policy_recovery else 'hal'
+        report['upstart'] = upstart.LIVE_MODEM if wcn else 'hal-graphics' if graphics_recovery else 'hal-recovery' if policy_recovery else 'hal'
     if layer:
         report['pr13_layer'] = layer_info
     report['kernel_release'] = release

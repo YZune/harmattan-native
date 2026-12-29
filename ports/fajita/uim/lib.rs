@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Read-only status path for CSD's SIM1 driver on the paired online panel.
+//! Live DMS, UIM and NAS samples for retail CSD and SSC.
 //! There is one SIM1 instance. Its route, callbacks and status reads all run
 //! on the CSD GLib context. Only a confirmed primary UIM sample can raise it.
 #![cfg_attr(not(test), no_std)]
@@ -10,23 +10,81 @@ const UNKNOWN: u32 = 0;
 fn binding(path: &[u8], mode: i32) -> i32 {
     const NOW: i32 = 2;
     const DEEPBIND: i32 = 8;
-    if path == b"/usr/lib/csd/plugins/libcsd-sim1.so" && mode == NOW | DEEPBIND {
+    if matches!(
+        path,
+        b"/usr/lib/csd/plugins/libcsd-sim1.so" | b"/usr/lib/csd/plugins/libcsd-csnet.so"
+    ) && mode == NOW | DEEPBIND
+    {
         NOW
     } else {
         mode
     }
 }
 
-// Snapshot at 120 s, final NAS sample at 200 s, withdrawal at 220 s.
-// Don't keep a sample if the hardware loop stopped before withdrawing it.
-const VALID_MS: i64 = 100_000;
+// Ten-second refresh, five-second transaction timeout, one second to
+// deliver the change. Never reuse a previous registration after expiry.
+const VALID_MS: i64 = 16_000;
+const INTERVAL_MS: u32 = 250;
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+struct Sample {
+    mode: u8,
+    ready: bool,
+    registration: u8,
+}
 
-fn fresh(data: &[u8], now: i64) -> bool {
-    let Ok(bytes) = data.try_into() else {
-        return false;
+fn decode(data: &[u8], now: i64) -> Option<Sample> {
+    let &[a, b, c, d, e, f, g, h, mode, sim, registration] = data else {
+        return None;
     };
-    let time = i64::from_le_bytes(bytes);
-    time > 0 && now >= time && now - time < VALID_MS
+    let time = i64::from_le_bytes([a, b, c, d, e, f, g, h]);
+    if time <= 0
+        || now < time
+        || now - time >= VALID_MS
+        || mode > 2
+        || sim > 1
+        || registration > 5
+        || (registration != 0 && (mode != 2 || sim != 1))
+    {
+        return None;
+    }
+    Some(Sample {
+        mode,
+        ready: sim == 1,
+        registration,
+    })
+}
+
+impl Sample {
+    // PR1.3 SSC publication ABI, in order PowerState, ModemState,
+    // SimState, NetState, ServiceState. Do not report a Phonet link.
+    fn ssc(self) -> [u32; 5] {
+        let (network, service) = match self.registration {
+            1 | 2 => (3, 3), // Registered, Normal
+            3 => (2, 0),     // Pending
+            4 => (7, 1),     // Rejected
+            5 => (5, 1),     // NoSelected
+            _ => (0, 0),
+        };
+        [
+            if self.mode == 0 { 0 } else { 3 },
+            if self.mode == 2 { 14 } else { 0 },
+            if self.ready { 7 } else { 0 },
+            network,
+            service,
+        ]
+    }
+
+    // ISI_CSNET_SIG_REG_STATUS and the CSNet service status enum.
+    fn csnet(self) -> (u32, i32) {
+        match self.registration {
+            1 => (0, 0),  // Home, FullService
+            2 => (1, 0),  // Roaming
+            3 => (4, 2),  // Searching
+            4 => (11, 2), // Rejected
+            5 => (10, 2), // NoCoverage
+            _ => (2, -1), // Unknown
+        }
+    }
 }
 
 #[derive(Default)]
@@ -69,6 +127,7 @@ mod arm {
     };
     static mut ROUTE: Route = Route { up: false };
     static mut LINK: Option<Link> = None;
+    static mut LAST: Option<(u32, i32)> = None;
     static mut TIMER: u32 = 0;
     static mut SUBSCRIPTION: *mut c_void = core::ptr::null_mut();
     static mut STARTED: bool = false;
@@ -83,6 +142,7 @@ mod arm {
         ) -> u32;
         fn g_source_remove(id: u32) -> c_int;
         fn abort() -> !;
+        fn csnet_report(registration: u32, service: i32) -> c_int;
     }
 
     #[unsafe(no_mangle)]
@@ -94,12 +154,30 @@ mod arm {
         binding(unsafe { core::ffi::CStr::from_ptr(path) }.to_bytes(), mode)
     }
 
-    fn sample() -> bool {
+    fn sample() -> Sample {
         let mut now = 0;
-        let mut bytes = [0; 9];
+        let mut bytes = [0; 12];
         // SAFETY: synchronous bounded read, no pointers retained.
         let n = unsafe { uim_sample(bytes.as_mut_ptr(), bytes.len(), &mut now) };
-        bytes.get(..n as usize).is_some_and(|b| fresh(b, now))
+        bytes
+            .get(..n as usize)
+            .and_then(|b| decode(b, now))
+            .unwrap_or_default()
+    }
+
+    // Only the separate sscd binding calls this on its ISI main thread.
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn ssc_sample(output: *mut u32, timeout: c_int) -> c_int {
+        let fields = sample().ssc();
+        // SAFETY: ARM shim supplies a writable array of five words.
+        unsafe {
+            output.copy_from_nonoverlapping(fields.as_ptr(), fields.len());
+        }
+        if timeout < 0 {
+            INTERVAL_MS as c_int
+        } else {
+            timeout.min(INTERVAL_MS as c_int)
+        }
     }
 
     fn client() -> *mut c_void {
@@ -110,7 +188,12 @@ mod arm {
         // SAFETY: only on the CSD event loop. End the Rust borrow before
         // calling into the plugin, which in turn enters the SIM driver.
         unsafe {
-            if let Some(event) = (&mut *(&raw mut ROUTE)).change(sample()) {
+            let value = sample();
+            let net = value.csnet();
+            if LAST != Some(net) && csnet_report(net.0, net.1) != 0 {
+                LAST = Some(net);
+            }
+            if let Some(event) = (&mut *(&raw mut ROUTE)).change(value.ready) {
                 if let Some(link) = LINK {
                     link(event, core::ptr::null_mut());
                 }
@@ -132,7 +215,7 @@ mod arm {
             if !handle.is_null() && TIMER == 0 {
                 LINK = Some(link);
                 SUBSCRIPTION = handle;
-                TIMER = g_timeout_add(250, poll, core::ptr::null_mut());
+                TIMER = g_timeout_add(INTERVAL_MS, poll, core::ptr::null_mut());
             }
         }
     }
@@ -145,6 +228,7 @@ mod arm {
                 TIMER = 0;
                 LINK = None;
                 SUBSCRIPTION = core::ptr::null_mut();
+                LAST = None;
                 ROUTE.up = false;
                 STARTED = false;
             }
@@ -189,7 +273,7 @@ mod arm {
 
     #[unsafe(no_mangle)]
     unsafe extern "C" fn sim_get_status(ctx: *mut c_void) -> u32 {
-        if ctx == client() && unsafe { STARTED && ROUTE.up } && sample() {
+        if ctx == client() && unsafe { STARTED && ROUTE.up } && sample().ready {
             OK
         } else {
             UNKNOWN
@@ -197,7 +281,7 @@ mod arm {
     }
 
     #[cfg(test)]
-    use fixtures::{g_source_remove, g_timeout_add, uim_sample};
+    use fixtures::{csnet_report, g_source_remove, g_timeout_add, uim_sample};
 
     #[cfg(test)]
     mod fixtures {
@@ -222,15 +306,20 @@ mod arm {
             1
         }
 
+        pub(super) unsafe fn csnet_report(_: u32, _: i32) -> i32 {
+            1
+        }
+
         pub(super) unsafe fn uim_sample(data: *mut u8, size: usize, now: *mut i64) -> isize {
-            if size < 8 || !AVAILABLE.load(Relaxed) {
+            if size < 11 || !AVAILABLE.load(Relaxed) {
                 return -1;
             }
             unsafe {
                 data.copy_from_nonoverlapping(120_000i64.to_le_bytes().as_ptr(), 8);
-                *now = 200_000;
+                data.add(8).copy_from_nonoverlapping([2, 1, 1].as_ptr(), 3);
+                *now = 121_000;
             }
-            8
+            11
         }
 
         unsafe extern "C" fn changed(_: *mut c_void, state: u32) {
@@ -286,29 +375,52 @@ mod arm {
 mod tests {
     use super::*;
     #[test]
-    fn only_the_sim_driver_uses_normal_binding() {
+    fn only_the_two_retail_cellular_plugins_use_normal_binding() {
         let sim = b"/usr/lib/csd/plugins/libcsd-sim1.so";
         assert_eq!(binding(sim, 10), 2);
         assert_eq!(binding(sim, 2), 2);
         assert_eq!(binding(sim, 11), 11);
-        assert_eq!(binding(b"/usr/lib/csd/plugins/libcsd-csnet.so", 10), 10);
+        assert_eq!(binding(b"/usr/lib/csd/plugins/libcsd-csnet.so", 10), 2);
         assert_eq!(binding(b"/tmp/libcsd-sim1.so", 10), 10);
     }
 
     #[test]
     fn exact_monotonic_sample_only() {
         let t = 120_000i64;
-        let data = t.to_le_bytes();
+        let mut data = [0; 11];
+        data[..8].copy_from_slice(&t.to_le_bytes());
+        data[8..].copy_from_slice(&[2, 1, 1]);
         for now in [t, t + VALID_MS - 1] {
-            assert!(fresh(&data, now));
+            let current = decode(&data, now).unwrap();
+            assert_eq!(current.ssc(), [3, 14, 7, 3, 3]);
+            assert_eq!(current.csnet(), (0, 0));
         }
         for now in [-1, t - 1, t + VALID_MS, i64::MAX] {
-            assert!(!fresh(&data, now));
+            assert_eq!(decode(&data, now), None);
         }
-        for bytes in [&data[..7], &[0; 8], &[0; 9], &(-1i64).to_le_bytes()] {
-            assert!(!fresh(bytes, t));
+        for bytes in [&data[..10], &[0; 11], &[0; 12]] {
+            assert_eq!(decode(bytes, t), None);
         }
+        for bad in [[0, 1, 1], [2, 0, 1], [2, 1, 6], [3, 0, 0], [2, 2, 0]] {
+            data[8..].copy_from_slice(&bad);
+            assert_eq!(decode(&data, t), None);
+        }
+        for (reg, net, csnet) in [
+            (0, 0, 2),
+            (1, 3, 0),
+            (2, 3, 1),
+            (3, 2, 4),
+            (4, 7, 11),
+            (5, 5, 10),
+        ] {
+            data[8..].copy_from_slice(&[2, 1, reg]);
+            let s = decode(&data, t).unwrap();
+            assert_eq!(s.ssc()[3], net);
+            assert_eq!(s.csnet().0, csnet);
+        }
+        assert_eq!(Sample::default().ssc(), [0; 5]);
     }
+
     #[test]
     fn emit_only_on_transitions() {
         let mut route = Route::default();

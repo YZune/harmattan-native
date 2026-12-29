@@ -29,6 +29,7 @@ static void start_session_jobs(void) {
     process_report(up_owners[UP_MCE], "OfflineRadio", "libradiostates.so");
     process_report(up_owners[UP_DEVLOCK], "LockAngle", "libfajita-lock-orientation.so");
 #ifdef WCN739_ONLINE
+    process_report(up_owners[UP_SSC], "SSCDriver", "libfajita-ssc.so");
     process_report(up_owners[UP_CSD], "UIM", "libfajita-uim.so");
     run("Modem session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
 #else

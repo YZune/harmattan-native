@@ -241,7 +241,7 @@ The `online`, `ims`, `voice`, `data` and `mobile` images include the [Rust reque
 
 **China Mobile LTE registration succeeded.** In one direct RAM boot the 30-second readings were `shutting-down` and `searching`. After primary GW activation, the USIM was confirmed ready at 60 seconds and the modem accepted one online request. Both the 120- and 200-second samples showed `online`, `registered`, `cmcc=matched`, LTE, no roaming and both circuit and packet domains attached. The previous USIM-only trial showed no registration at either point. The two samples cannot exclude interruptions in between. The data link stayed down. Both IMSA requests still returned `invalid-operation`, leaving IMS registration unknown.
 
-The [Upstart variant](upstart.md#physical-modem-and-retail-sim1-plugin) adds `--pr13-upstart` to this direct online request and requires `upstart="hal-online"` in its own profile. It uses the same hardware requests and keeps the data interface down. Check registration in NAS and SIM readiness through the original CSD system bus API. An MCE radio setting alone cannot confirm either result.
+The [Upstart variant](upstart.md#physical-modem-and-retail-sim1-plugin) adds `--pr13-upstart` to this direct online request and requires `upstart="hal-network"` in its own profile. The direct power request is unchanged. A separate read-only QRTR client refreshes DMS, UIM and NAS every ten seconds after the online decision. Keep the data interface down. Check the original SIM1, SSC and CSNet D-Bus properties against these samples. The MCE setting records policy only.
 
 ### IMS data observation
 

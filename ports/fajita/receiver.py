@@ -119,6 +119,13 @@ def report_limit(workload, *, motion=False, ui=False, web=False, interactive=Fal
     return 65536 if workload or motion or ui else 49152
 
 
+def modem_report(manifest):
+    if 'upstart' not in manifest:
+        return False
+    import upstart
+    return manifest['upstart'] in upstart.MODEM_MODES
+
+
 def wide_ui_report(manifest):
     if manifest.get('mode') != 'ui-check' or any(manifest.get(key) for key in
             ('desktop_check', 'motion_check', 'apps_check', 'power_check')):
@@ -534,7 +541,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                          trace='trace_version' in manifest,
                          workload=manifest.get('workload'), motion=manifest.get('motion_check'),
                          ui=wide_ui_report(manifest), web=(manifest.get('hardware') or {}).get('wcn_web'),
-                         interactive=waiting_for_touch, modem_jobs=manifest.get("upstart") == "hal-online",
+                         interactive=waiting_for_touch, modem_jobs=modem_report(manifest),
                          mobile=hw.get('wcn739') == 'mobile' and not mobile_live,
                          settings_check=(manifest.get('hardware') or {}).get('wcn_settings_check'),
                          seconds=(manifest.get('hardware') or {}).get('seconds'), threads=manifest.get('threads'))

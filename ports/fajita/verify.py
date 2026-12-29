@@ -38,7 +38,7 @@ import llvm739
 import wcn739
 
 from image import PAGE, check_dtb, require, sha, verified_tree
-from receiver import check_ui_report_space, decode, report_limit, wide_ui_report
+from receiver import check_ui_report_space, decode, modem_report, report_limit, wide_ui_report
 from core.pr13.retail import CLOCK_IMAGES, accent_images, read_originals
 
 RETAIL = {
@@ -1121,6 +1121,10 @@ def check_timeline(session, info=None):
                 baseband.check_live(data, received, samples, activation=stage in wcn739.PROVISIONING,
                                     rf=info.get('baseband_rf', False), online=stage in wcn739.ONLINE,
                                     cellular=stage in wcn739.DATA, extra_ms=(seconds - wcn739.STAGES["baseband"])*1000)
+                if b'\nSERVING ' in data:
+                    import upstart
+                    require(stage == 'online', 'unexpected serving system feed')
+                    upstart.serving_timeline(data, received, samples[0][0])
             if driver:
                 start = received(b'WCN_DAEMON started=1')
                 first, second = (received(b'WCN_DAEMON owner='+n) for n in (b'1', b'2'))
@@ -1242,7 +1246,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             'missing display fix')
     report = (session/'report.txt').read_bytes()
     limit = report_limit(meta.get('workload'), motion=meta.get('motion_check') and meta['mode'] == 'ui-check',
-                         modem_jobs=meta.get("upstart") == "hal-online",
+                         modem_jobs=modem_report(meta),
                          ui=wide_ui_report(meta), web=(meta.get('hardware') or {}).get('wcn_web'),
                          interactive=(meta.get('hardware') or {}).get('wcn_interactive') or
                          wcn739.mobile_live((meta.get('hardware') or {}).get('wcn739'),

@@ -466,6 +466,10 @@ static int user_service(int argc, char **argv) {
             return 127;
         }
         if (i == UP_SSC) {
+#ifdef WCN739_ONLINE
+            if (setenv("LD_PRELOAD", "/usr/lib/libfajita-ssc.so", 1))
+                return 125;
+#endif
             execl(argv[1], argv[1], "--no-info", "-f", (char *)NULL);
             return 127;
         }
@@ -1019,13 +1023,18 @@ int main(void) {
         if (sampled && !finish_at) {
             monitor_hardware();
 #if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
-            /* The last scheduled NAS read still falls inside the UIM
-             * observation window. No extra modem request is sent. */
+            /* Observe the same read-only services on both diagnostic
+             * samples. Neither check initiates a QMI transaction. */
             static int observed;
-            if (!observed && host_granted && !host_fault() && host_connected() &&
-                strstr(report, "\nBASEBAND complete=1 ")) {
-                observed = 1;
-                run("Modem snapshot", (char *[]){"/bin/bus-check", "hal", "snapshot", NULL}, NULL);
+            if (host_granted && !host_fault() && host_connected()) {
+                if (!observed && strstr(report, "\nBASEBAND uim=")) {
+                    observed = 1;
+                    run("Modem refresh", (char *[]){"/bin/bus-check", "hal", "refresh", NULL}, NULL);
+                }
+                if (observed == 1 && strstr(report, "\nBASEBAND complete=1 ")) {
+                    observed = 2;
+                    run("Modem snapshot", (char *[]){"/bin/bus-check", "hal", "snapshot", NULL}, NULL);
+                }
             }
 #endif
 #ifdef WITH_PERFORMANCE

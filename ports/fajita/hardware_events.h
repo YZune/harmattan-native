@@ -121,6 +121,9 @@ static inline const char *event_byte(struct event_reader *input, unsigned char c
 #endif
 #ifdef WCN739_BASEBAND
         "BASEBAND ",
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+        "SERVING ",
+#endif
 #if defined(WCN739_IMS) || defined(WCN739_VOICE)
         "IMSD ",
 #endif

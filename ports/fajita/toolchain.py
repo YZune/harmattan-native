@@ -298,16 +298,24 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             if '-DWCN739_ONLINE=1' in flags:
                 uim = rust_library(scratch, 'uim', target=EGL_TARGET)
                 # Linker arguments enter the compiler cache key verbatim.
-                script = (b'GLIBC_2.4 { global: dlopen; };\n'
+                script = (b'GLIBC_2.4 { global: dlopen; socket; bind; };\n'
                           b'UIM_1 { global: pn_route_subscribe; pn_route_unsubscribe; '
-                          b'isi_sim_*; sim_get_status; local: *; };\n')
+                          b'isi_sim_*; sim_get_status; isi_csnet_init; isi_csnet_cleanup; local: *; };\n')
                 exports = scratch/('uim-'+sha(script)+'.exports')
                 exports.write_bytes(script)
                 compile_one('usr/lib/libfajita-uim.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                            '-ftls-model=initial-exec',
                             '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,--gc-sections,-s',
                             '-Wl,-soname,libfajita-uim.so,--version-script='+str(exports), SRC/'uim.c', uim,
                             *libraries('lib/libglib-2.0.so.0', 'lib/libdl.so.2', 'lib/librt.so.1',
                                        'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+                script = b'SSC_1 { global: isi_poll; local: *; };\n'
+                exports = scratch/('ssc-'+sha(script)+'.exports')
+                exports.write_bytes(script)
+                compile_one('usr/lib/libfajita-ssc.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                            '-DFAJITA_SSC', '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,--gc-sections,-s',
+                            '-Wl,-soname,libfajita-ssc.so,--version-script='+str(exports), SRC/'uim.c', uim,
+                            *libraries('lib/libdl.so.2', 'lib/librt.so.1', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
             client = rust_library(scratch, 'qmkeys', target=EGL_TARGET)
             obj = qt_object(touch_sysroot, 'qmkeys', '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE',
                             *[f for f in flags if f == '-DPR13_POLICY_RECOVERY=1'])
@@ -738,6 +746,13 @@ def check_elf(tree):
             todo.append(adapter)
         if name in ('usr/lib/csd/plugins/libcsd-csnet.so', 'usr/lib/csd/plugins/libcsd-sim1.so'):
             todo.append('usr/sbin/csd')
+            if name.endswith('/libcsd-csnet.so') and 'usr/lib/libfajita-ssc.so' in defs:
+                ssc = defs['usr/lib/libfajita-ssc.so']
+                uim = defs['usr/lib/libfajita-uim.so']
+                net = {'isi_csnet_init', 'isi_csnet_cleanup'}
+                require(ssc[0] == uim[0] == arch == 1 and 'isi_poll' in defs['usr/sbin/sscd'][2] and
+                        'isi_poll' in ssc[3] and net <= set(defs[name][2]) and
+                        net | {'socket@GLIBC_2.4', 'bind@GLIBC_2.4'} <= set(uim[3]), 'wrong SSC or CSNet bindings')
             if name.endswith('/libcsd-sim1.so') and 'usr/lib/libfajita-uim.so' in defs:
                 uim = defs['usr/lib/libfajita-uim.so']
                 hooks = {'pn_route_subscribe', 'pn_route_unsubscribe', 'isi_sim_init', 'isi_sim_get_callbacks',

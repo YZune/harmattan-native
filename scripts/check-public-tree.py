@@ -95,7 +95,7 @@ def allowed(name):
             'ports/fajita/baseband/sms.rs', 'ports/fajita/cellular/sms.rs', 'ports/fajita/cellular/text.rs',
             'ports/fajita/cellular/chirp.rs', 'ports/fajita/cellular/call_pixmap.rs',
             'ports/fajita/baseband/signal.rs', 'ports/fajita/baseband/voice.rs', 'ports/fajita/baseband/ims.rs',
-            'ports/fajita/baseband/linux.rs', 'ports/fajita/baseband/tests.rs',
+            'ports/fajita/baseband/linux.rs', 'ports/fajita/baseband/tests.rs', 'ports/fajita/baseband/serving.rs',
             'ports/fajita/wcn739/lib.rs', 'ports/fajita/wcn739/connect.rs', 'ports/fajita/wcn739/interface.rs',
             'ports/fajita/wcn739/lease.rs', 'ports/fajita/wcn739/web.rs', 'ports/fajita/wcn739/mce.rs',
             'ports/fajita/wcn739/radio.rs'):
