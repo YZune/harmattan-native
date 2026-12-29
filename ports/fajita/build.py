@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline construction of a one-shot RAM boot experiment. No device access."""
 import argparse
+from contextlib import ExitStack
 import gzip
 import json
 import os
@@ -10,9 +11,8 @@ import secrets
 import stat
 
 import image
-import image_store
-import host_io
-from shared import host_resources, host_work
+import acceptance
+from shared import host_work
 import hardware
 import compositor
 import xserver
@@ -194,11 +194,9 @@ def mode_init_flags(release, compositor, data_check, storage=None):
 
 def create(args):
     os.umask(0o077)
-    if getattr(args, 'replay_739', None) or getattr(args, 'power_check', False):
-        import acceptance
-        return acceptance.build_replay(args, assemble)
-    with host_io.measure('assemble'):
-        assemble(args)
+    with ExitStack() as stack:
+        result = assemble(args, stack)
+    print(*result)
 
 
 def use_bilinear(args):
@@ -211,8 +209,7 @@ def use_bilinear(args):
     return desktop and not doubled and requested is not False
 
 
-def assemble(args):
-    write_product = getattr(args, 'write_product', image_store.write_product)
+def assemble(args, stack):
     lock = json.loads((SRC/'inputs.json').read_text())
     release = linux739.configure(args, lock)
     bundle = args.linux_739
@@ -336,16 +333,15 @@ def assemble(args):
                 not cache_dir.resolve().is_relative_to(args.out.resolve()) and
                 not args.out.resolve().is_relative_to(cache_dir.resolve()),
                 'build cache requires a separate directory and a paired offline --parallel-xz desktop')
-    # Each replay needs its own image and payload, even when using cached objects.
-    budget = host_resources.cache_mib(comparison=bool(args.compare_with)) if cache_dir else 0
-    space = 0.5
-    if layer:
-        space += pr13_layer.SPACE_GIB
-    host_resources.check_space(args.out, space, cache_dir, budget/1024)
+    # Keep keys at the durable destination, outside disposable staging and
+    # the object store. Enter only after validating the original caller paths.
+    destination = args.out.resolve()
+    args = stack.enter_context(acceptance.image_output(args))
+    write_product = args.write_product
     if cache_dir is not None:
-        cache = build_cache.Cache(cache_dir, limit=budget << 20)
-    out = args.out.resolve()
-    out.mkdir(parents=True, exist_ok=False)
+        cache = build_cache.Cache(args.build_cache, limit=args.cache_mib << 20)
+    out = args.out
+    out.mkdir(mode=0o700)
     rid = args.run_id or 'HT6'+secrets.token_hex(5).upper()
     seed = boot_a
     standalone = seed is not None
@@ -513,7 +509,7 @@ def assemble(args):
             companion_id, key = companion_link.rehearsal_pair(
                 pair, args.session_seconds, release=release, lock=lock, station=wcn == 'station')
             flags.append('-DDEVICE_ID="'+companion_id+'"')
-        companion_digest = companion_link.stage(tree, out, key)
+        companion_digest = companion_link.stage(tree, destination, key)
         flags.append('-DWITH_COMPANION=1')
     flags.append('-DFAJITA_LINUX_739=1')
     if resident_mode and wcn == 'station':
@@ -544,7 +540,7 @@ def assemble(args):
         tree.file('etc/install', commission.encode(install), 0o600)
     if rescue or install:
         key = secrets.token_bytes(32)
-        with (out/'one-use.key').open('xb') as f:
+        with (destination/'one-use.key').open('xb') as f:
             f.write(key)
         tree.file('etc/rescue', (sha(key)+'\n').encode(), 0o600)
     if args.hardware:
@@ -828,8 +824,8 @@ def assemble(args):
     linux739.check_mode(report, lock['linux739'])
     write_product(out/'boot.img', data)
     require(image.file_sha(out/'boot.img') == report['sha256'], 'output changed')
-    (out/'manifest.json').write_text(json.dumps(report, indent=2, sort_keys=True)+'\n')
-    print(role, rid, len(tree.rows), 'entries', len(data), 'bytes', report['sha256'])
+    acceptance.record(out/'manifest.json', report)
+    return role, rid, len(tree.rows), 'entries', len(data), 'bytes', report['sha256']
 
 
 def main(argv=None):
@@ -840,7 +836,7 @@ def main(argv=None):
     parser.add_argument('--compare-with', type=Path, metavar='RUN',
                         help='cold rebuild one named RAM replay or Power rehearsal and retain comparison evidence')
     parser.add_argument('--image-store', type=Path, metavar='DIR',
-                        help='private store on the same volume for new named replay and Power images')
+                        help='private same-volume store for retained 6T builds')
     parser.add_argument('--build-cache', type=Path, metavar='DIR',
                         help='private incremental cache for paired offline --parallel-xz builds')
     parser.add_argument('--parallel-xz', action='store_true',
@@ -969,8 +965,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.compare_with and not (args.replay_739 or args.power_check):
         parser.error('--compare-with requires --replay-739 or --power-check')
-    if args.image_store and (args.compare_with or args.run_id or not (args.replay_739 or args.power_check)):
-        parser.error('--image-store requires a new named RAM replay or Power rehearsal')
+    if args.image_store and args.compare_with:
+        parser.error('--image-store conflicts with --compare-with')
     try:
         linux739.desktop_defaults(args)
         linux739.resolve(args)

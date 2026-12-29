@@ -8,8 +8,18 @@ import subprocess
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from tools.host import host_work
-from tools.host.host_work import check, environment, execute, session
+from tools.host import artifacts, host_resources, host_work
+from tools.host.host_work import environment, execute, session
+
+
+def check(*, clean=False, sessions=False):
+    host_work.check(clean=clean)
+    if sessions:
+        return
+    if clean:
+        host_resources.clean_reservations()
+    else:
+        artifacts.check()
 
 
 def install_hook(root):
@@ -38,14 +48,23 @@ def main(argv=None):
     run = commands.add_parser('run', help='run a foreground command with private temporary storage')
     run.add_argument('--parent', type=Path, help='existing parent on the intended volume')
     run.add_argument('command', nargs=argparse.REMAINDER)
-    for name, help_text in [('check', 'report abandoned temporary directories without writing'),
+    for name, help_text in [('check', 'check temporary work, artifact growth and capacity without writing'),
                             ('clean', 'recover abandoned scratch directories only')]:
         command = commands.add_parser(name, help=help_text)
         command.add_argument('--sessions', type=Path, help='check one packaged Mac companion sessions folder')
+    commands.add_parser('usage', help='show the artifacts budget and unregistered growth')
+    retain = commands.add_parser('retain', help='record current artifact sizes and the reason for keeping them')
+    retain.add_argument('path', type=Path)
+    retain.add_argument('--reason', required=True)
+    retain.add_argument('--limit-gib', type=int, help='set a fixed capacity for this checkout')
     commands.add_parser('install-hook', help='install the index and scratch gate in this checkout')
     args = parser.parse_args(argv)
     if args.action == 'install-hook':
         return install_hook(Path(__file__).resolve().parents[1])
+    if args.action == 'usage':
+        return artifacts.check(report=True)
+    if args.action == 'retain':
+        return artifacts.retain(args.path, args.reason, limit_gib=args.limit_gib)
     if args.action != 'run':
         previous = host_work.REGISTRY
         if args.sessions:
@@ -53,7 +72,7 @@ def main(argv=None):
             host_work.private(args.sessions, directory=True)
             host_work.REGISTRY = args.sessions.resolve()/'.harmattan-tmp'
         try:
-            check(clean=args.action == 'clean')
+            check(clean=args.action == 'clean', sessions=bool(args.sessions))
         finally:
             host_work.REGISTRY = previous
         print('No abandoned scratch directories')

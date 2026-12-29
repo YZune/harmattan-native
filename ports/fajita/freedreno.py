@@ -18,11 +18,11 @@ def main():
     parser.add_argument('--llvm', required=True, type=Path, help='upstream LLVM 22.1.8 root containing bin/')
     parser.add_argument('-j', type=int, help='default based on CPU and available RAM')
     args = parser.parse_args()
-    host_resources.check_space(args.out, 1)
     if args.j is None:
         args.j = host_resources.detect().jobs()
     os.umask(0o077)
-    with host_work.compiler_tree(args.out, 'mesa', keep=args.keep_work) as target:
+    with host_resources.reserve_space(args.out, 1), \
+            host_work.compiler_tree(args.out, 'mesa', keep=args.keep_work) as target:
         build(args, target.resolve())
     print('Verified Mesa prefix', args.out/'install/usr')
 

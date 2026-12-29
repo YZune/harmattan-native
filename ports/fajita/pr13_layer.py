@@ -288,6 +288,8 @@ if __name__ == '__main__':
     parser.add_argument('--out', type=Path, required=True)
     args = parser.parse_args()
     os.umask(0o077)
-    retail_layer.pack(args.rootfs, args.out, PIN)
+    from shared import host_resources
+    with host_resources.reserve_space(args.out, SPACE_GIB):
+        retail_layer.pack(args.rootfs, args.out, PIN)
     with args.out.open('rb') as stream:
         print(json.dumps(retail_layer.inspect(stream, PIN)[1], indent=2))

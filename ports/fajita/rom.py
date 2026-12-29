@@ -34,10 +34,7 @@ def save(folder, wire, info, *, source, seed, write_product=image_store.write_pr
     require((source == 'partition' and seed_ok(seed)) or (source == 'usb' and seed is None),
             'unexpected ROM source or clock seed')
     data = wrap(wire, info)
-    if source == 'usb':
-        write_product(folder/NAME, data)
-    else:
-        image_store.write_product(folder/NAME, data)
+    write_product(folder/NAME, data)
     return dict(target=TARGET, capacity=CAPACITY, source=source, seed=seed,
                 bytes=len(data), sha256=sha(data))
 

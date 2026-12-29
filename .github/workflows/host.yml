@@ -36,6 +36,7 @@ jobs:
           python -B -m unittest discover -s ports/fajita/tests -p 'test_start.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_host_resources.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_scratch.py' -v
+          python -B -m unittest discover -s ports/fajita/tests -p 'test_storage.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_acceptance.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_image_store.py' -v
           python -B -m unittest discover -s ports/fajita/tests -p 'test_host_cleanup.py' -v

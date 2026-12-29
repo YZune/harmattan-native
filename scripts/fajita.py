@@ -14,6 +14,7 @@ import tempfile
 import dependencies as dep
 from tools.host import cross
 from tools.host import host_resources as resources
+import image_store
 import original_media
 from tools.host import host_work as scratch
 from tools.host.host_work import MAKE, SHADERS
@@ -156,7 +157,9 @@ def desktop(args, env, panel):
              '--out', mesa, '-j', str(args.jobs), '--keep-work'], env, out/'mesa.log')
     env['FAJITA_BUILTINS'] = str(mesa/'compiler-rt'/cross.BUILTINS)
     rootfs = (args.reuse_from or args.work)/'retail/retail-rootfs.ext4'
-    run([*PYTHON, PORT/'build.py', '--offline', '--linux-739', args.kernel, '--rootfs', rootfs,
+    store = args.image_store or (None if scratch.temporary(out) else image_store.default_store(out))
+    options = ['--image-store', store] if store else []
+    run([*PYTHON, PORT/'build.py', *options, '--offline', '--linux-739', args.kernel, '--rootfs', rootfs,
          '--packages', inputs/'packages', '--hardware', inputs/'hw-cache',
          '--power-context', headers, '--touch-context', headers,
          '--xorg-inputs', inputs/'xorg', '--mcompositor', mesa/'install/usr',
@@ -184,6 +187,7 @@ def main(argv=None):
     kern = commands.add_parser('kernel', help='build and verify the offline kernel')
     desk = commands.add_parser('desktop', help='build and verify an offline 180-second image')
     desk.add_argument('--kernel', type=Path, required=True, help='verified offline bundle')
+    desk.add_argument('--image-store', type=Path, help='private same-volume store shared by retained builds')
     desk.add_argument('--media', type=Path, required=True, help='private N9 firmware and Qt SDK installer')
     reuse = desk.add_mutually_exclusive_group()
     reuse.add_argument('--mesa', type=Path, help='reuse an existing verified Mesa build directory')
@@ -232,31 +236,35 @@ def main(argv=None):
     require(1 <= args.jobs <= 16, 'use 1 to 16 jobs')
     require(not args.out.exists() and not args.out.is_symlink(), 'choose a fresh output directory')
     scratch.check(clean=True)
+    cache, extra = None, 0
     if args.step == 'tools':
         require(not args.fetch or args.cache, 'fetch needs a private cache directory')
         require(not args.cache or not args.cache.resolve().is_relative_to(args.out.resolve()),
                 'keep cache outside the output')
         rows = tool_sources((platform.system(), platform.machine()), shaders=args.shaders)
-        resources.check_space(args.out, resources.TOOLS, args.cache, dep.cache_budget(rows, args.cache, 2))
+        space, cache, extra = resources.TOOLS, args.cache, dep.cache_budget(rows, args.cache, 2)
     elif args.step == 'kernel':
-        resources.check_space(args.out, resources.KERNEL)
+        space = resources.KERNEL
     elif args.reuse_from:
-        resources.check_space(args.out, resources.REPEAT)
-        original_media.verify(args.reuse_from/'retail/retail-rootfs.ext4', original_media.MEDIA['retail_rootfs'])
-        args.mesa = args.reuse_from/'mesa'
+        space = resources.REPEAT
     else:
-        resources.check_space(args.out, resources.DESKTOP)
-    print('Compiler jobs:', args.jobs)
-    args.out.mkdir(mode=0o700, parents=True)
-    with scratch.session(args.out, 'debug' if args.keep_work else args.step) as work:
-        env.update(scratch.environment(work))
-        args.work = args.out if args.keep_work else work
-        if args.step == 'desktop':
-            desktop(args, env, panel)
-        elif args.step == 'kernel':
-            kernel(args, env)
-        else:
-            tools(args, env, rows)
+        space = resources.DESKTOP
+    with resources.reserve_space(args.out, space, cache, extra, store=getattr(args, 'image_store', None)) as lease:
+        if args.step == 'desktop' and args.reuse_from:
+            original_media.verify(args.reuse_from/'retail/retail-rootfs.ext4', original_media.MEDIA['retail_rootfs'])
+            args.mesa = args.reuse_from/'mesa'
+        env.update(lease)
+        print('Compiler jobs:', args.jobs)
+        args.out.mkdir(mode=0o700, parents=True)
+        with scratch.session(args.out, 'debug' if args.keep_work else args.step) as work:
+            env.update(scratch.environment(work))
+            args.work = args.out if args.keep_work else work
+            if args.step == 'desktop':
+                desktop(args, env, panel)
+            elif args.step == 'kernel':
+                kernel(args, env)
+            else:
+                tools(args, env, rows)
     if args.step == 'kernel':
         print('Verified 7.3.9 kernel in build/bundle')
 

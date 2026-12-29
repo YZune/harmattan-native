@@ -346,8 +346,8 @@ def main(argv=None):
             print('Checked', check(rows, args.check), 'files')
         else:
             scratch.check(clean=True)
-            resources.check_space(args.out, 1, args.cache, cache_budget(rows, args.cache))
-            prepare(rows, args.out, args.cache, fetch=args.fetch)
+            with resources.reserve_space(args.out, 1, args.cache, cache_budget(rows, args.cache)):
+                prepare(rows, args.out, args.cache, fetch=args.fetch)
     except (OSError, ValueError) as error:
         parser.exit(1, (str(error) if isinstance(error, ValueError) else 'input or output unavailable')+'\n')
     print('Verified inputs for', args.profile)

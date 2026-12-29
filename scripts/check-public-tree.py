@@ -29,7 +29,7 @@ PHOTOS = {
 }
 LOCKS = {'docs/guest-media.json', 'ports/fajita/inputs.json'}
 PRIVATE = {'.git', 'artifacts', 'downloads', 'extracted', 'local', '.venv', '__pycache__',
-           '.harmattan-tmp', '.harmattan-images', '.harmattan-cache'}
+           '.harmattan-tmp', '.harmattan-images', '.harmattan-cache', '.harmattan-storage'}
 MAX_BYTES = 1_000_000
 # /home/user/ is the fixed Harmattan guest account.
 SENSITIVE = re.compile(
@@ -51,7 +51,7 @@ def allowed(name):
             'core/pr13/upstart.py', 'ports/fajita/upstart/lib.rs', 'ports/fajita/qmkeys/lib.rs',
             'core/pr13/media_actions.py', 'tools/host/retail_layer.py', 'ports/fajita/retail_layer/lib.rs',
             'core/pr13/retail.py', 'tools/host/checks.py', 'tools/host/elf.py',
-            'tools/host/host_resources.py', 'tools/host/host_work.py', 'tools/host/fdt.py',
+            'tools/host/host_resources.py', 'tools/host/host_work.py', 'tools/host/artifacts.py', 'tools/host/fdt.py',
             'tools/host/kgzip.py', 'tools/host/newc.py', 'tools/tests/test_layers.py',
             'tools/tests/test_graphics.py',
             'adapters/graphics/app-gles-stubs.c', 'adapters/graphics/canvas.h',
@@ -252,7 +252,7 @@ def main():
         parser.error('Git index unavailable')
     try:
         if index:
-            # Inspect the local leases without modifying the worktree or the index.
+            # Inspect local leases and artifact growth without changing the checkout.
             import scratch
             scratch.check()
         files = dict(selected(index))

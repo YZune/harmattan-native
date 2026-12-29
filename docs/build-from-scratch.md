@@ -28,7 +28,7 @@ The [build command](../scripts/fajita.py) checks additional free space at each s
 
 On one arm64 Mac, the tool directory with shaders took about 1.1 GiB after setup. The verified kernel directory took 19 MiB, the first desktop 2.06 GiB and the repeat 179 MiB. Both desktops used `--jobs 1`. The first build decodes the firmware directly into a sparse ext4 file. Actual space use depends on filesystem support for holes. These measurements cover retained files only.
 
-When both paths share a filesystem the check combines their budgets. It cannot reserve space against other processes. Run one build at a time when space is tight. The tools select up to eight compiler jobs based on CPU and estimated available memory, accounting for Linux cgroup v2 limits. Use `--jobs 1` on the three compilation commands to reduce peak memory. This limits concurrent compilers. Memory used by each process varies.
+The 6T builders reserve estimated output and cache space together on each filesystem before writing. Concurrent commands in this checkout share the reservation ledger. A supervisor covers its child builds within the estimate and concurrent children share that allowance. The host releases reservations on exit and ignores abandoned locks after a crash. Unrelated processes can still consume space. The plan also reports the [retained artifact limit](development.md#record-retained-builds). Run one build at a time when space is tight. The tools select up to eight compiler jobs based on CPU and estimated available memory, accounting for Linux cgroup v2 limits. Use `--jobs 1` on the three compilation commands to reduce peak memory. This limits concurrent compilers. Memory used by each process varies.
 
 ## Build with one entry point
 
@@ -96,7 +96,7 @@ Each replay needs a fresh directory. For a full 6T regression, also budget for 2
 
 ### Measure host disk I/O
 
-Set `HARMATTAN_IO_STATS=1` for a build or verification command to print one `Host I/O` JSON record per measured stage to standard error. The desktop helper captures these in `headers.log`, `desktop.log` and `verify.log`. Named replays report assembly and storage. Offline comparisons report reference checks, assembly and comparison. No counters run by default.
+Set `HARMATTAN_IO_STATS=1` for a build or verification command to print one `Host I/O` JSON record per measured stage to standard error. The desktop helper captures these in `headers.log`, `desktop.log` and `verify.log`. Image builds report assembly and storage. Offline comparisons report reference checks, assembly and comparison. No counters run by default.
 
 Compare the same inputs, cache budget and worker count. Read and write deltas are in bytes. The process peak is a lifetime high-water mark. macOS uses `proc_pid_rusage` for the calling process. Linux uses `/proc/self/io`, which can include children the process has waited for, and peak resident memory. Missing counters are marked unavailable. Filesystem caches and other processes affect the results. These figures cannot establish total SSD writes or remaining drive life. Keep full comparison, shader and recovery checks enabled.
 

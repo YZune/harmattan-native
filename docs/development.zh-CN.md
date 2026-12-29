@@ -65,6 +65,20 @@ python3.12 -B scripts/scratch.py check
 
 若希望当前仓库每次提交都检查清理状态与暂存源码，执行一次 `python3.12 -B scripts/scratch.py install-hook`。它用当前 Python 解释器安装本地提交前钩子，保留已有钩子和 Git 配置。自定义钩子可自行加入 `git diff --cached --check` 和 `python3.12 -B scripts/check-public-tree.py --index`。源码检查会拒绝遗留登记及私有临时目录、镜像库和缓存路径，不会删除文件。
 
+### 登记构建留存理由
+
+只读的 `scratch.py check` 和 Git 暂存区检查也会扫描 `artifacts/`，包括旧脚本写入的固定路径。总占用超过本仓库上限（初始为 32 GiB），或任一一级条目下未登记的增量达到 64 MiB，检查就会失败。按文件已分配的块计量，同一 inode 只计一次，跳过符号链接和已登记且仍在使用的临时目录。文件系统克隆可能共享数据块，估算值可能高于实际物理占用。
+
+先检查报告列出的目录，遵循[留存规则](../ports/fajita/README.zh-CN.md#分级验证与证据复用)。将 `BATCH` 替换为核对过的目录，说明保留当前内容的理由。镜像回执不能代替留存理由。
+
+```sh
+python3.12 -B scripts/scratch.py usage
+python3.12 -B scripts/scratch.py retain artifacts/BATCH --reason "Keep the paired regression and failure evidence"
+python3.12 -B scripts/scratch.py check
+```
+
+迁移已有工作区时先查看 `usage`。只有首次盘点可以执行 `retain artifacts --reason TEXT`，以后按条目登记。私有的 `.harmattan-storage/` 记录目录身份、已分配字节数和理由。新建子目录或在旧目录中增加文件仍会计入增量。需要设置本机固定上限时，在核对后的登记命令中加入 `--limit-gib N`。普通登记不会提高上限。门禁和 `clean` 都不会删除留存产物。
+
 ## 复现公开检查
 
 [工作流](../.github/workflows/host.yml)配置了三项任务，均只读仓库，无需私有介质或真机。每项任务都检查 Git 索引。

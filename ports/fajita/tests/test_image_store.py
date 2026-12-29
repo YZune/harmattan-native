@@ -141,6 +141,19 @@ class ImageStore(unittest.TestCase):
         self.assertEqual(store.recover(run, self.objects, restore=True), 1)
         self.assertEqual(pack.read_bytes(), b'pack')
 
+    def test_recovery_finds_wrapped_desktops_and_the_original_sibling_store(self):
+        for name in ('manual/desktop', 'quick/image/desktop'):
+            desktop = self.root/name
+            desktop.parent.mkdir(parents=True)
+            run = self.publish(name.split('/')[0]+'-source')
+            run.rename(desktop)
+            (desktop/'boot.img').unlink()
+            self.assertEqual(store.recover(desktop, restore=True), 1)
+            self.assertTrue((desktop/'hardware.gz').samefile(self.objects/image.sha(b'pack')))
+        run = self.publish('old')
+        with patch.object(store, 'default_store', return_value=self.root/'new-store'):
+            self.assertEqual(store.recover(run), 0)
+
     def test_corrupt_or_linked_object_cannot_supply_a_recovery(self):
         run = self.publish()
         (run/'boot.img').unlink()

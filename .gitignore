@@ -4,6 +4,7 @@
 /artifacts/
 /local/
 .harmattan-tmp/
+.harmattan-storage/
 .harmattan-work-*/
 .harmattan-images/
 .harmattan-cache/

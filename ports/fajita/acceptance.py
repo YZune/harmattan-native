@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Plan storage for 7.3.9 replays or supervise one foreground batch driver."""
 import argparse
+from contextlib import contextmanager
 from functools import partial
 import json
 import os
@@ -28,7 +29,7 @@ def plan(stage, extra=0):
 
 
 def record(path, fields):
-    with path.open('x', encoding='utf-8') as out:
+    with open(path, 'x', encoding='utf-8', opener=lambda p, flags: os.open(p, flags, 0o600)) as out:
         json.dump(fields, out, sort_keys=True, indent=2)
         out.write('\n')
         out.flush()
@@ -38,18 +39,19 @@ def record(path, fields):
 def batch(out, budget, command):
     host_work.durable(out)
     host_work.check(clean=True)
-    host_resources.check_space(out, sum(budget[k] for k in ('retained_mib', 'work_mib', 'cache_mib'))/1024)
-    out.mkdir(mode=0o700, parents=True)
-    out = out.resolve()
-    record(out/'plan.json', budget)
-    with host_work.session(out, 'batch') as work:
-        env = os.environ | host_work.environment(work)
-        env.update(HARMATTAN_BATCH=str(out), HARMATTAN_CACHE=str(work/'cache'))
-        status = host_work.execute(command, env=env)
-    # A missing exit record means interrupted or incomplete. Never infer a
-    # device pass from the supervisor or resume a previous batch.
-    record(out/'exit.json', dict(driver_status=status))
-    return status
+    space = sum(budget[k] for k in ('retained_mib', 'work_mib', 'cache_mib'))/1024
+    with host_resources.reserve_space(out, space) as lease:
+        out.mkdir(mode=0o700, parents=True)
+        out = out.resolve()
+        record(out/'plan.json', budget)
+        with host_work.session(out, 'batch') as work:
+            env = os.environ | host_work.environment(work) | lease
+            env.update(HARMATTAN_BATCH=str(out), HARMATTAN_CACHE=str(work/'cache'))
+            status = host_work.execute(command, env=env)
+        # A missing exit record means interrupted or incomplete. Never infer a
+        # device pass from the supervisor or resume a previous batch.
+        record(out/'exit.json', dict(driver_status=status))
+        return status
 
 
 def digests(folder, names):
@@ -61,17 +63,36 @@ def digests(folder, names):
     return result
 
 
-def build_replay(args, assemble):
-    """Stage new RAM/Power outputs. Only exact offline copies are disposable."""
-    import verify
-    ref = args.compare_with
-    out = args.out
-    if args.image_store:
-        host_work.durable(out, args.image_store)
-    names = ('boot.img', 'system_b.img' if args.power_check else 'hardware.gz', 'manifest.json')
+@contextmanager
+def image_output(args):
+    """Stage every 6T image. Only verified, identical comparisons are disposable."""
+    ref = getattr(args, 'compare_with', None)
+    out = args.out.resolve()
+    temporary = host_work.temporary(args.out)
+    custom = getattr(args, 'image_store', None)
+    require(not (ref and custom), 'a cold comparison cannot use the image store')
+    store = None
+    if temporary:
+        require(not custom, 'a disposable build cannot use a retained image store')
+        store = host_work.require_active(out)/image_store.DIRECTORY
+    elif not ref:
+        store = custom or image_store.default_store(out)
+        host_work.durable(out, store)
+    if store:
+        require(not store.resolve().is_relative_to(out) and not out.is_relative_to(store.resolve()),
+                'keep the image store separate from the output')
+        require(host_resources.volume(store).stat().st_dev == host_resources.volume(out).stat().st_dev,
+                'use an image store on the output volume')
+    rom = getattr(args, 'rehearse_rom', False) or getattr(args, 'power_check', False) or (
+        getattr(args, 'standalone_a', None) is not None)
+    names = ('boot.img', 'system_b.img' if rom else 'hardware.gz', 'manifest.json')
+    space = 0.5
     if getattr(args, 'pr13_layer', None):
+        import pr13_layer
         names = ('boot.img', 'hardware.gz', 'retail.z', 'manifest.json')
+        space += pr13_layer.SPACE_GIB
     if ref:
+        import verify
         host_work.durable(ref, out)
         require(not args.run_id, 'comparison uses the original run ID')
         with host_io.measure('reference'):
@@ -79,54 +100,45 @@ def build_replay(args, assemble):
             require(meta.get('usb_id') == args.panel_usb and bool(meta.get('power_check')) == args.power_check,
                     'wrong paired reference')
             before = digests(ref, names)
-        args.run_id = meta['run_id']
-    if args.build_cache:
-        cache = args.build_cache.resolve()
-        require(not args.power_check and not cache.is_relative_to(out.resolve())
-                and not out.resolve().is_relative_to(cache), 'need a separate RAM replay cache')
-    space = 0.5
-    if getattr(args, 'pr13_layer', None):
-        import pr13_layer
-        space += pr13_layer.SPACE_GIB
-    host_resources.check_space(out, space, args.build_cache, host_resources.cache_mib(comparison=bool(ref))/1024)
-    out.mkdir(mode=0o700, parents=True)
-    if ref:
-        record(out/'reference.json', before)
-    store = args.image_store or out.parent/image_store.DIRECTORY
-    with host_work.session(out, 'comparison' if ref else 'image') as work:
-        staged = work/'image'
-        build = argparse.Namespace(**(vars(args) | dict(out=staged)))
+    cache = getattr(args, 'build_cache', None)
+    budget = host_resources.cache_mib(comparison=bool(ref)) if cache else 0
+    with host_resources.reserve_space(out, space, cache, budget/1024, store=store):
+        out.mkdir(mode=0o700, parents=True)
         if ref:
-            sources = {name: (ref/name, before[name]) for name in names}
-            build.write_product = partial(image_store.write_product, reference=sources)
-        elif not host_work.temporary(out) and not args.run_id and store.exists():
-            image_store.check_store(store, out)
+            record(out/'reference.json', before)
+        if store:
+            store.mkdir(mode=0o700, parents=True, exist_ok=True)
+            image_store.check_store(store, out, temporary=temporary)
+        with host_work.session(out, 'comparison' if ref else 'image') as work:
+            staged = work/'image'
+            build = argparse.Namespace(**vars(args))
+            build.out = staged
             build.write_product = partial(image_store.write_product, store=store)
-        if ref and args.build_cache:
-            # Keep the XZ recipe and isolate even a misbehaving producer
-            # from the caller's cache. Assembly disables all cache I/O.
-            build.build_cache = work/'cold-cache'
-            build.build_cache.mkdir(mode=0o700)
-        with host_io.measure('assemble'):
-            assemble(build)
-        if ref:
-            with host_io.measure('compare'):
-                after = digests(staged, names)
-                record(out/'rebuild.json', after)
-                verify.check_retail_build(staged, args.rootfs, check_shader=True)
-                require(before == after == digests(ref, names), 'changed rebuild or reference, inspect unmatched/')
-            record(out/'matched.json', after)
-            for name in names:
-                (staged/name).unlink()
-            staged.rmdir()
-            print('Verified identical offline rebuild')
-        elif host_work.temporary(out) or args.run_id:
-            # Publish the manifest last. No incomplete set is launchable.
-            for name in names:
-                os.link(staged/name, out/name, follow_symlinks=False)
-        else:
-            with host_io.measure('store'):
-                image_store.publish(staged, out, store, names)
+            build.cache_mib = budget
+            if ref:
+                build.run_id = meta['run_id']
+                sources = {name: (ref/name, before[name]) for name in names}
+                build.write_product = partial(image_store.write_product, reference=sources)
+                if cache:
+                    # Keep the XZ recipe but isolate even a misbehaving producer.
+                    build.build_cache = work/'cold-cache'
+                    build.build_cache.mkdir(mode=0o700)
+            with host_io.measure('assemble'):
+                yield build
+            if ref:
+                with host_io.measure('compare'):
+                    after = digests(staged, names)
+                    record(out/'rebuild.json', after)
+                    verify.check_retail_build(staged, args.rootfs, check_shader=True)
+                    require(before == after == digests(ref, names), 'changed rebuild or reference, inspect unmatched/')
+                record(out/'matched.json', after)
+                for name in names:
+                    (staged/name).unlink()
+                staged.rmdir()
+                print('Verified identical offline rebuild')
+            else:
+                with host_io.measure('store'):
+                    image_store.publish(staged, out, store, names, temporary=temporary)
 
 
 def main(argv=None):
