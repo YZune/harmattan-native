@@ -175,6 +175,32 @@ extern int wcn_down(struct wcn_down_state *, int64_t);
 #include "wcn_keys.h"
 #endif
 
+#ifdef WCN739_RESIDENT
+struct pending_request { int64_t requested, awaiting; };
+enum pending_action { REQUEST_STOP = -1, REQUEST_WAIT, REQUEST_ANNOUNCE, REQUEST_CHECK };
+extern enum pending_action wcn_pending(struct pending_request *, int, int64_t, int64_t, int);
+
+/* Keep the descriptor across polls. Unlinking the request drops its link
+ * count even when PID 1 has already recreated the path by the next poll. */
+static int request_fd = -1;
+
+static void close_request(void) {
+    if (request_fd >= 0)
+        close(request_fd);
+    request_fd = -1;
+}
+
+static int request_linked(void) {
+    struct stat st;
+    if (request_fd < 0 || fstat(request_fd, &st) || !S_ISREG(st.st_mode) || st.st_nlink > 1 || st.st_size)
+        return -1;
+    if (st.st_nlink)
+        return 1;
+    /* Only a withdrawal before the permit is a normal cancellation. */
+    return host_token() == 0 ? 0 : -1;
+}
+#endif
+
 static void request_host_power(long now, long begin, int quiet) {
     if (radio_state.stage != RADIO_IDLE)
         return;
@@ -184,20 +210,36 @@ static void request_host_power(long now, long begin, int quiet) {
     if (!awaiting)
         return;
 #elif defined(WCN739_RESIDENT)
-    static long requested, awaiting;
-    if (access("/run/wcn-request", F_OK)) {
-        requested = awaiting = 0;
+    static struct pending_request pending;
+    int fresh = request_fd < 0;
+    if (fresh) {
+        request_fd = open("/run/wcn-request", O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+        if (request_fd < 0 && errno == ENOENT)
+            return;
+    }
+    int linked = request_linked();
+    if (linked < 0)
+        goto failed;
+    if (!linked) {
+        close_request();
         return;
     }
-    if (!requested)
-        requested = now;
-    if (!awaiting && now - requested < 45000) {
-        if (now - begin >= 30000 && quiet) {
-            awaiting = now;
-            dprintf(1, "MODEM awaiting=settings\n");
-        }
+    switch (wcn_pending(&pending, fresh, now, begin, quiet)) {
+    case REQUEST_WAIT:
+        return;
+    case REQUEST_ANNOUNCE: {
+        struct flock lock = {.l_type = F_WRLCK, .l_whence = SEEK_SET};
+        if (fcntl(request_fd, F_SETLK, &lock))
+            goto failed;
+        dprintf(1, "MODEM awaiting=settings\n");
         return;
     }
+    case REQUEST_STOP:
+        goto expired;
+    case REQUEST_CHECK:
+        break;
+    }
+    long awaiting = pending.awaiting;
 #elif defined(WCN739_LOCAL)
     static long awaiting;
     if (!awaiting) {
@@ -236,6 +278,9 @@ static void request_host_power(long now, long begin, int quiet) {
         if (!permit)
             return;
         if (permit == 1) {
+#ifdef WCN739_RESIDENT
+            close_request();
+#endif
 #ifdef PR13_EARLY_RADIO
             /* X has no deadline file yet. Bound this earlier request by
              * the hardware session clock and the same compiled duration. */
@@ -271,6 +316,16 @@ static void request_host_power(long now, long begin, int quiet) {
             }
         }
     }
+#ifdef WCN739_RESIDENT
+    /* Cancellation can race the final quiet/timeout check, too. */
+expired:
+    if (request_fd >= 0 && !request_linked()) {
+        close_request();
+        return;
+    }
+failed:
+    close_request();
+#endif
     radio_state.stage = RADIO_STOPPED;
     state.link = RADIO_ERROR;
     dprintf(1, "MODEM failed=0 services=0 ipa_link=0 reason=host\n");

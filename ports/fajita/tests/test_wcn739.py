@@ -334,6 +334,17 @@ class Wcn739(unittest.TestCase):
                                 obj, '-o', exe], check=True)
                 subprocess.run([exe], check=True)
 
+    def run_resident_gate(self, exe, modem, case, first):
+        # Share a private request file across both processes. Each hardware
+        # poll has to finish before PID 1 advances the simulated clock.
+        with tempfile.TemporaryDirectory(dir=exe.parent) as run:
+            with subprocess.Popen([modem], cwd=run, env=dict(os.environ, HOST_TEST='gate'),
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE) as service:
+                subprocess.run([exe, case, *([first] if first else [])], cwd=run,
+                               stdin=service.stdout, stdout=service.stdin, timeout=10,
+                               env=dict(os.environ, MODEM_PID=str(service.pid)), check=True)
+            self.assertEqual(service.returncode, 0)
+
     def test_resident_power_follows_the_local_switch_without_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'resident'
@@ -341,27 +352,32 @@ class Wcn739(unittest.TestCase):
             subprocess.run([toolchain.rustc(), '--edition=2024', '--crate-type=staticlib', '-Dwarnings',
                             '--cfg', 'pr13_networks', '--cfg', 'resident', '-Cpanic=abort', '-O',
                             SRC/'wcn739/requests.rs', '-o', lib], check=True)
+            modem = Path(tmp)/'modem'
+            daily_role = ['-DWCN739_DAILY', '-DWCN739_MOBILE', '-DWCN739_MOBILE_LIVE', '-DPR13_LIVE_ICD',
+                          '-DPR13_UPSTART', '-DPR13_BLUETOOTH', '-DPR13_SETUP', '-DPR13_NETWORKS']
+            common = ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DFAJITA_LINUX_739',
+                      '-DWITH_RETAIL_UI', '-DWITH_MCOMPOSITOR', '-DWITH_RESIDENT', '-DWITH_ROM',
+                      '-DUI_SECONDS=600', '-DWCN739_RESIDENT']
+            standalone = ['-DINSTALLED_DESKTOP', '-DWITH_STANDALONE']
+            wcn = toolchain.rust_library(Path(tmp), 'wcn739', target=None)
+            subprocess.run([*common, *daily_role, *standalone, SRC/'tests/modem.c', wcn, '-o', modem], check=True)
+            for case in ('cancel-wait', 'timeout', 'lost-marker'):
+                with self.subTest(modem=case), tempfile.TemporaryDirectory(dir=tmp) as run:
+                    subprocess.run([modem], cwd=run, env=dict(os.environ, HOST_TEST=case), check=True)
             for installed in (False, True):
-                flags = ['-DINSTALLED_DESKTOP', '-DWITH_STANDALONE'] if installed else []
-                for role in (['-DWCN739_DRIVER', '-DWCN739_STATION', '-DWCN739_SETTINGS'],
-                             ['-DWCN739_DAILY', '-DWCN739_MOBILE', '-DWCN739_MOBILE_LIVE', '-DPR13_LIVE_ICD',
-                              '-DPR13_UPSTART', '-DPR13_BLUETOOTH', '-DPR13_SETUP', '-DPR13_NETWORKS']):
+                flags = standalone if installed else []
+                for role in (['-DWCN739_DRIVER', '-DWCN739_STATION', '-DWCN739_SETTINGS'], daily_role):
                     daily = '-DWCN739_DAILY' in role
-                    cc = ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DFAJITA_LINUX_739',
-                          '-DWITH_RETAIL_UI', '-DWITH_MCOMPOSITOR', '-DWITH_RESIDENT', '-DWITH_ROM',
-                          '-DUI_SECONDS=600', '-DWCN739_RESIDENT', *role, *flags]
-                    if daily and installed:
-                        subprocess.run([*cc, SRC/'tests/modem.c', '-o', exe], check=True)
-                        subprocess.run([exe], env=dict(os.environ, HOST_TEST='cancel-wait'), check=True)
-                    subprocess.run([*cc, SRC/'tests/host_power.c', *([lib, '-lpthread', '-ldl', '-lm'] if daily else []),
+                    subprocess.run([*common, *role, *flags, SRC/'tests/host_power.c',
+                                    *([lib, '-lpthread', '-ldl', '-lm'] if daily else []),
                                     '-o', exe], check=True)
-                    cases = ('normal', 'expired', 'cancel', 'hot', 'offline', 'crash', 'lost', 'driver')
+                    cases = ('normal', 'expired', 'cancel', 'retry', 'delayed', 'hot', 'offline', 'crash', 'lost', 'driver')
                     if daily:
                         cases += ('peer', 'inflight', 'master-off', 'ready-off', 'cancel-fault', 'handover')
                     for first in (('wlan', 'cellular', 'bluetooth') if daily else (None,)):
                         for case in cases if installed else ('preview',):
                             with self.subTest(case=case, role=role, first=first):
-                                subprocess.run([exe, case, *([first] if first else [])], check=True)
+                                self.run_resident_gate(exe, modem, case, first)
 
     def test_local_power_gate(self):
         with tempfile.TemporaryDirectory() as tmp:

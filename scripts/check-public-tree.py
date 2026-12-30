@@ -100,7 +100,7 @@ def allowed(name):
             'ports/fajita/baseband/linux.rs', 'ports/fajita/baseband/tests.rs', 'ports/fajita/baseband/serving.rs',
             'ports/fajita/wcn739/lib.rs', 'ports/fajita/wcn739/connect.rs', 'ports/fajita/wcn739/interface.rs',
             'ports/fajita/wcn739/lease.rs', 'ports/fajita/wcn739/web.rs', 'ports/fajita/wcn739/mce.rs',
-            'ports/fajita/wcn739/radio.rs', 'ports/fajita/wcn739/requests.rs'):
+            'ports/fajita/wcn739/radio.rs', 'ports/fajita/wcn739/requests.rs', 'ports/fajita/wcn739/permit.rs'):
         return True
     suffix = Path(name).suffix
     return ((name.startswith('docs/') and suffix == '.md') or

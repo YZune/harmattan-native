@@ -14,6 +14,9 @@ mod ims;
 mod linux;
 #[cfg(any(mobile, phone))]
 mod mobile;
+#[cfg(resident)]
+#[path = "../wcn739/permit.rs"]
+mod permit;
 #[cfg(inbound)]
 mod pickup;
 mod qmi;

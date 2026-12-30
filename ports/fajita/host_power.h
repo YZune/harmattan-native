@@ -120,7 +120,7 @@ static int host_checks(const char *log) {
 #if defined(WITH_WLAN_TRIAL) && !defined(WCN739_WLAN)
         "\nCONTACT count=1 ready=1\n", "\nWLAN armed=button\n",
 #elif defined(WCN739_RESIDENT)
-        "\nMODEM awaiting=settings\n", "\nWCN_DESK switch=1\n",
+        "\nWCN_DESK switch=1\n",
 #elif defined(WCN739_LOCAL)
         "\nMODEM confirm=volume-keys\n", "\nMODEM confirmed=volume-keys\n",
 #endif
@@ -297,6 +297,20 @@ static int host_permit(void) {
 }
 
 #ifdef WCN739_RESIDENT
+/* The hardware child holds a write lock on the exact request it checked.
+ * F_GETLK never waits or takes a lock. A late report from an unlinked
+ * request cannot acknowledge the next switch, even at the same path. */
+static int resident_ready(void) {
+    int fd = open("/run/wcn-request", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    struct flock lock = {.l_type = F_RDLCK, .l_whence = SEEK_SET};
+    int ready = !fcntl(fd, F_GETLK, &lock) && lock.l_type == F_WRLCK &&
+                hardware_service > 1 && lock.l_pid == hardware_service;
+    close(fd);
+    return ready;
+}
+
 #if defined(WCN739_DAILY) && defined(INSTALLED_DESKTOP)
 struct radio_requests { unsigned char wanted, issued; };
 extern int up_radio_poll(struct radio_requests *, unsigned char, int, int, int (*)(const char *, int));
@@ -428,7 +442,7 @@ static void monitor_host_power(void) {
 #endif
     if (!decided &&
 #ifdef WCN739_RESIDENT
-        !access("/run/wcn-request", F_OK) &&
+        resident_ready() &&
 #endif
         host_checks(report)) {
         decided = 1;
