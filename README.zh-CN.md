@@ -10,7 +10,12 @@ Harmattan Native 是一个开源移植项目，让原版 MeeGo 1.2 Harmattan 桌
 
 *诺基亚 N9（左）与一加 6T（右）同框实拍。* [查看锁屏和多任务](docs/photos/README.zh-CN.md) · [观看演示视频](https://www.youtube.com/watch?v=WKJW_6FgFAU)
 
-**开发者预览。** 照片和视频展示的是早期构建。目前可以滑动切换桌面、打开应用、使用中英文输入。通话、拍照和系统休眠尚未适配，Wi-Fi 支持情况取决于启动模式。详见[实测范围](STATUS.zh-CN.md)和[开发记录](CHANGELOG.zh-CN.md)。
+**开发者预览。** 照片和视频展示的是早期构建。首次离线体验持续三分钟，可以滑动切换桌面、打开应用、使用中英文输入。系统休眠仍不可用。
+
+- **日常 RAM 蜂窝联网版。** 实测可从 Wi-Fi 切回中国移动 LTE 数据，接听 VoLTE 来电并双向通话。实验性短信测试通过原版「信息」接口发出运营商查询，收到了一条分两段传回的回复。外呼仅在[独立电话诊断](ports/fajita/hardware.zh-CN.md#ram-中的-pr13-原版电话)中验证。
+- **后置主摄实验。** 在单独的 [`--camera` 离线 RAM 测试](ports/fajita/desktop.zh-CN.md#后置主摄实验)中，原版相机拍出了 4656×3496 的 JPEG 照片。常规镜像不启用相机硬件。
+
+以上结果来自一部已配对的 6T，仅覆盖 RAM 专项测试。常驻系统上的表现尚未验证，合并后的版本仍待完整 L4 回归。详见[实测范围](STATUS.zh-CN.md)和[开发记录](CHANGELOG.zh-CN.md)。
 
 这里公开移植源码、构建工具和测试。请自备[获准使用的 N9 固件和 Qt SDK](docs/guest-inputs.zh-CN.md)，在本机构建镜像。参与[离线源码检查](#离线检查源码)无需这两份原件。
 
@@ -23,7 +28,7 @@ Harmattan Native 是一个开源移植项目，让原版 MeeGo 1.2 Harmattan 桌
 ## 一起参与
 
 - **第一次贡献？** 用 Git 和 Python 完成[离线检查](#离线检查源码)，再试着[为软件包查找顺序补一个测试](ROADMAP.zh-CN.md#从小改动开始)。
-- **使用 Linux？** 欢迎[在 x86_64 上复现构建，或测试 USB 设备选择逻辑](ROADMAP.zh-CN.md#linux-主机)。目前引导真机启动仍需 Apple Silicon Mac。
+- **使用 Linux？** 欢迎[在 x86_64 上复现构建](ROADMAP.zh-CN.md#linux-主机)。目前引导真机启动仍需 Apple Silicon Mac。
 - **熟悉硬件？** 可以[追踪待机唤醒或音频路由](ROADMAP.zh-CN.md#修改驱动前的研究)，也可以[对比另一款骁龙 845 设备与一加 6T 的主板差异](docs/porting.zh-CN.md)。
 
 从[路线图](ROADMAP.zh-CN.md)选一个任务，用中文或英文说明准备从哪一步开始。[贡献指南](CONTRIBUTING.zh-CN.md)介绍了维护者如何协助完成真机检查。
@@ -92,7 +97,9 @@ python3.12 -B scripts/check-public-tree.py
 
 ## 使用真机前
 
-请先阅读[真机边界](ports/fajita/README.zh-CN.md#真机边界)。目前适配已解锁、已配对的一加 6T。首次构建加 `--offline` 排除基带和 WLAN。临时 RAM 会话持续 2 至 30 分钟，可能影响引导元数据。符合条件的[日常 RAM 会话](ports/fajita/hardware.zh-CN.md#日常-ram-联网)默认启用 Wi-Fi。硬件目录含锁定的 `rmnet.ko` 时，日常版还支持中国移动蜂窝数据和 VoLTE 来电。[硬件指南](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)记录了过去的 CrashDump 故障。遇到异常请停止。
+请先阅读[真机边界](ports/fajita/README.zh-CN.md#真机边界)。目前适配已解锁、已配对的一加 6T。首次构建加 `--offline` 排除基带和 WLAN。临时 RAM 会话持续 2 至 30 分钟，可能影响引导元数据。[硬件指南](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)记录了过去的 CrashDump 故障。遇到异常请停止。
+
+符合条件的[日常 RAM 会话](ports/fajita/hardware.zh-CN.md#日常-ram-联网)默认启用 Wi-Fi。硬件目录含锁定的 `rmnet.ko` 时，[蜂窝联网版](ports/fajita/hardware.zh-CN.md#wi-fi中国移动蜂窝数据和-volte)使用卡槽 1 的中国移动 USIM。启动时会消耗计费流量进行两次 HTTPS 检查，Wi-Fi 断开后可能恢复 CMNET 数据连接。请等蜂窝账户上线后再打开[「信息」](ports/fajita/services.zh-CN.md#日常-ram-桌面短信)。发送短信可能产生费用，历史记录重启后丢失。重要通话和短信请使用其他手机。
 
 [常驻安装](ports/fajita/resident.zh-CN.md)会覆盖现有系统的部分内容，须另行获得授权、核验备份并演练恢复。设置和应用数据库只保存在内存中。只有专门配置的 [MyDocs 挂载](ports/fajita/resident.zh-CN.md#mydocs-持久化)可以保留导入文件。重要文件请另行备份。
 
