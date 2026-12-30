@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Input lock](inputs.json) · [Original media](../../docs/guest-media.json) · [Notices](../../NOTICE)
 
-The [PR1.3 inventory](pr13-audit.md) compares the retail filesystem, startup jobs and application entry points across five builds. The [porting plan](../../docs/pr13-port-plan.md) describes how to restore missing actions and evaluate retail startup. The [phase 2 experiment](pr13-layer.md) covers the full read-only layer and media actions. In [phase 3](upstart.md), the default offline RAM desktop runs retail Upstart from both D-Bus jobs through `INIT_DONE`. Interactive Wi-Fi and daily cellular RAM desktops share the system jobs, desktop group and event FIFO while keeping their own network services. Installed systems and dedicated diagnostics select their own startup paths. A separate [modem diagnostic](upstart.md#physical-modem-and-retail-sim1-plugin) checks retail SIM1, SSC, CSNet and Cell UI through registration loss and recovery.
+The [PR1.3 inventory](pr13-audit.md) compares the retail filesystem, startup jobs and application entry points across five builds. The [porting plan](../../docs/pr13-port-plan.md) describes how to restore missing actions and evaluate retail startup. The [phase 2 experiment](pr13-layer.md) covers the full read-only layer and media actions. In [phase 3](upstart.md), all ordinary RAM desktops share the retail Upstart chain from both D-Bus jobs through device lock and `group-networks`. The group starts ICD2. Daily clients obtain live registration from the original SSC and CSNet. The offline path continues to `INIT_DONE`. Installed systems and dedicated diagnostics select their own startup paths. A separate [modem diagnostic](upstart.md#physical-modem-and-retail-sim1-plugin) checks retail SIM1, SSC, CSNet and Cell UI through registration loss and recovery.
 
 [Retail network startup](upstart.md#from-device_lock_done-to-networks_started) lets Upstart start `bluetoothd` and `icd2` after device lock. The offline stack and the 6T controller have separate options. Installed images remain unchanged.
 
@@ -116,7 +116,7 @@ Use only a previously unlocked, independently identified test handset with suffi
 
 The [paired launcher](paired_boot.py) defaults to a local check. Independently verify the hardware and image in a trusted environment and supply a private JSON profile. Fields are `model` (`oneplus,fajita`), `serial_sha256` (fastboot serial without a trailing newline), `image_sha256` (base image before stamping) and `ab`. Under `ab`, record `current-slot` and both slots' `slot-unbootable`, `slot-successful` and `slot-retry-count` with the respective slot suffixes. Keep the values as strings. See the [A/B state definitions](https://source.android.com/docs/core/architecture/bootloader/updating).
 
-Pin `upstart="networks"` for the ordinary offline desktop or `upstart="fifo"` for interactive Wi-Fi and daily desktops. Add the same `panel_usb_id` and the [hardware pairing fields](hardware.md) to the private profile. The receiver uses macOS IOKit. Use a fresh directory per session. This checks the phone without booting.
+Pin `upstart="networks"` for every new ordinary RAM desktop, including interactive Wi-Fi and daily cellular builds. Add the same `panel_usb_id` and the [hardware pairing fields](hardware.md) to the private profile. The receiver uses macOS IOKit. Use a fresh directory per session. This checks the phone without booting.
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \

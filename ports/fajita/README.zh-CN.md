@@ -2,7 +2,7 @@
 
 [English](README.md) · [输入锁](inputs.json) · [原始介质](../../docs/guest-media.json) · [项目声明](../../NOTICE)
 
-[PR1.3 差异审计](pr13-audit.zh-CN.md)对照原版文件系统和五种构建的启动任务、应用入口。[后续移植方案](../../docs/pr13-port-plan.zh-CN.md)说明如何恢复缺失的跨应用动作和验证原版启动流程。[第二阶段实验](pr13-layer.zh-CN.md)记录完整只读层与媒体入口实测。[第三阶段](upstart.zh-CN.md)已接入默认 RAM 桌面。离线桌面由原版 Upstart 从两条 D-Bus 一直调度到 `INIT_DONE`。Wi-Fi 交互版和蜂窝日常版共用原版系统服务、桌面组和事件管道，保留各自的联网服务。常驻版和专用诊断单独选择启动路径。[实体基带诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)单独验证了原版 SIM1、SSC、CSNet 和 Cell UI 在失去注册及恢复时的状态。
+[PR1.3 差异审计](pr13-audit.zh-CN.md)对照原版文件系统和五种构建的启动任务、应用入口。[后续移植方案](../../docs/pr13-port-plan.zh-CN.md)说明如何恢复缺失的跨应用动作和验证原版启动流程。[第二阶段实验](pr13-layer.zh-CN.md)记录完整只读层与媒体入口实测。[第三阶段](upstart.zh-CN.md)已接入默认 RAM 桌面。普通 RAM 桌面共用原版 Upstart 启动链，从两条 D-Bus 调度到设备锁和 `group-networks`，由网络组启动 ICD2。日常版通过原版 SSC 和 CSNet 获取实时注册状态，离线流程继续到 `INIT_DONE`。常驻版和专用诊断单独选择启动路径。[实体基带诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)单独验证了原版 SIM1、SSC、CSNet 和 Cell UI 在失去注册及恢复时的状态。
 
 [原版网络组](upstart.zh-CN.md#从-device_lock_done-到-networks_started)可在设备锁流程结束后由 Upstart 启动 `bluetoothd` 和 `icd2`。离线协议栈与 6T 实体蓝牙分开选择，常驻镜像保持原样。
 
@@ -116,7 +116,7 @@ python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.
 
 [配对启动器](paired_boot.py) 默认只检查本地文件。使用者需在可信环境独立核对设备和镜像，提供私有 JSON 配置。字段为 `model`（`oneplus,fajita`）、`serial_sha256`（无换行的 fastboot 序列号摘要）、`image_sha256`（未写时间的镜像摘要）与 `ab`。`ab` 保存 `current-slot` 及两个槽各自的 `slot-unbootable`、`slot-successful`、`slot-retry-count`，键名含槽后缀，值均为字符串。请参照 [A/B 状态定义](https://source.android.com/docs/core/architecture/bootloader/updating)。
 
-普通离线桌面在私有配置中指定 `upstart="networks"`，Wi-Fi 交互版和蜂窝日常版指定 `upstart="fifo"`。在私有配置中加入构建时的 `panel_usb_id` 和[硬件配对字段](hardware.zh-CN.md)。接收器使用 macOS IOKit，每轮使用新目录。下列命令只检查设备。
+新构建的普通 RAM 桌面在私有配置中统一指定 `upstart="networks"`，包括 Wi-Fi 交互版和蜂窝日常版。在私有配置中加入构建时的 `panel_usb_id` 和[硬件配对字段](hardware.zh-CN.md)。接收器使用 macOS IOKit，每轮使用新目录。下列命令只检查设备。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \

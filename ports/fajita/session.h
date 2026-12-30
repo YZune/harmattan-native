@@ -823,7 +823,7 @@ static void start_view(void) {
 #ifndef PR13_UPSTART
     child_status(&xpid, "server");
 #endif
-#if defined(WCN739_DAILY) && defined(PR13_WCN_DESKTOP)
+#ifdef WCN739_DAILY
 }
 
 /* Xorg can start when the DSP writers appear. Wait for their first
@@ -1032,15 +1032,6 @@ static void start_view(void) {
     /* Start clients once the display observer is listening for their maps. */
     for (int i = 0; i < 40 && access("/tmp/observer-ready", F_OK); i++)
         usleep(25000);
-#if defined(WCN739_DAILY) && !defined(PR13_WCN_DESKTOP)
-}
-
-/* The stock compositor waits for MCE. Start its animation clock only
- * after the synchronous sensor readers can finish initialization. */
-static void start_view(void) {
-    if (bridge <= 1)
-        return;
-#endif
 #ifdef WITH_MCOMPOSITOR
     start_animation();
 #endif
@@ -1221,9 +1212,11 @@ static void start_view(void) {
         symlink("/xl/lib/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt") ||
 #ifdef WCN739_DAILY
         !prepare_pid("/var/run/wlancond.pid") || !prepare_pid("/var/run/eap.pid") ||
-        !prepare_pid("/var/run/dhcp-params.conf") || !prepare_pid("/var/run/resolv.conf.wlan0") ||
+        !prepare_pid("/var/run/dhcp-params.conf") || !prepare_pid("/var/run/resolv.conf.wlan0")
+#else
+        !prepare_pid("/var/run/icd2.pid")
 #endif
-        !prepare_pid("/var/run/icd2.pid"))
+    )
         say("MOBILE pid-file-error\n");
 #endif
 #ifdef PR13_UPSTART

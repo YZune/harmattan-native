@@ -29,6 +29,22 @@ class MessageBus(unittest.TestCase):
             mobile = ET.fromstring(bus.system_bus(original, mobile=True)).find('policy')
             phone = ET.fromstring(bus.system_bus(original, phone=True)).find('policy')
             daily = ET.fromstring(bus.system_bus(original, mobile=True, phone=True)).find('policy')
+            for hw in (dict(station=True, settings=True, wcn_driver=True), dict(mobile=True, phone=True)):
+                policy = ET.fromstring(bus.system_bus(original, cell=True, hal=True, **hw)).find('policy')
+                owners = [p.get('own') for p in policy.findall('allow')]
+                for owner in ('com.nokia.csd.SIM', 'com.nokia.csd.CSNet', 'com.nokia.icd2', 'com.nokia.wlancond'):
+                    self.assertEqual(owners.count(owner), 1)
+                self.assertEqual('com.nokia.csd.GPRS' in owners, 'mobile' in hw)
+                self.assertNotIn('org.bluez', owners)
+                # D-Bus uses the last applicable rule. Only the paired
+                # MCE method may override the general radio restriction.
+                routes = policy.findall('*[@send_member="req_radio_states_change"]')
+                self.assertEqual([r.tag for r in routes], ['deny', 'allow'])
+                self.assertEqual(routes[-1].get('send_destination'), 'com.nokia.mce')
+                self.assertEqual(routes[-1].get('send_path'), '/com/nokia/mce/request')
+                self.assertEqual(routes[-1].get('send_interface'), 'com.nokia.mce.request')
+                with self.assertRaises(ValueError):
+                    bus.system_bus(original, cell=True, hal=False, **hw)
             for policy in (phone, mobile, cellular):
                 self.assertNotIn(b'com.nokia.csd.SMS', ET.tostring(policy))
                 self.assertNotIn(b'com.nokia.SMS.Ring', ET.tostring(policy))

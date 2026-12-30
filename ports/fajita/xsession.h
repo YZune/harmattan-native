@@ -11,13 +11,13 @@ static pid_t clipboard_put, clipboard_get, birthday_check;
 static pid_t music_index;
 #endif
 
-#if defined(PR13_UPSTART) && !defined(PR13_WCN_DESKTOP)
+#ifdef PR13_UPSTART
 #ifdef PR13_SETUP
 int up_welcomed(void) { return mpi_welcome != 0; }
 #endif
 
 void up_session_checks(void) {
-#ifdef PR13_MODEM_OBSERVER
+#if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
     run("Modem session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
 #else
     run("Offline session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
@@ -38,13 +38,12 @@ static void start_session_jobs(void) {
         say("UP session=failed\n");
         return;
     }
-#ifndef PR13_WCN_DESKTOP
     process_report(up_owners[UP_CSD], "Cellular", "libcsd-sim1.so");
     process_report(up_owners[UP_CSD], "CellularNetwork", "libcsd-csnet.so");
     process_report(up_owners[UP_SSC], "ModemState", "libisi.so.1");
     process_report(up_owners[UP_MCE], "OfflineRadio", "libradiostates.so");
     process_report(up_owners[UP_DEVLOCK], "LockAngle", "libfajita-lock-orientation.so");
-#ifdef PR13_MODEM_OBSERVER
+#if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
     process_report(up_owners[UP_SSC], "SSCDriver", "libfajita-ssc.so");
     process_report(up_owners[UP_CSD], "UIM", "libfajita-uim.so");
 #endif
@@ -61,7 +60,6 @@ static void start_session_jobs(void) {
                        "org.freedesktop.DBus.GetConnectionUnixProcessID",
                        slot == UP_CELL ? "com.nokia.celluid" : "com.nokia.devicelockd", NULL}, expected);
     }
-#endif
     pid_t *targets[] = {&miner, &session_agent, &contactsd, &history,
                         &clipboard, &smartsearch, &feedengine};
     _Static_assert(sizeof targets / sizeof *targets == UP_FIFO-UP_HOME-1, "Upstart service observers");

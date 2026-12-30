@@ -184,6 +184,7 @@ impl Uim {
         Self { published: false }
     }
 
+    #[cfg(not(daily))]
     pub fn requested(&self) -> bool {
         unsafe extern "C" {
             fn access(path: *const core::ffi::c_char, mode: i32) -> i32;

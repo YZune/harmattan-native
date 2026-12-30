@@ -264,14 +264,18 @@ impl Bridge {
         CStr::from_bytes_with_nul(&self.digits).map_err(|_| 52)
     }
     fn handle(&mut self, bus: &Bus, check: &Bus, m: Message) -> Result<()> {
-        let msg = if m.matches(bus, SIM, SIM_PATH)
+        let msg = if !cfg!(pr13_upstart)
+            && m.matches(bus, SIM, SIM_PATH)
             && (m.method(c"com.nokia.csd.SIM.Identity", c"GetICCID", c"")
                 || m.method(c"com.nokia.csd.SIM.Identity", c"GetIMSI", c""))
         {
             m.reply()?.strings(c"fajita-ram", None)?
         } else if m.matches(bus, CALL, ROOT) && m.method(CALL, c"GetEmergencyNumbers", c"") {
             array(&m, c"(suu)", |_| Ok(()))?
-        } else if m.matches(bus, MODEM, MODEM_PATH) && m.method(MODEM, c"GetProperties", c"") {
+        } else if !cfg!(pr13_upstart)
+            && m.matches(bus, MODEM, MODEM_PATH)
+            && m.method(MODEM, c"GetProperties", c"")
+        {
             // This client starts only after the live snapshot has confirmed
             // online, primary USIM ready, home registration and attachment.
             array(&m, c"{sv}", |dict| {
@@ -380,7 +384,7 @@ fn run() -> Result<()> {
     if unsafe { getuid() } != 1000 {
         return Err(29);
     }
-    // The daily data provider is the single owner of SIM, CSNet and GPRS.
+    // On daily RAM, CSD owns SIM and CSNet and the bearer owns GPRS.
     let bus = if cfg!(daily) {
         Bus::client()?
     } else {
@@ -392,7 +396,11 @@ fn run() -> Result<()> {
         return Err(30);
     }
     let session = Bus(p);
-    for name in [CALL, MODEM] {
+    for &name in if cfg!(pr13_upstart) {
+        &[CALL][..]
+    } else {
+        &[CALL, MODEM][..]
+    } {
         if unsafe { dbus_bus_request_name(bus.0, name.as_ptr(), 4, null_mut()) } != 1 {
             return Err(31);
         }

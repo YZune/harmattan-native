@@ -298,7 +298,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     embedded = bool(extra and extra.get('embedded'))
     import transport_dev
     lock = transport_dev.with_driver(lock, meta.get('live_session', {}).get('mode'))
-    bt_stack = meta.get('upstart') in upstart.NETWORK_MODES
+    bt_stack = upstart.bluetooth_jobs(meta)
     bluetooth = meta.get('upstart') == upstart.BLUETOOTH_MODE
     packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams,
                             extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
@@ -316,7 +316,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         kernel_power=bool(meta.get('kernel_power')), nl80211=meta.get('probe') == 'wlancond')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone,
                            resources=resources, sources=meta['sources'], game=game,
-                           upstart_feedback=upstart.feedback_pack(meta), setup=meta.get("pr13_setup"),
+                           upstart_feedback=upstart.feedback_pack(meta), live_icd=upstart.live_icd(meta), setup=meta.get("pr13_setup"),
                            board_check=board_check, archived_graphics=not llvm739.active(meta)) or {}
     if resources is not None:
         # Existing application checks inspect the filesystem seen by Home.
@@ -544,8 +544,8 @@ def compare_retail(meta, rootfs):
     if retail_ui.mode(meta):
         import upstart
         late = (retail_ui.desktop_files(station_rom=wcn739.resident(meta['hardware']),
-                                        daily_zh=upstart.wireless_ram(meta) and meta['hardware'].get('wcn739') == 'daily'
-                                        and meta.get('chinese'), upstart_feedback=upstart.feedback_pack(meta),
+                                        daily_zh=(upstart.live_icd(meta) or (upstart.wireless_ram(meta) and
+                                                  meta['hardware'].get('wcn739') == 'daily')) and meta.get('chinese'), upstart_feedback=upstart.feedback_pack(meta),
                                         setup=meta.get('pr13_setup'))
                 if meta['hardware'].get('desktop') else retail_ui.LATE)
     entries = meta['entries'] | late | meta.get('system_files', {})
@@ -1124,6 +1124,9 @@ def check_timeline(session, info=None, *, early_cell=False):
             if stage == 'daily':
                 import baseband
                 baseband.daily_timeline(received, samples)
+                if b'\nSERVING ' in data:
+                    import upstart
+                    upstart.serving_timeline(data, received, samples[0][0])
             elif stage in wcn739.OBSERVERS:
                 import baseband
                 baseband.check_live(data, received, samples, early_cell=early_cell, activation=stage in wcn739.PROVISIONING,

@@ -181,7 +181,7 @@ def verify(tree, meta):
     driver = stage in wcn739.DRIVERS
     station = stage == 'station'
     import upstart
-    networks = meta.get('upstart') in upstart.NETWORK_MODES
+    networks = upstart.bluetooth_jobs(meta)
     if networks:
         pins = network_inputs(meta['upstart'] in upstart.EARLY_CELL)
     services = enabled or station or mobile or networks

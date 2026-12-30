@@ -33,7 +33,7 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
 
 ### Wi-Fi、中国移动蜂窝数据和 VoLTE
 
-使用上面的 7.3.9 WLAN 设置版内核包，在硬件目录放入 [RMNET 和 TLS 依赖](#中国移动-ipv4)。也可在构建命令中显式指定 `--wcn-739 daily --session-seconds 600`。第一卡槽需要就绪的中国移动 USIM。此模式会使用计费流量并检查两个固定的 HTTPS 页面。将新镜像和硬件包摘要与 `upstart="fifo"`、`wcn739="daily"`、`wifi_calibration_readonly=true` 一并写入私有配对文件。无需单独启动预检镜像、按音量键或在 Mac 输入 Wi-Fi 凭据。
+使用上面的 7.3.9 WLAN 设置版内核包，在硬件目录放入 [RMNET 和 TLS 依赖](#中国移动-ipv4)。也可在构建命令中显式指定 `--wcn-739 daily --session-seconds 600`。第一卡槽需要就绪的中国移动 USIM。此模式会使用计费流量并检查两个固定的 HTTPS 页面。将新镜像和硬件包摘要与 `upstart="networks"`、`wcn739="daily"`、`wifi_calibration_readonly=true` 一并写入私有配对文件。无需单独启动预检镜像、按音量键或在 Mac 输入 Wi-Fi 凭据。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot --wcn-daily-once \
@@ -41,6 +41,8 @@ python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot
 python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" \
   --check-shader --capture "$D/daily/status" --require-hardware
 ```
+
+普通 RAM 桌面共用[原版 Upstart 启动链](upstart.zh-CN.md#配对-6t-的默认-ram-桌面)。原版设备锁事件触发 `group-networks`。ICD2 在预启动步骤等待实际网络服务，不再由板级程序另外启动。日常版从原版 SIM1、SSC 和 CSNet 读取实体基带状态，沿用原版信号和注册接口。
 
 桌面出现即可操作。[Rust 会话](baseband/daily.rs)在后台检查主用 USIM、请求一次射频在线并等待本地中国移动 LTE 注册。IMS 和 CMNET 通过不同的 QMAP 通道共用 IPA 父接口。原版 ICD2 发现 CMNET 接入点后再连接。在手机设置中选择 Wi-Fi 并输入密码。获取有效租约后优先使用 Wi-Fi。ICD2 释放蜂窝数据时 IMS 可以保持在线。Wi-Fi 断开后，libconic 会请求一次恢复原先的 CMNET 连接，可能重新产生计费流量。只有收到新的 ICD2 连接请求后才会重新建立数据通道。适配层不会重复开机的两次 HTTPS 检查，也不会在拨号遭拒后重试。
 
@@ -72,7 +74,7 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
 
 ### 仅使用 Wi-Fi
 
-使用 station 流程时，硬件目录不放 `rmnet.ko`。独立核对[配对字段](README.zh-CN.md#真机边界)和两个文件摘要。新镜像的私有配对文件需要 `upstart="fifo"`、`wcn739="station"`、`wcn_interactive=true`、`wcn_settings=true` 和 `wifi_calibration_readonly=true`。`wcn_driver_sha256` 锁定本机已完成的 [host-driver](#配对的-739-无线诊断) 启动镜像，`DRIVER_EVIDENCE` 指向该次构建目录。省略 `wcn_web`。启动器识别交互配对文件，核验镜像、原版文件和前序实测证据后消耗新的一次性请求。无需按音量键或另加无线启动参数。
+使用 station 流程时，硬件目录不放 `rmnet.ko`。独立核对[配对字段](README.zh-CN.md#真机边界)和两个文件摘要。新镜像的私有配对文件需要 `upstart="networks"`、`wcn739="station"`、`wcn_interactive=true`、`wcn_settings=true` 和 `wifi_calibration_readonly=true`。`wcn_driver_sha256` 锁定本机已完成的 [host-driver](#配对的-739-无线诊断) 启动镜像，`DRIVER_EVIDENCE` 指向该次构建目录。省略 `wcn_web`。启动器识别交互配对文件，核验镜像、原版文件和前序实测证据后消耗新的一次性请求。无需按音量键或另加无线启动参数。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \

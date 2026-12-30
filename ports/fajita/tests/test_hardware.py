@@ -36,6 +36,11 @@ class Hardware(unittest.TestCase):
         self.assertEqual(hw.raw_limit('daily', True, None, {}, True), hw.MOBILE_RAW)
         self.assertEqual(hw.raw_limit('mobile', True, None, assets, True), hw.MOBILE_RAW)
         self.assertEqual(hw.raw_limit('station', True, None, assets, True), hw.DESKTOP_RAW)
+        self.assertEqual(hw.raw_limit('station', True, None, assets, True, live_icd=True),
+                         hw.DESKTOP_RAW + retail.CHINESE_IME_PIN['size'])
+        self.assertEqual(hw.raw_limit('station', True, None, {}, True, live_icd=True), hw.DESKTOP_RAW)
+        with self.assertRaises(ValueError):
+            hw.raw_limit('station', True, None, {hw.CHINESE_FONT: {}}, True, live_icd=True)
         for change in (dict(size=1), dict(sha256='0'*64)):
             with self.assertRaises(ValueError):
                 hw.raw_limit('daily', True, None, {hw.CHINESE_FONT: font | change}, True)

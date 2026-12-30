@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Retail SSC and CSD share observations, never their own modem clients.
-//! This dedicated RAM diagnostic includes one reversible radio transition.
+//! Only the standalone diagnostic includes a reversible RF transition.
 use super::{Buffer, Channel, Inventory, Io, Read, Result, TIMEOUT_MS, qmi, qrtr, signal};
 
 const PERIOD: i64 = 10_000;
 const PORT: Channel = Channel::Serving;
 // DMS Set Operating Mode, low power (1, not persistent low power) then
 // online (0). Distinct transactions from initial provisioning. No retry.
+#[cfg(not(daily))]
 const DOWN: [u8; 11] = [0, 21, 0, 0x2e, 0, 4, 0, 1, 1, 0, 1];
+#[cfg(not(daily))]
 const UP: [u8; 11] = [0, 22, 0, 0x2e, 0, 4, 0, 1, 1, 0, 0];
 
 #[derive(Clone, Copy)]
@@ -16,7 +18,9 @@ enum Request {
     Card,
     Network,
     Strength,
+    #[cfg(not(daily))]
     Suspend,
+    #[cfg(not(daily))]
     Resume,
 }
 impl Request {
@@ -28,6 +32,7 @@ impl Request {
         }
     }
 }
+#[cfg(not(daily))]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Cycle {
     Initial,
@@ -40,6 +45,7 @@ pub(super) struct Feed {
     next: i64,
     deadline: i64,
     pending: Option<Request>,
+    #[cfg(not(daily))]
     cycle: Cycle,
     mode: u8,
     ready: bool,
@@ -55,6 +61,7 @@ impl Feed {
             next: 0,
             deadline: 0,
             pending: None,
+            #[cfg(not(daily))]
             cycle: Cycle::Initial,
             mode: 0,
             ready: false,
@@ -72,7 +79,9 @@ impl Feed {
             Request::Card => &qmi::online::CHECK,
             Request::Network => &Read::Network.packet(),
             Request::Strength => &signal::REQUEST,
+            #[cfg(not(daily))]
             Request::Suspend => &DOWN,
+            #[cfg(not(daily))]
             Request::Resume => &UP,
         };
         io.send(PORT, peer, packet)?;
@@ -91,6 +100,9 @@ impl Feed {
             return Ok(());
         }
         let Some(read) = self.pending else {
+            #[cfg(daily)]
+            let requested = false;
+            #[cfg(not(daily))]
             let requested = self.cycle == Cycle::Initial && self.output.requested();
             if now < self.next && !requested {
                 return Ok(());
@@ -162,6 +174,7 @@ impl Feed {
                     }
                 }
             }
+            #[cfg(not(daily))]
             Request::Suspend | Request::Resume => {
                 let suspend = matches!(read, Request::Suspend);
                 let command = if suspend { &DOWN } else { &UP };
@@ -188,6 +201,11 @@ impl Feed {
             u8::from(detached)
         ))?;
         let registered = matches!(state, 1 | 2);
+        #[cfg(daily)]
+        if !registered && elapsed < 20_000 {
+            self.next = now + 1000;
+        }
+        #[cfg(not(daily))]
         if self.cycle == Cycle::Initial && self.output.requested() {
             if !registered || bars == 0 || elapsed >= 80_000 {
                 return Err("suspend-condition");
@@ -195,6 +213,7 @@ impl Feed {
             self.deadline = now + 30_000;
             return self.request(io, inventory, Request::Suspend);
         }
+        #[cfg(not(daily))]
         match self.cycle {
             Cycle::Suspended(start) if now - start >= 6000 => {
                 if !self.ready || mode != 1 {

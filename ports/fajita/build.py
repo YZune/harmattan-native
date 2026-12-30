@@ -274,11 +274,11 @@ def assemble(args, stack):
     setup = getattr(args, 'pr13_setup', None)
     desktop_ram = linux739.ram_desktop(args)
     ram = desktop_ram and not wcn
-    wireless = desktop_ram and (interactive or wcn == 'daily')
+    # All ordinary RAM desktops run the same retail startup groups.
+    # The WCN payload selects the device adapters and ICD prerequisites.
+    wireless = (desktop_ram and interactive) or wcn == 'daily'
     boot_jobs = boot_jobs or ram or wireless
-    # The live desktops already own their radio providers and ICD2. Only the
-    # common session up to the original FIFO can run there without conflicts.
-    hal_jobs = boot_jobs and not wireless
+    daily = wcn == 'daily'
     if wireless:
         require(not (setup or bt_modules or bluetooth), 'The live desktop owns the radio services')
     if ram:
@@ -473,14 +473,16 @@ def assemble(args, stack):
         flags.append('-DWITH_RESCUE_COPY=1')
     if boot_jobs:
         flags.append('-DPR13_UPSTART=1')
+        if ram or wireless:
+            flags.append(f'-DPR13_CELL_WAIT_MS={upstart.CELL_WAIT_MS}')
         if wireless:
-            flags.append('-DPR13_WCN_DESKTOP=1')
+            flags.append('-DPR13_LIVE_ICD=1')
         if bt_modules:
             import bluetooth739
             flags.append('-DPR13_NETWORKS=1')
             flags.append('-DBT_MODULES='+','.join(f'"/modules/{name}.ko"' for name in bluetooth739.names(bluetooth)))
         if ram:
-            flags.extend(('-DPR13_RAM=1', f'-DPR13_CELL_WAIT_MS={upstart.CELL_WAIT_MS}'))
+            flags.append('-DPR13_RAM=1')
         if setup:
             flags.append('-DPR13_SETUP=1')
             if setup == 'fresh':
@@ -587,7 +589,7 @@ def assemble(args, stack):
         storage = resident.mydocs_evidence(*data_source, companion_id,
                                            release=release, lock=lock, station=wcn == 'station')
     init_flags = mode_init_flags(release, bool(gles), data_check, storage)
-    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn in wcn739.DATA, settings=interactive or wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET, cell=hal_jobs, setup=setup)
+    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn in wcn739.DATA, settings=interactive or wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET, cell=boot_jobs, setup=setup)
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
     if rescue or install:
@@ -648,7 +650,7 @@ def assemble(args, stack):
                 message_bus.select_phone(retail, daily=wcn == 'daily')
             if bt_modules:
                 connectivity.select_networks(retail, cellular=bool(wcn))
-            elif hal_jobs and wcn:
+            elif boot_jobs and wcn == 'online':
                 retail.include('/'+connectivity.CELL_PROVIDER)
             if probe in probe_groups.OFFLINE_ICD:
                 connectivity.select(retail, probe)
@@ -665,8 +667,8 @@ def assemble(args, stack):
                 connectivity.install_control(tree, bundle.parent/'obj')
             xsession.select(retail)
             if boot_jobs:
-                upstart.select(retail, hal=hal_jobs, networks=bool(bt_modules), setup=setup)
-                if hal_jobs:
+                upstart.select(retail, networks=bool(bt_modules), setup=setup, wireless=wireless)
+                if not wireless:
                     wcn_station.select_offline_radios(retail)
             checks = probe_groups.members(probe)
             if 'office' in checks:
@@ -704,7 +706,7 @@ def assemble(args, stack):
             compositor.install(tree, gles, scratch)
         defer_photo = boot_jobs and (haptics or bool(bt_modules))
         retail.install(tree, late=retail_ui.desktop_files(station_rom=resident_mode and wcn == 'station',
-                                                          daily_zh=wireless and wcn == 'daily' and args.chinese,
+                                                          daily_zh=wireless and args.chinese,
                                                           upstart_feedback=defer_photo, setup=setup)
                        if retail_mode else (),
                        omit_aliases=(wcn_station.MCE_ORIGINAL,) if interactive or wcn in wcn739.CELLULAR_WLAN else ())
@@ -712,13 +714,13 @@ def assemble(args, stack):
             angrybirds.install(tree)
             sensors.install(tree)
             message_bus.install(tree, haptics=haptics, probe=probe, wcn_driver=wcn in wcn739.DRIVERS,
-                                station=wcn == 'station', settings=interactive, mobile=wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET, cell=hal_jobs, hal=hal_jobs,
+                                station=wcn == 'station', settings=interactive, mobile=wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET, cell=boot_jobs, hal=boot_jobs,
                                 networks=bool(bt_modules), bluetooth=bluetooth, setup=setup)
             pulse_service.install(tree)
             if haptics:
                 feedback.install(tree)
             retail_ui.sysuid.install(tree)
-            if hal_jobs:
+            if boot_jobs and not wireless:
                 defaults = (wcn_station.bluetooth_radios if bluetooth else wcn_station.modem_radios if wcn
                             else wcn_station.ram_radios if ram else wcn_station.offline_radios)
                 tree.file(wcn_station.RADIOS, defaults(tree.resolve(wcn_station.ORIGINAL)))
@@ -731,8 +733,8 @@ def assemble(args, stack):
                 wcn_station.install(tree, web=network, resident=resident_mode)
             desktop.install(tree, music=apps_check)
             if boot_jobs:
-                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True, fifo=True, cell=hal_jobs, hal=hal_jobs, wireless=wireless,
-                                modem=wcn == 'online', networks=bool(bt_modules), bluetooth=bluetooth, setup=setup)
+                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True, fifo=True, cell=boot_jobs, hal=boot_jobs, wireless=wireless,
+                                modem=wcn == 'online' or daily, networks=bool(bt_modules), bluetooth=bluetooth, setup=setup)
             if probe == 'media':
                 tree.file('etc/MediaTest.m3u', desktop.MEDIA_LIST)
             if resident_mode:
@@ -767,7 +769,7 @@ def assemble(args, stack):
                                   resident=resident_mode, wcn=wcn, web=web, interactive=interactive,
                                   nl80211=probe == 'wlancond',
                                   mcompositor=bool(gles), cache=cache, resources=resources,
-                                  upstart_feedback=defer_photo, setup=setup, bt_stack=bool(bt_modules), bluetooth=bluetooth,
+                                  upstart_feedback=defer_photo, live_icd=wireless, setup=setup, bt_stack=bool(bt_modules), bluetooth=bluetooth,
                                   write_product=write_product)
             if interactive:
                 extra['wcn_settings'] = True
@@ -785,7 +787,7 @@ def assemble(args, stack):
                     extra['userdata_check'] = True
             hardware.verify(tree, staged, extra, lock['hardware'], standalone=standalone,
                             resources=resources, sources=retail.origins, game=retail_mode,
-                            board_check=board_check, upstart_feedback=defer_photo, setup=setup)
+                            board_check=board_check, upstart_feedback=defer_photo, live_icd=wireless, setup=setup)
         else:
             import board
             board.verify(tree=tree, records=(), info=None, **board_check)
@@ -890,8 +892,8 @@ def assemble(args, stack):
     if setup:
         report['pr13_setup'] = setup
     if boot_jobs:
-        if wireless:
-            report['upstart'] = 'fifo'
+        if ram or wireless:
+            report['upstart'] = 'networks'
         elif wcn:
             report['upstart'] = (upstart.BLUETOOTH_MODE if bluetooth else
                                  upstart.NETWORK_MODEM if bt_modules else upstart.CELLULAR)

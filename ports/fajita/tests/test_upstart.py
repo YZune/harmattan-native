@@ -987,8 +987,9 @@ class Upstart(unittest.TestCase):
         import toolchain
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder)/'roles'
-            for crate in ('upstart/lib.rs', 'qmkeys/lib.rs', 'uim/lib.rs', 'memnotify.rs'):
-                subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test',
+            for crate, flags in [('upstart/lib.rs', []), ('upstart/lib.rs', ['--cfg', 'pr13_wireless']),
+                                 ('qmkeys/lib.rs', []), ('uim/lib.rs', []), ('memnotify.rs', [])]:
+                subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test', *flags,
                                 Path(board.__file__).parent/crate, '-o', binary], check=True)
                 subprocess.run([binary], check=True, capture_output=True)
 
@@ -1019,7 +1020,34 @@ class Upstart(unittest.TestCase):
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     board.receipt(text.replace(old, 'missing'), candidate)
 
-    def test_live_desktops_share_the_fifo_without_starting_another_radio_stack(self):
+    def test_wireless_group_keeps_the_original_event_and_icd_lifecycle(self):
+        self.assertEqual(set(board.ICD_INPUTS), {stock.PREFIX+n+'.conf' for n in (board.NETWORK_GROUP, board.ICD)})
+        if not os.environ.get('HARMATTAN_TEST_ROOTFS'):
+            return
+        import json
+        from core.pr13.retail import Retail
+        lock = json.loads((Path(board.__file__).parent/'inputs.json').read_bytes())
+        retail = Retail(Path(os.environ['HARMATTAN_TEST_ROOTFS']), lock['retail_rootfs'])
+        jobs = {}
+        for path, digest in board.ICD_INPUTS.items():
+            text = retail.read('cat /'+path)
+            self.assertEqual(board.sha(text.encode()), digest)
+            jobs[path.removeprefix(stock.PREFIX).removesuffix('.conf')] = text
+        result = {}
+        board.network_jobs(result, jobs.__getitem__, wireless=True)
+        self.assertEqual(set(result), {board.ICD, board.NETWORK_GROUP, board.NETWORK_EVENT})
+        self.assertEqual(result[board.NETWORK_GROUP], jobs[board.NETWORK_GROUP])
+        icd = result[board.ICD]
+        self.assertIn('stop on stopping xsession\nnice 5\nrespawn\nrespawn limit 10 100\noom -1\n', icd)
+        self.assertEqual(icd.count('exec /init /usr/sbin/icd2\n'), 1)
+        self.assertIn('exec /init --wait-icd\nend script', icd)
+        self.assertNotIn('start on ', icd)
+        with self.assertRaises(ValueError):
+            board.network_jobs({}, lambda name: jobs[name].replace('NETWORKS_STARTED', 'EARLY'), wireless=True)
+        with self.assertRaises(ValueError):
+            board.network_jobs({}, lambda name: jobs[name].replace('10 100', '10 200'), wireless=True)
+
+    def test_live_desktops_use_networks_and_recheck_older_fifo_reports(self):
         options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True)
         tree = source(**options)
         expected = board.projection(tree, **options)
@@ -1038,12 +1066,22 @@ class Upstart(unittest.TestCase):
             board.check_mode(candidate)
             self.assertTrue(board.feedback_pack(candidate))
             self.assertTrue(board.interactive_panel(candidate))
-            for change in (dict(upstart='networks'), dict(pr13_setup='configured'), dict(feedback=False),
+            current = candidate | dict(upstart='networks')
+            board.check_mode(current)
+            self.assertTrue(board.live_icd(current))
+            self.assertFalse(board.offline_ram(current))
+            self.assertFalse(board.bluetooth_jobs(current))
+            self.assertFalse(board.live_icd(candidate))
+            for change in (dict(pr13_setup='configured'), dict(feedback=False),
                            dict(probe='feedback'), dict(hardware=hw | radio | dict(resident=True)),
                            dict(hardware=hw | radio | dict(wcn_settings_check=True))):
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     board.check_mode(candidate | change)
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    board.check_mode(current | change)
             text = example(False, **options, haptics=True, media=False)
+            with self.assertRaises(ValueError):
+                board.receipt(text, current)
             text = text.replace('fajita-video-end ', board.DIALOGS_READY+' stop/waiting\nfajita-video-end ')
             result = board.receipt(text, candidate)
             self.assertEqual(len(result['services']), 28)

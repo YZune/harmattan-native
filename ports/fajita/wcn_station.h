@@ -115,7 +115,7 @@ static pid_t station_owners(pid_t wlan, pid_t eap, pid_t icd, char *mode) {
 static int observe_station(long now, pid_t wlan) {
 #ifdef WCN739_SETTINGS
     static pid_t dialogs, checking;
-#ifdef PR13_WCN_DESKTOP
+#ifdef PR13_LIVE_ICD
     static int waiting;
 #else
     static int fifo = -1;
@@ -143,8 +143,12 @@ static int observe_station(long now, pid_t wlan) {
     static long lease_since;
 #endif
     static long due;
-    if (!icd) {
-        if (!prepare_pid("/var/run/icd2.pid") || !prepare_pid("/var/run/eap.pid") ||
+    if (!eap) {
+#ifndef PR13_LIVE_ICD
+        if (!prepare_pid("/var/run/icd2.pid"))
+            return 0;
+#endif
+        if (!prepare_pid("/var/run/eap.pid") ||
             !prepare_pid("/var/run/dhcp-params.conf") || !prepare_pid("/var/run/resolv.conf.wlan0") ||
             symlink("/var/run/resolv.conf.wlan0", "/var/run/resolv.conf") ||
             symlink("/var/run/resolv.conf", "/etc/resolv.conf"))
@@ -164,7 +168,22 @@ static int observe_station(long now, pid_t wlan) {
             return 0;
 #endif
         eap = launch("/dev/null", (char *[]){"/usr/bin/eapd.real", NULL});
+#ifdef PR13_LIVE_ICD
+        if (eap <= 1)
+            return 0;
+    }
+    if (!icd) {
+        // Read the same namespace mapping used for the final job audit.
+        // Never waitpid or launch a replacement for an Upstart child.
+        struct up_snapshot owners = {0};
+        if (!up_scan(&owners))
+            return 0;
+        icd = owners.rows[UP_ICD].inner;
+        if (!icd)
+            return 1;
+#else
         icd = launch("/dev/null", (char *[]){"/usr/sbin/icd2", "-l2", NULL});
+#endif
         if (eap <= 1 || icd <= 1)
             return 0;
         say("WCN_STA services=1\n");
@@ -176,7 +195,7 @@ static int observe_station(long now, pid_t wlan) {
         child_status(&dialogs, "wcn-dialogs");
         if (dialogs <= 1)
             return 0;
-#ifdef PR13_WCN_DESKTOP
+#ifdef PR13_LIVE_ICD
         if (waiting) {
             char marker[32];
             if (get("/run/wcn-dialogs-ready", marker, sizeof marker) || !marker[0])
@@ -212,7 +231,9 @@ static int observe_station(long now, pid_t wlan) {
         }
     }
 #endif
+#ifndef PR13_LIVE_ICD
     child_status(&icd, "wcn-icd");
+#endif
 #ifdef WCN739_SETTINGS
     /* PR1.3 activates com.nokia.eap for each association. A normal
      * disconnect ends eapd with status zero. The RAM bus has no privileged
@@ -261,7 +282,7 @@ static int observe_station(long now, pid_t wlan) {
 #ifdef WCN739_SETTINGS
             /* The UI is a client of all three original services. Start it
              * only after their private owners have been confirmed. */
-#ifdef PR13_WCN_DESKTOP
+#ifdef PR13_LIVE_ICD
             waiting = 1;
 #else
             /* The startup indicator closed its Upstart reader after

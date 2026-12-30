@@ -280,7 +280,7 @@ static void monitor_hardware(void) {
         monitor_host_power();
 #ifdef WCN739_DAILY
     /* Launch only the pinned PR1.3 processes through station_user(). */
-    static pid_t daily_wlan, daily_eap, daily_icd;
+    static pid_t daily_wlan, daily_eap;
     if (hardware_service > 0 && host_granted && !host_fault()) {
         if (!daily_wlan && strstr(report, "\nMODEM ready=1 ipa=1 ")) {
             daily_wlan = launch("/dev/null", (char *[]){"/usr/sbin/wlancond", NULL});
@@ -290,11 +290,13 @@ static void monitor_hardware(void) {
             else
                 say("MOBILE wlan-started\n");
         }
-        if (!daily_icd && strstr(report, "\nMOBILE profile\n")) {
-            daily_icd = launch("/dev/null", (char *[]){"/usr/sbin/icd2", "-l2", NULL});
-            if (daily_icd <= 1)
-                say("MODEM failed=icd\n");
-        }
+        extern unsigned up_daily_readback(unsigned *, const void *, size_t);
+        static unsigned observed;
+        unsigned check = up_daily_readback(&observed, report, used);
+        if (check == 1)
+            run("Daily snapshot", (char *[]){"/bin/bus-check", "hal", "snapshot", NULL}, NULL);
+        else if (check == 2)
+            run("Daily refresh", (char *[]){"/bin/bus-check", "hal", "refresh", NULL}, NULL);
     }
 #endif
 #ifdef WCN739_DRIVER

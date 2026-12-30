@@ -475,15 +475,20 @@ static int user_service(int argc, char **argv) {
         return result < 0 ? 125 : 0;
     }
 #endif
-#ifdef PR13_NETWORKS
-    if (!strcmp(argv[1], "--networks") && !strcmp(job, "fajita-networks-started")) {
+#if defined(PR13_NETWORKS) || defined(PR13_LIVE_ICD)
+    int observer = !strcmp(argv[1], "--networks") && !strcmp(job, "fajita-networks-started");
+    if (observer
+#ifdef PR13_LIVE_ICD
+        || (!strcmp(argv[1], "--wait-icd") && !strcmp(job, up_names[UP_ICD]))
+#endif
+    ) {
         as_user();
         base_environment();
         session_environment();
         if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1) ||
             setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
             return 125;
-        execl("/bin/bus-check", "bus-check", "networks", "started", (char *)NULL);
+        execl("/bin/bus-check", "bus-check", "networks", observer ? "started" : "wait", (char *)NULL);
         return 127;
     }
 #endif
@@ -506,7 +511,6 @@ static int user_service(int argc, char **argv) {
         return 127;
     }
 #endif
-#ifndef PR13_WCN_DESKTOP
     if (!strcmp(argv[1], "--launch")) {
         const char *script = up_launch(job);
         if (!script)
@@ -532,7 +536,6 @@ static int user_service(int argc, char **argv) {
         execl("/bin/sh", "sh", script, (char *)NULL);
         return 127;
     }
-#endif
     for (int i = 0; i < UP_COUNT; ++i) {
         if (!up_names[i][0] || strcmp(up_names[i], job) || strcmp(up_programs[i], argv[1]))
             continue;
@@ -554,16 +557,18 @@ static int user_service(int argc, char **argv) {
             return 125;
         /* libohm_upstart distinguishes first start from respawn. Preserve the
          * retail flag across base_environment(), which clears the environment. */
-        /* AF_BLUETOOTH is restricted to init_net. Keep the data clients isolated. */
-        if ((i == UP_CSD || i == UP_SSC || i == UP_ICD) && unshare(CLONE_NEWNET))
+        /* Only the live ICD needs the real interfaces. CSD and SSC stay isolated. */
+        if ((i == UP_CSD || i == UP_SSC
+#ifndef PR13_LIVE_ICD
+             || i == UP_ICD
+#endif
+             ) && unshare(CLONE_NEWNET))
             return 125;
         const char *respawn = getenv("UPSTART_JOB_RESPAWNED");
         int again = respawn && !strcmp(respawn, "1");
-#ifndef PR13_WCN_DESKTOP
         const char *param = getenv("PAR1");
         const char *prestart = !again && param && !strcmp(param, "-prestart") ? "-prestart" : NULL;
-#endif
-#ifdef PR13_NETWORKS
+#if defined(PR13_NETWORKS) || defined(PR13_LIVE_ICD)
         station_user(argv[1]);
 #else
         as_user();
@@ -606,13 +611,12 @@ static int user_service(int argc, char **argv) {
         }
         if (i == UP_TIMED && setenv("LD_PRELOAD", "/usr/lib/libfajita-time-device.so", 1))
             return 125;
-#ifndef PR13_WCN_DESKTOP
         if (i == UP_CSD) {
             execl("/bin/sh", "sh", "-e", "/etc/init/csd.sh", "start", (char *)NULL);
             return 127;
         }
         if (i == UP_SSC) {
-#ifdef PR13_MODEM_OBSERVER
+#if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
             if (setenv("LD_PRELOAD", "/usr/lib/libfajita-ssc.so", 1))
                 return 125;
 #endif
@@ -634,7 +638,6 @@ static int user_service(int argc, char **argv) {
             execl(argv[1], argv[1], i == UP_BLUEZ ? "-n" : "-l2", (char *)NULL);
             return 127;
         }
-#endif
         if (i == UP_CONTEXT) {
             execl(argv[1], argv[1], "-c", "/etc/pcfd.conf", (char *)NULL);
             return 127;
@@ -1159,15 +1162,13 @@ int main(void) {
 #else
             int recovery = 0;
 #endif
-#ifndef PR13_WCN_DESKTOP
             if (up_pid > 1)
-#ifdef PR13_MODEM_OBSERVER
+#if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
                 run("Modem final", (char *[]){"/bin/bus-check", "hal", "final", NULL}, NULL);
 #else
                 run("Offline final", (char *[]){"/bin/bus-check", "hal", "final", NULL}, NULL);
 #endif
-#endif
-#ifdef PR13_NETWORKS
+#if defined(PR13_NETWORKS) || defined(PR13_LIVE_ICD)
             if (up_pid > 1) {
 #ifdef PR13_BLUETOOTH
                 char setup[12];

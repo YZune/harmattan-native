@@ -4,6 +4,10 @@
 //! on the CSD GLib context. Only a confirmed primary UIM sample can raise it.
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(any(test, daily))]
+#[path = "../cellular/identity.rs"]
+mod identity;
+
 const OK: u32 = 1; // libcsd-sim1 GetSIMStatus and base_init, not Qt's Status enum
 const UNKNOWN: u32 = 0;
 
@@ -123,18 +127,25 @@ mod arm {
     type Link = unsafe extern "C" fn(u32, *mut c_void);
 
     // ARM EABI callback table written by the original five *_init functions.
-    // Only the status slot is consumed. No identity, PIN or write operations
-    // are admitted by the system bus policy on this image.
+    // The daily ICD matches its volatile IAP using the SIM1 identity slot.
+    // No subscriber identifier or card data is queried from the modem.
     #[repr(C)]
     struct Callbacks {
-        before: [usize; 30],
+        before: [usize; 7],
+        imsi: Option<unsafe extern "C" fn(*mut c_void, u32, *const core::ffi::c_char, *mut c_void)>,
+        middle: [usize; 22],
         status: Option<Notify>,
         after: [usize; 4],
     }
     #[cfg(not(test))]
-    const _: () = assert!(core::mem::offset_of!(Callbacks, status) == 0x78);
+    const _: () = {
+        assert!(core::mem::offset_of!(Callbacks, imsi) == 0x1c);
+        assert!(core::mem::offset_of!(Callbacks, status) == 0x78);
+    };
     static mut CALLBACKS: Callbacks = Callbacks {
-        before: [0; 30],
+        before: [0; 7],
+        imsi: None,
+        middle: [0; 22],
         status: None,
         after: [0; 4],
     };
@@ -285,6 +296,7 @@ mod arm {
                 return 0;
             }
             CALLBACKS.status = None;
+            CALLBACKS.imsi = None;
             *out = client();
         }
         1
@@ -321,6 +333,29 @@ mod arm {
         } else {
             UNKNOWN
         }
+    }
+
+    #[cfg(any(test, daily))]
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn sim_query_imsi(ctx: *mut c_void, request: *mut c_void) -> c_int {
+        // libsim dispatches (client, result, text, transaction) to the
+        // callback installed by SIM1 identity_init. Complete on its GLib
+        // thread, just like the plugin's cached reply. Never retain pointers.
+        if request.is_null() || unsafe { sim_get_status(ctx) } != OK {
+            return -1;
+        }
+        let Some(reply) = (unsafe { CALLBACKS.imsi }) else {
+            return -1;
+        };
+        unsafe { reply(ctx, 0, identity::CARD.as_ptr(), request) };
+        0
+    }
+
+    #[cfg(daily)]
+    #[unsafe(no_mangle)]
+    extern "C" fn sim_query_iccid(_: *mut c_void, _: *mut c_void) -> c_int {
+        // No ICCID service. Return the libsim request-unavailable result.
+        -1
     }
 
     #[cfg(test)]
@@ -381,6 +416,21 @@ mod arm {
             CHANGES.fetch_add(state, Relaxed);
         }
 
+        static REPLIES: AtomicU32 = AtomicU32::new(0);
+
+        unsafe extern "C" fn identity(
+            ctx: *mut c_void,
+            result: u32,
+            text: *const core::ffi::c_char,
+            request: *mut c_void,
+        ) {
+            assert_eq!(ctx, client());
+            assert_eq!(result, 0);
+            assert_eq!(unsafe { core::ffi::CStr::from_ptr(text) }, c"cmnet-ram");
+            assert_eq!(request, core::ptr::dangling_mut::<u8>().cast());
+            REPLIES.fetch_add(1, Relaxed);
+        }
+
         unsafe extern "C" fn connect(event: u32, _: *mut c_void) {
             let mut ctx = null_mut();
             unsafe {
@@ -413,7 +463,15 @@ mod arm {
                 assert_eq!(CHANGES.load(Relaxed), 1);
                 assert_eq!(sim_get_status(client()), OK);
                 assert_eq!(sim_get_status(null_mut()), UNKNOWN);
+                assert_eq!(sim_query_imsi(client(), subscription), -1);
+                let table = isi_sim_get_callbacks(client()).cast::<Callbacks>();
+                (*table).imsi = Some(identity);
+                assert_eq!(sim_query_imsi(client(), null_mut()), -1);
+                assert_eq!(sim_query_imsi(null_mut(), subscription), -1);
+                assert_eq!(sim_query_imsi(client(), subscription), 0);
                 AVAILABLE.store(false, Relaxed);
+                assert_eq!(sim_query_imsi(client(), subscription), -1);
+                assert_eq!(REPLIES.load(Relaxed), 1);
                 assert_eq!(sim_get_status(client()), UNKNOWN);
                 poll(null_mut());
                 assert!(!STARTED);

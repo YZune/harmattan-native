@@ -4,9 +4,10 @@
 #ifdef PR13_UPSTART
 #if !defined(FAJITA_LINUX_739) || defined(WITH_RESIDENT) || defined(WITH_WIFI)
 #error Upstart requires a dedicated 7.3.9 RAM session
-#elif defined(PR13_WCN_DESKTOP)
-#if !defined(WITH_RADIO_GUARD) || !(defined(WCN739_INTERACTIVE) || defined(WCN739_DAILY)) || defined(UI_CHECK) || defined(PR13_NETWORKS)
-#error The interactive radio desktop must keep its original network owners
+#elif defined(PR13_LIVE_ICD)
+#if !defined(WITH_RADIO_GUARD) || defined(UI_CHECK) || defined(PR13_NETWORKS) || \
+    (!defined(WCN739_INTERACTIVE) && !defined(WCN739_DAILY))
+#error Live ICD requires a paired station or daily desktop and no offline protocol stack
 #endif
 #elif defined(WITH_RADIO_GUARD)
 #if !defined(WCN739_ONLINE) || defined(WCN739_RMNET) || defined(WCN739_WLAN) || defined(UI_CHECK)
@@ -524,18 +525,19 @@ void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
             !get("/run/device-lock-done", done, sizeof done))
             say("CELL cell=%s lock=%s done=%s\n", cell, lock, done);
     }
-    if (final && s->rows[UP_BLUEZ].inner > 1) {
-        int bluez = s->rows[UP_BLUEZ].inner, icd = s->rows[UP_ICD].inner;
-        process_report(bluez, "BlueZ", "libbluetooth.so.3");
+    if (final && s->rows[UP_ICD].inner > 1) {
+        int icd = s->rows[UP_ICD].inner;
+        if (s->rows[UP_BLUEZ].inner > 1)
+            process_report(s->rows[UP_BLUEZ].inner, "BlueZ", "libbluetooth.so.3");
         process_report(icd, "Internet", "libconnsettings.so.0");
         process_report(icd, "InternetPolicy", "libicd_policy_one.so");
         process_report(icd, "InternetNetwork", "libicd_network_wlan.so");
-#ifdef PR13_MODEM_OBSERVER
+#if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
         process_report(icd, "InternetGPRS", "libicd_network_gprs.so");
 #endif
     }
     say("UP init=%s outer=%d inner=%d parent=1\n", phase, s->rows[UP_COUNT].outer, s->rows[UP_COUNT].inner);
-    for (size_t i = 0; i < (final && s->rows[UP_BLUEZ].inner > 1 ? UP_COUNT : count); ++i) {
+    for (size_t i = 0; i < (final && s->rows[UP_ICD].inner > 1 ? UP_COUNT : count); ++i) {
         if (!up_names[i][0] || (i >= count && i < UP_BLUEZ))
             continue;
 #ifdef PR13_SETUP
