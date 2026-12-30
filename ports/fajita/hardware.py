@@ -24,7 +24,7 @@ from packages import kernel_archive, kernel_module, payload
 
 MAX_WIRE = 64 * 1024**2
 MAX_RAW = 160 * 1024**2
-# RAM transfers with the daily Wi-Fi bundle need more than one ROM bank.
+# Older RAM transfers can exceed a ROM bank. New daily systems must fit one.
 # The bank and its 4 KiB header remain the limit for all resident packages.
 RAM_DESKTOP_WIRE = 144 << 20
 DESKTOP_RAW = 320 << 20
@@ -35,7 +35,7 @@ def setup_bytes(setup):
     return first_use.EXTRA_BYTES if setup else 0
 
 
-# Only the temporary combined driver image unpacks both the mobile TLS
+# The combined driver image unpacks both the mobile TLS
 # stack and WCN3990. Wire and resident bank limits remain unchanged.
 MOBILE_RAW = DESKTOP_RAW + (4 << 20)
 # Reserve exactly the locked font, IM engine and deferred face detection
@@ -420,7 +420,8 @@ def daily_pack(data, limit, *, decode=False):
     buf = c.create_string_buffer(limit)
     lib.ZSTD_compress.argtypes = dest + src + [c.c_int]
     lib.ZSTD_compress.restype = c.c_size_t
-    size = lib.ZSTD_compress(buf, limit, data, len(data), 12)
+    # Fit the same frame in either ROM bank including its 4 KiB header.
+    size = lib.ZSTD_compress(buf, limit, data, len(data), 18)
     require(0 < size <= limit, 'compressed daily desktop exceeds hardware limit')
     return buf[:size]
 
@@ -471,8 +472,9 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     require(modem_check is None or (not wifi and not rom_source and not usb_network and
             modem_duration(modem_check, seconds)), 'mixed or invalid modem check')
     if resident and wcn:
-        require(wcn == 'station' and interactive and not web and 120 <= seconds <= 1800,
-                'resident supports the original on-device settings only')
+        require(wcn == 'daily' and not interactive and not web and 120 <= seconds <= 1800
+                and bt_stack and bluetooth and live_icd and setup == 'configured',
+                'resident requires the configured daily network stack')
     elif wcn is not None or web or interactive:
         require(wcn739.duration(wcn, seconds, web, interactive=interactive) and retail and not resident,
                 'invalid WCN739 pack')
@@ -504,10 +506,8 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     limit = rom.MAX_WIRE if resident else RAM_DESKTOP_WIRE if retail else MAX_WIRE
     maximum = raw_limit(wcn, retail, setup, resources, upstart_feedback, live_icd=live_icd)
     require(0 < len(raw) <= maximum, f'hardware pack too large: {len(raw)} bytes, limit {maximum}')
-    if resident and wcn:
-        wire = resident_xz.compress(raw, limit)
-    elif wcn == 'daily' and setup:
-        wire = daily_pack(raw, limit)
+    if wcn == 'daily' and setup:
+        wire = daily_pack(raw, rom.MAX_WIRE)
     elif retail:
         wire = (cache.hardware(raw, limit, desktop_gzip) if cache else desktop_gzip(raw, limit))
     else:
@@ -722,6 +722,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     if stage in wcn739.DATA:
         require(tree.resolve('etc/nsswitch.conf') == b'passwd: files\ngroup: files\nhosts: files dns\n',
                 'missing cellular DNS lookup policy')
+    if stage in wcn739.DATA and not on_device:
         probe = tree.resolve('bin/cmnet-web')
         require(all(token in probe for token in (b'rmnet0', b'libcurl.so.4', b'/xl/lib/ca-certificates.crt',
                                                 b'https://www.apple.com/library/test/success.html',
@@ -734,12 +735,12 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             (b'WCN739 stage=baseband\n' in init) == (stage == 'baseband') and
             (b'WCN739 stage=activation\n' in init) == (stage == 'activation') and
             (b'WCN739 stage=mobile\n' in init) == (stage == 'mobile') and
-            (b'MOBILE_DESK ready=1\n' in init) == wcn739.mobile_live(stage, info['seconds']) and
+            (b'MOBILE_DESK ready=1\n' in init) == (not on_device and wcn739.mobile_live(stage, info['seconds'])) and
             ('bin/mobile' in tree.rows) == (stage in wcn739.CELLULAR_WLAN) and
             (b'WCN739 stage=daily\n' in init) == (stage == 'daily') and
             (b'WCN739 stage=data\n' in init) == (stage == 'data') and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1\n' in service) == (stage in wcn739.DATA) and
-            ('bin/cmnet-web' in tree.rows) == (stage in wcn739.DATA) and
+            ('bin/cmnet-web' in tree.rows) == (stage in wcn739.DATA and not on_device) and
             (b'WCN739 stage=ims\n' in init) == (stage == 'ims') and
             (b'IMSD published=1\n' in service) == (stage in ('ims', 'voice', *wcn739.HANDSET)) and
             (b'WCN739 stage=voice\n' in init) == (stage == 'voice') and
@@ -770,6 +771,12 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             and (b'/run/wcn-request' in init) == (b'/run/wcn-request' in service) == on_device
             and (b'WCN_DESK preview=1\n' in init) == (on_device and not standalone),
             'wrong resident WLAN authorization')
+    if stage == 'daily' and on_device:
+        require(all(path in init for path in (b'/run/up-radio', b'/run/wcn-local', b'/run/bluetooth-request')) and
+                (b'/run/cellular-request' in init) == standalone and b'/run/cellular-request' in service and
+                b'/bin/cmnet-web' not in service and b'MODEM awaiting=host' not in service and
+                b'/run/wcn-contact' in tree.resolve('bin/xbridge'),
+                'wrong local daily radio policy')
     if powered:
         require((not standalone or on_device) and 'boot' in tree.rows and tree.rows['boot'].mode == stat.S_IFDIR | 0o700
                 and not any(name.startswith('boot/') for name in tree.rows) and
@@ -958,7 +965,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     combined = stage == 'daily' and setup
     if not wifi:
         forbidden = set(paths(True)) - set(paths(False))
-        if wcn739.resident(info):
+        if wcn739.legacy_station(info):
             # The authenticated payload is decoded before any pack file exists.
             name = 'xl/lib/liblzma.so.5'
             forbidden.remove(name)
@@ -971,7 +978,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     if not embedded:
         wire = wire_bytes(folder, info)
         limit = raw_limit(stage, info.get('desktop'), setup, resources, upstart_feedback, live_icd=live_icd)
-        if wcn739.resident(info):
+        if wcn739.legacy_station(info):
             raw = resident_xz.decompress(wire, limit)
         elif combined:
             raw = daily_pack(wire, limit, decode=True)
@@ -983,7 +990,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     wcd = 'snd-soc-wcd-common.ko' in pins['modules']
     selected = paths(wifi, usb_network, check or stage, scan_only=scan or driver, connection_only=connection,
                      desktop=info.get('desktop', False), wcd_common=wcd, web=info.get('wcn_web', False),
-                     interactive=info.get('wcn_interactive', False) or wcn739.resident(info))
+                     interactive=info.get('wcn_interactive', False) or wcn739.legacy_station(info))
     if combined:
         selected.remove(DAILY_DECODER)
         decoder = tree.rows.get(DAILY_DECODER)
@@ -1051,7 +1058,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
         if info.get('desktop'):
             # Earlier captures either omitted the game or carried its code
             # in the boot archive. Their pack order remains verifiable.
-            files = (retail_ui.desktop_files(station_rom=on_device, upstart_feedback=upstart_feedback,
+            files = (retail_ui.desktop_files(station_rom=wcn739.legacy_station(info), upstart_feedback=upstart_feedback,
                                              daily_zh=daily_zh(stage, resources, upstart_feedback, live_icd), setup=setup)
                      if game and angrybirds.BINARY not in tree.rows
                      else retail_ui.LEGACY_DESKTOP_FILES) | startup_audio.DECODER
@@ -1126,7 +1133,8 @@ def pcm_progress(text, muted):
 
 def verify_station_preview(text):
     """A USB ROM rehearsal can exercise the desktop, never an RF trial."""
-    require(re.findall(r'^(?:MODEM |WLAN |WIFI |WCN_|RADIO_|DRIVER group=(?:modem|ipa|wifi) ).*$', text, re.M)
+    require(re.findall(r'^(?:MODEM |WLAN |WIFI |WCN_|RADIO_|MOBILE[ _]|BASEBAND |VOICE |PHONE |IMSD |'
+                       r'SERVING |HCI |DRIVER group=(?:modem|ipa|wifi) ).*$', text, re.M)
             == ['RADIO_LOG ready=1', 'MODEM deferred=1']
             and '\nWCN739 settings=' not in text and '\nEarly return:' not in text,
             'unexpected radio activity in ROM rehearsal')
@@ -1144,7 +1152,7 @@ def observations(text, info, updates, *, expired_scan=False, early_cell=False):
                 ' health=Good ' in line for line in supply), 'missing matched charger observations')
     stage = wcn739.stage(info)
     check = modem_mode(info) or wcn739.paired_stage(info)
-    require(bool(re.search(r'^BASEBAND\b', text, re.M)) == (stage in wcn739.OBSERVERS),
+    require(bool(re.search(r'^BASEBAND\b', text, re.M)) == (check in wcn739.OBSERVERS),
             'unexpected or missing baseband report')
     require(re.findall(r'^WCN739 stage=(.*)$', text, re.M) == ([stage] if stage else []),
             'wrong WCN739 report')

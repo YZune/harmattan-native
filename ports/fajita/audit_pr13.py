@@ -237,8 +237,10 @@ def desktop(folder, rootfs):
     wire = hardware.wire_bytes(folder, info)
     import upstart
     limit = hardware.raw_limit(info.get('wcn739'), True, meta.get('pr13_setup'),
-                               meta.get('system_files'), upstart.feedback_pack(meta))
-    if wcn739.resident(info):
+                               meta.get('system_files'), upstart.feedback_pack(meta), live_icd=upstart.live_icd(meta))
+    if upstart.daily_desktop(meta):
+        raw = hardware.daily_pack(wire, limit, decode=True)
+    elif wcn739.legacy_station(info):
         raw = resident_xz.decompress(wire, limit)
     else:
         stream = zlib.decompressobj(31)

@@ -790,7 +790,7 @@ static int home_obscured(void) {
 #include "lock_preview.h"
 #endif
 
-#ifdef PR13_UPSTART
+#if defined(PR13_UPSTART) && !defined(POWER_CHECK)
 struct offline_startup { long next; unsigned long owner; long answered_at; };
 extern long offline_step(struct offline_startup *, long, const unsigned char *, unsigned long (*)(void));
 
@@ -850,7 +850,7 @@ static void ui_check(long now) {
         workload_tick = 0;
     }
 #endif
-#ifdef PR13_UPSTART
+#if defined(PR13_UPSTART) && !defined(POWER_CHECK)
     /* Complete the Cell UI interaction before beginning the Home replay.
      * Keep the original six-second Home budget and the total probe deadline. */
     static struct offline_startup startup;

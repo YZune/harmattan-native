@@ -102,6 +102,7 @@ def _check_validity(run_path, session, text, trace_faults):
         reasons.append('capture directory is not build status/')
     if not (run_path / 'manifest.json').is_file():
         reasons.append('missing manifest.json')
+    meta = json.loads((run_path / 'manifest.json').read_bytes()) if (run_path / 'manifest.json').is_file() else {}
     boot_log = run_path.parent / (run_path.name + '.boot.log')
     cap_log = run_path.parent / (run_path.name + '.capverify.log')
     has_boot = boot_log.is_file()
@@ -149,7 +150,8 @@ def _check_validity(run_path, session, text, trace_faults):
             reasons.append(str(exc))
     if 'WM boost ' in text:
         try:
-            linux739.check_boost(text, replay=True)
+            linux739.check_boost(text, replay=True,
+                                 standby_only=meta.get('power_check') and meta.get('pr13_setup') == 'configured')
         except ValueError as exc:
             reasons.append(str(exc))
     return reasons

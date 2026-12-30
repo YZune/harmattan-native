@@ -1,4 +1,4 @@
-"""Board projection of the locked PR1.3 Upstart jobs for paired RAM sessions."""
+"""Board projection of the locked PR1.3 Upstart jobs for RAM and resident desktops."""
 import argparse
 import json
 from pathlib import Path
@@ -928,18 +928,25 @@ SHELL_MODES = ('shell', *POLICY_MODES)
 GENERATIONS = ('system', 'desktop', *SHELL_MODES)
 
 
-def wireless_ram(meta):
+def resident_desktop(meta):
+    return ((meta.get('hardware') or {}).get('resident') is True and
+            meta.get('upstart') == 'networks' and meta.get('mode') in ('panel', 'standalone', 'ui-check'))
+
+
+def wireless_desktop(meta):
     # fifo is retained only for checking earlier paired images.
+    if resident_desktop(meta):
+        return 'wcn739' in meta['hardware']
     return meta.get('mode') == 'panel' and (meta.get('upstart') in ('fifo', DAILY) or
            (meta.get('upstart') == 'networks' and 'wcn739' in (meta.get('hardware') or {})))
 
 
 def live_icd(meta):
-    return wireless_ram(meta) and meta['upstart'] != 'fifo'
+    return wireless_desktop(meta) and meta['upstart'] != 'fifo'
 
 
 def daily_desktop(meta):
-    return (meta.get('mode') == 'panel' and meta.get('upstart') == 'networks' and
+    return ((resident_desktop(meta) or meta.get('mode') == 'panel') and meta.get('upstart') == 'networks' and
             (meta.get('hardware') or {}).get('wcn739') == 'daily' and meta.get('pr13_setup') == 'configured')
 
 
@@ -951,12 +958,14 @@ def bluetooth_jobs(meta):
     return controller(meta) or (meta.get('upstart') in NETWORK_MODES and not live_icd(meta))
 
 
-def offline_ram(meta):
-    return meta.get('mode') == 'panel' and meta.get('upstart') == 'networks' and not wireless_ram(meta)
+def offline_desktop(meta):
+    return ((resident_desktop(meta) or meta.get('mode') == 'panel') and
+            meta.get('upstart') == 'networks' and not wireless_desktop(meta))
 
 
 def interactive_panel(meta):
-    return offline_ram(meta) or wireless_ram(meta) or meta.get('upstart') in MODEM_MODES
+    return ((meta.get('mode') == 'panel' and (offline_desktop(meta) or wireless_desktop(meta))) or
+            meta.get('upstart') in MODEM_MODES)
 
 
 def feedback_pack(meta):
@@ -967,7 +976,24 @@ def feedback_pack(meta):
 def check_mode(meta):
     hw = meta.get('hardware') or {}
     generation = meta.get('upstart')
-    if wireless_ram(meta):
+    if hw.get('resident'):
+        import wcn739
+        mode = meta.get('mode')
+        rom = hw.get('rom')
+        require(resident_desktop(meta) and meta.get('pr13_setup') == 'configured' and
+                meta.get('kernel_release') == linux739.RELEASE and meta.get('feedback') is True and
+                hw.get('desktop') is True and hw.get('mcompositor') is True and hw.get('wifi') is False and
+                isinstance(rom, dict) and rom.get('source') == ('partition' if mode == 'standalone' else 'usb') and
+                (mode == 'ui-check') == (meta.get('power_check') is True) and
+                (mode != 'ui-check' or 'companion' not in meta) and
+                ('mydocs' not in meta or (mode == 'standalone' and 'companion' in meta)) and
+                not ((linux739.REPLAY_META - {'power_check'}) | {'maintenance', 'pr13_layer',
+                     'live_session', 'rescue_copy', 'camera'}).intersection(meta) and
+                wcn739.stage(hw) in (None, 'daily') and
+                ('wcn739' in hw or set(hw) <= linux739.DESKTOP_INFO | {'resident', 'rom'}),
+                'invalid resident Upstart desktop')
+        return
+    if wireless_desktop(meta):
         import wcn739
         stage = wcn739.paired_stage(hw)
         require(('pr13_setup' not in meta or daily_desktop(meta)) and
@@ -979,7 +1005,7 @@ def check_mode(meta):
                      'live_session', 'rescue_copy', 'camera'}).intersection(meta),
                 'invalid live RAM desktop')
         return
-    if offline_ram(meta):
+    if offline_desktop(meta):
         require(meta.get('pr13_setup') == 'configured' and meta.get('feedback') is True and
                 meta.get('kernel_release') == linux739.RELEASE and hw.get('wifi') is False and
                 hw.get('desktop') and hw.get('mcompositor') and
@@ -1029,7 +1055,7 @@ def verify(tree, meta):
     require(('pr13_setup' not in meta or (setup in SETUP_MODES and
             (meta.get('upstart') in (NETWORK_MODEM, BLUETOOTH_MODE) or
              (setup == 'configured' and meta.get('upstart') == 'networks' and
-              (meta.get('probe') == 'feedback' or offline_ram(meta) or daily_desktop(meta))))))
+              (meta.get('probe') == 'feedback' or offline_desktop(meta) or daily_desktop(meta))))))
             and (b'--checker' in tree.resolve('init')) == bool(setup)
             and (b'WIZARD phase=' in tree.resolve('bin/bus-check')) == bool(setup and meta.get('upstart') in MODEM_MODES)
             and all((k in tree.rows) == (k in setup_files(setup)) for k in setup_files('configured'))
@@ -1156,7 +1182,7 @@ def verify(tree, meta):
     policy = meta['upstart'] in POLICY_MODES
     shell = meta['upstart'] in SHELL_MODES
     desktop = shell or meta['upstart'] == 'desktop'
-    haptics = interactive_panel(meta) or meta.get('probe') == 'feedback'
+    haptics = meta.get('feedback') is True or meta.get('probe') == 'feedback'
     require((b'fajita-welcome-ready' in tree.resolve('init')) == (shell and not cell), 'wrong shell generation')
     system = desktop or meta['upstart'] == 'system'
     require((b'fajita-desktop-ready' in tree.resolve('init')) == desktop, 'wrong desktop job generation')
@@ -1191,7 +1217,7 @@ def verify(tree, meta):
         require(sha(tree.resolve(path)) == digest and
                 meta['sources'].get(path) == dict(source='/'+path, sha256=digest), 'wrong Upstart input '+path)
     bluetooth = controller(meta)
-    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, wireless=wireless_ram(meta), hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup)
+    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, wireless=wireless_desktop(meta), hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup)
 
 
 def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, wireless=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None):
@@ -1590,7 +1616,7 @@ def cellular_receipt(text, csd, ssc, mce, plugin, status, *, bluetooth=False, wi
                 recovered_ms=next(int(r[1]) for r in rows if r.start() > mode[1].start() and r[4] == '1'))
 
 
-def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellular=False, bluetooth=False, setup=None, ram=False, daily=False, station=False):
+def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellular=False, bluetooth=False, setup=None, ram=False, power=False, daily=False, station=False, preview=False):
     csd, ssc, mce, cell, lock = (owners[n][1] for n in ('csd', 'sscd', 'mce', CELL, DEVLOCK))
     require(owners['dsme'][1] < csd < ssc < owners[FIFO][1], 'wrong group-hal service order')
     require(process('CellularNetwork', HAL_JOBS['csd'][1], 1000, r'libcsd-csnet\.so') == csd and
@@ -1614,6 +1640,16 @@ def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellula
         require(process('UIM', HAL_JOBS['csd'][1], 1000, r'libfajita-uim\.so') == csd and
                 process('SSCDriver', HAL_JOBS['sscd'][1], 1000, r'libfajita-ssc\.so') == ssc,
                 'wrong daily UIM or SSC owner')
+        if preview:
+            # Same GPRS, SIM and SSC owners as daily RAM, no driver permit.
+            state = (f'sim={csd} ssc={ssc} phone={ssc} mce={mce} csnet={csd} status=ModemNotReady '
+                     'modem=Starting power=None phonet=None radios=1 card=None net=None '
+                     'service=None registration=Unknown coverage=Unknown')
+            session, final = ('HAL phase='+phase+' '+state for phase in ('session', 'final'))
+            require(re.findall(r'^HAL .+$', text, re.M) == [session, plugin, final] and
+                    '[OK] Modem session rc=0\n'+session in text and '[OK] Modem final rc=0\n'+final in text and
+                    '[OK] Lock plugin rc=0\n'+plugin in text, 'wrong idle daily desktop HAL')
+            return dict(sim='ModemNotReady', modem='Starting', csnet=True, radios=1, plugin='LockUIPlugin')
         return daily_serving_receipt(text, csd, ssc, mce, plugin, bluetooth=bluetooth)
     if modem:
         import baseband
@@ -1657,7 +1693,8 @@ def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellula
     if ram:
         order = [text.find(label) for label in (*session_checks(session, plugin, setup), 'FIFO VIDEO_END=', final, 'CELL ')]
         require(min(order) >= 0 and order == sorted(order) and
-                not re.search(r'^(?:WM (?:flight_decline|sim_banner_ms)=|UI_TEST )', text, re.M),
+                not re.search(r'^WM (?:flight_decline|sim_banner_ms)=', text, re.M) and
+                bool(re.search(r'^UI_TEST ', text, re.M)) == power,
                 'wrong offline desktop startup')
         return dict(sim='ModemNotReady', modem='Starting', csnet=False, radios=1, plugin='LockUIPlugin')
     prompt = once('WM flight_decline=', rf'{cell} ms=(\d+)')
@@ -1994,7 +2031,7 @@ def receipt(text, meta):
     policy = meta.get('upstart') in POLICY_MODES
     shell = meta.get('upstart') in SHELL_MODES
     desktop = shell or meta.get('upstart') == 'desktop'
-    haptics = shell and (interactive_panel(meta) or meta.get('probe') == 'feedback')
+    haptics = shell and (meta.get('feedback') is True or meta.get('probe') == 'feedback')
     if not desktop:
         require(not re.search(r'^DESK ', text, re.M), 'unexpected desktop handoff')
     if not desktop and meta.get('upstart') != 'system':
@@ -2029,7 +2066,7 @@ def receipt(text, meta):
         groups = (*SHELL_GROUPS, PLAYER, PLAYER_RESULT)
         if fifo:
             groups += (VIDEO_END,)
-        if wireless_ram(meta) and not daily:
+        if wireless_desktop(meta) and not daily:
             groups += (DIALOGS_READY,)
         if cell:
             groups += (*LAUNCHES, LOCK_DONE)
@@ -2359,7 +2396,7 @@ def receipt(text, meta):
     once('END status=', r'0 .+')
     display = ('PANEL_INPUT setup=1', 'UP control=panel ', 'DESK job=xomap ', 'UP end=x') if desktop else ()
     samples = ('SENSOR ready=1 ',)
-    if wireless_ram(meta) and meta['hardware']['wcn739'] == 'daily':
+    if wireless_desktop(meta) and meta['hardware']['wcn739'] == 'daily':
         # The daily view can start X once the DSP writers exist. Their
         # first sample still gates group-mce and the rest of the desktop.
         require(0 <= text.find('DSP accelerometer=') < text.find('SENSOR ready=1 ') <
@@ -2393,13 +2430,15 @@ def receipt(text, meta):
     require(min(order) >= 0 and order == sorted(order), 'wrong Upstart handoff order')
     result = dict(guest_pid=1, services=list(owners), jobs_stopped=len(owners)+len(groups),
                   clipboard_recovery=meta.get('probe') == 'history', media_binds=meta.get('probe') == 'media')
+    preview = daily and resident_desktop(meta)
     if hal:
         modem = daily or meta['upstart'] in MODEM_MODES
         result['modem' if modem else 'offline'] = hal_receipt(
             text, owners, process, once, modem=modem, daily=daily, station=wireless and not daily,
             live=daily or meta['upstart'] in (LIVE_MODEM, *EARLY_CELL),
-            cellular=meta['upstart'] in EARLY_CELL, bluetooth=controller(meta), setup=setup, ram=offline_ram(meta))
-    if wireless:
+            cellular=meta['upstart'] in EARLY_CELL, bluetooth=controller(meta), setup=setup, ram=offline_desktop(meta),
+            power=meta.get('power_check') is True, preview=preview)
+    if wireless and not preview:
         result['networks'] = wireless_receipt(text, owners, process, once, daily=daily, bluetooth=controller(meta))
     elif networks:
         result['networks'] = network_receipt(text, owners, process, once, cellular=modem,

@@ -351,7 +351,7 @@ class Sender:
             if host_mode == 'ui-check':
                 self.ready += b'UI_CHECK isolated=1\n'
             if wcn739.rehearsal(extra):
-                self.ready += b'WCN739 stage=station\n'
+                self.ready += ('WCN739 stage='+extra['wcn739']+'\n').encode('ascii')
             if host_mode == 'driver-desk':
                 self.ready += b'DRIVER_DESK paired=1\n'
             check = hardware.modem_mode(extra)

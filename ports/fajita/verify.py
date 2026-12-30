@@ -300,12 +300,15 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     lock = transport_dev.with_driver(lock, meta.get('live_session', {}).get('mode'))
     bt_stack = upstart.bluetooth_jobs(meta)
     bluetooth = upstart.controller(meta)
+    import bluetooth739
+    daily_board = linux739.storage_board(meta) and meta['dtb_sha256'] == bluetooth739.PANEL
     packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams,
                             extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
                             resident=with_charger, desktop=retail_ui.mode(meta), trials=meta.get('module_trials'),
                             live_display=meta.get('live_session', {}).get('mode') == 'display',
                             panel_driver=meta.get('panel_driver', False), haptics=retail_ui.feedback.enabled(meta),
-                            nl80211=meta.get('probe') == 'wlancond', bt_stack=bt_stack, bluetooth=bluetooth)
+                            nl80211=meta.get('probe') == 'wlancond', bt_stack=bt_stack, bluetooth=bluetooth,
+                            daily_board=daily_board)
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     resources = meta.get('system_files')
     game = meta.get('angry_birds', False)
@@ -543,8 +546,8 @@ def compare_retail(meta, rootfs):
     late = {}
     if retail_ui.mode(meta):
         import upstart
-        late = (retail_ui.desktop_files(station_rom=wcn739.resident(meta['hardware']),
-                                        daily_zh=(upstart.live_icd(meta) or (upstart.wireless_ram(meta) and
+        late = (retail_ui.desktop_files(station_rom=wcn739.legacy_station(meta['hardware']),
+                                        daily_zh=(upstart.live_icd(meta) or (upstart.wireless_desktop(meta) and
                                                   meta['hardware'].get('wcn739') == 'daily')) and meta.get('chinese'), upstart_feedback=upstart.feedback_pack(meta),
                                         setup=meta.get('pr13_setup'))
                 if meta['hardware'].get('desktop') else retail_ui.LATE)
@@ -1405,7 +1408,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             linux739.check_movie_sink(text)
             linux739.check_ime_damage(text, desktop=bool(meta.get('desktop_check')))
             linux739.check_launch_metrics(text)
-            linux739.check_boost(text, replay=(meta['mode'] == 'ui-check'))
+            linux739.check_boost(text, replay=(meta['mode'] == 'ui-check'),
+                                 standby_only=meta.get('power_check') and meta.get('pr13_setup') == 'configured')
         result['retail_ui']['startup_animation'] = startup_audio.check_animation(
             text, dispatched=meta.get('mpi_stop_dispatch', False), supervised=meta.get('upstart') in upstart.SHELL_MODES,
             first_boot=bool(meta.get('pr13_setup')))
@@ -1808,6 +1812,29 @@ def check_card(block, home_id, role, window):
         require(match, 'no card-driven activation '+item.strip())
 
 
+def compare_ram(candidate, meta, ram, other):
+    """Compare two verified builds without consuming a phone or install evidence."""
+    import hardware
+    import upstart
+    left, right = meta['hardware'], other['hardware']
+    require(upstart.resident_desktop(meta) and other['mode'] == 'panel' and
+            not {'resident', 'rom'}.intersection(right) and
+            'companion' not in other and other.get('upstart') == 'networks' and
+            meta.get('pr13_setup') == other.get('pr13_setup') == 'configured' and
+            left.get('wcn739') == right.get('wcn739') and linux739.same_kernel(meta, other),
+            'expected the matching configured RAM desktop and ROM build')
+    for key in ('chinese', 'retail_sha256', 'sources', 'system_files'):
+        require(meta[key] == other[key], 'different desktop '+key)
+    def jobs(build):
+        return {p: entry for p, entry in build['entries'].items() if p.startswith('etc/board-')}
+    projected = jobs(meta)
+    require('etc/board-init.conf' in projected and 'etc/board-jobs/mce.conf' in projected and
+            projected == jobs(other), 'different system jobs')
+    require(hardware.wire_bytes(candidate, left) == hardware.wire_bytes(ram, right),
+            'different system payload bytes')
+    return left['bytes']
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('build', type=Path)
@@ -1844,6 +1871,8 @@ def main(argv=None):
                     help='also require every scheduled, certificate-verified public request')
     ap.add_argument('--require-connection', action='store_true',
                     help='require an IPv4 lease and connection evidence, including target checks on a 7.3.9 station')
+    ap.add_argument('--compare-ram', type=Path, metavar='RAM',
+                    help='also verify a plain RAM build and compare jobs, originals and exact payload bytes')
     ap.add_argument('--rootfs', type=Path, help='compare every selected original by path with the pinned ext4')
     args = ap.parse_args(argv)
     if args.rootfs:
@@ -1852,6 +1881,10 @@ def main(argv=None):
     else:
         meta, references = _checked_image(args.build, check_shader=args.check_shader)
     import hardware
+    if args.compare_ram:
+        other = check_build(args.compare_ram, check_shader=args.check_shader)
+        size = compare_ram(args.build, meta, args.compare_ram, other)
+        print('Matched PR1.3 jobs, originals and system payload bytes', size, flush=True)
     if hardware.driver_mode(meta.get('hardware') or {}):
         if args.require_connection or args.require_radio_idle:
             ap.error('use --require-hardware for the WLAN driver test')

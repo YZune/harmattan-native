@@ -22,6 +22,14 @@ static uint8_t service, pending;
 static struct address peer;
 static int error;
 
+#ifdef LOCAL_REQUEST
+static int requested;
+int access(const char *path, int mode) {
+    assert(!mode && !strcmp(path, "/run/cellular-request"));
+    return requested ? 0 : -1;
+}
+#endif
+
 int *__errno_location(void) { return &error; }
 
 int socket(int domain, int type, int protocol) {
@@ -102,6 +110,17 @@ long recvfrom(int fd, uint8_t *p, size_t capacity, int flags, struct address *fr
 int main(int argc, char **argv) {
     assert(argc == 2);
     fault = argv[1];
+#ifdef LOCAL_REQUEST
+    for (int t = 0; t < 55000; t += 500)
+        assert(baseband_tick(t, 1, 1) && !sockets && !listed);
+    if (!strcmp(fault, "waiting")) {
+        assert(!baseband_tick(55000, 1, 0) && !sockets);
+        requested = 1;
+        assert(!baseband_tick(55100, 1, 1) && !sockets);
+        return 0;
+    }
+    requested = 1;
+#endif
     int ok = 1;
     for (int64_t now = 55000; ok && now < 315000; now += 100)
         ok = baseband_tick(now, 1, 1);

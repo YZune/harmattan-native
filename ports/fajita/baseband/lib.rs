@@ -43,8 +43,7 @@ const SNAPSHOT_MS: i64 = 120_000;
 #[cfg(daily)]
 mod daily;
 mod timing;
-use timing::EXTRA_MS;
-const STABLE_MS: i64 = 220_000 + EXTRA_MS;
+const STABLE_MS: i64 = timing::session_end(220_000);
 const TIMEOUT_MS: i64 = 5_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -362,7 +361,7 @@ impl Observer {
                             self.phase = Phase::Late(false);
                         }
                     }
-                    Phase::Late(locked) if elapsed >= 200_000 + EXTRA_MS => {
+                    Phase::Late(locked) if elapsed >= timing::session_end(200_000) => {
                         self.query(io, Batch::Late, 0, elapsed, locked)?
                     }
                     Phase::Watch if elapsed >= STABLE_MS => {

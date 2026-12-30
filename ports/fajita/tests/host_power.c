@@ -4,7 +4,7 @@
 #define _DARWIN_C_SOURCE
 #if !defined(WITH_WLAN_DRIVER) && !defined(WITH_WIFI_SCAN) && !defined(WITH_WIFI_JOIN) && \
     !defined(WCN739_MODEM) && !defined(WCN739_BASEBAND) && !defined(WCN739_ACTIVATION) && !defined(WCN739_ONLINE) && \
-    !defined(WCN739_SERVICES) && !defined(WCN739_DRIVER)
+    !defined(WCN739_SERVICES) && !defined(WCN739_DRIVER) && !defined(WCN739_DAILY)
 #define WITH_MODEM_POWER 1
 #define WITH_HOST_POWER 1
 #endif
@@ -20,6 +20,9 @@
 static int grant, revoked, lost, failed, connected = 1, unsafe;
 #ifdef WCN739_RESIDENT
 static int wlan_request[2] = {22, 23}, contact, local, request, pending = -1;
+#ifdef WCN739_DAILY
+static int cellular, bluetooth;
+#endif
 static long current = 9000;
 static int guest_access(const char *name, int mode) {
     assert(mode == F_OK);
@@ -62,6 +65,15 @@ static int guest_open(const char *name, int mode, ...) {
         return 12;
     }
 #ifdef WCN739_RESIDENT
+#ifdef WCN739_DAILY
+    if (!strcmp(name, "/run/cellular-request") || !strcmp(name, "/run/bluetooth-request")) {
+        assert(mode == (O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW));
+        int *item = !strcmp(name, "/run/cellular-request") ? &cellular : &bluetooth;
+        assert(!*item);
+        *item = 1;
+        return 13;
+    }
+#endif
     if (!strcmp(name, "/run/ui-alive"))
         return 14;
     if (!strcmp(name, "/run/wcn-local") || !strcmp(name, "/run/wcn-request")) {
@@ -157,7 +169,7 @@ int main(int argc, char **argv) {
     assert(!strcmp(radio_event("firmware crashed"), "remote"));
     assert(!strcmp(radio_event("ath10k failed to load wlanmdsp.mbn"), "firmware"));
     assert(!strcmp(radio_event("ath10k wlanmdsp.mbn"), "wlan"));
-#if defined(WITH_WLFW_CHECK) || defined(WITH_WLAN_TRIAL)
+#if defined(WITH_WLFW_CHECK) || defined(WITH_WLAN_TRIAL) || defined(WCN739_MOBILE)
     assert(!strcmp(radio_event("loading wlanmdsp.mbn"), "wlfw"));
 #else
     assert(!strcmp(radio_event("loading wlanmdsp.mbn"), "wlan"));
@@ -267,6 +279,24 @@ int main(int argc, char **argv) {
 #endif
     assert(host_connected() && host_fault() != normal);
     if (normal) {
+#ifdef WCN739_DAILY
+        say("MODEM ready=1 ipa=1 link_down=1 wlfw=1\n");
+        assert(!cellular && !bluetooth);
+        pending = 2;
+        monitor_host_power();
+        assert(!cellular && !bluetooth);
+        contact = 1;
+        pending = 8;
+        monitor_host_power();
+        assert(!cellular && bluetooth);
+        pending = 2;
+        monitor_host_power();
+        assert(!cellular);
+        contact = 1;
+        pending = 2;
+        monitor_host_power();
+        assert(cellular && bluetooth);
+#endif
 #ifdef WCN739_DRIVER
         say("WLAN inserting=7\nRADIO_LOG event=ath_qmi ms=10000\n");
         assert(!host_fault());

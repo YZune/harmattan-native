@@ -161,6 +161,19 @@ pub unsafe extern "C" fn baseband_tick(now: i64, local: u32, permit: i32) -> i32
     static mut STATE: (Observer, Sockets) = (Observer::new(), Sockets([-1; CHANNELS]));
     // SAFETY: exclusive access follows from the hardware loop contract.
     let (observer, sockets) = unsafe { &mut *(&raw mut STATE) };
+    // Let the common driver publish readiness even on WLAN alone. Start
+    // the cellular clock and open QRTR channels only on the first local
+    // request. A lost driver permit is always a fault, even while waiting.
+    #[cfg(resident)]
+    if permit == 1 && observer.origin.is_none() {
+        unsafe extern "C" {
+            fn access(path: *const core::ffi::c_char, mode: i32) -> i32;
+        }
+        // SAFETY: fixed marker created only by the board supervisor.
+        if unsafe { access(c"/run/cellular-request".as_ptr(), 0) } != 0 {
+            return 1;
+        }
+    }
     i32::from(observer.tick(sockets, now, local, permit))
 }
 

@@ -64,7 +64,9 @@ static const char *radio_event(const char *line) {
 
 static int kernel_events(void) {
     static int fd = -1;
+#ifndef INSTALLED_DESKTOP
     static unsigned events;
+#endif
     if (fd < 0) {
         fd = open("/dev/kmsg", O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
         if (fd < 0 || lseek(fd, 0, SEEK_END) < 0)
@@ -89,8 +91,10 @@ static int kernel_events(void) {
         const char *label = radio_event(payload + 1);
         if (!label)
             continue;
+#ifndef INSTALLED_DESKTOP
         if (++events > 96)
             return 0;
+#endif
         say("RADIO_LOG event=%s ms=%ld\n", label, ms());
     }
     return 0;
@@ -131,7 +135,7 @@ static int host_checks(const char *log) {
         "\nDRIVER reset=0 auth=0 timeouts=0 fatal=0 board=0 qmi=0\n",
 #endif
 #endif
-#if defined(WCN739_DIRECT) || (!defined(WITH_WLAN_TRIAL) && !defined(WCN739_WLAN))
+#if !defined(WCN739_RESIDENT) && (defined(WCN739_DIRECT) || (!defined(WITH_WLAN_TRIAL) && !defined(WCN739_WLAN)))
         "\nMODEM awaiting=host\n",
 #endif
         NULL
@@ -181,7 +185,7 @@ static int host_fault(void) {
 #ifndef WCN739_MOBILE_LIVE
         "\nCONTACT ",
 #endif
-        "\nRADIO_LOG event=ath_error ",
+        "\nRADIO_LOG event=ath_error ", "\nWCN_DAEMON failed=1\n",
 #elif defined(WCN739_SERVICES) || defined(WCN739_INCOMING)
         "\nRADIO_LOG event=wlan ",
 #else
@@ -230,8 +234,17 @@ static int host_fault(void) {
     const char *platform = strstr(report, "\nWLAN inserting=7\n");
     const char *wlan = strstr(report, "\nRADIO_LOG event=wlan ");
     const char *ath = strstr(report, "\nRADIO_LOG event=ath_");
+#ifdef INSTALLED_DESKTOP
+    /* Once validated, later log rotations can discard the insertion line.
+     * Never discard an early driver event before checking it. */
+    static int inserted;
+    if (!inserted && ((wlan && (!platform || wlan < platform)) || (ath && (!platform || ath < platform))))
+        return 1;
+    inserted |= platform != NULL;
+#else
     if ((wlan && (!platform || wlan < platform)) || (ath && (!platform || ath < platform)))
         return 1;
+#endif
 #endif
     for (int i = 0; stops[i]; ++i)
         if (strstr(report, stops[i]))
@@ -240,6 +253,9 @@ static int host_fault(void) {
 }
 
 static int host_granted;
+#if defined(WCN739_RESIDENT) && defined(WCN739_DAILY)
+static int local_driver_ready;
+#endif
 
 static void revoke_host_power(void) {
     if (host_granted && (!unlink("/run/host-power-once") || errno == ENOENT))
@@ -289,6 +305,25 @@ static int resident_request(void) {
     ssize_t n = read(wlan_request[0], &state, 1);
     if (n < 0)
         return errno == EAGAIN || errno == EINTR;
+#ifdef WCN739_DAILY
+    if (n == 1 && (state == 2 || state == 8)) {
+        if (!accepted || !host_granted || !until)
+            return 1;
+        if (unlink("/run/wcn-local"))
+            return 0;
+        until = 0;
+#ifdef INSTALLED_DESKTOP
+        const char *path = state == 2 ? "/run/cellular-request" : "/run/bluetooth-request";
+        int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+        return fd < 0 ? errno == EEXIST : !close(fd);
+#else
+        return 0;
+#endif
+    }
+    /* Once ready, the PR1.3 services own interface state. */
+    if (n == 1 && local_driver_ready)
+        return state <= 1;
+#endif
     if (n != 1 || state > 1)
         return 0;
     if (!state && accepted) {
@@ -331,6 +366,10 @@ static void monitor_host_power(void) {
         return;
     }
 #ifdef WCN739_RESIDENT
+#ifdef WCN739_DAILY
+    if (host_granted && strstr(report, "\nMODEM ready=1 ipa=1 "))
+        local_driver_ready = 1;
+#endif
     if (!resident_request()) {
         stopped = 1;
         say("WCN_DAEMON failed=1\n");

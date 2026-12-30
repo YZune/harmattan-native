@@ -231,9 +231,9 @@ mod live {
                 client: crate::mobile::Client::new(),
                 #[cfg(mobile)]
                 signal: crate::signal::Monitor::new(),
-                link: Link::new(),
+                link: Link::data(),
                 web: 0,
-                web_done: false,
+                web_done: cfg!(resident), // Never run paired web measurements on local service.
                 failure: None,
             }
         }
@@ -272,7 +272,13 @@ mod live {
                 {
                     self.attached_at = now;
                 }
-                self.deadline = now + 25000;
+                // Local service waits for the original ICD2 Create. Once it
+                // arrives, send() applies the ordinary QMI transaction timeout.
+                self.deadline = if cfg!(resident) {
+                    i64::MAX
+                } else {
+                    now + 25000
+                };
                 self.client.start()
             }
             #[cfg(not(mobile))]
@@ -285,7 +291,7 @@ mod live {
             self.client.requested = false;
             self.client.release = false;
             self.started = false;
-            self.deadline = crate::timing::LIVE_END + 2500;
+            self.deadline = crate::timing::LIVE_END.saturating_add(2500);
         }
 
         pub fn abort(&mut self, io: &mut impl Io, inventory: &Inventory) {
@@ -303,7 +309,7 @@ mod live {
 
         pub fn poll(&mut self, io: &mut impl Io, inventory: &Inventory, now: i64) -> Result<bool> {
             if now >= self.deadline
-                || now >= (if cfg!(daily) { 218_000 } else { 199_000 }) + crate::EXTRA_MS
+                || now >= crate::timing::session_end(if cfg!(daily) { 218_000 } else { 199_000 })
             {
                 return Err("data-timeout");
             }
@@ -375,7 +381,9 @@ mod live {
                 }
             }
             if self.web != 0 {
-                if let Some(code) = self.link.wait()? {
+                if !cfg!(resident)
+                    && let Some(code) = self.link.wait()?
+                {
                     io.report(format_args!(
                         "BASEBAND data=https{} status={code}\n",
                         self.web
@@ -479,18 +487,18 @@ mod live {
                     io.report(format_args!("BASEBAND data=up dns=1 route=1\n"))?;
                     // Only the first connection owns the two metered web
                     // checks. Subsequent connections belong to ICD2.
-                    if !self.web_done {
+                    if !cfg!(resident) && !self.web_done {
                         self.link.probe(1)?;
                     }
                     self.web = 1;
                     #[cfg(daily)]
                     {
-                        self.deadline = crate::timing::LIVE_END + 10000;
+                        self.deadline = crate::timing::LIVE_END.saturating_add(10000);
                     }
                     #[cfg(not(daily))]
                     {
                         self.deadline = (now + 45000 + crate::timing::PAGE_WAIT_MS).min(187000)
-                            + crate::EXTRA_MS;
+                            + crate::timing::EXTRA_MS;
                     }
                     return Ok(false);
                 }

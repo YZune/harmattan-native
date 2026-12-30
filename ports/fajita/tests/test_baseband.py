@@ -102,6 +102,15 @@ class Baseband(unittest.TestCase):
             marker = 'QMI rejected cause='
             cls.causes = {line.partition(marker)[2] for line in output.splitlines() if marker in line}
 
+    def test_resident_session_outlives_ram_and_reuses_voice_transaction_ids(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            test = Path(tmp)/'timing'
+            for flags in ([], ['--cfg', 'resident']):
+                cmd = [toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test', *flags, '-o', test]
+                subprocess.run([*cmd, '--cfg', 'daily', '--cfg', 'mobile_live', SRC/'baseband/timing.rs'],
+                               env=dict(os.environ, FAJITA_MOBILE_EXTRA_MS='300000'), check=True)
+                subprocess.run([test], check=True, capture_output=True)
+
     def test_upstart_publishes_only_confirmed_card_samples(self):
         with tempfile.TemporaryDirectory() as tmp:
             test = Path(tmp)/'upstart-observer'
@@ -1111,6 +1120,18 @@ BASEBAND complete=1 queries=9\n"""
                     self.assertTrue(events.endswith('BASEBAND failed='+reason+'\n'))
                     self.assertEqual(events.count('rejected cause=device-not-ready'), 4 if case == 'revoke' else 0)
                     self.assertEqual('BASEBAND stable=1\n' in events, case == 'revoke')
+
+    def test_local_cellular_request_after_wlan_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'observer'
+            lib = toolchain.rust_library(Path(tmp), 'baseband', target=None, resident=True)
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DLOCAL_REQUEST',
+                            SRC/'tests/baseband_abi.c', lib, '-o', exe], check=True)
+            for case in ('waiting', 'revoke'):
+                events = subprocess.check_output([exe, case], text=True)
+                self.assertEqual(events.count('BASEBAND listing='), int(case == 'revoke'))
+                self.assertTrue(events.endswith('BASEBAND failed=guard\n'))
+                self.assertNotIn('BASEBAND stable=1', events)
 
     def test_real_caller_and_permit(self):
         for mode, conflict in (('WCN739_BASEBAND', 'WCN739_ACTIVATION'), ('WCN739_ACTIVATION', 'WCN739_BASEBAND'),

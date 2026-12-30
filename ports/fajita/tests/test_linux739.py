@@ -20,6 +20,7 @@ SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import board
+import bluetooth739
 import build
 import build_linux739
 import board_fixture
@@ -160,7 +161,7 @@ class RamKernel(unittest.TestCase):
                 self.assertEqual((combined.wcn_739, combined.session_seconds, combined.linux_739),
                                  ('daily', 600, default))
                 linux739._check_build_args(combined)
-                self.assertEqual(parse('--hardware', hw, '--resident', '--rehearse-rom').wcn_739, 'station')
+                self.assertEqual(parse('--hardware', hw, '--resident', '--rehearse-rom').wcn_739, 'daily')
                 self.assertIsNone(parse('--hardware', hw, '--offline').wcn_739)
                 self.assertIsNone(parse('--hardware', hw, '--session-seconds', '120').wcn_739)
             os.environ[linux739.WCN_BUNDLE_ENV] = str(self.bundle)
@@ -169,12 +170,13 @@ class RamKernel(unittest.TestCase):
                 self.assertFalse(selected.wcn_interactive)
                 self.assertEqual((selected.wcn_739, selected.linux_739), ('daily', self.bundle))
                 linux739._check_build_args(selected)
-            for extra in ([], ['--companion'], ['--power-check', '--session-seconds', '150']):
+            for extra in ([], ['--companion']):
                 selected = parse('--resident', '--rehearse-rom', *extra)
-                self.assertTrue(selected.wcn_interactive)
-                self.assertEqual((selected.wcn_739, selected.linux_739), ('station', self.bundle))
+                self.assertFalse(selected.wcn_interactive)
+                self.assertEqual((selected.wcn_739, selected.linux_739), ('daily', self.bundle))
                 linux739._check_build_args(selected)
-            for other in (['--offline'], ['--offline', '--session-seconds', '600'], ['--session-seconds', '299'],
+            for other in (['--resident', '--rehearse-rom', '--power-check', '--session-seconds', '150'],
+                          ['--offline'], ['--offline', '--session-seconds', '600'], ['--session-seconds', '299'],
                           ['--replay-739', 'angrybirds'], ['--desktop-check'],
                           ['--replay-739', 'settings'], ['--performance'], ['--companion'],
                           ['--startup-sound'], ['--offline', '--resident', '--rehearse-rom'], ['--storage-survey', '--boot-audit'],
@@ -671,12 +673,41 @@ class RamKernel(unittest.TestCase):
             with self.subTest(meta=bad), self.assertRaises(ValueError):
                 linux739.check_mode(bad, self.pins)
 
+    def test_compared_system_includes_jobs_and_exact_wire_bytes(self):
+        payload = b'packed PR1.3 bytes'
+        ram = Path(self.tmp.name)/'ram'
+        candidate = Path(self.tmp.name)/'partition'
+        ram.mkdir()
+        candidate.mkdir()
+        wire = dict(bytes=len(payload), sha256=sha(payload))
+        (ram/hardware.NAME).write_bytes(payload)
+        blob = rom.wrap(payload, wire)
+        (candidate/rom.NAME).write_bytes(blob)
+        descriptor = dict(target=rom.TARGET, source='partition', capacity=rom.CAPACITY, seed=rom.MIN_SEED,
+                          bytes=len(blob), sha256=sha(blob))
+        other = self.meta | dict(hardware=self.info | wire, upstart='networks', pr13_setup='configured',
+                                 chinese=True, retail_sha256='a'*64, sources={'a': 1}, system_files={'b': 2},
+                                 entries={'etc/board-init.conf': 1, 'etc/board-jobs/mce.conf': 2})
+        installed = other | dict(mode='standalone', hardware=self.info | wire | dict(resident=True, rom=descriptor))
+        self.assertEqual(verify.compare_ram(candidate, installed, ram, other), len(payload))
+        for change in (dict(mode='ui-check'), dict(pr13_setup='fresh'), dict(kernel_sha256='0'*64),
+                       dict(system_files={}), dict(sources={}), dict(chinese=False),
+                       dict(entries=other['entries'] | {'etc/board-jobs/mce.conf': 3}),
+                       dict(hardware=other['hardware'] | dict(wcn739='daily'))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                verify.compare_ram(candidate, installed, ram, other | change)
+        (ram/hardware.NAME).write_bytes(payload[::-1])
+        other['hardware']['sha256'] = sha(payload[::-1])
+        with self.assertRaisesRegex(ValueError, 'payload bytes'):
+            verify.compare_ram(candidate, installed, ram, other)
+
     def test_storage_can_match_the_resident_board_without_wlan_payloads(self):
         platform = self.meta | dict(kernel_source='argument', kernel_sha256=wcn739.KERNEL['vmlinuz'],
                                     dtb_sha256=wcn739.KERNEL['panel_dtb'])
         audit = dict(wifi=False, seconds=120, storage_survey=True, boot_audit=True)
         survey = platform | dict(hardware=self.info | audit | dict(userdata_check=True))
-        for meta in (survey, platform | dict(hardware=audit, rescue_copy='a'*64),
+        for meta in (survey, survey | dict(dtb_sha256=bluetooth739.PANEL),
+                     platform | dict(hardware=audit, rescue_copy='a'*64),
                      platform | dict(hardware=dict(wifi=False, seconds=120), maintenance={})):
             self.assertTrue(linux739.storage_board(meta))
             linux739.check_mode(meta, self.pins)
@@ -693,7 +724,9 @@ class RamKernel(unittest.TestCase):
                     survey | dict(hardware=survey['hardware'] | dict(wifi=True))):
             with self.subTest(fields=sorted(bad)), self.assertRaises(ValueError):
                 linux739.check_mode(bad, self.pins)
-        args = self.build_args(linux_739=self.bundle, storage_survey=True,
+        with self.assertRaisesRegex(ValueError, '--daily-board'):
+            linux739.configure(self.build_args(linux_739=self.bundle, offline=True, daily_board=True), self.lock)
+        args = self.build_args(linux_739=self.bundle, storage_survey=True, offline=True, daily_board=True,
                                boot_audit=True, session_seconds=120)
         with patch.object(linux739, 'file_sha', return_value=wcn739.SETTINGS_ARCHIVE):
             linux739.configure(args, self.lock)

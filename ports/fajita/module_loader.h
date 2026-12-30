@@ -27,6 +27,11 @@ static int load_modules(const char *group, int (*allow)(void *), void *context) 
 #endif
         if (allow && !allow(context))
             error = ECANCELED;
+#ifdef BT_PROTOCOL_MODULES
+        /* Only the pinned, already loaded protocol dependency is shared. */
+        else if (allow && !strcmp(path, "/modules/rfkill.ko") && !access("/sys/module/rfkill", F_OK))
+            error = 0;
+#endif
         else if (syscall(SYS_finit_module, fd, "", 0))
             error = errno;
         close(fd);

@@ -38,10 +38,11 @@ def rehearsal_pair(folder, seconds, *, release=None, lock=None, station=False):
         require(linux739.release_of(meta) == release, 'rehearsal kernel differs from candidate')
         if release == linux739.RELEASE:
             import wcn739
-            require(lock is not None and wcn739.rehearsal(hw) == station, 'different resident WLAN mode')
+            require(lock is not None and wcn739.rehearsal(hw) == station and (not station or hw['wcn739'] == 'daily'),
+                    'different resident radio mode')
             pins = wcn739.KERNEL if station else lock['linux739']
             require(meta.get('kernel_sha256') == pins['vmlinuz']
-                    and meta.get('dtb_sha256') == pins['panel_dtb'],
+                    and meta.get('dtb_sha256') == (wcn739.panel_for(meta) if station else pins['panel_dtb']),
                     'rehearsal kernel or board inputs differ from candidate')
     paired_boot.check_target(json.loads((folder/'profile.json').read_bytes()), meta, panel=True)
     return meta['usb_id'], read_key(folder, meta)

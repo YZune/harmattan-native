@@ -878,7 +878,7 @@ static void start_view(void) {
     if (timed_pid <= 0)
         return;
 #endif
-#ifdef WCN739_RESIDENT
+#if defined(WCN739_RESIDENT) && !defined(PR13_UPSTART)
     if (pipe2(wlan_request, O_CLOEXEC | O_NONBLOCK))
         return;
 #endif
@@ -1212,6 +1212,11 @@ static void start_view(void) {
 #endif
         symlink("/xl/lib/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt") ||
 #ifdef WCN739_DAILY
+#ifdef WCN739_RESIDENT
+        /* A WLAN-only session has no cellular client to publish DNS.
+         * Hand this root-owned link to the daily resolver on first use. */
+        symlink("/var/run/resolv.conf.wlan0", "/etc/resolv.conf") ||
+#endif
         !prepare_pid("/var/run/wlancond.pid") || !prepare_pid("/var/run/eap.pid") ||
         !prepare_pid("/var/run/dhcp-params.conf") || !prepare_pid("/var/run/resolv.conf.wlan0")
 #else

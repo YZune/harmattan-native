@@ -142,7 +142,8 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
     import upstart
     combined = upstart.daily_desktop(meta)
     if combined:
-        require(tree.resolve(RADIOS) == daily_radios(tree.resolve(ORIGINAL)), 'wrong daily radio defaults')
+        defaults = ram_radios if meta['hardware'].get('resident') else daily_radios
+        require(tree.resolve(RADIOS) == defaults(tree.resolve(ORIGINAL)), 'wrong daily radio defaults')
     for name, (source, digest) in PINS.items():
         selected = (enabled or daily or (mobile and name in MOBILE) or (dbus_send and name == 'usr/bin/dbus-send')
                     or (offline and name in (RADIOS, MODULE)))
@@ -160,7 +161,7 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
         import upstart
         defaults = (bluetooth_radios if meta.get('upstart') == upstart.BLUETOOTH_MODE else
                     modem_radios if meta.get('upstart') in upstart.MODEM_MODES else
-                    ram_radios if upstart.offline_ram(meta) else offline_radios)
+                    ram_radios if upstart.offline_desktop(meta) else offline_radios)
         require(not (enabled or mobile or daily) and tree.resolve(RADIOS) == defaults(tree.resolve(ORIGINAL)),
                 'unexpected MCE radio state')
     info = meta.get('hardware') or {}

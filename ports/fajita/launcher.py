@@ -295,6 +295,12 @@ def check_runtime(text, meta):
     if meta.get('probe') in ('transfer', 'appgl', 'drive', 'terminal', 'angrybirds'):
         require(not invokers and not apps and not re.search(r'^BOOSTED ', text, re.M),
                 'unexpected direct-launch invoker dispatch')
+    elif meta.get('power_check') and meta.get('pr13_setup') == 'configured':
+        # The configured desktop starts both network jobs and the five
+        # stock standby apps. The power menu itself must launch nothing.
+        expected = ('conndlgs', 'applifed.x', 'call-history', 'fenix', 'contacts', 'organiser', 'grob')
+        require(sorted(apps.values()) == sorted('usr/bin/'+app for app in expected) and
+                not re.search(r'^BOOSTED ', text, re.M), 'unexpected Power standby dispatch')
     else:
         require(bool(apps) != bool(meta.get('power_check')), 'unexpected replay launch count')
     return dict(service=DAEMON, requests=len(invokers), launches=list(apps.values()))

@@ -471,7 +471,7 @@ class FirstUse(unittest.TestCase):
         valid = meta() | dict(mode='panel', feedback=True, upstart='networks', pr13_setup='configured')
         del valid['probe']
         board.check_mode(valid)
-        self.assertTrue(board.offline_ram(valid))
+        self.assertTrue(board.offline_desktop(valid))
         for change in (dict(probe='feedback'), dict(performance=True), dict(feedback=False),
                        dict(pr13_setup='fresh'), dict(companion=True), dict(pr13_layer='layer'),
                        *(dict(hardware=valid['hardware'] | {key: True})
@@ -1069,7 +1069,7 @@ class Upstart(unittest.TestCase):
             current = candidate | dict(upstart='networks')
             board.check_mode(current)
             self.assertTrue(board.live_icd(current))
-            self.assertFalse(board.offline_ram(current))
+            self.assertFalse(board.offline_desktop(current))
             self.assertFalse(board.bluetooth_jobs(current))
             self.assertFalse(board.live_icd(candidate))
             for change in (dict(pr13_setup='configured'), dict(feedback=False),
