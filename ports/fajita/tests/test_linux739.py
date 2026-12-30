@@ -696,6 +696,13 @@ class RamKernel(unittest.TestCase):
                        dict(hardware=other['hardware'] | dict(wcn739='daily'))):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 verify.compare_ram(candidate, installed, ram, other | change)
+        seed = 'etc/mce/mce-radio-states.ini'
+        def daily(meta, defaults):
+            return meta | dict(hardware=meta['hardware'] | dict(wcn739='daily'),
+                               entries=meta['entries'] | {seed: defaults})
+        self.assertEqual(verify.compare_ram(candidate, daily(installed, 1), ram, daily(other, 1)), len(payload))
+        with self.assertRaisesRegex(ValueError, 'MCE radio defaults'):
+            verify.compare_ram(candidate, daily(installed, 1), ram, daily(other, 2))
         (ram/hardware.NAME).write_bytes(payload[::-1])
         other['hardware']['sha256'] = sha(payload[::-1])
         with self.assertRaisesRegex(ValueError, 'payload bytes'):

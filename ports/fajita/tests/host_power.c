@@ -21,7 +21,13 @@ static int grant, revoked, lost, failed, connected = 1, unsafe;
 #ifdef WCN739_RESIDENT
 static int wlan_request[2] = {22, 23}, contact, local, request, pending = -1;
 #ifdef WCN739_DAILY
-static int cellular, bluetooth;
+static int cellular, bluetooth, wlan;
+static int first = 0x44;
+#define SWITCH_ON first
+#define SWITCH_OFF (first & 0xf0)
+#else
+#define SWITCH_ON 1
+#define SWITCH_OFF 0
 #endif
 static long current = 9000;
 static int guest_access(const char *name, int mode) {
@@ -66,9 +72,11 @@ static int guest_open(const char *name, int mode, ...) {
     }
 #ifdef WCN739_RESIDENT
 #ifdef WCN739_DAILY
-    if (!strcmp(name, "/run/cellular-request") || !strcmp(name, "/run/bluetooth-request")) {
+    if (!strcmp(name, "/run/cellular-request") || !strcmp(name, "/run/bluetooth-request") ||
+        !strcmp(name, "/run/wlan-request")) {
         assert(mode == (O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW));
-        int *item = !strcmp(name, "/run/cellular-request") ? &cellular : &bluetooth;
+        int *item = !strcmp(name, "/run/cellular-request") ? &cellular :
+                    !strcmp(name, "/run/bluetooth-request") ? &bluetooth : &wlan;
         assert(!*item);
         *item = 1;
         return 13;
@@ -160,7 +168,12 @@ static int gauge(struct reading *r, int verbose) {
 #include "../host_power.h"
 
 int main(int argc, char **argv) {
+#ifdef WCN739_DAILY
+    assert(argc == 3);
+    first = !strcmp(argv[2], "cellular") ? 0x22 : !strcmp(argv[2], "bluetooth") ? 0x88 : 0x44;
+#else
     assert(argc == 2);
+#endif
     int normal = !strcmp(argv[1], "normal");
     assert(!strcmp(radio_event("kernel panic - not syncing"), "kernel"));
     assert(!strcmp(radio_event("qcom mss: fatal error received"), "remote"));
@@ -195,15 +208,15 @@ int main(int argc, char **argv) {
     if (failed)
         say("RADIO_LOG event=remote ms=9700\n");
 #ifdef WCN739_RESIDENT
-    pending = 1;
+    pending = SWITCH_ON;
     monitor_host_power();
-    assert(!grant && !request);  /* MCE alone cannot start WLAN. */
+    assert(!grant && !request);  /* MCE alone cannot start any device. */
     contact = 1;
     monitor_host_power();
     assert(!grant && !request);
     if (!strcmp(argv[1], "expired"))
         current += 15000;
-    pending = 1;
+    pending = SWITCH_ON;
     monitor_host_power();
     if (!strcmp(argv[1], "expired") || !strcmp(argv[1], "preview") || lost) {
         say("MODEM awaiting=settings\n");
@@ -214,10 +227,27 @@ int main(int argc, char **argv) {
     assert(!grant && request);
     if (!strcmp(argv[1], "cancel")) {
         contact = 1;
-        pending = 0;
+        pending = SWITCH_OFF;
         monitor_host_power();
         assert(!request);
     }
+#ifdef WCN739_DAILY
+    assert(!wlan && !cellular && !bluetooth);
+    if (!strcmp(argv[1], "peer")) {
+        contact = 1;
+        pending = first == 0x22 ? 0x88 : 0x22;
+        monitor_host_power();
+        assert(!local && request && !cellular && !bluetooth);
+        contact = 1;
+        pending = SWITCH_OFF;
+        monitor_host_power();
+        assert(!local && request && !cellular && !bluetooth);
+        first = first == 0x22 ? 0x88 : 0x22;
+        normal = 1;
+    }
+    if (!strcmp(argv[1], "inflight") || !strcmp(argv[1], "handover"))
+        normal = 1;
+#endif
     say("MODEM awaiting=settings\n");
     if (!strcmp(argv[1], "cancel")) {
         monitor_host_power();
@@ -274,28 +304,57 @@ int main(int argc, char **argv) {
     lost = unsafe = 0;
     monitor_host_power();
     assert(grant == normal && samples <= 1);
+#ifdef WCN739_DAILY
+    assert(!wlan && !cellular && !bluetooth);
+#endif
 #ifndef WITH_WLAN_TRIAL
     assert((strstr(report, "MODEM host_check=1\n") != NULL) == normal);
 #endif
     assert(host_connected() && host_fault() != normal);
     if (normal) {
 #ifdef WCN739_DAILY
+        assert(!wlan && !cellular && !bluetooth);
+        if (!strcmp(argv[1], "inflight")) {
+            contact = 1;
+            pending = SWITCH_OFF;
+            monitor_host_power();
+            assert(revoked && !request && !host_granted && !wlan && !cellular && !bluetooth);
+            return 0;
+        }
+        if (!strcmp(argv[1], "handover")) {
+            int other = first == 0x88 ? 0x44 : 0x88;
+            contact = 1;
+            pending = other;
+            monitor_host_power();
+            contact = 1;
+            pending = SWITCH_OFF;
+            monitor_host_power();
+            assert(!local && request && host_granted && !revoked && !wlan && !cellular && !bluetooth);
+            first = other;
+        }
+        size_t before_ready = strlen(report);
         say("MODEM ready=1 ipa=1 link_down=1 wlfw=1\n");
-        assert(!cellular && !bluetooth);
-        pending = 2;
         monitor_host_power();
-        assert(!cellular && !bluetooth);
+        assert(wlan == (first == 0x44) && cellular == (first == 0x22) && bluetooth == (first == 0x88));
+        /* A later contact need not find the handshake in the rotating log. */
+        report[before_ready] = 0;
+        current += 1800000;
+        int next = first == 0x88 ? 0x22 : 0x88;
+        pending = next;
+        monitor_host_power();
+        assert(wlan + cellular + bluetooth == 1); /* no reuse of the first contact */
         contact = 1;
-        pending = 8;
+        pending = next;
         monitor_host_power();
-        assert(!cellular && bluetooth);
-        pending = 2;
-        monitor_host_power();
-        assert(!cellular);
+        assert(!local && wlan + cellular + bluetooth == 2);
         contact = 1;
-        pending = 2;
+        pending = next;
         monitor_host_power();
-        assert(cellular && bluetooth);
+        assert(!local && wlan + cellular + bluetooth == 2); /* no duplicate marker */
+        contact = 1;
+        pending = wlan ? 0x22 : 0x44;
+        monitor_host_power();
+        assert(!local && wlan && cellular && bluetooth && grant == 1 && !revoked);
 #endif
 #ifdef WCN739_DRIVER
         say("WLAN inserting=7\nRADIO_LOG event=ath_qmi ms=10000\n");

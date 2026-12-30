@@ -64,6 +64,9 @@ def select_mobile(retail, *, daily=False, bluetooth=False):
     retail.include(DNS_SOURCE, DNS, executable=True)
     for name in (*WEB_PLUGINS, wcn_settings.GPRS_IAP):
         retail.include('/'+name, executable=True)
+    if daily and bluetooth:
+        for name in wcn_settings.BLUETOOTH:
+            retail.include('/'+name, executable=name.endswith('.so'))
 
 
 def select(retail, *, web=False, settings=False):
@@ -90,7 +93,15 @@ def modem_radios(data):
     return data.replace(b'WLANRadioState=true', b'WLANRadioState=false')
 
 
-def daily_radios(data):
+def independent_radios(tree, meta):
+    # Retained images predate the per-device requests and RAM state seed.
+    if (meta.get('hardware') or {}).get('wcn739') != 'daily':
+        return False
+    init = tree.resolve('init')
+    return b'/run/wlan-request' in init or b'/var/lib/mce/radio_states.online' in init
+
+
+def legacy_daily_radios(data):
     modem_radios(data)  # checks the locked source and cellular/WLAN defaults
     return data.replace(b'BluetoothRadioState=false', b'BluetoothRadioState=true')
 
@@ -137,13 +148,20 @@ def policy(rules):
 
 
 def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
-    mobile = (meta.get('hardware') or {}).get('wcn739') in ('mobile', 'daily')
-    daily = (meta.get('hardware') or {}).get('wcn739') == 'daily'
     import upstart
+    info = meta.get('hardware') or {}
+    mobile = info.get('wcn739') in ('mobile', 'daily')
+    daily = info.get('wcn739') == 'daily'
     combined = upstart.daily_desktop(meta)
+    local = combined and info.get('resident') is True
+    current = combined and independent_radios(tree, meta)
     if combined:
-        defaults = ram_radios if meta['hardware'].get('resident') else daily_radios
+        defaults = ram_radios if local or current else legacy_daily_radios
         require(tree.resolve(RADIOS) == defaults(tree.resolve(ORIGINAL)), 'wrong daily radio defaults')
+        init = tree.resolve('init')
+        require(all((b'/var/lib/mce/radio_states.'+suffix in init) == (current and not local)
+                    for suffix in (b'online', b'offline')) and
+                (b'/run/wlan-request' in init) == (current and local), 'wrong daily MCE boot request')
     for name, (source, digest) in PINS.items():
         selected = (enabled or daily or (mobile and name in MOBILE) or (dbus_send and name == 'usr/bin/dbus-send')
                     or (offline and name in (RADIOS, MODULE)))
@@ -154,17 +172,15 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
             require(meta['sources'].get(key) == dict(source=source, sha256=digest) and
                     tree.rows[key].mode == stat.S_IFREG | (0o755 if executable else 0o644) and
                     sha(tree.resolve(key)) == digest, 'changed PR1.3 station input '+name)
-    resident = enabled and (meta.get('hardware') or {}).get('resident') is True
+    resident = enabled and info.get('resident') is True
     require((CLIENT in tree.rows) == (enabled and not resident) and (HOOK in tree.rows) == (enabled or daily) and (RADIOS in tree.rows) == (enabled or mobile or offline),
             'wrong WLAN radio or lease setup')
     if offline:
-        import upstart
         defaults = (bluetooth_radios if meta.get('upstart') == upstart.BLUETOOTH_MODE else
                     modem_radios if meta.get('upstart') in upstart.MODEM_MODES else
                     ram_radios if upstart.offline_desktop(meta) else offline_radios)
         require(not (enabled or mobile or daily) and tree.resolve(RADIOS) == defaults(tree.resolve(ORIGINAL)),
                 'unexpected MCE radio state')
-    info = meta.get('hardware') or {}
     settings = info.get('wcn_settings', False)
     context = settings or mobile
     for name, digest in MCE_CONTEXT.items():
@@ -178,8 +194,13 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
     if mobile:
         mode = tree.resolve('usr/lib/libfajita-mode-input.so')
         from core.pr13.upstart import WLAN_JOB
-        permit = b'/run/host-power-once' if WLAN_JOB in tree.rows else b'/run/mobile-online'
-        require(all(key in mode for key in (permit, b'req_radio_states_change', b'wcn_radio_init')),
+        if local and current:
+            require(b'/run/wcn-contact' in mode and b'/run/wcn-local' in mode and
+                    b'/run/host-power-once' not in mode, 'wrong local MCE input')
+        else:
+            permit = b'/run/host-power-once' if WLAN_JOB in tree.rows else b'/run/mobile-online'
+            require(permit in mode, 'missing paired MCE permit')
+        require(all(key in mode for key in (b'req_radio_states_change', b'wcn_radio_init')),
                 'missing cellular MCE mask check')
     if enabled:
         mode = tree.resolve('usr/lib/libfajita-mode-input.so')

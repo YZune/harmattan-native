@@ -11,7 +11,7 @@
 
 两种会话都由 [PR1.3 原版 Upstart](upstart.zh-CN.md) 管理两条总线、桌面、设备锁和网络组。Upstart 启动 `bluetoothd` 和 `icd2`，沿已完成首启设置的路径运行到 `INIT_DONE`。日常版向 SSC 和 CSNet 提供真实基带状态。[实体基带诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)另行验证掉网与重新注册。移植过程见 [PR1.3 差异审计](pr13-audit.zh-CN.md)、[只读文件系统实验](pr13-layer.zh-CN.md)和[移植方案](../../docs/pr13-port-plan.zh-CN.md)。
 
-[硬件指南](hardware.zh-CN.md)介绍配对、显示、音频和[独立无线诊断](hardware.zh-CN.md#配对的-739-无线诊断)。[Wi-Fi 公网检查](hardware.zh-CN.md#公网检查)需另行启用。USB 网络和麦克风实验仍禁用。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，曾有三次会话在基带启动后进入 Qualcomm CrashDump Mode。请遵守[真机边界](#真机边界)。RAM 启动不能安装 ROM。新[常驻构建](hardware.zh-CN.md#常驻版联网)包含 WLAN，开机时 Wi-Fi 关闭。
+[硬件指南](hardware.zh-CN.md)介绍配对、显示、音频和[独立无线诊断](hardware.zh-CN.md#配对的-739-无线诊断)。[Wi-Fi 公网检查](hardware.zh-CN.md#公网检查)需另行启用。USB 网络和麦克风实验仍禁用。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，曾有三次会话在基带启动后进入 Qualcomm CrashDump Mode。请遵守[真机边界](#真机边界)。RAM 启动不能安装 ROM。新[常驻构建](hardware.zh-CN.md#常驻版联网)开机时 Wi-Fi、蜂窝和蓝牙均关闭，任一设备的 MCE 请求均可触发共用驱动启动。
 
 [常驻桌面](resident.zh-CN.md)使用当前的 A 启动链。电源菜单只能从桌面的「电源管理」图标打开。长按实体键不会调出这个菜单。设备专用安装器和 RAM 启动器分开，临时验证不改变已安装的旧版本。
 

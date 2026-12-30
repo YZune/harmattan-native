@@ -1826,6 +1826,12 @@ def compare_ram(candidate, meta, ram, other):
             'expected the matching configured RAM desktop and ROM build')
     for key in ('chinese', 'retail_sha256', 'sources', 'system_files'):
         require(meta[key] == other[key], 'different desktop '+key)
+    # The current daily pair shares its MCE defaults. Only the explicit
+    # paired session seeds volatile state before the retail plugin starts.
+    if upstart.daily_desktop(meta):
+        from wcn_station import RADIOS
+        require(RADIOS in meta['entries'] and meta['entries'][RADIOS] == other['entries'].get(RADIOS),
+                'different MCE radio defaults')
     def jobs(build):
         return {p: entry for p, entry in build['entries'].items() if p.startswith('etc/board-')}
     projected = jobs(meta)

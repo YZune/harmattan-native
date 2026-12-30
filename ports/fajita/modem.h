@@ -325,8 +325,14 @@ static int radio_health(struct radio_inputs *in, enum radio_stage stage, int qui
     }
 #endif
 #ifdef WCN739_DAILY
-    if (stage == RADIO_RUNNING)
-        mask = 0; /* wlancond owns flags after the guarded driver start. */
+    /* Association, carrier and IFF_UP stay forbidden until this radio's
+     * own handoff. A shared permit alone never authorizes wlancond. */
+    if (stage == RADIO_RUNNING
+#ifdef WCN739_RESIDENT
+        && !access("/run/wlan-request", F_OK)
+#endif
+    )
+        mask = 0;
 #endif
 #ifdef WCN739_STATION
     if (wcn_listener) {

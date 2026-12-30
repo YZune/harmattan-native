@@ -284,10 +284,16 @@ static void monitor_hardware(void) {
         monitor_host_power();
 #ifdef WCN739_DAILY
     if (hardware_service > 0 && host_granted && !host_fault()) {
-        extern int up_wlan_ready(const void *, size_t);
-        int result = up_wlan_ready(report, used);
-        if (result)
-            say(result > 0 ? "MOBILE wlan-ready\n" : "MODEM failed=wlan-event\n");
+        if (daily_driver_ready
+#ifdef WCN739_RESIDENT
+            && !access("/run/wlan-request", F_OK)
+#endif
+        ) {
+            extern int up_wlan_ready(void);
+            int result = up_wlan_ready();
+            if (result)
+                say(result > 0 ? "MOBILE wlan-ready\n" : "MODEM failed=wlan-event\n");
+        }
         extern unsigned up_daily_readback(unsigned *, const void *, size_t);
         static unsigned observed;
         unsigned check = up_daily_readback(&observed, report, used);

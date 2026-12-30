@@ -35,7 +35,7 @@
 | [日常 RAM 版](ports/fajita/hardware.zh-CN.md#wi-fi中国移动蜂窝数据和-volte) | `bundle-daily` 加 RMNET 和蓝牙模块 | 单一配对镜像包含蓝牙和 Wi-Fi，无卡启动由软件测试覆盖。卡槽 1 有就绪的中国移动 USIM 时可用 CMNET、VoLTE 来电和实验性短信。短信可能产生费用，历史记录仅存于 RAM。 |
 | [独立电话诊断](ports/fajita/hardware.zh-CN.md#配对的-739-无线诊断) | `bundle-diagnostic` 加锁定的 `rmnet.ko` | 外呼（`phone`）和来电（`incoming`）分别使用独立的配对 RAM 会话。每次实网测试都需要明确授权。 |
 | 常驻加 `--offline` | `bundle-offline` | 12 月 22 日安装的桌面已有人工实测。 |
-| [常驻联网](ports/fajita/hardware.zh-CN.md#常驻版联网) | `bundle-daily` | 新 `--resident` 桌面默认选择此包，**开机时 Wi-Fi 关闭**。仅完成离线核验。 |
+| [常驻联网](ports/fajita/hardware.zh-CN.md#常驻版联网) | `bundle-daily` | 新 `--resident` 桌面开机时 Wi-Fi、蜂窝和蓝牙均关闭。已通过离线校验，尚待交互和安装后验证。 |
 
 USB ROM 和电源演练不能启动无线设备。[旧无线试验](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)继续停用。
 

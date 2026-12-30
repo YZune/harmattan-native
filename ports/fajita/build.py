@@ -732,8 +732,7 @@ def assemble(args, stack):
                 feedback.install(tree)
             retail_ui.sysuid.install(tree)
             if daily:
-                defaults = wcn_station.ram_radios if resident_mode else wcn_station.daily_radios
-                tree.file(wcn_station.RADIOS, defaults(tree.resolve(wcn_station.ORIGINAL)))
+                tree.file(wcn_station.RADIOS, wcn_station.ram_radios(tree.resolve(wcn_station.ORIGINAL)))
             elif boot_jobs and not wireless:
                 defaults = (wcn_station.bluetooth_radios if bluetooth else wcn_station.modem_radios if wcn
                             else wcn_station.ram_radios if offline else wcn_station.offline_radios)

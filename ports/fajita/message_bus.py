@@ -89,10 +89,13 @@ def select(retail):
         retail.include(PIN[name][0], name)
 
 
-def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None, managed=False):
+def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None, managed=False, radio_settings=False):
     """Keep the original system transport, limits and default-deny policy.
     No Aegis, privileged service helper or unrelated system.d services here."""
     require(not settings or station, 'WLAN settings require a real station')
+    require(not radio_settings or (managed and mobile and phone and networks and bluetooth and
+                                   cell and hal and setup == 'configured'),
+            'local radio controls require the daily network group')
     require(sha(original) == PIN[ORIGINAL][1], 'changed system bus configuration')
     bus = ET.fromstring(original)
     for child in list(bus):
@@ -143,6 +146,15 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
         if bluetooth:
             ET.SubElement(policy, 'allow', send_type='method_call', send_destination='org.bluez',
                           send_interface='org.bluez.Adapter', send_member='GetProperties')
+    if radio_settings:
+        # The stock Bluetooth widget looks up the adapter before using MCE.
+        ET.SubElement(policy, 'allow', send_type='method_call', send_destination='org.bluez',
+                      send_path='/', send_interface='org.bluez.Manager', send_member='DefaultAdapter')
+        # Cellular::SystemControl::setPower uses SSC. The retail daemon
+        # requests bit 2 through the same MCE filter as the other switches.
+        ET.SubElement(policy, 'allow', send_type='method_call', send_destination='com.nokia.SSC.Modem',
+                      send_path='/com/nokia/ssc/modem', send_interface='com.nokia.SSC.Modem',
+                      send_member='RequestRadio')
     if setup:
         require(networks, 'dialogs require the original network group')
         if not mobile:
@@ -234,7 +246,7 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
 def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None):
     tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
                                  station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=setup,
-                                 managed=mobile and phone and networks))
+                                 managed=mobile and phone and networks, radio_settings=mobile and bluetooth))
     tree.directory('var/run/dbus')
 
 
@@ -281,7 +293,8 @@ def verify(tree, meta):
         activation.add(original.EAP_SERVICE)
     require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
                                                station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=meta.get("pr13_setup"),
-                                               managed=original.WLAN_JOB in tree.rows) and
+                                               managed=original.WLAN_JOB in tree.rows,
+                                               radio_settings=wcn_station.independent_radios(tree, meta)) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
             activation, 'unexpected system bus or activation policy')

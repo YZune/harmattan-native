@@ -253,8 +253,10 @@ static int host_fault(void) {
 }
 
 static int host_granted;
-#if defined(WCN739_RESIDENT) && defined(WCN739_DAILY)
-static int local_driver_ready;
+#ifdef WCN739_DAILY
+/* Preserve readiness across installed report rotations, including when
+ * the WLAN switch is used long after a different device started first. */
+static int daily_driver_ready;
 #endif
 
 static void revoke_host_power(void) {
@@ -278,13 +280,33 @@ static int host_permit(void) {
 }
 
 #ifdef WCN739_RESIDENT
-/* The display bridge records only contacts from the physical touch
- * controller. MCE separately validates a WLAN-only change on D-Bus.
- * Neither a contact nor an unpaired USB message can request power. */
+#if defined(WCN739_DAILY) && defined(INSTALLED_DESKTOP)
+struct radio_requests { unsigned char wanted, issued; };
+extern int up_radio_poll(struct radio_requests *, unsigned char, int, int, int (*)(const char *, int));
+
+static int radio_marker(const char *path, int create) {
+    if (create) {
+        int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
+        if (fd < 0 || close(fd))
+            return 0;
+    } else if (unlink(path))
+        return 0;
+    if (!strcmp(path, "/run/wcn-request"))
+        say(create ? "WCN_DESK switch=1\n" : "WCN_DESK switch=0\n");
+    return 1;
+}
+#endif
+
+/* The display bridge records physical contacts. The authenticated MCE
+ * peer supplies a single checked change. Neither alone authorizes power. */
 static int resident_request(void) {
     static long until;
+#ifndef WCN739_DAILY
     static int accepted;
-    if (wlan_request[0] < 0 || !access("/run/wcn-connected", F_OK))
+    if (!access("/run/wcn-connected", F_OK))
+        return 1;
+#endif
+    if (wlan_request[0] < 0)
         return 1;
     long now = ms();
     if (!unlink("/run/wcn-contact")) {
@@ -303,27 +325,33 @@ static int resident_request(void) {
     }
     unsigned char state;
     ssize_t n = read(wlan_request[0], &state, 1);
+#ifdef WCN739_DAILY
+    if (n == 1) {
+        if (!state)
+            return 0;
+        if (!until)
+            state = 0;
+        else {
+            if (unlink("/run/wcn-local"))
+                return 0;
+            until = 0;
+        }
+    } else if (n < 0 && (errno == EAGAIN || errno == EINTR))
+        state = 0;
+    else
+        return 0;
+#ifdef INSTALLED_DESKTOP
+    static struct radio_requests radios;
+    return up_radio_poll(&radios, state, host_granted, daily_driver_ready, radio_marker);
+#else
+    /* Never link the installed marker writer into a USB rehearsal. */
+    if (state)
+        say("WCN_DESK preview=1\n");
+    return 1;
+#endif
+#else
     if (n < 0)
         return errno == EAGAIN || errno == EINTR;
-#ifdef WCN739_DAILY
-    if (n == 1 && (state == 2 || state == 8)) {
-        if (!accepted || !host_granted || !until)
-            return 1;
-        if (unlink("/run/wcn-local"))
-            return 0;
-        until = 0;
-#ifdef INSTALLED_DESKTOP
-        const char *path = state == 2 ? "/run/cellular-request" : "/run/bluetooth-request";
-        int fd = open(path, O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
-        return fd < 0 ? errno == EEXIST : !close(fd);
-#else
-        return 0;
-#endif
-    }
-    /* Once ready, the PR1.3 services own interface state. */
-    if (n == 1 && local_driver_ready)
-        return state <= 1;
-#endif
     if (n != 1 || state > 1)
         return 0;
     if (!state && accepted) {
@@ -353,6 +381,7 @@ static int resident_request(void) {
     say("WCN_DESK preview=1\n");
 #endif
     return 1;
+#endif
 }
 #endif
 
@@ -365,12 +394,16 @@ static void monitor_host_power(void) {
         say("RADIO_LOG lost=1\n");
         return;
     }
-#ifdef WCN739_RESIDENT
 #ifdef WCN739_DAILY
-    if (host_granted && strstr(report, "\nMODEM ready=1 ipa=1 "))
-        local_driver_ready = 1;
+    extern int up_daily_ready(const char *);
+    if (host_granted && !daily_driver_ready)
+        daily_driver_ready = up_daily_ready(report);
 #endif
+#ifdef WCN739_RESIDENT
+    if (host_granted && (!host_connected() || host_fault()))
+        return;
     if (!resident_request()) {
+        revoke_host_power();
         stopped = 1;
         say("WCN_DAEMON failed=1\n");
         return;

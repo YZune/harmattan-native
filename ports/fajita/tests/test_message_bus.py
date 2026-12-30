@@ -42,6 +42,8 @@ class MessageBus(unittest.TestCase):
                 self.assertEqual(owners.count('org.bluez'), int(hw is unified))
                 if hw is unified:
                     self.assertEqual(owners.count('com.nokia.icd_ui'), 1)
+                self.assertFalse(policy.findall('allow[@send_member="DefaultAdapter"]'))
+                self.assertFalse(policy.findall('allow[@send_member="RequestRadio"]'))
                 # D-Bus uses the last applicable rule. Only the paired
                 # MCE method may override the general radio restriction.
                 routes = policy.findall('*[@send_member="req_radio_states_change"]')
@@ -51,6 +53,20 @@ class MessageBus(unittest.TestCase):
                 self.assertEqual(routes[-1].get('send_interface'), 'com.nokia.mce.request')
                 with self.assertRaises(ValueError):
                     bus.system_bus(original, cell=True, hal=False, **hw)
+            with self.assertRaisesRegex(ValueError, 'daily network group'):
+                bus.system_bus(original, cell=True, hal=True, radio_settings=True, **unified)
+            settings = ET.fromstring(bus.system_bus(original, cell=True, hal=True, managed=True,
+                                                    radio_settings=True, **unified)).find('policy')
+            lookup = settings.findall('allow[@send_member="DefaultAdapter"]')
+            self.assertEqual([dict(r.attrib) for r in lookup], [
+                dict(send_type='method_call', send_destination='org.bluez', send_path='/',
+                     send_interface='org.bluez.Manager', send_member='DefaultAdapter')])
+            self.assertFalse(settings.findall('allow[@send_interface="org.bluez.Adapter"][@send_member="SetProperty"]'))
+            modem = settings.findall('allow[@send_destination="com.nokia.SSC.Modem"]')
+            self.assertEqual([dict(r.attrib) for r in modem if r.get('send_member') != 'GetProperties'], [
+                dict(send_type='method_call', send_destination='com.nokia.SSC.Modem',
+                     send_path='/com/nokia/ssc/modem', send_interface='com.nokia.SSC.Modem',
+                     send_member='RequestRadio')])
             for policy in (phone, mobile, cellular):
                 self.assertNotIn(b'com.nokia.csd.SMS', ET.tostring(policy))
                 self.assertNotIn(b'com.nokia.SMS.Ring', ET.tostring(policy))
