@@ -31,6 +31,12 @@ class Bluetooth(unittest.TestCase):
         self.assertEqual(list(bt.files(False)), ['modules/'+name+'.ko' for name in
                                                 ('rfkill', 'ecc', 'ecdh_generic', 'bluetooth')])
         self.assertEqual(len(bt.files(True)), 10)
+        extra = bt.extra(True, wlan=True)
+        self.assertEqual(set(bt.names(True)) - set(extra), {'rfkill', 'pwrseq-qcom-wcn'})
+        self.assertFalse(set(extra) & set(wcn739.WLAN))
+        self.assertEqual(extra, tuple(n for n in bt.names(True) if n not in wcn739.WLAN))
+        self.assertEqual(set(bt.files(True))-set(bt.files(True, wlan=True)),
+                         {'modules/rfkill.ko', 'modules/pwrseq-qcom-wcn.ko'})
         self.assertEqual(bt.names(True)[-1], 'hci_uart')
         for name in bt.names(True):
             with self.assertRaises(ValueError):
@@ -49,11 +55,13 @@ class Bluetooth(unittest.TestCase):
     def test_two_reads_and_order(self):
         owners = {upstart.CELL: (90, 10), upstart.BLUETOOTH: (101, 20), upstart.ICD: (110, 21)}
 
-        def verify(text, radio):
+        def verify(text, radio, *, daily=False):
             def once(prefix, pattern):
                 values = re.findall('^'+re.escape(prefix)+'(.*)$', text, re.M)
                 self.assertEqual(len(values), 1)
                 return re.fullmatch(pattern, values[0])
+            if daily:
+                return upstart.wireless_receipt(text, owners, lambda *args: 21, once, daily=True, bluetooth=radio)
             return upstart.network_receipt(text, owners, lambda *args: 21, once,
                                            cellular=radio, bluetooth=radio)
 
@@ -68,6 +76,20 @@ class Bluetooth(unittest.TestCase):
             valid = (drivers+'FIFO VIDEO_END=1\n'+samples+'NETWORK event=21.18 NETWORKS_STARTED\n'
                      'NETWORK phase=started '+reply+'[OK] Networks final rc=0\nNETWORK phase=final '+
                      reply+'CELL cell=2 lock=1 done=20.14\n')
+            if radio:
+                drivers_once = ''.join(f'module /modules/{n}.ko loaded\n' for n in bt.extra(True, wlan=True))
+                wifi = valid.replace(drivers, drivers_once).replace('active=0 wlancond=0 context=disconnected', 'wlancond=1')
+                for card, events in [(True, 'MOBILE profile\nMOBILE icd2\nMOBILE libconic\n'),
+                                     (False, 'MOBILE wlan-started\nBASEBAND cellular=absent\n')]:
+                    live = wifi.replace('NETWORK event=', events+'NETWORK event=')
+                    receipt = verify(live, True, daily=True)
+                    self.assertTrue(receipt['powered'])
+                    self.assertEqual(receipt['gprs'], card)
+                    for bad in [live.replace('powered=1', 'powered=0', 1),
+                                live.replace('icd=21', 'icd=20', 1),
+                                live.replace('wlancond=1', 'wlancond=0', 1),
+                                live.replace(drivers_once, drivers), live.replace(events, '')]:
+                        self.assertRaises(ValueError, verify, bad, True, daily=True)
             result = verify(valid, radio)
             self.assertEqual(result['delay_ms'], 1040)
             self.assertEqual(result['powered'], radio)

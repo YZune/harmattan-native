@@ -138,7 +138,8 @@ static void station_user(const char *exe) {
 #ifdef PR13_NETWORKS
     if (!strcmp(exe, "/usr/sbin/bluetoothd"))
         caps = (1u << 12) | (1u << 13); /* HCI control and raw sockets */
-#else
+#endif
+#if !defined(PR13_NETWORKS) || defined(PR13_LIVE_ICD)
     if (!strcmp(exe, "/usr/sbin/wlancond") || !strcmp(exe, "/usr/bin/eapd.real"))
         caps = (1u << 12) | (1u << 13); /* NET_ADMIN, NET_RAW */
     if (!strcmp(exe, "/usr/sbin/icd2"))

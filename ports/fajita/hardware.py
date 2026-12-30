@@ -44,6 +44,15 @@ DAILY_ZH_RAW = (MOBILE_RAW + CHINESE_FONT_SIZE + CHINESE_IME_PIN['size']
                 + sum(pin['size'] for pin in retail_ui.RESIDENT_LATE.values()))
 
 
+def daily_extra():
+    # The merged pack adds the startup data (including locales and tutorial
+    # assets), its late binaries and only the non-shared Bluetooth drivers.
+    from core.pr13 import first_use
+    assets = sum(n for k, (_, n, _) in first_use.INPUTS.items()
+                 if k.startswith(desktop_resource_dirs(False, 'configured')) and k not in first_use.LATE)
+    return assets + first_use.EXTRA_BYTES + sum(size for size, _ in bluetooth739.files(True, wlan=True).values())
+
+
 def daily_zh(stage, resources, upstart_feedback, live_icd=False):
     # Earlier station images still carry the IME in the boot ramdisk.
     return (stage == 'daily' or (stage == 'station' and live_icd)) and upstart_feedback and CHINESE_FONT in (resources or {})
@@ -53,9 +62,11 @@ def raw_limit(stage, desktop, setup, resources, upstart_feedback, *, live_icd=Fa
     if daily_zh(stage, resources, upstart_feedback, live_icd):
         require(resources[CHINESE_FONT] == dict(size=CHINESE_FONT_SIZE, sha256=CHINESE_FONT_SHA256),
                 'wrong PR1.3 Chinese font')
-        return DAILY_ZH_RAW if stage == 'daily' else DESKTOP_RAW + CHINESE_IME_PIN['size']
+        if stage == 'daily':
+            return DAILY_ZH_RAW + (daily_extra() if setup else 0)
+        return DESKTOP_RAW + CHINESE_IME_PIN['size']
     size = MOBILE_RAW if stage in wcn739.CELLULAR_WLAN else DESKTOP_RAW if desktop else MAX_RAW
-    return size + setup_bytes(setup)
+    return size + (daily_extra() if setup and stage == 'daily' else setup_bytes(setup))
 
 
 
@@ -296,7 +307,12 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
             for module in modules:
                 filename = module+'.ko'
                 if module == 'rmnet':
-                    data = (cache/filename).read_bytes()
+                    module_path = cache/filename
+                    if modem_check == 'daily' and not module_path.exists():
+                        # build_linux739 exports modules beside bundle/kernel.tar's directory.
+                        module_path = kernel.parent.parent/filename
+                        require(module_path.is_file(), 'Build the WCN settings bundle with --rmnet --bluetooth')
+                    data = module_path.read_bytes()
                     require(len(data) == wcn739.RMNET_SIZE, 'wrong rmnet size')
                 else:
                     data = kernel_module(archive, names, pin, module)
@@ -375,6 +391,40 @@ def check_resources(tree, resources, sources, *, game=False, setup=None):
                 'wrong desktop resource '+name)
 
 
+DAILY_DECODER = 'xl/lib/libzstd.so.1'
+
+
+def daily_pack(data, limit, *, decode=False):
+    """One bounded, size-bearing Zstandard frame. The USB digest covers it all."""
+    import ctypes as c
+    import ctypes.util
+
+    path = ctypes.util.find_library('zstd')
+    require(path, 'install libzstd for the daily RAM desktop')
+    lib = c.CDLL(path)
+    src = [c.c_char_p, c.c_size_t]
+    dest = [c.c_void_p, c.c_size_t]
+    if decode:
+        lib.ZSTD_findFrameCompressedSize.argtypes = src
+        lib.ZSTD_findFrameCompressedSize.restype = c.c_size_t
+        lib.ZSTD_getFrameContentSize.argtypes = src
+        lib.ZSTD_getFrameContentSize.restype = c.c_uint64
+        size = lib.ZSTD_getFrameContentSize(data, len(data))
+        require(0 < size <= limit and lib.ZSTD_findFrameCompressedSize(data, len(data)) == len(data),
+                'wrong daily frame length')
+        buf = c.create_string_buffer(size)
+        lib.ZSTD_decompress.argtypes = dest + src
+        lib.ZSTD_decompress.restype = c.c_size_t
+        require(lib.ZSTD_decompress(buf, size, data, len(data)) == size, 'bad daily frame')
+        return buf.raw
+    buf = c.create_string_buffer(limit)
+    lib.ZSTD_compress.argtypes = dest + src + [c.c_int]
+    lib.ZSTD_compress.restype = c.c_size_t
+    size = lib.ZSTD_compress(buf, limit, data, len(data), 12)
+    require(0 < size <= limit, 'compressed daily desktop exceeds hardware limit')
+    return buf[:size]
+
+
 def desktop_gzip(raw, limit):
     """Compress the original PR1.3 resources within the desktop memory budget."""
     import ctypes as c
@@ -437,7 +487,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
         if 'etc/modules.camera' in tree.rows:
             selected.extend(camera739.paths(True))
         if bt_stack:
-            selected.extend(bluetooth739.files(bluetooth))
+            selected.extend(bluetooth739.files(bluetooth, wlan=wcn == 'daily'))
         selected.extend(sensors.PACK)
         selected.extend(retail_ui.desktop_files(station_rom=resident and wcn == 'station',
                                                 daily_zh=daily_zh(wcn, resources, upstart_feedback, live_icd),
@@ -447,6 +497,8 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
         import compositor
         selected.extend(compositor.DRIVERS)
         selected.extend(sorted(resources or {}))
+    if wcn == 'daily' and setup:
+        selected.remove(DAILY_DECODER)
     records = [(name, tree.rows.pop(name).data) for name in selected]
     raw = b''.join(data for _, data in records)
     limit = rom.MAX_WIRE if resident else RAM_DESKTOP_WIRE if retail else MAX_WIRE
@@ -454,6 +506,8 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     require(0 < len(raw) <= maximum, f'hardware pack too large: {len(raw)} bytes, limit {maximum}')
     if resident and wcn:
         wire = resident_xz.compress(raw, limit)
+    elif wcn == 'daily' and setup:
+        wire = daily_pack(raw, limit)
     elif retail:
         wire = (cache.hardware(raw, limit, desktop_gzip) if cache else desktop_gzip(raw, limit))
     else:
@@ -901,16 +955,17 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
                 b'/xl/lib/ca-certificates.crt' in reader, 'incomplete HTTPS reader')
     # Radio-free builds must also exclude all modem-specific inputs from the
     # root image, including files outside the transport descriptor.
+    combined = stage == 'daily' and setup
     if not wifi:
         forbidden = set(paths(True)) - set(paths(False))
         if wcn739.resident(info):
-            # The authenticated ROM envelope is decompressed before any pack file exists.
+            # The authenticated payload is decoded before any pack file exists.
             name = 'xl/lib/liblzma.so.5'
             forbidden.remove(name)
             item = tree.rows.get(name)
             require(item and item.mode == stat.S_IFREG | 0o755 and
                     pins['files'][name]['size'] == len(item.data) and sha(item.data) == pins['files'][name]['sha256']
-                    and b'lzma_stream_buffer_decode' in tree.resolve('bin/load-pack'), 'wrong resident XZ decoder')
+                    and b'lzma_stream_buffer_decode' in tree.resolve('bin/load-pack'), 'wrong XZ decoder')
         require(not forbidden.intersection(tree.rows),
                 'wireless input in a radio-free image')
     if not embedded:
@@ -918,6 +973,8 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
         limit = raw_limit(stage, info.get('desktop'), setup, resources, upstart_feedback, live_icd=live_icd)
         if wcn739.resident(info):
             raw = resident_xz.decompress(wire, limit)
+        elif combined:
+            raw = daily_pack(wire, limit, decode=True)
         else:
             stream = zlib.decompressobj(31)
             raw = stream.decompress(wire, limit + 1)
@@ -927,6 +984,12 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     selected = paths(wifi, usb_network, check or stage, scan_only=scan or driver, connection_only=connection,
                      desktop=info.get('desktop', False), wcd_common=wcd, web=info.get('wcn_web', False),
                      interactive=info.get('wcn_interactive', False) or wcn739.resident(info))
+    if combined:
+        selected.remove(DAILY_DECODER)
+        decoder = tree.rows.get(DAILY_DECODER)
+        require(decoder and decoder.mode == stat.S_IFREG | 0o755 and
+                sha(decoder.data) == pins['files'][DAILY_DECODER]['sha256'] and
+                b'ZSTD_decompress' in tree.resolve('bin/load-pack'), 'wrong daily Zstandard decoder')
     if board_check and board_check.get('nl80211'):
         selected.extend(REGDB)
     for name in selected:
@@ -962,7 +1025,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             offset += length
     if board_check and board_check.get('bt_stack'):
         require(info.get('desktop') and not embedded, 'invalid Bluetooth extension')
-        for name, (size, digest) in bluetooth739.files(board_check.get('bluetooth')).items():
+        for name, (size, digest) in bluetooth739.files(board_check.get('bluetooth'), wlan=stage == 'daily').items():
             data = raw[offset:offset+size]
             require(name not in tree.rows and len(data) == size and sha(data) == digest,
                     'wrong Bluetooth input '+name)
@@ -1386,6 +1449,11 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
         # The dedicated Upstart image starts during HAL initialization.
         # Keep every desktop and audio check, now after the radio handshake.
         desktop = before
+        if mode == 'daily' and '\nUP end=session\n' not in before:
+            require(all(tag in before for tag in ('\nCONTROLS ready=1\n', '\nPACK result=0\n',
+                    '\nDSP running=1 card=1 control=1 pd=1 tftp=1\n')) and
+                    '\nUP end=session\n' in text and '\nTRANSITION ' not in text, 'wrong daily radio startup')
+            desktop = text
         if early_cell:
             require(mode == 'online' and '\nUP end=session\n' not in before and
                     all(tag in before for tag in ('\nCONTROLS ready=1\n', '\nPACK result=0\n',
@@ -1441,7 +1509,7 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
         minimum = 120000 if local else (seconds-60)*1000 if mode in HOST_CHECKS or dedicated else 30000
     require(events[:len(expected)] == expected and
             re.search(r'^AUDIO pcm=2 rate=48000 frames=[1-9]\d* drained=[1-9]\d*$',
-                      text if early_cell else text.partition('\n'+modem)[0], re.M),
+                      text if early_cell or mode == 'daily' else text.partition('\n'+modem)[0], re.M),
             'incomplete modem check or missing audio drain')
     times = []
     for line in events[len(expected):]:

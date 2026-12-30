@@ -94,7 +94,13 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
     require(not rf or activation, 'RF samples outside activation')
     expected = 25 if online else 23 if rf else 17 if activation else 15
     retries = 0
-    if daily:
+    absent = daily and 'cellular=absent' in rows
+    if absent:
+        # Only the early and late DMS/NAS reads remain, with an explicit
+        # no-subscription decision in place of the registration snapshot.
+        require(data and online and len(rows) == text.count('BASEBAND') == expected + 1 - 5,
+                'wrong daily no-card records')
+    elif daily:
         require(data and online and len(rows) == text.count('BASEBAND'), 'wrong daily stream')
         # IMS and CMNET share one negotiated data format. Validate only the
         # events actually owned by the IPv4 client.
@@ -175,7 +181,7 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
     if data:
         banner += ' data=1'
     require(rows[0] == banner
-            and rows[cursor] == 'snapshot=1' and rows[-1] == 'stable=1', 'incomplete baseband snapshot')
+            and rows[cursor] == ('cellular=absent' if absent else 'snapshot=1') and rows[-1] == 'stable=1', 'incomplete baseband snapshot')
     suffix = ' wlfw=1' if daily else ' wlfw=1 wlan_down=1' if mobile else ''
     first = f'\nMODEM monitor running=1 rmtfs=1 ipa=1 link_down=1{suffix} ms=0\n'
     require(first in text and text.index(first) < text.index('\nBASEBAND '+banner+'\n')
@@ -185,7 +191,14 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
     require(not activation or endpoints['uim'].count('1/0') == 1, 'activation needs a unique UIM endpoint')
     result['endpoints'] = endpoints
     count, locked = 0, False
-    for row, (name, service, pattern) in zip(queries, RF_READS if rf else READS, strict=True):
+    reads = RF_READS if rf else READS
+    if absent:
+        require(result['activation'] == result['online'] == 'skipped' and all(
+            set(result[key]['cards']) <= {'absent', 'error-no-atr'} and
+            result[key]['gw_primary'] == result[key]['gw_secondary'] == 'none'
+            for key in ('before', 'primary')), 'conflicting daily no-card decision')
+        reads = RF_READS[:2] + RF_READS[-2:]
+    for row, (name, service, pattern) in zip(queries, reads, strict=True):
         key, _, value = row.partition('=')
         require(key == name, 'wrong baseband query order')
         instances = endpoints[service]
@@ -253,6 +266,9 @@ def daily_startup_ms(report, times):
               'desktop': b'MODE desktop=ready', 'data': b'MOBILE libconic',
               'ims': b'IMSD registration=ok state=registered access=wwan',
               'incoming': b'PHONE stage=listen'}
+    if b'\nBASEBAND cellular=absent\n' in report:
+        events = {k: events[k] for k in ('logo', 'present', 'desktop')}
+        events['no_sim'] = b'BASEBAND cellular=absent'
     result = {}
     for name, marker in events.items():
         match = re.search(b'\n'+marker+b'\n', report)
@@ -262,12 +278,17 @@ def daily_startup_ms(report, times):
     return result
 
 
-def daily_timeline(received, samples):
+def daily_timeline(received, samples, *, absent=False):
     """Compare real milestones without imposing the old diagnostic sleeps."""
     def ordered(*keys):
         times = [received(key) for key in keys]
         require(samples[0][0] <= times[0] and times == sorted(times) and times[-1] <= samples[-1][0],
                 'daily service events outside the live radio window')
+    if absent:
+        ordered(b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1',
+                b'BASEBAND activation=skipped', b'BASEBAND online=skipped', b'BASEBAND cellular=absent',
+                b'BASEBAND stable=1')
+        return
     ordered(b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1',
             b'BASEBAND online=accepted', b'IMSD pdn=up', b'IMSD registration=ok state=registered access=wwan',
             b'PHONE stage=listen', b'BASEBAND stable=1')
@@ -313,6 +334,15 @@ def check_sms(text):
 def check_daily(text):
     result = observation(text, causes=True, gw=True, activation=True, rf=True,
                          online=True, data=True, mobile=True, daily=True)
+    if result['online'] == 'skipped':
+        require('\nBASEBAND cellular=absent\n' in text and
+                re.findall(r'^MOBILE .+$', text, re.M) == ['MOBILE wlan-started'] and
+                not re.search(r'^(?:VOICE |PHONE |SMS |IMSD (?:pdn|registration|link)=|MODEM monitor .*link_down=0)',
+                              text, re.M) and
+                all(result[key].get('state') != 'registered' and result[key].get('ps') != 'attached'
+                    for key in ('nas_before', 'nas_late')), 'unexpected no-card mobile activity')
+        return dict(baseband=result, mobile=dict(wlan_loaded=True, sim_present=False, libconic=False),
+                    ims=dict(registered=False), voice=dict(listening=False))
     check_home(result)
     require(result['endpoints']['voice'].count('2/0') == 1 and
             all(result['endpoints'][k].count('1/0') == 1 for k in ('dpm', 'wda', 'wds')),

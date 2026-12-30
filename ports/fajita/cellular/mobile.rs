@@ -900,7 +900,7 @@ fn serve() -> Result<()> {
     let mut con: Ptr = null_mut();
     let mut stopping = false;
     let mut apps = Apps::default();
-    let mut dialogs = false;
+    let mut dialogs = cfg!(all(pr13_upstart, daily));
     let mut announced = false;
     let scans = Bus::client()?;
     let mut search = Search::default();

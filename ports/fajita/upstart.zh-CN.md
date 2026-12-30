@@ -11,20 +11,40 @@
 | 可用硬件 | ICD2 的启动条件 | 网络组之后的行为 |
 | --- | --- | --- |
 | 离线，含短时桌面 | 加载离线协议模块，BlueZ 无控制器 | 按已完成首启设置的路径运行到 `BASE_BOOT_DONE`、第三方应用组、`EXT_APPS_STARTED` 和 `INIT_DONE`。 |
-| 交互式 Wi-Fi | 实际的 `wlancond` 和 EAP 服务取得总线名称 | Wi-Fi 客户端核对由 Upstart 启动的 ICD2 进程。 |
-| Wi-Fi 和蜂窝数据 | 实际的 `wlancond`、原版 SIM1 和 CSNet 就绪，GPRS 服务已准备好 RAM 接入点 | 原版 ICD2 插件和 libconic 接通 CMNET，IMS 使用单独的 QMAP 通道。 |
+| 日常 RAM 版，未检测到可用卡 | WLAN、EAP、CSNet 就绪且 UIM 确认没有可用卡 | ICD2 无需等待蜂窝账户，继续执行已配置设备的原版完成任务。此场景仅有软件测试。 |
+| 同一日常镜像，主卡就绪 | WLAN、原版 SIM1 和 CSNet 就绪，GPRS 服务已准备好 RAM 接入点 | Upstart 启动连接对话服务。原版 ICD2 插件和 libconic 接通 CMNET，IMS 使用单独的 QMAP 通道。 |
 
 离线桌面在 RAM 中创建 MCE 所需的可写状态目录，并使用 `pr13_setup=configured`。只开启无线总开关，避免进入飞行模式确认。实体基带未启动时，原版 Cell UI 可能等待十秒。只有在 `VIDEO_END` 后实际出现 `start-celluid` 标记，才给 Home 增加这段等待。首启延时、会话时限和图形验收各自独立。应用启动器等待 `BASE_BOOT_DONE`。
 
-[联网桌面](hardware.zh-CN.md#日常-ram-联网)所用的设置版内核没有配套的蓝牙控制器模块，原版网络组允许蓝牙任务不可用。ICD2 的预启动步骤最多等待相关总线服务 60 秒。原版停止条件、优先级和重启上限不变。只有联网版 ICD2 需要访问实际网络接口。板级仍启动 WLAN 和 EAP 进程。Wi-Fi 客户端通过事件任务接收 `CONNDLGS_READY`，只有原版 `fifo-to-initctl` 读取管道。
+[日常版](hardware.zh-CN.md#日常-ram-联网)在 MCE 默认配置的 RAM 副本中开启总开关、蜂窝、WLAN 和蓝牙。首次音量握手完成后，板级无线服务与桌面并行启动。WLAN 加载两个共用驱动，板级进程加载其余六个蓝牙模块，只向使用独立 sysfs 的 Upstart 通知 hci0 已出现。蓝牙启动前任务等内核管理接口列出控制器 0 后再配置。原版网络组依次启动 BlueZ 和 ICD2，保留停止条件和重启次数限制。WLAN 和 EAP 仍由板级进程启动。只有原版 FIFO 读取器消费启动事件。
 
 [Rust 基带适配层](baseband/serving.rs)向两个原版服务提供同一份射频模式、SIM 就绪、网络注册和信号采样。[SIM1 和 SSC 适配层](uim/lib.rs)拒绝过期样本。数据适配层只持有 GPRS 名称，电话适配层将基带名称留给 SSC。主卡就绪后，SIM1 只为匹配 RAM 接入点返回临时别名，不读取用户识别码或卡号。日常版没有主动掉网和重新注册的诊断操作。
 
-蜂窝日常版在 DSP 数据写入端就绪后提前准备 Xorg，等传感器首样到达再启动 MCE、OHM 和桌面组。中文联网镜像通过已校验的扩展包在服务启动前提供原版输入引擎和照片库。Wi-Fi 版只按输入引擎的原始大小增加 RAM 解包预算。启动镜像和 USB 传输上限不变。
+日常版在 DSP 数据写入端就绪后提前准备 Xorg，等传感器首样到达再启动 MCE、OHM 和桌面组。已校验的日常版扩展包使用 Zstandard 压缩原版输入引擎、照片库、首启资源及硬件文件。启动镜像和 USB 传输上限不变。
 
-联网桌面仍由板级请求激活 Home。后续需在 `NETWORKS_STARTED` 后接回首启和网络应用组，让应用启动器等到 `BASE_BOOT_DONE` 再放行。常驻版和专项诊断仍各自核对硬件条件。旧版 FIFO 记录仍可复核。
+有卡和无卡均使用 `pr13_setup=configured`。只有卡槽为空或没有复位应答，且两个 GW 会话均未选卡时，Rust 观察器才走无可用卡分支。它继续发布状态，跳过蜂窝上线、数据连接、IMS 承载和电话初始化。锁卡和初始化中不会触发这个分支。ICD2 启动前等待仍限 60 秒。`NETWORKS_STARTED` 触发首启判断、`MSTARTUP_DONE`、网络应用组、运营商初始化、Cherry 和教程判断。原版任务发布 `DESKTOP_VISIBLE` 和 `BASE_BOOT_DONE`，放行应用启动器，再通过第三方应用组、`EXT_APPS_STARTED` 到达 `INIT_DONE`。屏幕观察服务不再补发完成信号。历史 station 和 FIFO 记录仍可复核。
 
-### 2026 年 12 月 30 日无人值守验收
+### 2026 年 12 月 30 日统一日常版
+
+中文 RAM 镜像插中国移动 USIM 无人值守运行 300 秒，配对手机在 343 秒后返回 fastboot，双槽不变。独立复核确认 34 个原版服务的进程归属和 96 个任务的停止状态。两次 BlueZ 检查均发现一个已上电的 UART 控制器。ICD2 持有全部四个总线名称，加载 WLAN 和 GPRS 插件。基带发布 31 份服务状态样本，两个固定蜂窝 HTTPS 页面各访问一次且成功，数据连接正常释放。IMS 已注册，电话服务进入监听。没有拨号或发短信。
+
+| 事件 | 设备启动后秒数 |
+| --- | ---: |
+| `DEVICE_LOCK_DONE` | 46.35 |
+| `NETWORKS_STARTED` | 50.10 |
+| `MSTARTUP_DONE` | 50.12 |
+| `NETWORK_APPS_STARTED` | 52.20 |
+| `DESKTOP_VISIBLE` | 52.27 |
+| `BASE_BOOT_DONE` | 52.29 |
+| 放行应用启动器 | 52.30 |
+| `EXT_APPS_STARTED` | 55.33 |
+| `INIT_DONE` | 55.35 |
+
+网络应用组按顺序请求启动八个任务。无账户的 ActiveSync 检查按原版行为返回 5。原版第三方应用目录为空。完成信号、运行级别 2 和成功启动计数一致。软件测试覆盖双空槽、卡槽无复位应答和主卡就绪。本轮未做真机拔卡、Wi-Fi 关联、蓝牙外设配对或人工交互。合成器加载了 Nokia Swipe，静置时只记录到 3 次交换。完整验收仍要求 10 次，本轮仅计专项结果。
+
+早期候选分别暴露了 XZ 解码过慢、Home 等待无线服务超时和 WLAN 加载阻塞首次音量读取的问题。日常包改用 Zstandard，无线服务在首次音量握手后与桌面并行启动。加载器的 15 秒限制和控制请求的 100 毫秒限制均未调整。
+
+### 2026 年 12 月 30 日较早的无人值守验收
 
 - 中文日常版候选镜像的 300 秒会话在第 344 秒返回，两槽状态未变。完整报告共 70,599 字节，确认 33 个受管服务和 54 个已停止任务。Cell UI 和设备锁均一次启动成功。设备锁完成 12,390 毫秒后，原版网络组发出 `NETWORKS_STARTED`。事件发生时和收尾时，ICD2 的四个总线名称均由同一个 Upstart 子进程持有。
 - 第一次 HAL 回读显示基带正在启动。连接建立、状态稳定及收尾时，原版 SIM1、SSC 和 CSNet 均回报主卡就绪并已注册归属网。按基带时钟计，29 次采样从第 3,628 毫秒持续到第 267,748 毫秒，最大间隔为 10,165 毫秒。获准访问的两个固定 HTTPS 页面各成功一次。IMS 已注册，电话进入监听，两个数据连接均已释放。没有拨号或发送短信。
@@ -96,7 +116,7 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 
 [图形接口](desktop_jobs.h)为每个任务分配一个仅 root 可用的 Unix 套接字，让播放器和主题服务可以按任意顺序连接。传递日志及设备描述符前，板级核对对端身份、可执行文件和任务编号。applauncherd 加入 apps 控制组，Xorg、合成器、sysuid、输入法和 Home 加入 UI 控制组。Xorg 接收渲染与扫描通道和光栅缓冲区，播放器和合成器分别接收自己的渲染通道和共享内存，Home 接收卡片通道。物理面板、X 桥接和 GPU 工作进程仍由板级管理。X 和反馈映射只接触转换后的虚拟触摸设备。
 
-Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。确认 `start/running` 后，板级按照原版 `xsession/ui-startup/start-desktop` 的调用方式，向 `com.nokia.meegotouchhome` 的 `/org/maemo/m` 调用 `com.nokia.MApplicationIf.launch`。教学和首次设置流程尚不完整，不伪造 `SWIPE_TUTORIAL_DONE` 或 `DESKTOP_VISIBLE`。单独核对两个桌面事件和已有的欢迎动画时间窗口。
+Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。普通 RAM 桌面完成教程判断后，由[原版桌面启动任务](#从-network_apps_started-到-base_boot_done)向 `com.nokia.meegotouchhome` 的 `/org/maemo/m` 调用 `com.nokia.MApplicationIf.launch`。早期未接入首启任务的诊断由板级进程在确认 `start/running` 后发起该调用。桌面事件和欢迎动画的时间窗口分别核对。
 
 三个信号任务通过原版 `initctl status` 查找目标。适配层核对信号、父进程、可执行文件及已安装的处理函数，再通过内核进程描述符发送信号。`mpi-animation` 给播放器发送信号 16，`signal-applauncherd` 给启动器发送 `SIGUSR1`。`mwelcome` 按原版条件 `CELLUI_READY and ohm-running and GROUP_DESKTOP_DONE` 向播放器发送 `SIGUSR2`。PID 1 核对信号回执和任务运行状态。此前 FIFO 版使用额外的板级事件 `fajita-welcome-ready`。
 
@@ -116,7 +136,7 @@ Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。确认 `start/
 | `DESKTOP_READY` 之后 | `xsession/celluid` 带 `-prestart` 启动，经 FIFO 发出 `CELLUI_READY`。 | PID 晚于 Home，早于反馈服务和加载队列。进程持有 `com.nokia.celluid`，原版欢迎任务的条件必须满足。 |
 | `VIDEO_END` | `xsession/ui-startup/start-celluid` 唤醒蜂窝界面服务。 | 会话总线调用必须成功返回。 |
 | `PIN_CODE_DONE` | `xsession/ui-startup/start-devlock` 唤醒设备锁服务。 | 调用发生在前一项发起之后，且必须成功返回。 |
-| `DEVICE_LOCK_DONE` | 板级任务记录事件到达时间。 | 两个启动任务和观察任务都须从等待转为运行，随 `xsession` 停止。指定 `--pr13-networks` 才会启动 `group-networks`。`disable-notifications` 仍未接入。 |
+| `DEVICE_LOCK_DONE` | 板级任务记录事件到达时间。 | 两个启动任务和观察任务都须从等待转为运行，随 `xsession` 停止。普通 RAM 启动默认包含 `group-networks`。`disable-notifications` 仍未接入。 |
 
 两个服务保留原版优先级、OOM 调整、会话停止条件和 300 秒内最多重启三次的限制。重启时去掉 `-prestart`。RAM 系统略去重启整机的指令。内部 init 已收到 `runlevel RUNLEVEL=2`，两个唤醒任务直接匹配这个事件，无需读取 utmp。[用户身份适配](init.c) 沿用板级用户环境，替代 `aegis-exec`。[Rust](upstart/lib.rs) 只接受两个固定脚本路径。两个界面服务在系统总线上只增加四项名称注册。整个过程不访问手机凭据或持久化设备锁设置。
 
@@ -124,7 +144,9 @@ Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。确认 `start/
 
 ### 从 DEVICE_LOCK_DONE 到 NETWORKS_STARTED
 
-在 Upstart 构建命令中加上 `--pr13-networks "$KERNEL_WORK/bluetooth"`。给对应的 [7.3.9 内核构建器](linux739.zh-CN.md)传入 `--bluetooth`，即可导出这个目录。目录中只含校验值固定的驱动模块，服务启动前由原有的 RAM 扩展包校验并交付。原版人脸检测库也随扩展包交付。启动镜像上限仍为 60,500,000 字节。省略新参数仍可构建上一批 HAL 版本。
+[普通 RAM 桌面](#配对-6t-的默认-ram-桌面)自动选入网络组。以下参数及表格仅用于独立诊断。
+
+诊断时，在 Upstart 构建命令中加上 `--pr13-networks "$KERNEL_WORK/bluetooth"`。给对应的 [7.3.9 内核构建器](linux739.zh-CN.md)传入 `--bluetooth`，即可导出这个目录。目录中只含校验值固定的驱动模块，服务启动前由原有的 RAM 扩展包校验并交付。原版人脸检测库也随扩展包交付。启动镜像上限仍为 60,500,000 字节。省略新参数仍可构建上一批 HAL 版本。
 
 | 会话 | 配对配置的 `upstart` | 控制器 |
 |---|---|---|
@@ -143,7 +165,7 @@ Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。确认 `start/
 
 ### 从 NETWORKS_STARTED 到 NETWORK_APPS_STARTED
 
-网络反馈回放和 300 秒在线测试均可加 `--pr13-setup configured`。在线测试还支持 `fresh`、`cherry` 和 `tutorial`。都需要 `--pr13-upstart --pr13-networks DIR` 和匹配新镜像的配对配置。所有恢复点只存在于本次 RAM 会话。未启用首启流程的网络镜像保持原来的 FeedEngine 启动时机。
+普通离线和日常 RAM 桌面自动使用 `configured`。网络反馈回放和 300 秒在线诊断均可加 `--pr13-setup configured`。在线测试还支持 `fresh`、`cherry` 和 `tutorial`。都需要 `--pr13-upstart --pr13-networks DIR` 和匹配新镜像的配对配置。所有恢复点只存在于本次 RAM 会话。未启用首启流程的网络镜像保持原来的 FeedEngine 启动时机。
 
 * 桌面组在 `mpi-animation` 后、输入法和 Home 之前请求 `mstartup PAR1=-prestart`。与其他作业一样，板级入口负责切换到用户身份（UID 1000），接替 Aegis。原版 `mstartup-checker` 读取当前语言、地区、时钟状态和确认文件。已配置回放为这个检查器在 RAM 中提供空的可读文件 `/var/mstartup/settings_accepted_by_user`，不写常驻系统。
 * 收到 `NETWORKS_STARTED` 时，如果原版检查器确认无需向导，`xsession/ui-startup/start-suw` 发出 `MSTARTUP_DONE`。需要向导时则通过原版会话总线调用启动界面。无人操作的首启必须停在向导，不能发出完成事件或启动网络应用。PR1.3 将 `RESULT` 交给 `stopped` 监听作业。因此由监听作业执行带检查的原版退出脚本，要求正常退出、D-Bus 启动调用成功且存在用户确认文件。随 Xsession 停止未经确认的向导后，所有网络应用都应保持停止。
@@ -190,7 +212,7 @@ Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。确认 `start/
 
 ### 从 BASE_BOOT_DONE 到 INIT_DONE
 
-启用 `--pr13-setup` 时，`BASE_BOOT_DONE` 分别放行启动器并触发最后一个应用组。后续两个完成事件都由原版作业发出，板级监督进程和计时器均不代发。
+普通 RAM 桌面和启用 `--pr13-setup` 的诊断都由 `BASE_BOOT_DONE` 分别放行应用启动器、触发最后一个应用组。后续两个完成事件都由原版任务发出，屏幕观察服务不再重复发送。
 
 1. `xsession/group-ext-apps` 保留原版脚本，检查运行级别、等待 3 秒、枚举 `/etc/init/apps/`，再执行 `exec /etc/init/xsession/load-launcher.sh 0 1 apps …`。此版 PR1.3 的原始目录为空。选取时核对目录模式与内容，验收时要求活动作业树中的同名目录只读且为空。主机用两个临时作业名和可控负载数据执行相同脚本，记录启动请求。两个测试作业均不进入镜像。
 2. 加载器失败时，应用组的 post-stop 也会发出 `EXT_APPS_STARTED`，因此另查 Upstart 的正常退出结果。随后 `xsession/init-done` 在系统总线上发送 `com.nokia.startup.signal.init_done`，发出 `INIT_DONE`，记录事件并更新启动计数。uid 1000 的客户端从 `BASE_BOOT_DONE` 起订阅原版信号路径，读取唯一一个 32 位有符号整数。验收要求运行级别为 2、事件顺序正确、计数匹配且最终作业状态正确。启动器无需等候此信号。

@@ -63,7 +63,7 @@ def session_bus(sound, retail=False, *, extended=False, settings=False, phone=Fa
             names += ('com.nokia.celluid', 'com.nokia.devicelockd')
         if setup:
             from core.pr13.first_use import SESSION_NAMES
-            require(extended and cell and not (phone or settings), 'unexpected first-use bus')
+            require(extended and cell and (not (phone or settings) or (phone and settings and setup == 'configured')), 'unexpected first-use bus')
             names += SESSION_NAMES
         if phone:
             names += message_bus.PHONE_NAMES
@@ -72,7 +72,7 @@ def session_bus(sound, retail=False, *, extended=False, settings=False, phone=Fa
         if settings:
             names += ('com.nokia.conndlgs.launch', 'com.nokia.internetsettings')
         data = data.replace(anchor, anchor + b''.join(
-            f'\n    <allow own="{name}"/>'.encode() for name in names))
+            f'\n    <allow own="{name}"/>'.encode() for name in dict.fromkeys(names)))
         for name in message_bus.SYSTEM_NAMES:
             data = data.replace(f'    <allow own="{name}"/>\n'.encode(), b'')
     return data
@@ -279,17 +279,22 @@ def assemble(args, stack):
     wireless = (desktop_ram and interactive) or wcn == 'daily'
     boot_jobs = boot_jobs or ram or wireless
     daily = wcn == 'daily'
-    if wireless:
-        require(not (setup or bt_modules or bluetooth), 'The live desktop owns the radio services')
+    if daily:
+        require(setup in (None, 'configured'), 'Daily RAM uses the configured PR1.3 desktop')
+        setup = 'configured'
+        bluetooth = True
+        bt_modules = bt_modules or Path(os.environ.get('HARMATTAN_BT_739') or Path(bundle).parent/'bluetooth')
+    elif wireless:
+        require(not (setup or bt_modules or bluetooth), 'The station diagnostic owns the radio services')
     if ram:
         # Use only the protocol stack. The offline kernel keeps UART6 disabled.
         setup = setup or 'configured'
         bt_modules = bt_modules or Path(os.environ.get('HARMATTAN_BT_739') or Path(bundle).parent/'bluetooth')
-    require(not setup or (bt_modules and (wcn == 'online' or ((ram or probe == 'feedback') and setup == 'configured'))),
+    require(not setup or (bt_modules and (wcn == 'online' or ((ram or daily or probe == 'feedback') and setup == 'configured'))),
             '--pr13-setup needs a network panel or configured feedback replay')
     require(not bt_modules or boot_jobs, '--pr13-networks requires --pr13-upstart')
-    require(not bluetooth or (bt_modules and wcn == 'online'),
-            '--pr13-bluetooth requires --pr13-networks and --wcn-739 online')
+    require(not bluetooth or (bt_modules and wcn in ('online', 'daily')),
+            'Bluetooth requires the paired daily desktop or --pr13-networks and --wcn-739 online')
     graphics_recovery = getattr(args, 'pr13_graphics_recovery', False)
     policy_recovery = getattr(args, 'pr13_policy_recovery', False)
     require(not (graphics_recovery or policy_recovery) or
@@ -366,9 +371,9 @@ def assemble(args, stack):
     # the object store. Enter only after validating the original caller paths.
     destination = args.out.resolve()
     args = stack.enter_context(acceptance.image_output(args))
-    if ram:
-        require(bt_modules.is_dir(), 'Build the offline kernel with --bluetooth and set HARMATTAN_BT_739 '
-                'to the exported bluetooth directory, or use sh start build')
+    if ram or daily:
+        require(bt_modules.is_dir(), 'Build the matching kernel with --bluetooth. Keep bluetooth/ beside bundle/ '
+                'or set HARMATTAN_BT_739 to the verified export')
     write_product = args.write_product
     if cache_dir is not None:
         cache = build_cache.Cache(args.build_cache, limit=args.cache_mib << 20)
@@ -480,7 +485,7 @@ def assemble(args, stack):
         if bt_modules:
             import bluetooth739
             flags.append('-DPR13_NETWORKS=1')
-            flags.append('-DBT_MODULES='+','.join(f'"/modules/{name}.ko"' for name in bluetooth739.names(bluetooth)))
+            flags.append('-DBT_MODULES='+','.join(f'"/modules/{name}.ko"' for name in bluetooth739.extra(bluetooth, wlan=daily)))
         if ram:
             flags.append('-DPR13_RAM=1')
         if setup:
@@ -489,7 +494,7 @@ def assemble(args, stack):
                 flags.append('-DPR13_FRESH=1')
             elif setup in ('cherry', 'tutorial'):
                 flags.append('-DPR13_PENDING=1')
-            if ram or wcn == 'online':
+            if ram or daily or wcn == 'online':
                 flags.append(f'-DPR13_FIRST_BOOT_EXTRA_MS={upstart.boot.FIRST_BOOT_EXTRA_MS}')
             if wcn == 'online':
                 flags.append(f'-DPR13_SETUP_HANDOFF="{upstart.SETUP_HANDOFF[setup]}"')
@@ -611,15 +616,15 @@ def assemble(args, stack):
             import ams641rw
             dtb = ams641rw.bind(dtb, lock)
             tree.file('fajita_ams641rw.ko', args.ams641rw.read_bytes(), 0o600)
-        if bt_modules:
-            tree.directory('var/lib/bluetooth', 0o700)
-            bluetooth739.install(tree, bt_modules, args.hardware, lock['hardware']['packages'], radio=bluetooth)
-            if bluetooth:
-                dtb = bluetooth739.uart(dtb)
         if args.hardware:
             hardware.prepare(tree, args.hardware, kernel_path, lock, scratch, False,
                              desktop=retail_mode, modem_check=wcn, web=web, interactive=interactive,
                              nl80211=probe == 'wlancond', resident=resident_mode)
+        if bt_modules:
+            tree.directory('var/lib/bluetooth', 0o700)
+            bluetooth739.install(tree, bt_modules, args.hardware, lock['hardware']['packages'], radio=bluetooth, wlan=daily)
+            if bluetooth:
+                dtb = bluetooth739.uart(dtb)
         retail = Retail(args.rootfs, lock['retail_rootfs'])
         retail.programs(args.keyboard, args.system_ui, args.organiser)
         retail.resources(args.keyboard, args.system_ui, args.organiser,
@@ -648,14 +653,14 @@ def assemble(args, stack):
             message_bus.select(retail)
             if wcn in wcn739.HANDSET:
                 message_bus.select_phone(retail, daily=wcn == 'daily')
-            if bt_modules:
+            if bt_modules and not wireless:
                 connectivity.select_networks(retail, cellular=bool(wcn))
             elif boot_jobs and wcn == 'online':
                 retail.include('/'+connectivity.CELL_PROVIDER)
             if probe in probe_groups.OFFLINE_ICD:
                 connectivity.select(retail, probe)
             if wcn in wcn739.CELLULAR_WLAN:
-                wcn_station.select_mobile(retail, daily=wcn == 'daily')
+                wcn_station.select_mobile(retail, daily=daily, bluetooth=bluetooth)
                 wcn_settings.select(retail, args.chinese)
             if wcn == 'station':
                 wcn_station.select(retail, web=network, settings=interactive)
@@ -720,7 +725,9 @@ def assemble(args, stack):
             if haptics:
                 feedback.install(tree)
             retail_ui.sysuid.install(tree)
-            if boot_jobs and not wireless:
+            if daily:
+                tree.file(wcn_station.RADIOS, wcn_station.daily_radios(tree.resolve(wcn_station.ORIGINAL)))
+            elif boot_jobs and not wireless:
                 defaults = (wcn_station.bluetooth_radios if bluetooth else wcn_station.modem_radios if wcn
                             else wcn_station.ram_radios if ram else wcn_station.offline_radios)
                 tree.file(wcn_station.RADIOS, defaults(tree.resolve(wcn_station.ORIGINAL)))
@@ -1068,10 +1075,10 @@ def main(argv=None):
         print('Resident USB rehearsal. The WLAN driver stays off.' if args.rehearse_rom
               else 'Resident desktop with on-device Wi-Fi. Use the Internet switch to enable WLAN.', flush=True)
     elif args.wcn_739 == 'daily':
-        print('Daily RAM with Wi-Fi, China Mobile data and VoLTE. Pair for --wcn-daily-once.', flush=True)
+        print('Daily RAM with Bluetooth and Wi-Fi. A ready China Mobile USIM enables metered data and VoLTE. '
+              'Pair for --wcn-daily-once.', flush=True)
     elif args.wcn_interactive:
-        print('Private WLAN Settings replay. Keep hands off the phone.' if args.wcn_settings_check
-              else 'Daily RAM desktop with Wi-Fi. Use --offline for the radio-free desktop.', flush=True)
+        print('Private WLAN Settings replay. Keep hands off the phone.', flush=True)
     if args.replay_739:
         if args.kernel_release != linux739.RELEASE or \
                 args.session_seconds not in (None, retail_ui.CHECK_SECONDS) or any((

@@ -108,7 +108,7 @@ static int jobs_attach(int client, int slot, int *fds) {
 }
 
 int up_give(int slot) {
-#ifdef PR13_MODEM_OBSERVER
+#ifdef PR13_EARLY_RADIO
     cellular_progress();
 #endif
     int fds[4] = {-1, -1, -1, -1};

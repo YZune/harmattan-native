@@ -4,6 +4,14 @@
 
 6T 启动支持 AArch32 兼容模式的 64 位 Linux 内核。原版 ARM32 应用保留 PR1.3 的 glibc 和 Qt 4 环境，AArch64 辅助程序使用 musl。日常交互、回放、性能监测和常驻构建共用一套桌面。
 
+## 谁启动桌面
+
+普通 RAM 启动时，[6T 板级进程](../ports/fajita/init.c)准备硬件与内存文件系统，控制会话时限并负责返回 fastboot。它在独立 PID 命名空间中运行 N9 的 ARM32 `/sbin/init`，使其成为该空间的 PID 1。[原版 Upstart](../ports/fajita/upstart.zh-CN.md) 管理系统与会话总线、模式与传感器服务、Xorg、合成器、输入法和 Home。
+
+1. 原版 FIFO 读取器将 `VIDEO_END` 交给 Cell UI 启动任务。设备锁流程结束后，`group-networks` 启动 BlueZ 和 ICD2。
+2. [日常版](../ports/fajita/hardware.zh-CN.md#日常-ram-联网)由板级进程加载一次共用无线驱动，启动 WLAN 和 EAP 服务，并向 SSC 与 CSNet 提供真实基带采样。离线体验也运行网络组任务，实体无线设备保持关闭。
+3. 原版首启与应用任务决定何时显示桌面。`BASE_BOOT_DONE` 放行应用启动器。第三方应用组执行后，依次产生 `EXT_APPS_STARTED` 和 `INIT_DONE`。[启动完成与交互体验](../STATUS.zh-CN.md#12-月-30-日统一日常版)分别验收。
+
 ## 跟踪一次滑动
 
 下图以窗口合成期间的一次滑动为例，先看输入事件如何交给手势处理程序，再看窗口内容如何送达屏幕。自行申请 [GLES 上下文](../ports/fajita/services.zh-CN.md#应用级-gles)的应用使用独立的工作进程。

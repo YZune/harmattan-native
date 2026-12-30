@@ -5,9 +5,12 @@
 #if !defined(FAJITA_LINUX_739) || defined(WITH_RESIDENT) || defined(WITH_WIFI)
 #error Upstart requires a dedicated 7.3.9 RAM session
 #elif defined(PR13_LIVE_ICD)
-#if !defined(WITH_RADIO_GUARD) || defined(UI_CHECK) || defined(PR13_NETWORKS) || \
-    (!defined(WCN739_INTERACTIVE) && !defined(WCN739_DAILY))
-#error Live ICD requires a paired station or daily desktop and no offline protocol stack
+#if !defined(WITH_RADIO_GUARD) || defined(UI_CHECK) || \
+    !(defined(WCN739_INTERACTIVE) || defined(WCN739_DAILY))
+#error Live ICD requires a paired network desktop
+#endif
+#if defined(WCN739_DAILY) && (!defined(PR13_NETWORKS) || !defined(PR13_BLUETOOTH) || !defined(PR13_SETUP))
+#error Daily desktop requires the combined WCN stack and original completion jobs
 #endif
 #elif defined(WITH_RADIO_GUARD)
 #if !defined(WCN739_ONLINE) || defined(WCN739_RMNET) || defined(WCN739_WLAN) || defined(UI_CHECK)
@@ -561,7 +564,7 @@ static void up_heartbeat_poll(void) {
 }
 
 void up_wait(unsigned delay) {
-#ifdef PR13_MODEM_OBSERVER
+#ifdef PR13_EARLY_RADIO
     cellular_progress();
 #endif
     up_heartbeat_poll();

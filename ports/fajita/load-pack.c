@@ -14,7 +14,11 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#ifdef WCN739_RESIDENT
+#ifdef WCN739_DAILY
+extern size_t ZSTD_findFrameCompressedSize(const void *, size_t);
+extern unsigned long long ZSTD_getFrameContentSize(const void *, size_t);
+extern size_t ZSTD_decompress(void *, size_t, const void *, size_t);
+#elif defined(WCN739_RESIDENT)
 /* liblzma is linked without headers in the cross sysroot. */
 typedef enum {
     LZMA_OK = 0,
@@ -153,7 +157,12 @@ int main(void) {
 #endif
     if (!authenticated(wire, compressed, digest))
         return 5;
-#ifdef WCN739_RESIDENT
+#ifdef WCN739_DAILY
+    if (ZSTD_findFrameCompressedSize(wire, compressed) != compressed ||
+        ZSTD_getFrameContentSize(wire, compressed) != total ||
+        ZSTD_decompress(raw, total, wire, compressed) != total)
+        return 6;
+#elif defined(WCN739_RESIDENT)
     uint64_t memlimit = (uint64_t)16 << 20;
     size_t in_pos = 0, out_pos = 0;
     if (lzma_stream_buffer_decode(&memlimit, 0, NULL, wire, &in_pos, compressed,

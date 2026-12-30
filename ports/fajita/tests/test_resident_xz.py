@@ -206,7 +206,16 @@ class ResidentXZ(unittest.TestCase):
         loader = (SRC/'load-pack.c').read_text()
         self.assertIn('lzma_stream_buffer_decode', loader)
         self.assertIn('in_pos != compressed || out_pos != total', loader)
-        self.assertIn('#ifdef WCN739_RESIDENT', loader)
+        self.assertIn("if '-DWCN739_DAILY=1' in flags:", toolchain)
+        self.assertIn('pack_lib = DAILY_DECODER', toolchain)
+        self.assertEqual(loader.count('#ifdef WCN739_DAILY'), 2)
+        for conditional in loader.split('#ifdef WCN739_DAILY')[1:]:
+            daily, other = conditional.split('#elif defined(WCN739_RESIDENT)', 1)
+            resident, default = other.split('#else', 1)
+            self.assertIn('ZSTD_decompress', daily)
+            self.assertNotIn('lzma_', daily)
+            self.assertIn('lzma_stream_buffer_decode', resident)
+            self.assertNotIn('ZSTD_', resident + default.split('#endif', 1)[0])
         self.assertIn('#include <zlib.h>', loader)
 
 

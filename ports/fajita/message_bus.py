@@ -112,7 +112,7 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
         if name != 'com.nokia.time':
             ET.SubElement(policy, 'allow', send_destination=name)
     if cell:
-        require(not (station or wcn_driver or mobile or phone) or (hal and not networks and probe is None and
+        require(not (station or wcn_driver or mobile or phone) or (hal and (not networks or (mobile and bluetooth and setup == 'configured')) and probe is None and
                 ((station and settings and wcn_driver and not (mobile or phone)) or
                  (mobile and phone and not (station or wcn_driver)))), 'Cell UI needs the retail HAL')
         # Ownership only. No system method permissions, remote lock or wipe.
@@ -145,8 +145,9 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
                           send_interface='org.bluez.Adapter', send_member='GetProperties')
     if setup:
         require(networks, 'dialogs require the original network group')
-        ET.SubElement(policy, 'allow', own='com.nokia.icd_ui')
-    if networks or probe in probe_groups.OFFLINE_ICD:
+        if not mobile:
+            ET.SubElement(policy, 'allow', own='com.nokia.icd_ui')
+    if (networks and not mobile) or probe in probe_groups.OFFLINE_ICD:
         connectivity.policy(policy, probe)
     device_mode.restrict_bus(policy)
     if hal:
@@ -235,7 +236,7 @@ def verify(tree, meta):
     cell = meta.get('upstart') in upstart.CELL_MODES
     hal = meta.get('upstart') in upstart.HAL_MODES
     networks = upstart.bluetooth_jobs(meta)
-    bluetooth = meta.get('upstart') == upstart.BLUETOOTH_MODE
+    bluetooth = upstart.controller(meta)
     haptics = feedback.enabled(meta)
     probe = meta.get('probe')
     wcn_driver = (meta.get('hardware') or {}).get('wcn739') in wcn739.DRIVERS

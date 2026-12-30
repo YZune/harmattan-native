@@ -125,12 +125,13 @@ class Source:
 
 def desktop_packages(profile):
     """Follow the same file sets as hardware.prepare() for supported desktops."""
-    station = profile in ('daily', 'resident')
-    selected = hardware.files(False, desktop=True, modem_check='station' if station else None,
-                              interactive=station)
+    stage = {'daily': 'daily', 'resident': 'station'}.get(profile)
+    selected = hardware.files(False, desktop=True, modem_check=stage, interactive=stage == 'station')
     names = set(selected) | set(sensors.files()) | set(hardware.HEADERS) | set(sensors.HEADERS)
-    if profile == 'resident':
+    if stage == 'station':
         names.add('xz-libs')
+    if stage == 'daily':
+        names.add('curl-dev')
     if profile == 'wlancond':
         names.add('wireless-regdb')
     return {name+'.apk' for name in names}

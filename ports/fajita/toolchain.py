@@ -515,9 +515,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         native_libs = [scanout] if dest == 'init' else []
         if dest == 'init' and '-DPR13_UPSTART=1' in flags:
             networks = '-DPR13_NETWORKS=1' in flags
-            native_libs.append(rust_library(scratch, 'upstart', networks=networks, wireless=wireless,
+            native_libs.append(rust_library(scratch, 'upstart', networks=networks, wireless=wireless and not networks,
                                             setup='-DPR13_SETUP=1' in flags, fresh='-DPR13_FRESH=1' in flags,
-                                            bluetooth='-DPR13_BLUETOOTH=1' in flags))
+                                            bluetooth='-DPR13_BLUETOOTH=1' in flags, daily='-DWCN739_DAILY=1' in flags))
             import upstart
             if '-DPR13_MEDIA=1' in flags:
                 opts = (*opts, media_entries())
@@ -603,6 +603,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         tools = [('hardware', hwlibs)]
         if '-DWITH_EMBEDDED=1' not in flags:
             pack_lib = 'xl/lib/liblzma.so.5' if '-DWCN739_RESIDENT=1' in flags else 'xl/lib/libz.so.1'
+            if '-DWCN739_DAILY=1' in flags:
+                from hardware import DAILY_DECODER
+                pack_lib = DAILY_DECODER
             tools.insert(0, ('load-pack', [pack_lib]))
         for source, libs in tools:
             opts = []
@@ -633,6 +636,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 if '-DWCN739_MOBILE=1' in flags:
                     from hardware import DAILY_ZH_RAW, MOBILE_RAW
                     raw = DAILY_ZH_RAW if daily_zh else MOBILE_RAW
+                    if daily:
+                        from hardware import daily_extra
+                        raw += daily_extra()
                     opts.append(f'-DMOBILE_RAW={raw}')
                 elif daily_zh:
                     from core.pr13.retail import CHINESE_IME_PIN

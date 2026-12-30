@@ -28,9 +28,15 @@ Check the [local search order](guest-inputs.md#check-local-inputs) and look up t
 ## Which kernel should I use?
 
 - For the first offline build select `--offline` and verify `bundle-offline`. If `LLVM_BIN` fails, compare `clang --version` with `CONFIG_CC_VERSION_TEXT` in `fajita.config`. Use upstream LLVM and LLD 22.1.8 from the same release.
-- For a daily RAM or resident WLAN build, the kernel flags are `--wcn-739 --wcn-settings` and the inventory group is `bundle-daily`. The separate `--wcn-739` diagnostic kernel uses `bundle-diagnostic`. Keep the three outputs separate. See [wireless restrictions](../ports/fajita/hardware.md).
+- Daily RAM uses `--wcn-739 --wcn-settings --rmnet --bluetooth`. Resident WLAN uses `--wcn-739 --wcn-settings`. Both use the `bundle-daily` kernel inventory. The separate `--wcn-739` diagnostic kernel uses `bundle-diagnostic`. Keep the three outputs separate. See [wireless restrictions](../ports/fajita/hardware.md).
 - If Kbuild rejects the path, use a new absolute output path containing only ASCII letters, digits, underscores, dots, slashes and hyphens. Retain prior directories.
 
+## Do I need a different daily image without a SIM?
+
+Use the [same daily image](../ports/fajita/hardware.md#daily-ram-wi-fi). The modem adapter checks the card slots at startup. If it finds no usable card, the network group can continue with WLAN and EAP. This path has software tests only. If you want the radios off, use the [offline trial](start.md). Missing RMNET or Bluetooth modules are a build error. Check the [kernel exports](guest-inputs.md#check-local-inputs) beside `bundle/`.
+
 ## Does a verified build mean the phone works?
+
+`INIT_DONE` records completion of the original startup jobs. The [30 December test](../STATUS.md#daily-ram-boot-on-30-december) reached that event with a SIM but recorded only three compositor swaps while idle. Interactive verification requires at least ten swaps. Only `RAM_VERIFIED` confirms the full paired session check.
 
 A verified image covers local content and structure. For tested configurations see [Status](../STATUS.md). When a paired device returns unexpected state, stop and preserve the records locally. Do not retry or change slots. Review the [device precautions](../ports/fajita/README.md#physical-device-precautions) and [private reporting process](../SECURITY.md).

@@ -211,10 +211,14 @@ int main(void) {
              * Never extend a failed join indefinitely. */
             visible_until = g_get_monotonic_time() + 180000000;
 #endif
+#ifndef PR13_SETUP
+            /* Configured and first-use desktops have their own retail
+             * publishers. Screen visibility alone cannot complete boot. */
             startup("desktop_visible", 0);
             startup("base_boot_done", 0);
             startup("init_done", 1);
             dbus_connection_flush(bus);
+#endif
         }
         gint64 now = g_get_monotonic_time();
 #if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE)

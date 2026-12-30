@@ -97,6 +97,9 @@
 #if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
 #define PR13_MODEM_OBSERVER 1
 #endif
+#if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
+#define PR13_EARLY_RADIO 1
+#endif
 #ifdef WCN739_DAILY
 #if !defined(WCN739_MOBILE_LIVE) || UI_SECONDS < 300 || defined(WCN739_INCOMING) || defined(WCN739_PHONE)
 #error Daily radio requires an interactive paired RAM desktop

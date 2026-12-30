@@ -1077,8 +1077,17 @@ class Upstart(unittest.TestCase):
                            dict(hardware=hw | radio | dict(wcn_settings_check=True))):
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     board.check_mode(candidate | change)
-                with self.subTest(change=change), self.assertRaises(ValueError):
-                    board.check_mode(current | change)
+                if radio['wcn739'] == 'daily' and change == dict(pr13_setup='configured'):
+                    unified = current | change
+                    board.check_mode(unified)
+                    self.assertTrue(board.controller(unified))
+                    self.assertTrue(board.bluetooth_jobs(unified))
+                    self.assertTrue(board.live_icd(unified))
+                    with self.assertRaises(ValueError):
+                        board.check_mode(unified | dict(pr13_setup='fresh'))
+                else:
+                    with self.subTest(change=change), self.assertRaises(ValueError):
+                        board.check_mode(current | change)
             text = example(False, **options, haptics=True, media=False)
             with self.assertRaises(ValueError):
                 board.receipt(text, current)

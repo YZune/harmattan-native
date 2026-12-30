@@ -28,9 +28,15 @@
 ## 应使用哪一种内核？
 
 - 首次离线构建选择 `--offline`，核对 `bundle-offline`。若 `LLVM_BIN` 检查失败，对照 `clang --version` 与 `fajita.config` 中的 `CONFIG_CC_VERSION_TEXT`，使用同一份上游 22.1.8 发行包中的 LLVM 和 LLD。
-- 日常 RAM 或常驻联网版的内核选项为 `--wcn-739 --wcn-settings`，对应清单组 `bundle-daily`。仅用 `--wcn-739` 的独立诊断内核对应 `bundle-diagnostic`。三个目录分开保存。详见[无线限制](../ports/fajita/hardware.zh-CN.md)。
+- 日常 RAM 版使用 `--wcn-739 --wcn-settings --rmnet --bluetooth`，常驻联网版使用 `--wcn-739 --wcn-settings`，均对应内核清单组 `bundle-daily`。仅用 `--wcn-739` 的独立诊断内核对应 `bundle-diagnostic`。三个目录分开保存。详见[无线限制](../ports/fajita/hardware.zh-CN.md)。
 - 若 Kbuild 拒绝路径，另建仅含 ASCII 字母、数字、下划线、点、斜杠和连字符的绝对输出路径。保留之前的目录。
 
+## 无卡时需要另做日常镜像吗？
+
+直接使用[同一个日常镜像](../ports/fajita/hardware.zh-CN.md#日常-ram-联网)。基带适配器在开机时检查卡槽。确认无可用卡后，网络组可通过 WLAN 和 EAP 继续启动。该路径仅有软件测试。需要关闭无线设备时，请用[离线体验](start.zh-CN.md)。缺少 RMNET 或蓝牙模块会导致构建失败，请核对 `bundle/` 同级的[内核导出文件](guest-inputs.zh-CN.md#核对本地输入)。
+
 ## 镜像通过验证就能确认手机可用吗？
+
+`INIT_DONE` 记录原版启动任务已完成。[12 月 30 日的有卡实测](../STATUS.zh-CN.md#12-月-30-日统一日常版)已收到该事件，静置时只记录到 3 次合成器交换。交互验收至少需要 10 次。只有 `RAM_VERIFIED` 才能确认配对会话通过完整检查。
 
 镜像验证覆盖本地内容和结构。各配置的实测范围见[支持情况](../STATUS.zh-CN.md)。配对设备状态异常时，停止操作并在本机保留记录，不重试、不切槽。参阅[真机边界](../ports/fajita/README.zh-CN.md#真机边界)和[私下报告流程](../SECURITY.zh-CN.md)。

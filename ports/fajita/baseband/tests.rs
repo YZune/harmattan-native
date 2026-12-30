@@ -37,6 +37,12 @@ fn card(app: u8, pin: u8) -> Vec<u8> {
     data
 }
 
+fn empty_card(tx: u8, code: u8) -> Vec<u8> {
+    let mut data = vec![0xff; 8];
+    data.extend([2, code, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0]);
+    response(tx, 0x2f, &[OK, (0x10, &data)])
+}
+
 fn normal(tx: u8) -> Vec<u8> {
     match tx {
         1 => response(1, 0x2f, &[OK, (0x10, &card(7, 3))]),
@@ -87,6 +93,7 @@ struct Mock {
     activated: bool,
     allow_online: bool,
     switched: bool,
+    empty: Option<u8>,
 }
 
 impl Io for Mock {
@@ -108,6 +115,7 @@ impl Io for Mock {
                     response(data[1], 0x2e, &[OK])
                 }
                 2 if self.low => response(2, 0x24, &[OK, (1, &[0, 2, 2, 0, 0])]),
+                12 if self.empty.is_some() => empty_card(12, self.empty.unwrap()),
                 12 => {
                     let mut after = card(7, 3);
                     after[..2].fill(0);
@@ -199,6 +207,7 @@ impl Io for Mock {
                     }
                 );
                 let reply = match data[1] {
+                    1 | 5 | 12 if self.empty.is_some() => empty_card(data[1], self.empty.unwrap()),
                     5 => response(5, 0x2f, &[OK, (0x10, &card(1, 0))]),
                     6 => response(6, 0x38, &[OK]),
                     13 => response(13, 0x2e, &[OK]),
@@ -210,7 +219,11 @@ impl Io for Mock {
                     }
                     7 => response(7, 0x2d, &[OK, (1, &[3]), (0x10, &[5, 0]), (0x11, &[1])]),
                     8 | 11 => response(data[1], 0x24, &[OK, (1, &[0, 2, 2, 0, 1, 0])]),
-                    9 | 10 => response(data[1], 0x2d, &[OK, (1, &[0]), (0x11, &[0])]),
+                    9 | 10 => response(
+                        data[1],
+                        0x2d,
+                        &[OK, (1, &[u8::from(self.empty.is_some())]), (0x11, &[0])],
+                    ),
                     tx => normal(tx),
                 };
                 self.replies.push_back((to, reply));
@@ -1007,6 +1020,7 @@ pub(super) mod uim_io {
     pub struct Uim {
         pub state: Option<[u8; 5]>,
         pub trigger: bool,
+        pub wlan_only: bool,
         pub writes: usize,
     }
 
@@ -1015,8 +1029,15 @@ pub(super) mod uim_io {
             Self {
                 state: None,
                 trigger: false,
+                wlan_only: false,
                 writes: 0,
             }
+        }
+
+        pub fn no_subscription(&mut self) -> Result<()> {
+            assert!(!self.wlan_only);
+            self.wlan_only = true;
+            Ok(())
         }
 
         pub fn requested(&self) -> bool {
@@ -1062,6 +1083,43 @@ fn cold_imsa_before_commands() {
             advance(&mut obs, &mut io, 7500);
             assert!(io.activated && io.switched);
             assert!(!obs.waiting_imsa);
+        }
+    }
+}
+
+#[cfg(pr13_upstart)]
+#[test]
+fn daily_without_a_subscription_keeps_wlan_and_the_serving_feed() {
+    for empty in [Some(0), Some(2), None] {
+        let mut io = Mock {
+            allow_online: true,
+            empty,
+            ..Mock::default()
+        };
+        io.low = empty.is_some();
+        let mut obs = Observer::new();
+        obs.accelerated = true;
+        obs.activate = true;
+        obs.enable_online = true;
+        obs.daily_desktop = true;
+        assert!(obs.tick(&mut io, 1000, LOCAL, 1));
+        advance(&mut obs, &mut io, 280000);
+        let absent = empty.is_some();
+        assert_eq!(obs.feed.output.wlan_only, absent);
+        assert_eq!(io.activated, !absent);
+        assert_eq!(io.switched, !absent);
+        assert!(io.cycle.is_empty());
+        assert!(obs.feed.output.writes >= 20);
+        assert!(io.events.contains("BASEBAND stable=1"));
+        assert_eq!(io.events.contains("BASEBAND cellular=absent\n"), absent);
+        if empty == Some(0) {
+            print!("{}", io.events);
+        }
+        if absent {
+            assert_eq!(obs.feed.output.state, Some([1, 0, 0, 0, 0]));
+            assert!(!io.events.contains("BASEBAND snapshot="));
+        } else {
+            assert_eq!(obs.feed.output.state, Some([2, 1, 1, 4, 180]));
         }
     }
 }

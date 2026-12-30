@@ -45,6 +45,16 @@ class Hardware(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hw.raw_limit('daily', True, None, {hw.CHINESE_FONT: font | change}, True)
 
+    def test_daily_pack_is_one_size_bounded_zstandard_frame(self):
+        raw = b'PR1.3' * 1024
+        wire = hw.daily_pack(raw, len(raw))
+        self.assertEqual(hw.daily_pack(wire, len(raw), decode=True), raw)
+        for invalid in (wire + wire, wire[:-1], wire + b'x', b'not a frame', b''):
+            with self.assertRaises(ValueError):
+                hw.daily_pack(invalid, len(raw), decode=True)
+        self.assertRaises(ValueError, hw.daily_pack, wire, len(raw)-1, decode=True)
+        self.assertRaises(ValueError, hw.daily_pack, raw, 1)
+
     def test_system_assets_are_original_data_under_existing_directories(self):
         name = 'usr/share/fonts/nokia/Nokia Pure/test.ttf'
         tree = image.Tree()

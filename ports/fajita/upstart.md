@@ -11,20 +11,40 @@ Retail Upstart runs in its own PID namespace. It owns both buses, DSME, MCE, OHM
 | Available hardware | What ICD2 waits for | What follows the network group |
 | --- | --- | --- |
 | Offline, including the short desktop | The offline protocol modules. BlueZ has no controller. | The configured setup path reaches `BASE_BOOT_DONE`, the third-party group, `EXT_APPS_STARTED` and `INIT_DONE`. |
-| Interactive Wi-Fi | The real `wlancond` and EAP bus owners | The station client checks the ICD2 process started by Upstart. |
-| Wi-Fi and cellular data | The real `wlancond`, original SIM1 and CSNet, and the GPRS provider with its RAM access point | The original ICD2 plugins and libconic connect CMNET. IMS uses its own QMAP channel. |
+| Daily RAM, no usable card detected | WLAN, EAP and CSNet plus the UIM no-subscription decision | ICD2 starts without a packet account. The configured path runs the completion jobs. This case has software coverage only. |
+| Same daily RAM image, ready primary USIM | WLAN, SIM1, CSNet and GPRS with its RAM access point | Upstart starts connection dialogs. The original ICD2 plugins and libconic connect CMNET. IMS uses its own QMAP channel. |
 
 The offline desktop supplies a writable MCE state directory and sets `pr13_setup=configured` in RAM. Only the master radio switch is on, avoiding the flight-mode confirmation. Without an active modem, Cell UI can wait ten seconds. The Home deadline accounts for this only after the actual `start-celluid` record following `VIDEO_END`. The first-use allowance, session timer and graphics checks remain independent. The launcher waits for `BASE_BOOT_DONE`.
 
-On [wireless desktops](hardware.md#daily-ram-wi-fi) the Settings kernel has no matching Bluetooth controller modules. The original group tolerates an unavailable Bluetooth job. The bounded ICD2 pre-start waits for the relevant bus owners for up to 60 seconds. Upstart retains the original stop condition, priority and respawn limit. Only live ICD2 has access to the bearer interfaces. The board still starts the WLAN and EAP processes. The Wi-Fi client reads `CONNDLGS_READY` via an event job. Only retail `fifo-to-initctl` reads the FIFO.
+The [daily build](hardware.md#daily-ram-wi-fi) enables the master, cellular, WLAN and Bluetooth switches in the RAM copy of the MCE defaults. After the first volume handshake the board starts the radio in parallel with the desktop. WLAN loads the two shared drivers. The board loads the six remaining Bluetooth modules and reports the appearance of hci0 across the private sysfs boundary. The Bluetooth pre-start waits for index zero in the kernel management interface before controller setup. The original group starts BlueZ and ICD2 in order, retaining stop conditions and respawn limits. The board still starts WLAN and EAP. Only the retail FIFO reader consumes startup events.
 
 The [Rust modem adapter](baseband/serving.rs) publishes one observation of mode, SIM readiness, registration and signal for both original services. The [SIM1 and SSC bindings](uim/lib.rs) reject stale samples. The data adapter owns only GPRS and the call adapter leaves the modem name to SSC. SIM1 returns the RAM access point alias only for a ready primary card. It never reads the subscriber ID or card number. The daily path contains no deliberate loss and re-registration cycle.
 
-The combined desktop can prepare Xorg as soon as the DSP writers start. MCE, OHM and the desktop group wait for the first sensor sample. The Chinese wireless images deliver the locked input engine and photo library in the verified extension before service startup. The Wi-Fi image reserves exactly the extra engine size in RAM. Boot image and USB limits stay fixed.
+The desktop prepares Xorg when the DSP writers appear. MCE, OHM and the desktop group wait for the first sensor sample. The authenticated daily pack uses Zstandard for the original input engine, photo library, first-use resources and hardware files. Boot image and USB size limits remain unchanged.
 
-The wireless desktops still request Home activation from the board. The remaining work is to connect setup and network applications after `NETWORKS_STARTED` and release the launcher at `BASE_BOOT_DONE`. Installed systems and dedicated diagnostics keep their own hardware checks. Earlier FIFO captures remain readable.
+Both card states use `pr13_setup=configured`. The Rust observer accepts empty or no-ATR readers only when neither GW session is selected. It keeps the status feed running and skips online mode, packet data, IMS bearer and phone setup in that case. A locked or initializing card cannot trigger this path. The ICD2 pre-start has its existing 60 s bound. `NETWORKS_STARTED` drives first-use selection, `MSTARTUP_DONE`, the network application group, operator setup, Cherry and tutorial decisions. The stock jobs publish `DESKTOP_VISIBLE` and `BASE_BOOT_DONE`, release the launcher and run the third-party group through `EXT_APPS_STARTED` and `INIT_DONE`. The screen observer no longer emits those completion signals. Retained station and FIFO captures remain readable.
 
-### Unattended checks on 30 December 2026
+### Unified daily image on 30 December 2026
+
+The unattended 300 s Chinese RAM boot used an inserted China Mobile USIM. The paired phone returned to fastboot after 343 s with both slots unchanged. The independently checked report contains 34 original service owners and 96 stopped jobs. Both BlueZ reads showed one powered UART controller. ICD2 kept all four bus names and its WLAN and GPRS plugins. The modem published 31 serving samples. The two fixed cellular HTTPS requests succeeded once each and the data context closed. IMS registered and the call service reached listening. No call or SMS was sent.
+
+| Event | Device uptime (s) |
+| --- | ---: |
+| `DEVICE_LOCK_DONE` | 46.35 |
+| `NETWORKS_STARTED` | 50.10 |
+| `MSTARTUP_DONE` | 50.12 |
+| `NETWORK_APPS_STARTED` | 52.20 |
+| `DESKTOP_VISIBLE` | 52.27 |
+| `BASE_BOOT_DONE` | 52.29 |
+| Launcher release | 52.30 |
+| `EXT_APPS_STARTED` | 55.33 |
+| `INIT_DONE` | 55.35 |
+
+All eight network application starts were requested. The account-free ActiveSync check returned its expected code 5. The original third-party directory was empty. The final signal, runlevel 2 and successful boot counter agreed. Software tests cover two empty slots, a reader without a reset response, and a ready primary card. Physical no-SIM boot, Wi-Fi association, Bluetooth peer pairing and human interaction remain untested here. The compositor loaded Nokia Swipe and reported three swaps at rest. Full acceptance still requires ten. This is a targeted result.
+
+Earlier candidates exposed a slow XZ decode, Home timing out while waiting for the radio, and a blocked first volume request during WLAN insertion. The daily pack now uses Zstandard. Radio work overlaps desktop startup after the first volume handshake. The original 15 s loader and 100 ms control limits remain in force.
+
+### Earlier unattended checks on 30 December 2026
 
 - A 300 s Chinese daily candidate returned in 344 s with both slots unchanged. Its complete 70,599-byte report verified 33 service owners and 54 stopped jobs. Cell UI and the device lock each started on their first attempt. The original group emitted `NETWORKS_STARTED` 12,390 ms after lock completion. All four ICD2 bus names belonged to the same Upstart process at the event and at shutdown.
 - The first HAL read showed the modem starting. Original SIM1, SSC and CSNet then reported a ready card and home registration at connection, after stabilization and at shutdown. The 29 hardware samples spanned 3,628 to 267,748 ms on the modem clock with a maximum gap of 10,165 ms. The two authorized HTTPS checks each succeeded once. IMS registered, the phone entered listening mode and both data contexts closed. No call or SMS was sent.
@@ -96,7 +116,7 @@ The nine direct starts outside the ordinary feedback replay fall into these grou
 
 The [graphics bindings](desktop_jobs.h) provide one root-only Unix socket per job so the player and theme can connect in either order. Before transferring the log and any device descriptors, the board checks the peer credentials, executable and job slot. Applauncherd joins the apps cgroup. Xorg, mcompositor, sysuid, the input method and Home join the UI cgroup. Xorg receives the render and scan channels and raster buffer. The player and compositor each receive their own renderer channel and shared memory. Home receives the card channel. The board retains the physical panel, X bridge and GPU workers. Only translated touch reaches X and the feedback reaction maps.
 
-Home uses `-upstart -prestart` and the retail `expect stop` handshake. After `start/running`, the board calls `com.nokia.MApplicationIf.launch` on `com.nokia.meegotouchhome` at `/org/maemo/m` as the retail `xsession/ui-startup/start-desktop` task would. The tutorial and first-use sequence is incomplete. Do not synthesize `SWIPE_TUTORIAL_DONE` or `DESKTOP_VISIBLE`. Check both desktop events and the existing welcome timing window independently.
+Home uses `-upstart -prestart` and the retail `expect stop` handshake. On ordinary RAM desktops the [original desktop job](#from-network_apps_started-to-base_boot_done) calls `com.nokia.MApplicationIf.launch` on `com.nokia.meegotouchhome` at `/org/maemo/m` after the tutorial decision. In earlier diagnostics without setup jobs, the board issued that call after `start/running`. Check the actual desktop events and the welcome timing window independently.
 
 The three signal jobs resolve their targets with retail `initctl status`. The adapter validates the signal, parent, executable and installed handler and uses a kernel process descriptor. `mpi-animation` sends signal 16 to the player. `signal-applauncherd` sends `SIGUSR1` to the launcher. `mwelcome` sends `SIGUSR2` to the player on the retail condition `CELLUI_READY and ohm-running and GROUP_DESKTOP_DONE`. PID 1 checks the signal receipt and the running job. Earlier FIFO images used the additional board event `fajita-welcome-ready`.
 
@@ -116,7 +136,7 @@ The two retail processes already exist when the movie ends. The normal path uses
 | After `DESKTOP_READY` | `xsession/celluid` starts with `-prestart`. It emits `CELLUI_READY` through the FIFO. | Its PID follows Home and precedes feedback and the load queue. It owns `com.nokia.celluid`. The retail welcome condition must complete. |
 | `VIDEO_END` | `xsession/ui-startup/start-celluid` calls Cell UI. | The session call must return successfully. |
 | `PIN_CODE_DONE` | `xsession/ui-startup/start-devlock` calls Device Lock. | The call must start after Cell UI was invoked and return successfully. |
-| `DEVICE_LOCK_DONE` | A board job timestamps the event. | Both launch jobs and the observer must move from waiting to running and stop with `xsession`. Only `--pr13-networks` includes `group-networks`. The projection still excludes `disable-notifications`. |
+| `DEVICE_LOCK_DONE` | A board job timestamps the event. | Both launch jobs and the observer must move from waiting to running and stop with `xsession`. Ordinary RAM boots include `group-networks` by default. The projection still excludes `disable-notifications`. |
 
 Both daemons keep the retail priority, OOM adjustment, session stop condition and three respawns per 300 seconds. Respawns drop `-prestart`. The RAM system omits the reboot directive. Its init already receives `runlevel RUNLEVEL=2`, so the two launch jobs match that event directly without reading utmp. The [UID adapter](init.c) replaces `aegis-exec` with the board's existing user environment. [Rust](upstart/lib.rs) accepts only the two fixed script paths. The two UI jobs add only four name registrations on the system bus. There is no access to the phone's credentials or persistent lock settings.
 
@@ -124,7 +144,9 @@ Both scripts use the original `dbus-send` to call `com.nokia.MApplicationIf.laun
 
 ### From DEVICE_LOCK_DONE to NETWORKS_STARTED
 
-Add `--pr13-networks "$KERNEL_WORK/bluetooth"` to the Upstart command. Export that directory with [the 7.3.9 builder](linux739.md#separate-739-radio-bundle) and `--bluetooth` for the matching kernel. The directory contains only pinned driver modules. The existing authenticated RAM extension delivers them before the services run. These images also deliver the original face detection library in that extension. The boot image limit remains 60,500,000 bytes. Without the new argument the HAL generation remains available.
+[Ordinary RAM desktops](#default-ram-desktops-on-the-paired-6t) select the network group automatically. The options and table below cover separate diagnostics.
+
+For these diagnostics, add `--pr13-networks "$KERNEL_WORK/bluetooth"` to the Upstart command. Export that directory with [the 7.3.9 builder](linux739.md#separate-739-radio-bundle) and `--bluetooth` for the matching kernel. The directory contains only pinned driver modules. The existing authenticated RAM extension delivers them before the services run. These images also deliver the original face detection library in that extension. The boot image limit remains 60,500,000 bytes. Without the new argument the HAL generation remains available.
 
 | Session | Profile `upstart` | Controller |
 |---|---|---|
@@ -143,7 +165,7 @@ Use a new paired image profile with its exact generation and both payload digest
 
 ### From NETWORKS_STARTED to NETWORK_APPS_STARTED
 
-Add `--pr13-setup configured` to the network feedback replay or the 300 s network panel. The panel also accepts `fresh`, `cherry` and `tutorial`. Use `--pr13-upstart --pr13-networks DIR` and a new image-specific paired profile. All resume points are private to RAM. Ordinary network images keep their previous FeedEngine timing.
+Offline and daily RAM desktops use `configured` automatically. For a diagnostic, add `--pr13-setup configured` to the network feedback replay or the 300 s network panel. The panel also accepts `fresh`, `cherry` and `tutorial`. Use `--pr13-upstart --pr13-networks DIR` and a new image-specific paired profile. All resume points are private to RAM. Diagnostics without setup retain the earlier FeedEngine timing.
 
 * The desktop group requests `mstartup PAR1=-prestart` just after `mpi-animation`, ahead of the keyboard and Home. The board replaces Aegis with the same uid 1000 handoff used by the other jobs. The original `mstartup-checker` reads the session language and region, clock state and acceptance file. For this checker the configured replay supplies an empty, readable `/var/mstartup/settings_accepted_by_user` in RAM. It records no preference on the installed system.
 * At `NETWORKS_STARTED`, `xsession/ui-startup/start-suw` emits `MSTARTUP_DONE` for a genuine negative result. A positive result takes the original session bus launch path. An unattended fresh boot must retain the wizard, with no completion or network application starts. PR1.3 passes `RESULT` to listeners of `stopped`. A listener runs the guarded post-stop body and requires a successful exit, a completed D-Bus launch and the acceptance file. Stopping the untouched wizard with Xsession must leave every network application stopped.
@@ -190,7 +212,7 @@ For online observations, wait for the active setup step or the launcher receipt 
 
 ### From BASE_BOOT_DONE to INIT_DONE
 
-With `--pr13-setup`, `BASE_BOOT_DONE` releases the launcher and starts the last application group independently. Neither the board supervisor nor a timer emits either completion event.
+In standard RAM sessions and diagnostics with `--pr13-setup`, `BASE_BOOT_DONE` independently releases the launcher and starts the final application group. Original jobs emit both completion events. The screen observer no longer duplicates them.
 
 1. `xsession/group-ext-apps` keeps the retail script, including the runlevel check, three-second pause, enumeration of `/etc/init/apps/` and `exec /etc/init/xsession/load-launcher.sh 0 1 apps …`. The original directory is empty in this PR1.3 release. Check its mode and contents at selection and require an empty read-only directory in the active job tree. On the host, run the same scripts with two temporary job names, a controlled load sample and recorded start calls. The image contains neither test job.
 2. The group's post-stop emits `EXT_APPS_STARTED` even on a loader failure. Require a separate successful Upstart exit result. `xsession/init-done` then sends `com.nokia.startup.signal.init_done` on the system bus, emits `INIT_DONE`, logs the event and completes the boot counter. A uid 1000 client subscribes at `BASE_BOOT_DONE` and reads the single signed 32-bit runlevel on the original signal path. Require level 2, the ordered events, a matching counter and the final job states. The launcher does not wait for this signal.

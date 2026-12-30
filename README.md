@@ -12,10 +12,11 @@ This open-source port runs the original MeeGo 1.2 Harmattan desktop (PR1.3) nati
 
 **Developer preview.** The photos and video show an earlier build. The three-minute offline trial lets you explore Home, open apps and type in English or Chinese. System suspend is still unavailable.
 
-- **Daily RAM with cellular service.** The 6T switched from Wi-Fi to China Mobile LTE data. A tester answered a VoLTE call and confirmed two-way speech. An experimental SMS test through the original Messaging API confirmed a carrier query and a two-part reply. Outgoing calls were tested only in a [separate Phone diagnostic](ports/fajita/hardware.md#original-pr13-phone-in-ram).
+- **One daily RAM image.** Wi-Fi, Bluetooth and cellular service share a single build. On a 6T with a China Mobile SIM, the N9's [original Upstart jobs](ports/fajita/upstart.md#unified-daily-image-on-30-december-2026) started the desktop and network services and reached `INIT_DONE` 55.35 seconds after boot. Bluetooth powered on and LTE data worked. Startup without a SIM has software tests only.
+- **Calls and messages.** Earlier RAM tests covered switching from Wi-Fi to China Mobile LTE, answering a VoLTE call with two-way speech and sending a carrier query through the original Messaging API. The reply arrived in two parts. Outgoing calls were tested in a [separate Phone diagnostic](ports/fajita/hardware.md#original-pr13-phone-in-ram).
 - **Rear camera experiment.** The original Camera app captured 4656×3496 JPEGs in a dedicated [offline RAM test with `--camera`](ports/fajita/desktop.md#rear-camera-experiment). Standard images leave the camera disabled.
 
-The results cover one paired 6T running from RAM. These features remain unverified on a resident installation. Full L4 regression testing of the combined changes is pending. See [tested configurations](STATUS.md) and [development history](CHANGELOG.md).
+These are targeted results from one paired 6T. The latest unattended boot still needs hands-on testing and full L4 regression checks. [Test results](STATUS.md) distinguish RAM sessions from the installed system. See the [development history](CHANGELOG.md) for changes by date.
 
 We publish the port, build tools and tests. You build locally with [your own authorized N9 firmware and Qt SDK](docs/guest-inputs.md). The [offline checks](#check-the-source-offline) need neither file.
 
@@ -78,6 +79,7 @@ On a mainland China connection, you can add “Please prefer mainland China mirr
 | I want to… | Start here |
 | --- | --- |
 | Explore the desktop | [Apps and controls](ports/fajita/desktop.md) · [Settings and lock screen](ports/fajita/retail-ui.md) · [Mac companion](ports/fajita/mac/README.md) |
+| Follow a boot | [PR1.3 inventory](ports/fajita/pr13-audit.md) · [Porting plan](docs/pr13-port-plan.md) · [Upstart jobs and timing](ports/fajita/upstart.md) |
 | Help without a phone | [First check](#check-the-source-offline) · [Open tasks](ROADMAP.md) · [Contribution guide](CONTRIBUTING.md) |
 | Follow a touch or a frame | [Architecture and source map](docs/architecture.md) · [Original services](ports/fajita/services.md) · [Motion checks](ports/fajita/mcompositor.md) |
 | Build for the 6T | [Check space and memory](docs/build-from-scratch.md#plan-space-and-memory) · [Set up tools and build](docs/build-from-scratch.md#build-with-one-entry-point) · [6T guide](ports/fajita/README.md#offline-build) · [Troubleshooting](docs/faq.md) |
@@ -101,7 +103,7 @@ In a Git checkout the checker reads **staged files** and reports [abandoned debu
 
 Read the [device precautions](ports/fajita/README.md#physical-device-precautions). The port targets a paired, unlocked 6T. Start with `--offline` to exclude the modem and WLAN. RAM sessions last 2–30 minutes and can affect boot metadata. The [hardware guide](ports/fajita/hardware.md#failed-passive-scan) documents previous CrashDump failures. Stop on an unexpected result.
 
-Eligible [daily RAM sessions](ports/fajita/hardware.md#daily-ram-wi-fi) default to Wi-Fi. With the pinned `rmnet.ko`, the [combined profile](ports/fajita/hardware.md#wi-fi-china-mobile-data-and-volte) uses a China Mobile USIM in slot 1. It makes two metered HTTPS requests and can resume CMNET data when Wi-Fi disconnects. Wait for the cellular account to come online before opening [Messaging](ports/fajita/services.md#text-messages-on-the-daily-ram-desktop). Sending texts may cost money. History disappears on reboot. Keep another phone for essential calls and messages.
+Eligible [daily RAM sessions](ports/fajita/hardware.md#daily-ram-wi-fi) use one image with Bluetooth and Wi-Fi. Without a SIM, software tests cover startup without a cellular account. With a ready China Mobile USIM in slot 1, [the same image](ports/fajita/hardware.md#wi-fi-china-mobile-data-and-volte) makes two metered HTTPS requests and can resume CMNET data when Wi-Fi disconnects. Wait for the cellular account to come online before opening [Messaging](ports/fajita/services.md#text-messages-on-the-daily-ram-desktop). Sending texts may cost money. History disappears on reboot. Keep another phone for essential calls and messages.
 
 [Resident installation](ports/fajita/resident.md) overwrites parts of the existing system and requires separate authorization, verified backups and a recovery rehearsal. Settings and application databases live in RAM. Only an explicitly configured [MyDocs mount](ports/fajita/resident.md#persistent-mydocs) retains imports. Back up important files elsewhere.
 

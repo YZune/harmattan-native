@@ -28,6 +28,9 @@
 #include "volume.h"
 #include "speaker.h"
 #include "controls.h"
+#ifdef WCN739_DAILY
+#include "screen.h"
+#endif
 
 static struct controls state = {.version = CONTROL_VERSION, .volume = 1,
 #ifdef WITH_RETAIL_UI
@@ -279,7 +282,7 @@ int main(int argc, char **argv) {
             audio_tick(now, card);
         }
 #if defined(WITH_WIFI) || defined(WITH_MODEM_PREFLIGHT) || defined(WITH_RADIO_TEST)
-#ifdef PR13_MODEM_OBSERVER
+#ifdef PR13_EARLY_RADIO
         /* Start in the idle interval before the player opens PCM. */
         int quiet = !state.track && sink > 0 && meter && !meter->playing &&
                     !meter->active && !meter->error;
@@ -291,7 +294,12 @@ int main(int argc, char **argv) {
         modem_preflight(now_ms(), begin, quiet, pd, tftp);
 #else
 #ifdef WITH_RADIO_GUARD
-        request_host_power(now_ms(), begin, quiet);
+#ifdef WCN739_DAILY
+        /* The volume handshake needs this same control socket. Let its
+         * first synchronous read finish before inserting the WLAN modules. */
+        if (radio_state.stage == RADIO_IDLE && !access(VOLUME_ID, F_OK))
+#endif
+            request_host_power(now_ms(), begin, quiet);
 #endif
         if (radio_active(&radio_state)) {
             if (!advance_radio(now_ms(), quiet, pd, tftp, now >= next)) {

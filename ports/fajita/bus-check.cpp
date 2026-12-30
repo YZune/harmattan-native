@@ -282,7 +282,9 @@ static int hal_services(const char *phase) {
         QLatin1String("get_radio_states"));
     radio.setAutoStartService(false);
     QDBusReply<uint> radios = bus.call(radio, QDBus::Block, 1500);
-#ifdef PR13_BLUETOOTH
+#if defined(PR13_BLUETOOTH) && defined(WCN739_DAILY)
+    const uint expected = 15; // master, cellular, WLAN and Bluetooth
+#elif defined(PR13_BLUETOOTH)
     const uint expected = 11; // master, cellular, Bluetooth
 #elif defined(WCN739_DAILY)
     const uint expected = 7; // original master, cellular and WLAN
@@ -413,7 +415,9 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
     if (!ok || !wlan.isValid() || !wlan.value() ||
         bus->serviceOwner(QLatin1String("com.nokia.icd2")).value() != target)
         return 7;
+#ifndef PR13_BLUETOOTH
     printf("NETWORK phase=%s icd=%u names=4 other=0 wlancond=1\n", stage, icd);
+#endif
 #else
     if (!ok || !wlan.isValid() || wlan.value())
         return 7;
@@ -437,7 +441,8 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
         return link.value().isValid() ? 10 : 11;
     if (bus->serviceOwner(QLatin1String("com.nokia.icd2")).value() != target)
         return 12;
-#ifdef PR13_UPSTART
+#endif
+#if defined(PR13_UPSTART) && (!defined(PR13_LIVE_ICD) || defined(PR13_BLUETOOTH))
     const QString bluez = QLatin1String("org.bluez");
     const QString peer = bus->serviceOwner(bluez).value();
     const QDBusReply<bool> shadow = other->isServiceRegistered(bluez);
@@ -465,11 +470,14 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
         powered = value.type() == QVariant::Bool && value.toBool();
     }
 #endif
-    printf("NETWORK phase=%s bluetooth=%u adapters=%d powered=%d icd=%u names=4 other=0 active=0 wlancond=0 context=disconnected\n",
-           stage, bus->servicePid(peer).value(), adapters.value().size(), int(powered), icd);
+#ifdef PR13_LIVE_ICD
+    printf("NETWORK phase=%s bluetooth=%u adapters=%d powered=%d icd=%u names=4 other=0 wlancond=1\n",
 #else
-    printf("ICD %s active=%u wlancond=0 context=disconnected\n", stage, reply.value());
+    printf("NETWORK phase=%s bluetooth=%u adapters=%d powered=%d icd=%u names=4 other=0 active=0 wlancond=0 context=disconnected\n",
 #endif
+           stage, bus->servicePid(peer).value(), adapters.value().size(), int(powered), icd);
+#elif !defined(PR13_UPSTART)
+    printf("ICD %s active=%u wlancond=0 context=disconnected\n", stage, reply.value());
 #endif
     return 0;
 }
@@ -661,12 +669,16 @@ int main(int argc, char **argv) {
 #endif
         for (;;) {
 #ifdef WCN739_DAILY
-            if (info->isServiceRegistered(QLatin1String("com.nokia.csd.GPRS")).value() &&
-                info->isServiceRegistered(QLatin1String("com.nokia.wlancond")).value() &&
+            if (info->isServiceRegistered(QLatin1String("com.nokia.wlancond")).value() &&
                 info->isServiceRegistered(QLatin1String("com.nokia.csd.CSNet")).value()) {
-                QDBusReply<QString> state = system.call(sim, QDBus::Block, 1500);
-                if (state.isValid() && state.value() == QLatin1String("Ok"))
+                if (!access("/run/icd-wlan-only", F_OK) &&
+                    info->isServiceRegistered(QLatin1String("com.nokia.eap")).value())
                     return 0;
+                if (info->isServiceRegistered(QLatin1String("com.nokia.csd.GPRS")).value()) {
+                    QDBusReply<QString> state = system.call(sim, QDBus::Block, 1500);
+                    if (state.isValid() && state.value() == QLatin1String("Ok"))
+                        return 0;
+                }
             }
 #else
             if (info->isServiceRegistered(QLatin1String("com.nokia.wlancond")).value() &&

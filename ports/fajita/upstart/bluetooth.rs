@@ -25,6 +25,29 @@ fn event(data: &[u8]) -> Option<(u8, &[u8])> {
     (body.len() == u16::from_le_bytes([*lo, *hi]) as usize).then_some((*kind, body))
 }
 
+// hci0 appears in sysfs before firmware setup finishes. Read both the
+// unconfigured and configured index lists on a separate management socket.
+// Never send an address or power command to an index still in setup.
+#[cfg(any(daily, test))]
+fn enumerated(control: &impl Control) -> Option<bool> {
+    for command in [0x36, 0x03] {
+        if !control.send(&[command, 0, 0xff, 0xff, 0, 0]) {
+            return None;
+        }
+        let mut buffer = [0; 32];
+        let n = control.receive(&mut buffer)?;
+        match buffer.get(..n)? {
+            [COMPLETE, 0, 255, 255, 5, 0, op, 0, 0, 0, 0] if *op == command => (),
+            [COMPLETE, 0, 255, 255, 7, 0, op, 0, 0, 1, 0, 0, 0] if *op == command => {
+                return Some(true);
+            }
+            [INDEX_ADDED | 0x1d, 0, 0, 0, 0, 0] => return Some(true),
+            _ => return None,
+        }
+    }
+    Some(false)
+}
+
 // After the kernel registers a newly configured controller, HCI_AUTO_OFF
 // can hide HCI_UP from HCIGETDEVLIST. Finish powering it before BlueZ 4
 // enumerates it so its hciops backend takes the already-up path.
@@ -144,20 +167,51 @@ mod linux {
         }
     }
 
-    #[unsafe(no_mangle)]
-    extern "C" fn up_bluetooth() -> i32 {
+    #[cfg(daily)]
+    fn wait_for_index() -> bool {
+        unsafe extern "C" {
+            fn access(path: *const core::ffi::c_char, mode: i32) -> i32;
+            fn usleep(us: u32) -> i32;
+        }
+        for _ in 0..600 {
+            // SAFETY: fixed RAM path published by the board supervisor.
+            if unsafe { access(c"/run/hci-present".as_ptr(), 0) } == 0 {
+                match open().ok().and_then(|s| super::enumerated(&s)) {
+                    Some(false) => (),
+                    Some(true) => return true,
+                    None => return false,
+                }
+            }
+            unsafe { usleep(100_000) };
+        }
+        false
+    }
+
+    fn open() -> Result<Socket, i32> {
         // SAFETY: Linux SOCK_RAW | SOCK_CLOEXEC, BTPROTO_HCI. No pointers.
         let fd = unsafe { socket(i32::from(AF_BLUETOOTH), 3 | 0x80000, 1) };
         if fd < 0 {
-            return -1;
+            return Err(-1);
         }
         let socket = Socket(fd);
         let addr = [AF_BLUETOOTH, HCI_DEV_NONE, HCI_CHANNEL_CONTROL];
         // SAFETY: sockaddr_hci is three native u16 fields.
         if unsafe { bind(fd, addr.as_ptr(), 6) } != 0 {
-            return -2;
+            return Err(-2);
         }
-        configure(&socket).map_or(-3, i32::from)
+        Ok(socket)
+    }
+
+    #[unsafe(no_mangle)]
+    extern "C" fn up_bluetooth() -> i32 {
+        #[cfg(daily)]
+        if !wait_for_index() {
+            return -4;
+        }
+        match open() {
+            Ok(socket) => configure(&socket).map_or(-3, i32::from),
+            Err(error) => error,
+        }
     }
 }
 
@@ -202,6 +256,26 @@ mod tests {
         Script {
             replies: replies.into(),
             requests: RefCell::default(),
+        }
+    }
+
+    #[test]
+    fn wait_only_for_index_zero_and_never_configure_while_loading() {
+        let absent = |op| vec![1, 0, 255, 255, 5, 0, op, 0, 0, 0, 0];
+        let found = |op, index| vec![1, 0, 255, 255, 7, 0, op, 0, 0, 1, 0, index, 0];
+        for (replies, expect) in [
+            (vec![absent(0x36), absent(3)], Some(false)),
+            (vec![found(0x36, 0)], Some(true)),
+            (vec![absent(0x36), found(3, 0)], Some(true)),
+            (vec![found(0x36, 1)], None),
+            (vec![found(3, 0)], None),
+            (vec![vec![0x1d, 0, 0, 0, 0, 0]], Some(true)),
+            (vec![vec![1, 0]], None),
+        ] {
+            let s = controller(0);
+            *s.replies.borrow_mut() = replies.into();
+            assert_eq!(enumerated(&s), expect);
+            assert!(s.requests.borrow().iter().all(|p| matches!(p[0], 0x36 | 3)));
         }
     }
 

@@ -2,7 +2,7 @@
 
 [English](hardware.md) · [基础版与真机注意事项](README.zh-CN.md) · [独立启动候选方案](rom.zh-CN.md)
 
-获授权的 6T 默认使用[日常 RAM 联网](#日常-ram-联网)进行交互调试。**回归和验收仍使用纯离线的 Linux 7.3.9 版。** 它包括 Adreno 缩放、内置扬声器和桌面的原版「设置」，不包含蜂窝基带驱动包、校准复制和无线连接功能。已退役的 USB 以太网实验仅做过主机测试。临时 RAM 会话限 2 至 30 分钟，备忘、日历、音量和时钟调整在重启后丢失。仅[专门启用的常驻版](resident.zh-CN.md#mydocs-持久化)可保留 MyDocs。仍缺通话、相机、休眠唤醒以及完整的系统音频。不能依赖本项目接打电话、准时唤醒或保存唯一副本。
+获授权的 6T 默认使用[日常 RAM 联网](#日常-ram-联网)进行交互调试。**回归和验收仍使用纯离线的 Linux 7.3.9 版。** 它包括 Adreno 缩放、内置扬声器和桌面的原版「设置」，不包含蜂窝基带驱动包、校准复制和无线连接功能。已退役的 USB 以太网实验仅做过主机测试。临时 RAM 会话限 2 至 30 分钟，备忘、日历、音量和时钟调整在重启后丢失。仅[专门启用的常驻版](resident.zh-CN.md#mydocs-持久化)可保留 MyDocs。VoLTE 来电与[相机拍照](desktop.zh-CN.md#后置主摄实验)有各自的专项记录。系统休眠唤醒和完整音频路由仍待完善。不能依赖本项目接打电话、准时唤醒或保存唯一副本。
 
 此前三次 RAM 会话均在启动基带后、首次扫描前进入 **Qualcomm CrashDump Mode**。第一轮自动开启无线。第二轮先离线运行约 26 分钟，等到手动确认且音频空闲后才启动。最后收到基带启动请求成功的记录，没有收到基带就绪或加载无线驱动的记录。[第三次](#被动扫描测试失败)发生在 WLAN 模块加载后。三次返回 fastboot 后双槽状态均未变化，整轮验收均未通过。仅凭中断前的记录无法确定根因。遇到崩溃、报告中断、电量或槽位异常时请停止，保留私有记录，不要重试。
 
@@ -20,9 +20,9 @@ USB ROM 和电源演练均无法发放许可。常驻版已离线核对系统包
 
 ## 日常 RAM 联网
 
-配对桌面只指定常规的 `--mcompositor`、`--hardware` 和 `--panel-usb` 时，默认开启 600 秒的 Wi-Fi 交互会话。硬件目录中同时存在锁定的 `rmnet.ko` 时，自动选择 **daily**，接入中国移动蜂窝数据和 VoLTE。两种模式使用不同的配对文件，请在启动前确认构建选中的模式。`--session-seconds` 可设为 300 至 1800 秒。构建时用 `--offline` 和离线内核包即可排除基带和 WLAN。短于 300 秒的会话、回放、探针、性能采集、专用显示、声音和振动测试、Mac 助手临时版和存储工具仍保持离线。[常驻版](#常驻版联网)有单独的默认设置。显式无线诊断各自沿用原有规则。
+配对 6T 的常规构建指定 `--mcompositor`、`--hardware` 和 `--panel-usb` 时，统一生成 **一个日常 RAM 版本**，默认运行 600 秒。有卡和无卡使用同一镜像，均包含蓝牙、WLAN 和蜂窝适配。缺少驱动时构建直接报错。用 `--session-seconds` 指定 300 至 1800 秒。无线关闭的回归使用 `--offline`。短时检查、回放、性能和存储工具保持隔离。[常驻版](#常驻版联网)和显式专项诊断继续使用各自的配对和授权流程。
 
-使用[独立无线内核包](linux739.zh-CN.md#独立的-739-无线内核包)、[硬件构建函数](#构建和核对)和新的输出目录。基带可能自动注册蜂窝网络，崩溃后可能需要手动恢复。请保持 USB 连接，遇到失败即停止。
+先准备 [`daily` 输入](../../docs/guest-inputs.zh-CN.md#按构建模式准备输入)，再用 `--wcn-739 --wcn-settings --rmnet --bluetooth` 构建[无线内核包](linux739.zh-CN.md#独立的-739-无线内核包)。将 `rmnet.ko` 和 `bluetooth/` 留在 `bundle/` 同级。使用[硬件构建函数](#构建和核对)、日常版硬件缓存和新的输出目录。基带可能自动注册蜂窝网络，崩溃后可能需要手动恢复。请保持 USB 连接，遇到失败即停止。
 
 ```sh
 export HARMATTAN_WCN_739="$D/wcn739/bundle"
@@ -33,7 +33,7 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
 
 ### Wi-Fi、中国移动蜂窝数据和 VoLTE
 
-使用上面的 7.3.9 WLAN 设置版内核包，在硬件目录放入 [RMNET 和 TLS 依赖](#中国移动-ipv4)。也可在构建命令中显式指定 `--wcn-739 daily --session-seconds 600`。第一卡槽需要就绪的中国移动 USIM。此模式会使用计费流量并检查两个固定的 HTTPS 页面。将新镜像和硬件包摘要与 `upstart="networks"`、`wcn739="daily"`、`wifi_calibration_readonly=true` 一并写入私有配对文件。无需单独启动预检镜像、按音量键或在 Mac 输入 Wi-Fi 凭据。
+[硬件缓存](#中国移动-ipv4)提供 TLS 依赖，也可提供锁定的 RMNET 模块。日常版沿用传输文件名 `hardware.gz`，内容改为单帧 Zstandard。启动镜像内的锁定解码器在写文件前检查摘要、帧长和解包长度。将新镜像和硬件包摘要与 `upstart="networks"`、`wcn739="daily"`、`wifi_calibration_readonly=true` 一并写入私有配对文件。第一卡槽有就绪的中国移动 USIM 时，会使用计费流量检查两个固定的 HTTPS 页面。无需单独启动预检镜像或按音量键。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot --wcn-daily-once \
@@ -42,7 +42,11 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
   --check-shader --capture "$D/daily/status" --require-hardware
 ```
 
-普通 RAM 桌面共用[原版 Upstart 启动链](upstart.zh-CN.md#配对-6t-的默认-ram-桌面)。原版设备锁事件触发 `group-networks`。ICD2 在预启动步骤等待实际网络服务，不再由板级程序另外启动。日常版从原版 SIM1、SSC 和 CSNet 读取实体基带状态，沿用原版信号和注册接口。
+[普通 RAM 启动](upstart.zh-CN.md#配对-6t-的默认-ram-桌面)由设备锁完成事件触发 `group-networks`，依次启动 BlueZ 和 ICD2。板级进程加载共用驱动，启动 WLAN 和 EAP 服务。Rust 适配层向 SIM1、SSC 和 CSNet 提供基带状态。
+
+**无卡时**，只有 UIM 确认卡槽为空或无复位应答，且两个 GW 会话均未选卡，ICD2 才只等待 WLAN、EAP 和 CSNet。此时跳过蜂窝数据、蜂窝 HTTPS 检查、IMS 和电话初始化。锁卡和初始化中的卡不会触发此路径。目前仅有[软件测试](../../STATUS.zh-CN.md#12-月-30-日统一日常版)。
+
+#### 卡槽 1 有就绪的中国移动 USIM 时
 
 桌面出现即可操作。[Rust 会话](baseband/daily.rs)在后台检查主用 USIM、请求一次射频在线并等待本地中国移动 LTE 注册。IMS 和 CMNET 通过不同的 QMAP 通道共用 IPA 父接口。原版 ICD2 发现 CMNET 接入点后再连接。在手机设置中选择 Wi-Fi 并输入密码。获取有效租约后优先使用 Wi-Fi。ICD2 释放蜂窝数据时 IMS 可以保持在线。Wi-Fi 断开后，libconic 会请求一次恢复原先的 CMNET 连接，可能重新产生计费流量。只有收到新的 ICD2 连接请求后才会重新建立数据通道。适配层不会重复开机的两次 HTTPS 检查，也不会在拨号遭拒后重试。
 
@@ -50,7 +54,9 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
 
 日常联网版还启用了试验性的[短信适配器](services.zh-CN.md#日常-ram-桌面短信)。镜像不会自动发送测试短信。通过「信息」发送短信可能产生运营商费用。基带已确认并转交的来信可能只保存在 RAM 中，请在会话结束前保存需要的内容。重要短信请勿依赖此镜像。仅 WLAN 版和离线版均不启用此适配器。
 
-启动器从 USB 接收开始计算各项用时，以首次收到完整记录为准，结果保存在面板报告的 `daily_startup_ms` 中。配对 6T 的一次实测中，桌面就绪用时 44.2 秒、CMNET 联网 64.3 秒、IMS 注册 66.2 秒、CallUi 可接听 67.6 秒。计入 Mac 发起启动到开始接收的约 7.6 秒，分别约为 51.8、71.9、73.8 和 75.2 秒。先前来电专用镜像从启动请求到可接听约 187.1 秒。以上均不含构建和镜像验证，网络注册耗时会波动。
+#### 较早的日常 RAM 实测
+
+统一镜像的结果见 [Upstart 各事件的设备时间](upstart.zh-CN.md#2026-年-12-月-30-日统一日常版)。启动器从 USB 接收开始计算各项用时，以首次收到完整记录为准，结果保存在面板报告的 `daily_startup_ms` 中。配对 6T 的一次实测中，桌面就绪用时 44.2 秒、CMNET 联网 64.3 秒、IMS 注册 66.2 秒、CallUi 可接听 67.6 秒。计入 Mac 发起启动到开始接收的约 7.6 秒，分别约为 51.8、71.9、73.8 和 75.2 秒。先前来电专用镜像从启动请求到可接听约 187.1 秒。以上均不含构建和镜像验证，网络注册耗时会波动。
 
 日常版在观察面板状态时就能传输硬件包。面板采样和硬件包校验都完成后，才启动硬件服务。[桌面准备](services.zh-CN.md)与传感器启动并行，原版波纹和欢迎动画的时序保持不变。
 
@@ -74,21 +80,21 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
 
 ### 仅使用 Wi-Fi
 
-使用 station 流程时，硬件目录不放 `rmnet.ko`。独立核对[配对字段](README.zh-CN.md#真机边界)和两个文件摘要。新镜像的私有配对文件需要 `upstart="networks"`、`wcn739="station"`、`wcn_interactive=true`、`wcn_settings=true` 和 `wifi_calibration_readonly=true`。`wcn_driver_sha256` 锁定本机已完成的 [host-driver](#配对的-739-无线诊断) 启动镜像，`DRIVER_EVIDENCE` 指向该次构建目录。省略 `wcn_web`。启动器识别交互配对文件，核验镜像、原版文件和前序实测证据后消耗新的一次性请求。无需按音量键或另加无线启动参数。
+以下命令仅用于复查保留的 `station` 镜像。将 `STATION_IMAGE` 指向对应目录。普通日常会话请用[日常版命令](#wi-fi中国移动蜂窝数据和-volte)。新建单独的 Wi-Fi 设置诊断请参阅[原版互联网连接设置](#原版互联网连接设置)。独立核对[配对字段](README.zh-CN.md#真机边界)和两个文件摘要。启用 Upstart 的 station 镜像配对文件需要 `upstart="networks"`、`wcn739="station"`、`wcn_interactive=true`、`wcn_settings=true` 和 `wifi_calibration_readonly=true`。`wcn_driver_sha256` 锁定本机已完成的 [host-driver](#配对的-739-无线诊断) 启动镜像，`DRIVER_EVIDENCE` 指向该次构建目录。省略 `wcn_web`。启动器识别交互配对文件，核验镜像、原版文件和前序实测证据后消耗新的一次性请求。无需按音量键或另加无线启动参数。
 
 ```sh
-python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \
-  --fastboot "$FASTBOOT" --panel-status "$D/daily/status" \
+python3.12 -B "$P/paired_boot.py" "$STATION_IMAGE" --profile "$PRIVATE_PROFILE" --boot \
+  --fastboot "$FASTBOOT" --panel-status "$STATION_IMAGE/status" \
   --rootfs "$D/retail/retail-rootfs.ext4" --driver-evidence "$DRIVER_EVIDENCE"
-python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" \
-  --check-shader --capture "$D/daily/status" --require-hardware --require-connection
+python3.12 -B "$P/verify.py" "$STATION_IMAGE" --rootfs "$D/retail/retail-rootfs.ext4" \
+  --check-shader --capture "$STATION_IMAGE/status" --require-hardware --require-connection
 ```
 
 只在终端隐藏提示中输入网络名和密码。等主机显示 **Wi-Fi connected. Touch is now available.** 再触屏，提前触屏会中止本轮。连接期间通过 MCE 暂缓息屏，最长 180 秒。原版 IAP 连接成功、内核确认目标网络并取得第一份有效租约后，桌面立即撤销暂缓请求。USB、电量、温度、驱动、固件和链路检查持续生效。异常时结束会话，不自动重连。验收通过可证明局域网连接，实体显示和手指操作需单独确认。日常模式不会安排网页访问或截屏。
 
 ### 原版互联网连接设置
 
-PR1.3 的**互联网连接**设置和系统状态菜单共用 `icd2` 与 `wlancond` 服务。原版 `conndlgs` 以桌面用户身份运行。Rust 客户端将初始接入点名称写入内存，重启后网络设置随即清除。原版 MCE 订阅插件提供 `System.WlanEnabled`，ICD 将网络状态和类型发布给 `sysuid`。无线状态仅开启总开关与 WLAN。
+在设置专项诊断中，PR1.3 的**互联网连接**设置和系统状态菜单共用 `icd2` 与 `wlancond` 服务。原版 `conndlgs` 以桌面用户身份运行。Rust 客户端将初始接入点名称写入内存，重启后网络设置随即清除。原版 MCE 订阅插件提供 `System.WlanEnabled`，ICD 将网络状态和类型发布给 `sysuid`。无线状态仅开启总开关与 WLAN。
 
 原版 MCE 订阅插件引用了两个未定义的 Qt 槽。Rust 适配层把这两个调用交回原插件的无线状态处理函数。MCE 输入适配层只在本机触控后接受总开关和 WLAN 位的变更。PID 1 从启动 FIFO 收到原版 `CONNDLGS_READY` 整行通知后才接收一次性联网输入。主动断开后，`eapd` 正常退出才会触发服务重新激活和总线所有者复核。适配层不会发起第二次连接请求。日常 `--require-connection` 稳定性验收仍拒绝中断的租约。
 
@@ -247,9 +253,9 @@ python3.12 -B scripts/scratch.py check
 
 ### 原版网络组与实体蓝牙
 
-在上述直接在线命令中使用 [网络组参数](upstart.zh-CN.md#从-device_lock_done-到-networks_started)和对应配对版本。仅添加 `--pr13-networks DIR` 时，蓝牙只有协议栈。再指定 `--pr13-bluetooth` 才会启用 6T 的 UART6 和 WCN3990。两种在线组合都沿用 `--wcn-online-once` 与一次受控掉网测试。普通在线和离线启动都不打开实体蓝牙。
+在上述直接在线命令中使用 [网络组参数](upstart.zh-CN.md#从-device_lock_done-到-networks_started)和对应配对版本。仅添加 `--pr13-networks DIR` 时，蓝牙只有协议栈。再指定 `--pr13-bluetooth` 才会启用 6T 的 UART6 和 WCN3990。两种在线组合都沿用 `--wcn-online-once` 与一次受控掉网测试。普通日常 RAM 构建自动启用实体蓝牙，不执行诊断中的掉网测试。离线启动保持控制器关闭。
 
-扩展包沿用锁定的一加固件归档。按设备树的路径交付 `crbtfw21.tlv` 和 `crnv21.bin`。板级授权生效后才加载蓝牙模块。内核若仅缺少控制器地址，[Rust 适配器](upstart/bluetooth.rs)通过 Linux 蓝牙管理接口为本次会话分配随机的本地单播地址，等内核发布已配置的控制器并确认 Set Powered 成功后，再由原版 BlueZ 枚举。已有地址保持不变。不读蓝牙校准分区，不输出地址或保存配对信息。MCE 的 11 表示总开关、蜂窝及蓝牙策略开启。内核须通过 UART 返回 HCI_UP、HCI_RUNNING 且无 HCI_RAW，同时原版 BlueZ 须报告一个已上电的适配器。扫描、配对、音频和跨重启标识均需单独验收。
+扩展包沿用锁定的一加固件归档。按设备树的路径交付 `crbtfw21.tlv` 和 `crnv21.bin`。板级授权生效后才加载蓝牙模块。内核若仅缺少控制器地址，[Rust 适配器](upstart/bluetooth.rs)通过 Linux 蓝牙管理接口为本次会话分配随机的本地单播地址，等内核发布已配置的控制器并确认 Set Powered 成功后，再由原版 BlueZ 枚举。已有地址保持不变。不读蓝牙校准分区，不输出地址或保存配对信息。蓝牙诊断要求 MCE 返回 11，表示总开关、蜂窝及蓝牙策略开启。日常 RAM 版还开启 WLAN，期望值为 15。内核须通过 UART 返回 HCI_UP、HCI_RUNNING 且无 HCI_RAW，同时原版 BlueZ 须报告一个已上电的适配器。扫描、配对、音频和跨重启标识均需单独验收。
 
 ### IMS 数据请求观察
 

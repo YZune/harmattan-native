@@ -63,6 +63,11 @@ def names(radio):
     return tuple(MODULES) if radio else STACK
 
 
+def extra(radio, *, wlan=False):
+    # The WLAN loader already owns rfkill and the shared WCN power sequencer.
+    return tuple(name for name in names(radio) if not wlan or name not in wcn739.WLAN)
+
+
 def export(obj, dest, *, radio):
     dest.mkdir()
     for name in names(radio):
@@ -70,18 +75,22 @@ def export(obj, dest, *, radio):
         (dest/(name+'.ko')).write_bytes(check(name, (obj/path).read_bytes()))
 
 
-def files(radio):
-    result = {'modules/'+n+'.ko': MODULES[n][1:] for n in names(radio)}
+def files(radio, *, wlan=False):
+    result = {'modules/'+n+'.ko': MODULES[n][1:] for n in extra(radio, wlan=wlan)}
     if radio:
         result.update({name: (size, digest) for name, size, digest in FIRMWARE.values()})
     return result
 
 
-def install(tree, folder, cache, packages, *, radio):
+def install(tree, folder, cache, packages, *, radio, wlan=False):
     from hardware import payload
     for name in names(radio):
         path = name+'.ko'
-        tree.file('modules/'+path, check(name, (folder/path).read_bytes()), 0o600)
+        data = check(name, (folder/path).read_bytes())
+        if wlan and name in wcn739.WLAN:
+            require(tree.resolve('modules/'+path) == data, 'different shared WCN driver '+name)
+        else:
+            tree.file('modules/'+path, data, 0o600)
     if not radio:
         return
     package = 'firmware-oneplus-sdm845.apk'

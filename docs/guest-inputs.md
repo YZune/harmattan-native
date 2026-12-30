@@ -37,9 +37,9 @@ python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
 | `terminal` | Original Nokia N9 developer-mode [`meego-terminal_0.2.2+0m6_armel.deb`](https://n9.mpw.sh/n9mirror/tools/meego-terminal_0.2.2+0m6_armel.deb) in `hw-cache/`. |
 | `decoder` | Both original Debian armel archives in the [hardware cache](../ports/fajita/retail-ui.md#building-and-checking). |
 | `mesa`, `xorg` | The [Mesa archive and development APKs](../ports/fajita/freedreno.py) and [Xorg sources and headers](../ports/fajita/build_dummy.py), each in its own flat directory. |
-| `bundle-offline`, `bundle-daily`, `bundle-diagnostic` | Only the selected kernel build's `bundle` directory. The [WLAN variants](../ports/fajita/wcn739.py) have distinct archive hashes. Use `--wcn-739 --wcn-settings` for daily RAM and resident WLAN builds. The `--wcn-739` flag alone builds the separate diagnostic bundle. |
+| `bundle-offline`, `bundle-daily`, `bundle-diagnostic` | Check the selected kernel's `bundle/` directory. Daily RAM and resident WLAN share `bundle-daily`. The [diagnostic bundle](../ports/fajita/wcn739.py) uses `--wcn-739` alone and has its own digest. |
 
-The inventory checks files by digest. The builders still check package structure and contents, and [verify.py](../ports/fajita/verify.py) checks the final image.
+For the [daily RAM kernel](../ports/fajita/linux739.md#separate-739-radio-bundle), add `--wcn-739 --wcn-settings --rmnet --bluetooth`. Keep `rmnet.ko` and `bluetooth/` beside `bundle/`. The bundle inventory covers the files inside `bundle/` only. The desktop builder checks the separate module exports. Resident WLAN needs just `--wcn-739 --wcn-settings`. [verify.py](../ports/fajita/verify.py) checks the finished image.
 
 ## Prepare inputs by profile
 
@@ -50,7 +50,7 @@ The `.apk` files here are Linux packages from Alpine and postmarketOS. The build
 | `kernel` | 0 | 0 | SDM845 sources and the host ELF header on macOS |
 | `offline` | 43 | 52 | Offline desktop and ordinary RAM replays |
 | `wlancond` | 43 | 53 | Offline replay with the regulatory database |
-| `daily` | 43 | 56 | Daily Wi-Fi desktop |
+| `daily` | 43 | 65 | One RAM desktop with Wi-Fi, Bluetooth and cellular data |
 | `resident` | 43 | 57 | Resident Wi-Fi image including XZ support |
 
 All desktop profiles also prepare Mesa, Xorg, the two Debian decoder archives and Nokia Terminal. These counts cover only the base and hardware directories. A digest shared by multiple roles occupies one cache entry. The full `inputs.py` inventory and `collect_packages.py` still support existing mirrors with all 44 base and 73 hardware packages.

@@ -299,7 +299,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     import transport_dev
     lock = transport_dev.with_driver(lock, meta.get('live_session', {}).get('mode'))
     bt_stack = upstart.bluetooth_jobs(meta)
-    bluetooth = meta.get('upstart') == upstart.BLUETOOTH_MODE
+    bluetooth = upstart.controller(meta)
     packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams,
                             extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
                             resident=with_charger, desktop=retail_ui.mode(meta), trials=meta.get('module_trials'),
@@ -1123,7 +1123,7 @@ def check_timeline(session, info=None, *, early_cell=False):
                     'incomplete live MSS handshake')
             if stage == 'daily':
                 import baseband
-                baseband.daily_timeline(received, samples)
+                baseband.daily_timeline(received, samples, absent=b'\nBASEBAND cellular=absent\n' in data)
                 if b'\nSERVING ' in data:
                     import upstart
                     upstart.serving_timeline(data, received, samples[0][0])

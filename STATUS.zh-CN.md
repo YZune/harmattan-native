@@ -2,18 +2,20 @@
 
 [English](STATUS.md) · [项目首页](README.zh-CN.md) · [开发记录](CHANGELOG.zh-CN.md) · [分级验证](ports/fajita/README.zh-CN.md#分级验证与证据复用)
 
-**开发者预览 · 实测截至 2026 年 12 月 29 日 · fajita · Linux 7.3.9。** 同一部已配对的 6T 在离线实验镜像中通过了后置主摄专项检查，另在多次 RAM 会话中验证了中国移动通信功能。**合并后的版本仍待完整 L4 验收。** [常驻桌面](#如何选择构建方式)的实测范围更小，结果单独记录。重要通话和短信请使用其他手机，数据请另行备份。
+**开发者预览 · 实测截至 2026 年 12 月 30 日 · fajita · Linux 7.3.9。** [最新日常 RAM 镜像](#12-月-30-日统一日常版)已在一部配对 6T 上跑到 PR1.3 原版 `INIT_DONE` 事件。**完整 L4 验收仍待进行。** 下表还收录了同一部手机此前的专项结果。[常驻桌面](#如何选择构建方式)单独记录。重要通话和短信请使用其他手机，数据请另行备份。
 
 ## 已有能力与待验证项
 
 | 功能 | 已有证据 | 限制或下一步 |
 | --- | --- | --- |
 | [面板缩放](ports/fajita/hardware.zh-CN.md#对照面板缩放算法) | 1× 桌面默认使用双线性。配对真机的 Raster 和 Motion 对照均采用 480 × 854 底图。 | 小字可能显得更柔和，可用 `--nearest` 对照。已安装的系统沿用原来的缩放方式。 |
-| [Home、Swipe 与输入](ports/fajita/mcompositor.zh-CN.md) | 原版 PR1.3 `mcompositor` 与诺基亚 Swipe、ARM32 应用和中英文输入。Desktop 连续通过四轮。 | 屏幕可见性与实体触控需单独确认。 |
+| [PR1.3 启动](ports/fajita/upstart.zh-CN.md) | Upstart 管理 34 个服务。原版网络组启动 BlueZ 和 ICD2。应用启动器在 `BASE_BOOT_DONE` 后进入正常模式。 | 真机使用已完成首启设置的用户，卡槽 1 插中国移动 USIM。无卡启动仅做了软件测试。 |
+| [Home、Swipe 与输入](ports/fajita/mcompositor.zh-CN.md) | 原版 PR1.3 `mcompositor` 与诺基亚 Swipe、ARM32 应用和中英文输入。较早版本的 Desktop 回放连续通过四轮。 | 最新无人值守启动只记录到 3 次合成器交换，交互验收要求至少 10 次。 |
 | [应用](ports/fajita/desktop.zh-CN.md) | 计算器、备忘、图库、音乐等原版应用有各自的检查。`e0302f3` 有游戏、搜索、动效、像素密度和电源专项记录。 | 实际触摸、屏幕可见性和游戏听感仍需单独确认。 |
 | [Nokia Terminal](ports/fajita/services.zh-CN.md#nokia-terminal) | 配对 RAM 回放共 15 帧，核对了软键盘输入、普通用户执行 `id`（UID 1000）、任务切换、退出和重开。 | 尚未手动触控验收。回放时照度为 0 lux，Qt 光照检查未通过。 |
 | [后置主摄实验](ports/fajita/desktop.zh-CN.md#后置主摄实验) | 暗场回放中，原版 `camera-ui` 和 `libqcamera` 收到了 IMX519 的取景画面，关闭和开启闪光灯各拍出一张 4656×3496 的 JPEG 照片。界面沿用 N9 的 **7M** 预设标签。 | 仅限静态照片。常规镜像仍提示缺少相机设备。本次实验不含前摄、副摄、录像、点按对焦和地理标记。照片重启后丢失。 |
-| [日常 Wi-Fi](ports/fajita/hardware.zh-CN.md#日常-ram-联网) | `16cbf55` 和 `9c82122` 的配对 RAM 检查覆盖联网、原版设置和状态菜单。 | 独立的网站探针无法证明浏览器普遍兼容。保留历史无线故障记录。 |
+| [蓝牙](ports/fajita/upstart.zh-CN.md#2026-年-12-月-30-日统一日常版) | 网络组启动时和关机前，BlueZ 均报告一个已上电的 UART 控制器。 | 尚未验证扫描、外设配对和音频。 |
+| [日常 Wi-Fi](ports/fajita/hardware.zh-CN.md#日常-ram-联网) | 统一镜像已加载 WLAN 驱动和 ICD2 插件。此前 `16cbf55` 和 `9c82122` 的 RAM 检查覆盖联网、原版设置和状态菜单。 | 本次未连接热点。单独的网站探针不能证明浏览器普遍兼容。 |
 | [中国移动数据](ports/fajita/hardware.zh-CN.md#wi-fi中国移动蜂窝数据和-volte) | 6T 完成 LTE 和 IMS 注册，原版 ICD2 接通 CMNET。系统优先走 Wi-Fi，断开后自动请求一次重连，成功恢复 CMNET。切换期间 IMS 保持注册，切回后能打开新网页。 | 日常 RAM 蜂窝联网版启动时会消耗计费流量进行两次 HTTPS 检查。切回蜂窝数据可能继续计费。实测仅覆盖中国移动。 |
 | [VoLTE 通话](ports/fajita/hardware.zh-CN.md#ram-中的-pr13-原版电话) | 在日常 RAM 版上，体验者用原版 CallUi 接听来电，确认双向语音并挂断。独立的 `phone` 诊断通过原版 Phone 和 Ring 验证了外呼接通与挂断。 | 外呼测试调用了电话接口，尚未确认手动点按拨号盘和外呼语音。静音图标不能保证麦克风已静音。 |
 | [日常 RAM 实验性短信](ports/fajita/services.zh-CN.md#日常-ram-桌面短信) | 原版「信息」接口发出运营商查询。适配器将两段回复合为一条，Ring 确认接收，Tracker 查到同一会话中的收发记录。 | 请等蜂窝账户上线后再打开「信息」，否则短信处理程序可能注册失败。最后一次检查时回复仍为未读，屏幕显示和手动已读待确认。 |
@@ -29,8 +31,8 @@
 | --- | --- | --- |
 | 常规 RAM 加 `--offline` | `bundle-offline` | 用于首次体验（180 秒）和回归测试，排除基带、WLAN 和相机拍摄。[12 月 24 日的全套验收](#12-月-24-日默认启用双线性缩放)只覆盖当时的构建。 |
 | [主摄实验](ports/fajita/desktop.zh-CN.md#后置主摄实验) | `bundle-offline` 加 16 个锁定的相机模块 | 使用 `--offline --camera <modules>` 单独构建 RAM 镜像。相机专项诊断与分组回放分开运行。 |
-| [仅使用 Wi-Fi](ports/fajita/hardware.zh-CN.md#仅使用-wi-fi) | `bundle-daily` | 没有 `rmnet.ko` 时，符合条件的配对 RAM 交互会话使用 `station` 配置。无蜂窝数据、通话和短信。 |
-| [日常 RAM 蜂窝联网版](ports/fajita/hardware.zh-CN.md#wi-fi中国移动蜂窝数据和-volte) | `bundle-daily` 加锁定的 `rmnet.ko` | `daily` 需要单独配对，卡槽 1 需有已就绪的中国移动 USIM。可使用 Wi-Fi、CMNET、VoLTE 来电和实验性短信。发送短信可能产生费用，记录仅保存在 RAM 中。 |
+| [Wi-Fi 诊断](ports/fajita/hardware.zh-CN.md#仅使用-wi-fi) | `bundle-daily` | 保留的 `station` 记录和显式设置专项检查使用各自的配对配置。 |
+| [日常 RAM 版](ports/fajita/hardware.zh-CN.md#wi-fi中国移动蜂窝数据和-volte) | `bundle-daily` 加 RMNET 和蓝牙模块 | 单一配对镜像包含蓝牙和 Wi-Fi，无卡启动由软件测试覆盖。卡槽 1 有就绪的中国移动 USIM 时可用 CMNET、VoLTE 来电和实验性短信。短信可能产生费用，历史记录仅存于 RAM。 |
 | [独立电话诊断](ports/fajita/hardware.zh-CN.md#配对的-739-无线诊断) | `bundle-diagnostic` 加锁定的 `rmnet.ko` | 外呼（`phone`）和来电（`incoming`）分别使用独立的配对 RAM 会话。每次实网测试都需要明确授权。 |
 | 常驻加 `--offline` | `bundle-offline` | 12 月 22 日安装的桌面已有人工实测。 |
 | [常驻联网](ports/fajita/hardware.zh-CN.md#常驻版联网) | `bundle-daily` | 新 `--resident` 桌面默认选择此包，**开机时 Wi-Fi 关闭**。仅完成离线核验。 |
@@ -40,6 +42,14 @@ USB ROM 和电源演练不能启动无线设备。[旧无线试验](ports/fajita
 RAM 临时启动可能影响引导元数据。常驻安装会覆盖现有系统的部分内容。请先读[真机边界](ports/fajita/README.zh-CN.md#真机边界)和[恢复要求](ports/fajita/resident.zh-CN.md#安装前的证据)。
 
 ## 如何理解验证结果
+
+### 12 月 30 日统一日常版
+
+配对 6T 的中文桌面无人值守运行 300 秒。开机后 52.29 秒，原版任务发出 `BASE_BOOT_DONE`，应用启动器在 10 毫秒后进入正常模式。第三方应用目录为空，原版加载器执行完毕。Upstart 在 55.33 秒发出 `EXT_APPS_STARTED`，在 **55.35 秒**发出 `INIT_DONE`。[事件时序](ports/fajita/upstart.zh-CN.md#2026-年-12-月-30-日统一日常版)以设备启动为起点。此前从 Mac 发起启动到桌面就绪的计时，起点和终点都不同。
+
+- **有卡真机。** 通过中国移动数据访问两个固定 HTTPS 页面，均成功。IMS 完成注册，电话服务开始监听。没有拨号或发短信。手机在 343 秒后回到 fastboot，双槽状态不变。
+- **主机。** 软件测试覆盖双空槽、卡槽无复位应答和主卡就绪。固定运行标识后，重建的启动镜像和硬件包均与实测版本逐字节一致。默认 600 秒构建也通过离线核验。
+- **待验证。** 本轮没有人工确认屏幕显示或触摸，合成器交换次数未达到门槛，仅计启动和无线专项结果。仍未获得 `RAM_VERIFIED`，完整 L4 验收待进行。
 
 ### 12 月 25 至 29 日专项结果
 

@@ -233,7 +233,7 @@ static void request_host_power(long now, long begin, int quiet) {
         if (!permit)
             return;
         if (permit == 1) {
-#ifdef PR13_MODEM_OBSERVER
+#ifdef PR13_EARLY_RADIO
             /* X has no deadline file yet. Bound this earlier request by
              * the hardware session clock and the same compiled duration. */
             {

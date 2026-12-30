@@ -99,7 +99,7 @@ static int kernel_events(void) {
 static int host_checks(const char *log) {
     static const char *const needs[] = {
         "\nPACK result=0\n", "\nMODEM deferred=1\n", "\nCONTROLS ready=1\n",
-#ifdef PR13_MODEM_OBSERVER
+#ifdef PR13_EARLY_RADIO
         /* This job runs with the other HAL services, before X or the
          * startup movie. Verify those consumers later in the same run. */
         "\nDSP running=1 card=1 control=1 pd=1 tftp=1\n",

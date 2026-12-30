@@ -255,7 +255,7 @@ static void as_user(void) {
 }
 #ifdef PR13_UPSTART
 static void poll_indicator(void);
-#ifdef PR13_MODEM_OBSERVER
+#ifdef PR13_EARLY_RADIO
 static void cellular_progress(void);
 #endif
 #endif
@@ -292,7 +292,7 @@ static int run(const char *tag, char *const argv[], const char *expected) {
     while (1) {
 #ifdef PR13_UPSTART
         poll_indicator();
-#ifdef PR13_MODEM_OBSERVER
+#ifdef PR13_EARLY_RADIO
         cellular_progress();
 #endif
 #endif
@@ -362,7 +362,6 @@ static int cgroup_ready;
 #ifdef WITH_HARDWARE
 #include "extension.h"
 #ifdef PR13_MODEM_OBSERVER
-static int starting_desktop;
 static void observe_reception(void) {
     static struct reception { int64_t since; unsigned phase; } state;
     extern unsigned up_reception(struct reception *, int64_t, int, const void *, size_t);
@@ -388,6 +387,9 @@ static void observe_reception(void) {
     }
 }
 
+#endif
+#ifdef PR13_EARLY_RADIO
+static int starting_desktop;
 static void cellular_progress(void) {
     /* The session worker can spend several seconds waiting for retail
      * jobs. Drain its nonblocking event pipe without starting other work. */
@@ -396,6 +398,9 @@ static void cellular_progress(void) {
         next = ms() + 200;
         size_t before = used;
         read_hardware_events();
+#ifdef WCN739_DAILY
+        monitor_host_power();
+#endif
         if (used > before && port >= 0)
             send_frame();
     }
@@ -1065,11 +1070,11 @@ int main(void) {
                 started = complete;
 #endif
                 if (started) {
-#ifdef PR13_MODEM_OBSERVER
+#ifdef PR13_EARLY_RADIO
                     starting_desktop = 1;
 #endif
                     start_view();
-#ifdef PR13_MODEM_OBSERVER
+#ifdef PR13_EARLY_RADIO
                     starting_desktop = 0;
 #endif
                 }
@@ -1206,6 +1211,25 @@ int main(void) {
 #ifdef WITH_HARDWARE
         if (sampled && !finish_at) {
             monitor_hardware();
+#if defined(PR13_BLUETOOTH) && defined(WCN739_DAILY)
+            if (host_granted && !host_fault() && host_connected()) {
+                static int uart_started, sampled_hci;
+                /* WLAN has already installed rfkill and pwrseq by this point. */
+                if (!uart_started && strstr(report, "\nMODEM ready=1 ipa=1 ")) {
+                    uart_started = 1;
+                    bluetooth_modules();
+                }
+                /* The Upstart namespace has a private /sys. Export only
+                 * the appearance of hci0, never the host sysfs tree. */
+                if (uart_started == 1 && !access("/sys/class/bluetooth/hci0", F_OK) &&
+                    !mkdir("/run/hci-present", 0500))
+                    uart_started = 2;
+                if (!sampled_hci && !access("/run/network-owners", F_OK)) {
+                    sampled_hci = 1;
+                    bluetooth_status("started");
+                }
+            }
+#endif
 #ifdef PR13_MODEM_OBSERVER
             /* Observe the same read-only services on both diagnostic
              * samples. Neither check initiates a QMI transaction. */
