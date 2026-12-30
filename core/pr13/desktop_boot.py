@@ -1,4 +1,4 @@
-"""PR1.3 operator, Cherry, tutorial and desktop jobs for the end of UI startup."""
+"""PR1.3 setup, desktop and final startup jobs and their original inputs."""
 
 OPERATOR = 'xsession/operator-startup'
 CHERRY = 'xsession/cherryui'
@@ -7,7 +7,19 @@ START_OPERATOR = 'xsession/ui-startup/start-operator'
 START_CHERRY = 'xsession/ui-startup/start-cherry'
 START_DESKTOP = 'xsession/ui-startup/start-desktop'
 BASE = 'xsession/base-boot-done'
-JOBS = (OPERATOR, CHERRY, TUTORIAL, START_OPERATOR, START_CHERRY, START_DESKTOP, BASE)
+EXT_APPS = 'xsession/group-ext-apps'
+INIT_DONE = 'xsession/init-done'
+EARLY = 'sysconfig-early'
+LATE = 'sysconfig-late'
+APPS_DIR = 'etc/init/apps'
+
+# The two branches of group-desktop's final wait, in seconds.
+DESKTOP_WAIT = 1
+FIRST_BOOT_WAIT = 5
+FIRST_BOOT_EXTRA_MS = (FIRST_BOOT_WAIT - DESKTOP_WAIT) * 1000
+
+JOBS = (OPERATOR, CHERRY, TUTORIAL, START_OPERATOR, START_CHERRY, START_DESKTOP, BASE,
+        EXT_APPS, INIT_DONE, EARLY, LATE)
 OPERATOR_PROGRAM = 'usr/bin/operator-startup'
 CHERRY_NAMES = ('com.nokia.cherry', 'com.nokia.OviStartup')
 TUTORIAL_NAME = 'com.nokia.swipe-tutorial'
@@ -17,6 +29,14 @@ TUTORIAL_DONE = 'var/mstartup/swipe-tutorial-done'
 # This PR1.3 edition does not ship the optional operator binary.
 # Preserve the job and its own executable check on every port.
 INPUTS = {
+    'etc/init/sysconfig-early.conf':
+        ('/etc/init/sysconfig-early.conf', 598, '89b9f4e4e3172ce541d00947b7686f6f7c4028a5467f87aa3a80025f4f9be293'),
+    'etc/init/sysconfig-late.conf':
+        ('/etc/init/sysconfig-late.conf', 1418, 'c5244ed200ee06e815ed9b14a0d683aa65b4bb15883ac9077891c2b2e58d7f72'),
+    'etc/init/xsession/group-ext-apps.conf':
+        ('/etc/init/xsession/group-ext-apps.conf', 1011, 'c96bca38071880089585ff456ec478cea6c5b05271f43839e9e5b5214504665f'),
+    'etc/init/xsession/init-done.conf':
+        ('/etc/init/xsession/init-done.conf', 1551, '9b37b34b04752dc21effb84b59258fb97d805649ef7506b765a5488b68afb581'),
     'etc/init/xsession/base-boot-done.conf':
         ('/etc/init/xsession/base-boot-done.conf', 522, '24e389c9ccc77ecd59f4bb26d45b17cc3ae1f3e41a5434539888db6963a9a379'),
     'etc/init/xsession/cherryui.conf':

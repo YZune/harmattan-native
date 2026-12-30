@@ -469,6 +469,7 @@ def assemble(args, stack):
                 flags.append('-DPR13_PENDING=1')
             if wcn == 'online':
                 flags.append(f'-DPR13_SETUP_HANDOFF="{upstart.SETUP_HANDOFF[setup]}"')
+                flags.append(f'-DPR13_FIRST_BOOT_EXTRA_MS={upstart.boot.FIRST_BOOT_EXTRA_MS}')
         if bluetooth:
             flags.append('-DPR13_BLUETOOTH=1')
         if graphics_recovery:

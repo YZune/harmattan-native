@@ -563,7 +563,45 @@ static int gallery_watch() {
 }
 #endif
 
+#ifdef PR13_SETUP
+#include <dbus/dbus.h>
+
+/* Read the actual PR1.3 system-bus payload without activating a service.
+ * The host checks the runlevel against the event and counter receipts. */
+static int init_signal() {
+    alarm(10);
+    DBusConnection *bus = dbus_bus_get_private(DBUS_BUS_SYSTEM, NULL);
+    if (!bus)
+        return 1;
+    DBusError error;
+    dbus_error_init(&error);
+    dbus_bus_add_match(bus, "type='signal',path='/com/nokia/startup/signal',"
+                       "interface='com.nokia.startup.signal',member='init_done'", &error);
+    if (dbus_error_is_set(&error))
+        return 2;
+    while (dbus_connection_read_write(bus, -1)) {
+        while (DBusMessage *m = dbus_connection_pop_message(bus)) {
+            if (dbus_message_is_signal(m, "com.nokia.startup.signal", "init_done") &&
+                    dbus_message_has_path(m, "/com/nokia/startup/signal")) {
+                dbus_int32_t level;
+                if (!dbus_message_has_signature(m, "i") ||
+                    !dbus_message_get_args(m, NULL, DBUS_TYPE_INT32, &level, DBUS_TYPE_INVALID))
+                    return 3;
+                printf("%d\n", level);
+                return 0;
+            }
+            dbus_message_unref(m);
+        }
+    }
+    return 4;
+}
+#endif
+
 int main(int argc, char **argv) {
+#ifdef PR13_SETUP
+    if (argc == 2 && getuid() == 1000 && !strcmp(argv[1], "init-signal"))
+        return init_signal();
+#endif
     QCoreApplication app(argc, argv);
 #ifdef PR13_SETUP
     if (argc == 2 && getuid() == 1000 && !strcmp(argv[1], "first-use")) {

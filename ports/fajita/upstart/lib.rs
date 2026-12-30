@@ -43,6 +43,26 @@ fn launch_arg(job: &[u8], param: &[u8], again: bool) -> &'static core::ffi::CStr
     }
 }
 
+// Export only the counter state. The per-boot ID stays in the RAM session.
+#[cfg(any(test, pr13_setup))]
+fn boot_state(row: &[u8], id: &[u8], first: bool) -> i32 {
+    if id.len() != 32 || !id.iter().all(u8::is_ascii_hexdigit) {
+        return -1;
+    }
+    let mut fields = row.split(|&b| b == b' ').filter(|v| !v.is_empty());
+    match (
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+        fields.next(),
+    ) {
+        (Some(b"1"), Some(b"0"), Some(b"0"), Some(b"0"), None) if first => 0,
+        (Some(b"1"), Some(b"1"), Some(b"1"), Some(last), None) if !first && last == id => 1,
+        _ => -1,
+    }
+}
+
 fn launch_script(job: &[u8]) -> Option<&'static core::ffi::CStr> {
     match job {
         b"xsession/cherryui" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/cherryui.sh"),
@@ -59,6 +79,7 @@ fn launch_script(job: &[u8]) -> Option<&'static core::ffi::CStr> {
         b"xsession/ui-startup/start-suw" if cfg!(pr13_setup) => {
             Some(c"/etc/init/xsession/ui-startup/start-suw.sh")
         }
+        b"fajita-init-signal" if cfg!(pr13_setup) => Some(c"/etc/init/fajita-init-signal.sh"),
         b"fajita-update-vkb" if cfg!(pr13_setup) => Some(c"/etc/init/fajita-update-vkb.sh"),
         b"xsession/msyncd" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/msyncd.sh"),
         b"xsession/conndlgs" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/conndlgs.sh"),
@@ -543,6 +564,17 @@ fn sample(
     None
 }
 
+// The load queue and the video run concurrently. Inspect the already
+// prestarted clients on the first poll after welcome, while the video
+// is playing. Never re-enter the subprocess runner from poll_indicator.
+#[cfg(any(test, pr13_setup))]
+fn check_welcome(pending: &mut bool, welcomed: bool, check: impl FnOnce()) {
+    if *pending && welcomed {
+        *pending = false;
+        check();
+    }
+}
+
 // A live main process can still be in post-start. The parent group
 // waits for the service's readiness script before reporting running.
 fn running(group: &[u8], status: &[u8]) -> bool {
@@ -562,6 +594,19 @@ mod native {
         ffi::{CStr, c_char},
         ptr,
     };
+
+    #[cfg(pr13_setup)]
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn up_boot_state(row: *const c_char, id: *const c_char, first: i32) -> i32 {
+        // SAFETY: the report passes NUL-terminated file contents.
+        unsafe {
+            boot_state(
+                CStr::from_ptr(row).to_bytes(),
+                CStr::from_ptr(id).to_bytes(),
+                first != 0,
+            )
+        }
+    }
 
     #[cfg(pr13_setup)]
     #[unsafe(no_mangle)]
@@ -623,6 +668,10 @@ mod native {
         fn up_scan(rows: &mut Snapshot) -> i32;
         fn up_report(label: *const c_char, rows: &Snapshot, count: usize);
         fn up_wait(ms: u32);
+        #[cfg(pr13_setup)]
+        fn up_welcomed() -> i32;
+        #[cfg(pr13_setup)]
+        fn up_session_checks();
         fn up_fault(slot: i32, pid: i32) -> i32;
         fn up_key_ready() -> i32;
         fn up_key_write(up: i32, down: i32) -> i32;
@@ -776,10 +825,17 @@ mod native {
     }
 
     fn observe(label: &CStr, count: usize, polls: u32) -> bool {
+        #[cfg(pr13_setup)]
+        let mut pending = label == c"session";
         if let Some(rows) = sample(
             polls,
-            // SAFETY: synchronous iteration, up_scan holds no pointer after return.
-            |rows| unsafe { up_scan(rows) == 1 },
+            // SAFETY: synchronous calls on the desktop worker. up_scan
+            // holds no pointer after return.
+            |rows| unsafe {
+                #[cfg(pr13_setup)]
+                check_welcome(&mut pending, up_welcomed() == 1, || up_session_checks());
+                up_scan(rows) == 1
+            },
             |rows| {
                 // The load queue can finish before the introductory movie does.
                 rows.matches(count, label == c"session")
@@ -905,8 +961,8 @@ mod native {
 
     #[unsafe(no_mangle)]
     extern "C" fn up_session() -> i32 {
-        // GROUP_DESKTOP_DONE releases the original load launcher after the
-        // normal three plus three seconds. Keep its existing ten-second budget.
+        // Wait for the original load queue after GROUP_DESKTOP_DONE.
+        // The first-boot branch spends four extra seconds in group-desktop.
         let ok = observe(c"session", persistent(), 320);
         if !ok {
             control(c"stalled", &[c"list"]);
@@ -1503,8 +1559,35 @@ mod tests {
     }
 
     #[test]
+    fn welcome_observation_runs_once_before_the_load_queue_is_ready() {
+        let mut pending = true;
+        let mut calls = Vec::new();
+        for poll in 0..5 {
+            check_welcome(&mut pending, poll >= 2, || calls.push(poll));
+        }
+        assert_eq!(calls, [2]);
+        check_welcome(&mut false, true, || panic!("not a session"));
+    }
+
+    #[test]
+    fn boot_counter_must_match_this_boot_and_the_first_boot_marker() {
+        let id = b"0123456789abcdef0123456789abcdef";
+        let row = b"1  1  1     0123456789abcdef0123456789abcdef";
+        assert_eq!(boot_state(b"1  0  0      0", id, true), 0);
+        assert_eq!(boot_state(row, id, false), 1);
+        assert_eq!(boot_state(row, id, true), -1);
+        assert_eq!(boot_state(row, &[b'a'; 32], false), -1);
+        assert_eq!(boot_state(b"1 0 0 0", b"", true), -1);
+        assert_eq!(boot_state(b"1 0 0 0", &[b'z'; 32], true), -1);
+        assert_eq!(boot_state(b"1 0 0 0", id, false), -1);
+        assert_eq!(boot_state(b"1 0 0 0 0", id, true), -1);
+        assert_eq!(boot_state(b"2 0 0 0", id, true), -1);
+    }
+
+    #[test]
     fn only_setup_exposes_completion_jobs_and_only_the_exact_paths() {
         for name in [
+            "fajita-init-signal",
             "xsession/cherryui",
             "xsession/ui-startup/start-cherry",
             "xsession/swipe-tutorial",

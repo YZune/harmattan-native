@@ -198,7 +198,7 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
                       send_path='/com/nokia/mce/request', send_interface='com.nokia.mce.request',
                       send_member='req_radio_states_change')
     if setup:
-        # Only the two original completion jobs publish from UID 0.
+        # Only the three original completion jobs publish from UID 0.
         # Do not inherit the session services' name or method grants.
         require(networks, 'startup signals require the network startup chain')
         ET.SubElement(policy, 'allow', user='root')
@@ -210,7 +210,7 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
         ET.SubElement(startup, 'deny', receive_type='signal')
         ET.SubElement(startup, 'allow', send_type='method_call', send_destination='org.freedesktop.DBus',
                       send_interface='org.freedesktop.DBus', send_member='Hello')
-        for member in ('desktop_visible', 'base_boot_done'):
+        for member in ('desktop_visible', 'base_boot_done', 'init_done'):
             ET.SubElement(startup, 'allow', send_type='signal', send_path='/com/nokia/startup/signal',
                           send_interface='com.nokia.startup.signal', send_member=member)
     ET.indent(bus, space='  ')

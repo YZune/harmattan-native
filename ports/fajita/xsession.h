@@ -11,6 +11,21 @@ static pid_t clipboard_put, clipboard_get, birthday_check;
 static pid_t music_index;
 #endif
 
+#ifdef PR13_UPSTART
+#ifdef PR13_SETUP
+int up_welcomed(void) { return mpi_welcome != 0; }
+#endif
+
+void up_session_checks(void) {
+#ifdef WCN739_ONLINE
+    run("Modem session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
+#else
+    run("Offline session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
+#endif
+    run("Lock plugin", (char *[]){"/bin/bus-check", "lock-plugin", NULL}, NULL);
+}
+#endif
+
 static void start_session_jobs(void) {
 #ifdef PR13_UPSTART
 #ifdef PR13_MEDIA
@@ -31,11 +46,10 @@ static void start_session_jobs(void) {
 #ifdef WCN739_ONLINE
     process_report(up_owners[UP_SSC], "SSCDriver", "libfajita-ssc.so");
     process_report(up_owners[UP_CSD], "UIM", "libfajita-uim.so");
-    run("Modem session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
-#else
-    run("Offline session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
 #endif
-    run("Lock plugin", (char *[]){"/bin/bus-check", "lock-plugin", NULL}, NULL);
+#ifndef PR13_SETUP
+    up_session_checks();
+#endif
     process_report(up_owners[UP_CELL], "CellUI", "libcellular-qt.so.1");
     process_report(up_owners[UP_DEVLOCK], "DeviceLock", "libMssfCryptoQt.so.0");
     for (int slot = UP_DEVLOCK; slot <= UP_CELL; ++slot) {

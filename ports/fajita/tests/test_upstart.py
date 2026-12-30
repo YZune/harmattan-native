@@ -540,6 +540,12 @@ class FirstUse(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read(changed, 'fresh')
 
+    def test_setup_observes_cell_and_lock_before_the_load_queue_finishes(self):
+        self.assertEqual(board.session_checks('cell', 'lock', True),
+                         ('MPI welcome=1 ', 'cell', 'lock', 'UP end=session'))
+        self.assertEqual(board.session_checks('cell', 'lock', False),
+                         ('UP end=session', 'cell', 'lock'))
+
     def test_base_boot_requires_events_real_home_and_matching_launcher(self):
         from core.pr13 import desktop_boot as boot
 
@@ -561,43 +567,102 @@ class FirstUse(unittest.TestCase):
             return f'SETUP {name}={stamp} {name}\n'
 
         start = event('LOAD_LAUNCHER_DONE', '38.90')
+        waiting = 'SETUP boot-complete=0\n'
         apps = ('SETUP nw-conndlgs=39.20 75 0\n'+event('CONNDLGS_READY', '39.30')+
                 event('NETWORK_APPS_STARTED', '41.20')+event('OPERATOR_STARTUP_DONE', '41.23'))
         skip = 'SETUP cherry-check=no\n'+event('CHERRYUI_DONE', '41.24')
         finish = ('SETUP fajita-result-swipe-tutorial=ok  \n'+event('SWIPE_TUTORIAL_DONE', '41.25')+'SETUP start-desktop=41.26 41.28 1\n'+
                   event('DESKTOP_VISIBLE', '41.29')+event('BASE_BOOT_DONE', '41.30')+
-                  'SETUP launcher-normal=41.31 12 BASE_BOOT_DONE\n')
+                  'SETUP launcher-normal=41.31 12 BASE_BOOT_DONE\n'
+                  'SETUP fajita-result-group-ext-apps=ok  \n'+event('EXT_APPS_STARTED', '44.32')+
+                  'SETUP init-signal=2\n'+event('INIT_DONE', '44.33')+'SETUP boot-complete=1\n')
         completed = (start+apps+skip+finish+
                      'SETUP boot desktop=1 tutorial=1 cherry=0 operator=0 launcher=12\n')
         self.assertEqual(read(completed)['launcher_ms'], 110)
-        for key in (*board.BOOT_EVENTS.values(), 'start-desktop', 'launcher-normal', 'fajita-result-swipe-tutorial'):
+        self.assertEqual(read(completed)['init_ms'], 3030)
+        self.assertEqual(read(completed)['ext_ms'], 3020)
+        for key in (*board.BOOT_EVENTS.values(), 'start-desktop', 'launcher-normal', 'fajita-result-swipe-tutorial',
+                    'fajita-result-group-ext-apps', 'init-signal', 'boot-complete'):
             with self.assertRaises(ValueError):
                 read(completed.replace(key+'=', 'absent='))
+            with self.assertRaises(ValueError):
+                read(completed+next(row for row in completed.splitlines() if row.startswith('SETUP '+key+'='))+'\n')
         for before, after in (('41.23', '41.19'), ('39.30', '41.29'), ('38.90', '41.35'),
                               ('41.30', '41.26'), ('41.31', '41.28'), ('41.28 1', '41.28 2'),
                               ('41.31 12', '41.31 77'), ('desktop=1', 'desktop=0'),
-                              ('operator=0', 'operator=1'), ('launcher=12', 'launcher=7')):
+                              ('operator=0', 'operator=1'), ('launcher=12', 'launcher=7'),
+                              ('44.32', '44.29'), ('44.33', '44.31'), ('init-signal=2', 'init-signal=3'),
+                              ('boot-complete=1', 'boot-complete=0'), ('group-ext-apps=ok', 'group-ext-apps=failed 1')):
             with self.subTest(before=before), self.assertRaises(ValueError):
                 read(completed.replace(before, after))
-        tutorial = (start+apps+skip+'SETUP bus=com.nokia.swipe-tutorial pid=31 other=0\n'
+        tutorial = (start+waiting+apps+skip+'SETUP bus=com.nokia.swipe-tutorial pid=31 other=0\n'
                     'SETUP boot desktop=0 tutorial=0 cherry=0 operator=0 launcher=-\n')
         with self.assertRaises(ValueError):
             read(tutorial.replace('pid=31', 'pid=32'), 'tutorial')
         self.assertFalse(read(tutorial, 'tutorial')['visible'])
-        pending = ('SETUP cherry-check=yes\nSETUP bus=com.nokia.cherry pid=32 other=0\n'
+        pending = (waiting+'SETUP cherry-check=yes\nSETUP bus=com.nokia.cherry pid=32 other=0\n'
                    'SETUP bus=com.nokia.OviStartup pid=0 other=0\n'
                    'SETUP boot desktop=0 tutorial=0 cherry=1 operator=0 launcher=-\n')
         self.assertFalse(read(start+pending, 'fresh')['visible'])
         cherry = start+apps+pending+'SETUP start-cherry=41.24 41.26 1\n'
         self.assertFalse(read(cherry, 'cherry')['visible'])
         for log, mode in ((start+pending, 'fresh'), (cherry, 'cherry'), (tutorial, 'tutorial')):
-            for extra in (event('DESKTOP_VISIBLE', '41.50'), finish, 'SETUP launcher-normal=41.25 12 BASE_BOOT_DONE\n'):
+            self.assertFalse(read(log, mode)['init_done'])
+            for extra in (event('DESKTOP_VISIBLE', '41.50'), finish, 'SETUP launcher-normal=41.25 12 BASE_BOOT_DONE\n',
+                          event('EXT_APPS_STARTED', '44.32'), event('INIT_DONE', '44.33'), 'SETUP init-signal=2\n',
+                          'SETUP fajita-result-group-ext-apps=ok  \n'):
                 with self.assertRaises(ValueError):
                     read(log+extra, mode)
         self.assertEqual(board.setup_files('fresh'), {})
         self.assertEqual(board.setup_files('cherry'), {board.ACCEPTED: b''})
         self.assertNotIn(boot.TUTORIAL_DONE, board.setup_files('tutorial'))
         self.assertEqual(board.setup_files('configured')[boot.TUTORIAL_DONE], b'')
+
+    def check_boot_counter(self, early, final):
+        def section(job):
+            body = job[job.index('# Maintain bootcount'):].split('\nend script', 1)[0]
+            return body.replace('/var/local/', './').replace('/var/run/', './')
+
+        with tempfile.TemporaryDirectory() as d:
+            counter, marker = Path(d, 'bootcount'), Path(d, 'first-boot')
+
+            def run(job, expected, first):
+                subprocess.run(['/bin/bash', '-ec', section(job)], check=True, cwd=d, timeout=5,
+                               env=dict(PATH='/usr/bin:/bin'))
+                self.assertEqual(counter.read_text().split(), expected.split())
+                self.assertEqual(marker.exists(), first)
+
+            run(early, '1 0 0 0', True)
+            Path(d, 'uniq_id').write_text('a'*32+'\n')
+            run(final, '1 1 1 '+'a'*32, False)
+            run(final, '1 1 1 '+'a'*32, False)
+            run(early, '2 1 0 '+'a'*32, False)
+            Path(d, 'uniq_id').write_text('b'*32+'\n')
+            run(final, '2 2 1 '+'b'*32, False)
+
+    def check_external_apps(self, job, loader):
+        # Run the original enumeration and queue on the host, substituting
+        # the load sample, runlevel, sleeps and Upstart calls at the boundary.
+        body = job.split('\nscript\n', 1)[1].split('\nend script', 1)[0]
+        body = body.replace('/etc/init/apps/', './').replace('/proc/uptime', '/dev/null')
+        body = body.replace('exec /etc/init/xsession/load-launcher.sh', 'launch')
+        loader = loader.replace('cat /proc/stat', 'echo "cpu 0 0 0 $((PREV_TOTAL+100))"')
+        loader = loader.replace('/var/run/', './')
+        script = ('runlevel() { echo N "$RUN"; }\n'+
+                  'sleep() { echo pause "$@"; }\nstart() { echo job "$@"; }\n'
+                  'launch() { echo args "$@";\n'+loader+'\n}\n'+body)
+        with tempfile.TemporaryDirectory() as d:
+            def run(level):
+                rows = subprocess.check_output(['/bin/bash', '-c', script], cwd=d, text=True, timeout=5,
+                                               env=dict(PATH='/usr/bin:/bin', RUN=str(level)))
+                return [s for s in rows.splitlines() if s.startswith(('pause ', 'args ', 'job '))]
+
+            self.assertEqual(run(2), ['pause 3', 'args 0 1 apps'])
+            for name in ('beta.conf', 'alpha.conf'):
+                Path(d, name).touch()
+            self.assertEqual(run(2), ['pause 3', 'args 0 1 apps alpha beta',
+                                      'job apps/alpha', 'pause 1', 'job apps/beta', 'pause 1'])
+            self.assertEqual(run(3), [])
 
     def test_status_area_under_home_and_during_setup(self):
         phases = ('home', 'lost', 'back')
@@ -642,14 +707,14 @@ class FirstUse(unittest.TestCase):
                          send_interface='org.freedesktop.DBus', send_member='Hello'),
                     *(dict(send_type='signal', send_path='/com/nokia/startup/signal',
                            send_interface='com.nokia.startup.signal', send_member=name)
-                      for name in ('desktop_visible', 'base_boot_done'))])
+                      for name in ('desktop_visible', 'base_boot_done', 'init_done'))])
 
     def test_first_use_input_locks_and_jobs(self):
         import json
         from core.pr13 import first_use as fu
         from core.pr13.retail import Retail
 
-        self.assertEqual((len(fu.INPUTS), len(fu.LATE), fu.EXTRA_BYTES), (121, 40, 11851187))
+        self.assertEqual((len(fu.INPUTS), len(fu.LATE), fu.EXTRA_BYTES), (125, 40, 11851187))
         self.assertEqual(board.NETWORK, fu.GROUP)
         for name in (set(fu.APPLICATIONS) - {fu.FEED}) | {fu.WIZARD, fu.START}:
             self.assertIn('etc/init/'+name+'.conf', fu.INPUTS)
@@ -686,6 +751,17 @@ class FirstUse(unittest.TestCase):
         self.assertNotIn('aegis-exec', ''.join(result.values()))
         board.completion_jobs(result, job, scripts, 'env RUNLEVEL=2\nenv PREVLEVEL=N\n')
         self.assertTrue(set(boot.JOBS).issubset(result))
+        self.assertEqual(retail.listing('/'+boot.APPS_DIR), {})
+        self.assertEqual(result[boot.EXT_APPS], 'env RUNLEVEL=2\nenv PREVLEVEL=N\n'+job(boot.EXT_APPS))
+        self.assertIn('start on EXT_APPS_STARTED', result[boot.INIT_DONE])
+        self.assertIn('com.nokia.startup.signal.init_done "int32:$RUNLEVEL"', result[boot.INIT_DONE])
+        self.assertIn('initctl emit --no-wait INIT_DONE', result[boot.INIT_DONE])
+        self.assertIn('start on startup', result[boot.EARLY])
+        self.assertIn('dd 2>/dev/null if=/dev/urandom', result[boot.LATE])
+        for excluded in ('/etc/init.d/rcS', '/sysctl', 'mknod', 'apt-desktop', 'scaling_governor', 'sysinfoclient'):
+            self.assertNotIn(excluded, result[boot.EARLY]+result[boot.LATE]+result[boot.INIT_DONE])
+        self.check_boot_counter(result[boot.EARLY], result[boot.INIT_DONE])
+        self.check_external_apps(result[boot.EXT_APPS], retail.read('cat /etc/init/xsession/load-launcher.sh'))
         for name in (boot.OPERATOR, boot.BASE):
             self.assertEqual(result[name], job(name))
         self.assertIn('start on OPERATOR_STARTUP_DONE and CONNDLGS_READY', result[boot.START_CHERRY])

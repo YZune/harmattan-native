@@ -1099,6 +1099,14 @@ int main(int argc, char **argv) {
         return 12;
     close(marker);
     long start = msec(), next = 0, inspect_at = 0;
+    long home_start = start;
+#ifdef PR13_FIRST_BOOT_EXTRA_MS
+    /* Only the online panel waits for Home or the setup window. Charge
+     * the extra first-boot sleep to group-desktop, before init-done clears
+     * the marker. Keep the normal watchdog and session clocks unchanged. */
+    if (!access("/var/run/first-boot", F_OK))
+        home_start += PR13_FIRST_BOOT_EXTRA_MS;
+#endif
     int status = 0, pending_read = 0;
 #ifdef WITH_HARDWARE
     printf("GPU damage=%d\n", start_damage());
@@ -1457,7 +1465,7 @@ int main(int argc, char **argv) {
 #else
         const int home_timeout = 12500;
 #endif
-        if (!ready && now - start > home_timeout) {
+        if (!ready && now - home_start > home_timeout) {
             printf("Home timeout\n");
             status = 7;
             break;

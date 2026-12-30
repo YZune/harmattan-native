@@ -1405,7 +1405,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             linux739.check_launch_metrics(text)
             linux739.check_boost(text, replay=(meta['mode'] == 'ui-check'))
         result['retail_ui']['startup_animation'] = startup_audio.check_animation(
-            text, dispatched=meta.get('mpi_stop_dispatch', False), supervised=meta.get('upstart') in upstart.SHELL_MODES)
+            text, dispatched=meta.get('mpi_stop_dispatch', False), supervised=meta.get('upstart') in upstart.SHELL_MODES,
+            first_boot=bool(meta.get('pr13_setup')))
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = retail_ui.feedback.enabled(meta)
         result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics, fresh=meta.get('pr13_setup') == 'fresh')

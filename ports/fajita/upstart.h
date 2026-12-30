@@ -423,7 +423,8 @@ static void up_setup_report(void) {
         "fajita-result-swipe-tutorial",
         "fajita-result-ombengine", "cherry-check", "start-cherry", "start-desktop",
         "LOAD_LAUNCHER_DONE", "OPERATOR_STARTUP_DONE", "CONNDLGS_READY", "CHERRYUI_DONE",
-        "SWIPE_TUTORIAL_DONE", "DESKTOP_VISIBLE", "BASE_BOOT_DONE", "launcher-normal", NULL};
+        "SWIPE_TUTORIAL_DONE", "DESKTOP_VISIBLE", "BASE_BOOT_DONE", "launcher-normal",
+        "fajita-result-group-ext-apps", "EXT_APPS_STARTED", "INIT_DONE", "init-signal", NULL};
     for (int i = 0; files[i]; ++i) {
         char path[96], stamp[192];
         snprintf(path, sizeof path, "/run/%s", files[i]);
@@ -439,6 +440,11 @@ static void up_setup_report(void) {
         get("/syspart/registered", system, sizeof system) ? "-" : system);
 #undef APP_MEMORY
     say("SETUP marker=%d\n", !access("/var/run/suw-started", F_OK));
+    extern int up_boot_state(const char *, const char *, int);
+    char count[96] = {0}, id[64] = {0};
+    get("/var/local/bootcount", count, sizeof count);
+    get("/var/local/uniq_id", id, sizeof id);
+    say("SETUP boot-complete=%d\n", up_boot_state(count, id, !access("/var/run/first-boot", F_OK)));
     char signal[32];
     say("SETUP boot desktop=%d tutorial=%d cherry=%d operator=%d launcher=%s\n",
         !access("/var/run/boot-desktop-visible", F_OK), !access("/var/mstartup/swipe-tutorial-done", F_OK),

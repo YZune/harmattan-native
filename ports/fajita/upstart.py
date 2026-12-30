@@ -7,6 +7,7 @@ import stat
 
 from image import require, sha
 import linux739
+import startup_audio
 from core.pr13 import desktop_boot as boot, upstart as original
 
 SERVICES = {
@@ -124,6 +125,11 @@ COMMON = 'console output\nenv PATH=/sbin:/usr/sbin:/usr/bin:/bin\n'
 def select(retail, *, networks=False, setup=None):
     if setup:
         from core.pr13 import first_use
+        directory = retail.lookup('/'+boot.APPS_DIR)
+        require(directory and directory[1] == 0o40755 and not retail.listing('/'+boot.APPS_DIR),
+                'unexpected retail third-party job directory')
+        for name in BOOT_APPLETS:
+            require(retail.resolve('/'+name)[0] == '/bin/busybox', 'wrong boot applet '+name)
         for path, (source, _, _) in first_use.INPUTS.items():
             retail.include(source, path, executable=path in first_use.LATE)
     retail.include('/'+original.FIFO, ROOT+FIFO_SCRIPT, executable=True)
@@ -145,7 +151,7 @@ def select(retail, *, networks=False, setup=None):
             retail.include('/'+path, executable=path == original.OHM_PLUGIN)
 
 
-def system_jobs(result, job, ohm):
+def system_jobs(result, job, ohm, setup=None):
     """Keep the retail control flow where the corresponding board prerequisite exists."""
     for name, command in (
         ('dbus', '/usr/bin/dbus-daemon --system --nofork'),
@@ -211,6 +217,10 @@ def system_jobs(result, job, ohm):
         result['ohmd'] = COMMON+'\n'.join(lifecycle)+'\nexec /init /usr/sbin/ohmd\n'
     else:
         order = ['start mce', 'start sensord']
+    if setup:
+        require(job('group-mce').index('start sysconfig-late') < job('group-mce').index('start mce'),
+                'wrong boot ID initialization order')
+        order.insert(0, 'start '+boot.LATE)
     result['group-mce'] = (COMMON+DEVICE_TRIGGER+
                            'post-start script\n  '+'\n  '.join(order)+'\nend script\n')
     for name in (LOAD, NETWORK):
@@ -354,7 +364,7 @@ def network_jobs(result, job, *, bluetooth=False):
 # Unlike a desktop replay, real first use can remain in the wizard indefinitely.
 SETUP_EVENTS = {'fajita-setup-done': 'MSTARTUP_DONE', 'fajita-apps-started': 'NETWORK_APPS_STARTED'}
 SETUP_STOPS = {'fajita-result-'+n: 'xsession/'+n for n in
-               ('active-syncd', 'messageserver', 'applifed', 'ombengine', 'swipe-tutorial')}
+               ('active-syncd', 'messageserver', 'applifed', 'ombengine', 'swipe-tutorial', 'group-ext-apps')}
 VKB = 'fajita-update-vkb'
 ACCEPTED = 'var/mstartup/settings_accepted_by_user'
 WIZARD_STOP = 'fajita-wizard-stopped'
@@ -387,6 +397,8 @@ SETUP_HANDOFF = {'fresh': '/run/start-suw', 'cherry': '/run/start-cherry',
 SETUP_MODES = tuple(SETUP_HANDOFF)
 CHERRY_FINISHED = b'999/0/1/3\n'
 CHERRY_STOP = 'fajita-cherry-stopped'
+BOOT_APPLETS = ('bin/dd', 'usr/bin/md5sum')
+INIT_SIGNAL = 'fajita-init-signal'
 BOOT_EVENTS = {
     'fajita-load-done': 'LOAD_LAUNCHER_DONE',
     'fajita-operator-done': 'OPERATOR_STARTUP_DONE',
@@ -395,6 +407,8 @@ BOOT_EVENTS = {
     'fajita-tutorial-done': 'SWIPE_TUTORIAL_DONE',
     'fajita-desktop-visible': 'DESKTOP_VISIBLE',
     'fajita-base-done': 'BASE_BOOT_DONE',
+    'fajita-ext-apps': 'EXT_APPS_STARTED',
+    'fajita-init-done': 'INIT_DONE',
 }
 
 
@@ -478,6 +492,25 @@ def completion_jobs(result, job, scripts, level):
     require('start on LOAD_LAUNCHER_DONE and DESKTOP_VISIBLE and NETWORK_APPS_STARTED'
             in original.lines(result[boot.BASE]) and 'signal.base_boot_done' in result[boot.BASE] and
             'initctl emit --no-wait BASE_BOOT_DONE' in result[boot.BASE], 'wrong base boot join')
+
+    # PID 1 already provides the devices, writable RAM and startup FIFO.
+    # Take the counter and per-boot ID producers from their original jobs.
+    early = job(boot.EARLY)
+    late = job(boot.LATE)
+    result[boot.EARLY] = early[:early.index('   /etc/init.d/rcS')]+early[early.index('   # Maintain bootcount'):]
+    result[boot.LATE] = ('stop on core_shutdown\n'+late[:late.index('    if [ ! -d /dev/pts')]+
+                         late[late.index('    # create unique boot id'):])
+
+    # Even when the retail apps directory is empty the loader must run.
+    # post-stop emits EXT_APPS_STARTED on failure too. Observe RESULT separately.
+    result[boot.EXT_APPS] = level+job(boot.EXT_APPS)
+    final = job(boot.INIT_DONE)
+    # End the log at the INIT_DONE record. The release queries and N9
+    # pmconfig governor write between it and the counter are board-specific.
+    result[boot.INIT_DONE] = level+final[:final.index('  echo "----')]+final[final.index('  # Maintain bootcount'):]
+    result[INIT_SIGNAL] = (COMMON+'start on BASE_BOOT_DONE\nstop on stopping xsession\ntask\n'
+                           'script\n  exec /init --launch > /run/init-signal\nend script\n')
+    scripts[ROOT+INIT_SIGNAL+'.sh'] = b'exec /bin/bus-check init-signal\n'
 
 
 def first_use_jobs(result, job, scripts, setup):
@@ -704,7 +737,13 @@ def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False, fifo=
     commands.append('sleep 1')
     if haptics:
         commands.extend('start '+name+' || true' for name in FEEDBACK)
-    commands += ['sleep 1', 'sleep 1', 'initctl emit --no-wait GROUP_DESKTOP_DONE']
+    commands.append('sleep 1')
+    if setup:
+        commands += ['if [ -f /var/run/first-boot ]; then', f'sleep {boot.FIRST_BOOT_WAIT}',
+                     'else', f'sleep {boot.DESKTOP_WAIT}', 'fi']
+    else:
+        commands.append('sleep 1')
+    commands.append('initctl emit --no-wait GROUP_DESKTOP_DONE')
     pos = 0
     for line in commands:
         pos = group.index(line, pos)+1
@@ -754,7 +793,7 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
                     ' '.join(n.split('/')[1] for n in sequence)+'\n')
     result[NETWORK] = trigger+'post-start exec /sbin/start xsession/feedengine\n'
     if system:
-        system_jobs(result, job, ohm)
+        system_jobs(result, job, ohm, setup)
     if hal:
         require(cell, 'HAL group requires Cell UI')
         hal_jobs(result, job)
@@ -808,7 +847,7 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
         selected += ['mandatorybinary /usr/bin/mstartup-checker', 'mandatorybinary /usr/bin/mstartup']
     selected += ['mandatory /etc/init/'+n+'.conf' for n in result]
     manifest = [line for line in selected if line in mandatory]
-    require(len(manifest) == (59 if setup else 53 if networks else 50 if hal else 45 if cell else 39 if fifo else 37 if ohm else 35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
+    require(len(manifest) == (62 if setup else 53 if networks else 50 if hal else 45 if cell else 39 if fifo else 37 if ohm else 35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
     return scripts | {ROOT+name+'.conf': value.encode() for name, value in result.items()} | {
         'etc/board-init.conf': ('\n'.join(manifest)+'\n').encode()}
 
@@ -826,6 +865,11 @@ def setup_files(setup):
 
 def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None):
     # Resume points are inputs to the original checks in disposable RAM only.
+    if setup:
+        tree.directory('var/local')
+        tree.directory(ROOT+'apps')
+        for name in BOOT_APPLETS:
+            tree.link(name, '/bin/busybox')
     for name, data in setup_files(setup).items():
         tree.file(name, data, 0o644)
     if setup == 'configured':
@@ -1069,6 +1113,13 @@ def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False,
     directories = {ROOT.rstrip('/'), ROOT+'xsession'}
     if cell:
         directories.add(ROOT+'xsession/ui-startup')
+    if setup:
+        directories.add(ROOT+'apps')
+        require(tree.rows['var/local'].mode == 0o40755 and
+                not any(p.startswith('var/local/') for p in tree.rows) and
+                'var/run/first-boot' not in tree.rows and
+                all(tree.target(name) == 'bin/busybox' for name in BOOT_APPLETS),
+                'unexpected initial boot state')
     expected = directories | {ROOT+'xsession/load-launcher.sh'} | {p for p in active if p.startswith(ROOT)}
     if fifo:
         expected.add(ROOT+FIFO_SCRIPT)
@@ -1361,6 +1412,14 @@ def check_wizard_views(text, owners, bars, clients):
             'wrong foreground process or status area')
 
 
+def session_checks(session, plugin, setup):
+    # Check the initial bus clients before VIDEO_END. In setup profiles
+    # the six-service queue may consume most of the movie's running time.
+    if setup:
+        return 'MPI welcome=1 ', session, plugin, 'UP end=session'
+    return 'UP end=session', session, plugin
+
+
 def cellular_receipt(text, csd, ssc, mce, plugin, status, *, bluetooth=False, wizard=None):
     radios = 11 if bluetooth else 3
     import baseband
@@ -1427,8 +1486,8 @@ def cellular_receipt(text, csd, ssc, mce, plugin, status, *, bluetooth=False, wi
     require(re.findall(r'^HAL .+$', text, re.M) == [expected[0], plugin, *expected[1:]] and
             '[OK] Lock plugin rc=0\n'+plugin in text and re.findall(r'^CELLULAR .+$', text, re.M) == clients,
             'unexpected cellular report')
-    order = [text.find(x) for x in ('MODEM host_check=1', 'BASEBAND online=', rows[0][0], 'UP end=session',
-             expected[0], plugin, 'FIFO VIDEO_END=', expected[1], mode[0][0], expected[2], mode[1][0],
+    order = [text.find(x) for x in ('MODEM host_check=1', 'BASEBAND online=', rows[0][0],
+             *session_checks(expected[0], plugin, wizard), 'FIFO VIDEO_END=', expected[1], mode[0][0], expected[2], mode[1][0],
              expected[3], 'WCN739 settings=1', 'BASEBAND uim=', expected[4], 'BASEBAND complete=1',
              expected[5], 'BASEBAND stable=1', rows[-1][0], expected[6], 'CELL ')]
     require(min(order) >= 0 and order == sorted(order), 'wrong Cell UI or network sequence')
@@ -1504,7 +1563,7 @@ def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellula
     prompt = once('WM flight_decline=', rf'{cell} ms=(\d+)')
     delay = int(prompt[1])
     banner = int(once('WM sim_banner_ms=', r'(\d+)')[1])
-    order = [text.find(label) for label in ('UP end=session', session, plugin, 'FIFO VIDEO_END=',
+    order = [text.find(label) for label in (*session_checks(session, plugin, setup), 'FIFO VIDEO_END=',
                                            'WM flight_decline=', 'WM sim_banner_ms=', 'UI_TEST image=0 label=home ', final, 'CELL ')]
     require(0 < delay < 4500 and 0 < banner-delay < 6000 and min(order) >= 0 and order == sorted(order), 'wrong offline prompt sequence')
     return dict(sim='ModemNotReady', modem='Starting', csnet=False, radios=0,
@@ -1662,6 +1721,11 @@ def boot_receipt(text, setup, owners, process, once):
     swipe = event('SWIPE_TUTORIAL_DONE', visible)
     shown = event('DESKTOP_VISIBLE', visible)
     base = event('BASE_BOOT_DONE', visible)
+    external = event('EXT_APPS_STARTED', visible)
+    done = event('INIT_DONE', visible)
+    optional('fajita-result-group-ext-apps', visible, 'ok *')
+    optional('init-signal', visible, '2')
+    once('SETUP boot-complete=', str(int(visible)))
     normal = optional('launcher-normal', visible, rf'(\d+\.\d{{2}}) {launcher} BASE_BOOT_DONE')
     welcome = launch('start-cherry', setup == 'cherry')
     home = launch('start-desktop', visible)
@@ -1682,11 +1746,13 @@ def boot_receipt(text, setup, owners, process, once):
         request = stamp(once('SETUP nw-conndlgs=', r'(\d+\.\d{2}) \d+ 0')[1])
         require(operator >= network and dialogs >= request and
                 max(operator, dialogs) <= (welcome[0] if welcome else decision), 'wrong Cherry prerequisites')
-    result = dict(visible=visible, operator_binary=False)
+    result = dict(visible=visible, operator_binary=False, init_done=visible)
     if visible:
         require(decision <= swipe <= home[0] <= home[1] <= shown and
                 max(load, shown, network) <= base <= stamp(normal[1]), 'early desktop or launcher release')
-        result.update(home_ms=home[1]-home[0], visible_ms=shown-network, base_ms=base-network,
+        require(base + 3000 <= external <= done, 'early external group or init completion')
+        result.update(ext_apps=0, ext_ms=external-base, init_ms=done-base, runlevel=2,
+                      home_ms=home[1]-home[0], visible_ms=shown-network, base_ms=base-network,
                       launcher_ms=stamp(normal[1])-network)
     return result
 
@@ -1778,7 +1844,7 @@ def receipt(text, meta):
         if hal:
             groups += ('group-hal',)
     if setup:
-        groups += (*boot.JOBS, CHERRY_STOP, *BOOT_EVENTS)
+        groups += (*boot.JOBS, CHERRY_STOP, INIT_SIGNAL, *BOOT_EVENTS)
         groups += (START, WIZARD, WIZARD_STOP, VKB, *SETUP_EVENTS, *SETUP_STOPS, *(n for n in APPLICATIONS if n != FEED or fresh))
         if fresh:
             services.pop(FEED)
@@ -1862,7 +1928,8 @@ def receipt(text, meta):
             once('WM start=', rf'{wm} renderer=\d+ hub=\d+')
         ready = int(once('DESK ready ms=', r'(\d+)')[1])
         welcome = int(once('MPI welcome=', r'1 ms=(\d+)')[1])
-        require(0 < ready < welcome and 6000 <= welcome < 8000, 'incorrect group-desktop event timing')
+        startup_audio.check_welcome(welcome, first_boot=bool(setup))
+        require(0 < ready < welcome and (not setup or welcome-ready >= 3000+boot.FIRST_BOOT_EXTRA_MS), 'incorrect group-desktop event timing')
         require(all(owners[n][1] > home for n in list(SERVICES)[1:] if n in owners), 'session work preceded Home')
     if shell:
         player = process('Startup', ANIMATION[PLAYER][1], 1000, r'libGLESv2\.so')
@@ -2049,7 +2116,7 @@ def receipt(text, meta):
             elif shell and name == PLAYER and phase == 'session':
                 require(state in ('stop/waiting', 'start/running, process '+str(player)), 'wrong animation owner')
                 continue
-            elif setup and name in (SIGNALS[2], boot.BASE, boot.START_DESKTOP):
+            elif setup and name in (SIGNALS[2], boot.BASE, boot.START_DESKTOP, boot.INIT_DONE):
                 wanted = 'start/running' if setup == 'configured' and phase == 'final' else 'stop/waiting'
             elif setup in ('cherry', 'fresh') and name == boot.CHERRY and phase in ('session', 'final'):
                 wanted = 'start/running, process '+str(process('Cherry', '/usr/bin/ovi-startup', 1000))
@@ -2088,7 +2155,7 @@ def receipt(text, meta):
                   (name == 'group-x' and 'xomap' in active) or
                   (name in ('xsession', 'xsession/group-desktop') and
                    ('xsession/mthome' if desktop else 'xsession/dbus') in active) or
-                  (name == 'group-dsme' and 'dsme' in active) or (name == 'group-mce' and 'mce' in active) or
+                  (name == 'group-dsme' and 'dsme' in active) or (name in ('group-mce', boot.LATE) and 'mce' in active) or
                   (name in ('xsession', NETWORK) and phase in ('session', 'final'))):
                 wanted = 'start/running'
             elif name == LOAD and phase == 'session' and re.fullmatch(r'start/running, process \d+', state):

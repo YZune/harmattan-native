@@ -8,6 +8,7 @@ import subprocess
 import tarfile
 
 from image import require, sha
+from core.pr13.desktop_boot import FIRST_BOOT_EXTRA_MS
 
 INPUTS = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
 PIN = INPUTS['startup_audio']
@@ -100,7 +101,14 @@ def stop_dispatch(init, adapter):
     return all(present)
 
 
-def check_animation(text, *, dispatched=False, supervised=False):
+def check_welcome(delay, *, first_boot):
+    # group-desktop sleeps five seconds instead of one while the
+    # sysconfig-early first-boot marker exists. Keep the same jitter budget.
+    minimum = 6000 + (FIRST_BOOT_EXTRA_MS if first_boot else 0)
+    require(minimum <= delay < minimum+2000, 'wrong group-desktop startup order')
+
+
+def check_animation(text, *, dispatched=False, supervised=False, first_boot=False):
     """Require a real MPI window, decoder, end of stream and matching scanout inputs."""
     def once(prefix, pattern):
         rows = re.findall('^'+re.escape(prefix)+'(.*)$', text, re.M)
@@ -125,7 +133,7 @@ def check_animation(text, *, dispatched=False, supervised=False):
         once('OWNER '+role+' ', f'pid={pid} uid=1000 gid=1000')
     once('MPI animation=', '1')
     delay, = once('MPI welcome=', r'1 ms=(\d+)')
-    require(6000 <= delay < 8000, 'wrong group-desktop startup order')
+    check_welcome(delay, first_boot=first_boot)
     once('MPI layer=', '6')
     boundary, = once('MPI wave_frame=', r'(\d+)')
     once('MPI surface=', '854 depth=24')

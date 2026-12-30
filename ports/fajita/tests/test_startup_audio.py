@@ -119,6 +119,19 @@ class StartupAudio(unittest.TestCase):
             with self.assertRaises(ValueError):
                 startup.check_animation(bad, dispatched=True)
 
+    def test_first_boot_adds_the_original_four_seconds_only_to_the_welcome_wait(self):
+        report = self.report().replace('EXIT MProgressIndicator=0', 'MPI reaped=1')
+        for first, begin in ((False, 6000), (True, 10000)):
+            for delay in (begin, begin+1999):
+                startup.check_welcome(delay, first_boot=first)
+            for delay in (begin-1, begin+2000):
+                self.assertRaises(ValueError, startup.check_welcome, delay, first_boot=first)
+        first = report.replace('ms=6020', 'ms=11585').replace('ms=14200', 'ms=16209')
+        startup.check_animation(first, supervised=True, first_boot=True)
+        self.assertRaises(ValueError, startup.check_animation, first, supervised=True)
+        for bad in (report, first.replace('ms=16209', 'ms=17500')):
+            self.assertRaises(ValueError, startup.check_animation, bad, supervised=True, first_boot=True)
+
     def test_player_has_exactly_one_supervisor(self):
         old = self.report()
         current = old.replace('EXIT MProgressIndicator=0', 'MPI reaped=1')
