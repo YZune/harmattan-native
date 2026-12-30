@@ -142,6 +142,11 @@ class RamKernel(unittest.TestCase):
                 self.assertNotIn(linux739.BUNDLE_ENV, errors.getvalue())
             default = self.packages/'linux-739-wcn'
             shutil.copytree(self.bundle, default)
+            for flags in (['--offline'], ['--offline', '--startup-sound'], ['--session-seconds', '180']):
+                self.assertTrue(linux739.ram_desktop(parse(*flags)))
+            for flags in (['--offline', '--resident', '--rehearse-rom'], ['--offline', '--feedback-test'],
+                          ['--offline', '--ui-check'], ['--offline', '--probe', 'feedback']):
+                self.assertFalse(linux739.ram_desktop(parse(*flags)))
             daily = parse()
             self.assertTrue(daily.wcn_interactive)
             self.assertEqual((daily.wcn_739, daily.session_seconds, daily.linux_739), ('station', 600, default))

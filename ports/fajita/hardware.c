@@ -279,7 +279,7 @@ int main(int argc, char **argv) {
             audio_tick(now, card);
         }
 #if defined(WITH_WIFI) || defined(WITH_MODEM_PREFLIGHT) || defined(WITH_RADIO_TEST)
-#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+#ifdef PR13_MODEM_OBSERVER
         /* Start in the idle interval before the player opens PCM. */
         int quiet = !state.track && sink > 0 && meter && !meter->playing &&
                     !meter->active && !meter->error;

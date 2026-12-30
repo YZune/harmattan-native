@@ -89,13 +89,14 @@ def launch(root, folder, image, original, tools, pairing, panel):
     paired.require_release(meta, 'quick start')
     hw = meta['hardware']
     require(meta['mode'] == 'panel' and meta['usb_id'] == panel and hw['seconds'] == 180
+            and meta.get('upstart') == 'networks' and meta.get('pr13_setup') == 'configured'
             and hw['wifi'] is False and all(hw[k] is True for k in ('desktop', 'mcompositor', 'retail_ui'))
             and not {'resident', 'rom', 'modem_check', 'usb_network', 'wcn739'}.intersection(hw)
             and paired.hardware.launch_mode(meta) is None, 'Expected the offline 180-second desktop')
     # Pin both outputs independently after verify.py compared this build with
     # the original filesystem. The launcher rechecks the files before transfer.
     pins = dict(image_sha256=file_sha(image/'boot.img'), hardware_sha256=file_sha(image/'hardware.gz'),
-                wifi_calibration_readonly=False)
+                wifi_calibration_readonly=False, upstart=meta['upstart'])
     require(pins['image_sha256'] == meta['sha256'] and pins['hardware_sha256'] == hw['sha256'],
             'Image changed after verification')
     fastboot = Path(os.environ['FASTBOOT']).resolve(strict=True)

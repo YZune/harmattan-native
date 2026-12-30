@@ -120,6 +120,15 @@ def _default_selection(args):
     return Path(packages)/('linux-739-wcn' if interactive else 'linux-739'), 'packages'
 
 
+def ram_desktop(args):
+    """Ordinary paired desktop only. Keep diagnostics and installed systems separate."""
+    return (bool(args.mcompositor and args.hardware and args.panel_usb) and
+            not any(getattr(args, key, None) for key in NON_DESKTOP_OPTIONS | {
+                'resident', 'standalone_a', 'storage_survey', 'boot_audit', 'userdata_check',
+                'install_plan', 'rescue_copy', 'rehearse_rom', 'pr13_layer', 'pr13_media', 'camera',
+                'wcn_settings_check', 'wcn_web', 'pr13_graphics_recovery', 'pr13_policy_recovery'}))
+
+
 def desktop_defaults(args):
     """Daily RAM and resident desktops use the settings-capable bundle."""
     args.wcn_interactive = False

@@ -83,9 +83,12 @@ RESIDENT_LATE = {
 }
 
 
-def desktop_files(*, station_rom=False, upstart_feedback=False, setup=None):
-    from core.pr13 import first_use
+def desktop_files(*, station_rom=False, upstart_feedback=False, setup=None, daily_zh=False):
+    from core.pr13 import first_use, retail
     files = DESKTOP_FILES | RESIDENT_LATE if station_rom or upstart_feedback else DESKTOP_FILES
+    if daily_zh:
+        # The verified pack is present before the IM server can start.
+        files = files | {retail.CHINESE_IME: retail.CHINESE_IME_PIN}
     return files | first_use.LATE if setup else files
 
 
@@ -586,10 +589,10 @@ def card_counts(meta, text):
         server = dict(delivered=int(row[1]), declined=int(row[2]))
     else:
         require(not filters, 'unexpected GPU card renderer')
-    # The online panel inspects Home as an Upstart job. Only a UI replay
+    # Interactive panels inspect Home as an Upstart job. Only a UI replay
     # requests the cache counters from inside the ARM32 process.
     import upstart
-    panel = meta.get('upstart') in upstart.MODEM_MODES
+    panel = upstart.interactive_panel(meta)
     if panel:
         require(meta.get('mode') == 'panel' and meta.get('card_cache') is True and
                 filtered is True and not lines, 'unexpected Upstart panel card metrics')

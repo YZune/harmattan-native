@@ -18,6 +18,7 @@ import rom
 import sensors
 import startup_audio
 import wcn739
+from core.pr13.retail import CHINESE_FONT, CHINESE_FONT_SHA256, CHINESE_FONT_SIZE, CHINESE_IME_PIN
 from image import PAGE, require, sha, valid_name
 from packages import kernel_archive, kernel_module, payload
 
@@ -37,6 +38,26 @@ def setup_bytes(setup):
 # Only the temporary combined driver image unpacks both the mobile TLS
 # stack and WCN3990. Wire and resident bank limits remain unchanged.
 MOBILE_RAW = DESKTOP_RAW + (4 << 20)
+# Reserve exactly the locked font, IM engine and deferred face detection
+# library in a Chinese daily desktop. The USB wire limit is unchanged.
+DAILY_ZH_RAW = (MOBILE_RAW + CHINESE_FONT_SIZE + CHINESE_IME_PIN['size']
+                + sum(pin['size'] for pin in retail_ui.RESIDENT_LATE.values()))
+
+
+def daily_zh(stage, resources, upstart_feedback):
+    return stage == 'daily' and upstart_feedback and CHINESE_FONT in (resources or {})
+
+
+def raw_limit(stage, desktop, setup, resources, upstart_feedback):
+    if daily_zh(stage, resources, upstart_feedback):
+        require(resources[CHINESE_FONT] == dict(size=CHINESE_FONT_SIZE, sha256=CHINESE_FONT_SHA256),
+                'wrong PR1.3 Chinese font')
+        return DAILY_ZH_RAW
+    size = MOBILE_RAW if stage in wcn739.CELLULAR_WLAN else DESKTOP_RAW if desktop else MAX_RAW
+    return size + setup_bytes(setup)
+
+
+
 RESOURCE_DIRS = tuple('usr/share/'+d+'/' for d in ('themes', 'fonts', 'l10n', 'mlocale', 'userguide'))
 GAME_RESOURCE_DIRS = RESOURCE_DIRS + (angrybirds.DATA+'/',)
 SCAN_SECONDS = 300
@@ -418,6 +439,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
             selected.extend(bluetooth739.files(bluetooth))
         selected.extend(sensors.PACK)
         selected.extend(retail_ui.desktop_files(station_rom=resident and wcn == 'station',
+                                                daily_zh=daily_zh(wcn, resources, upstart_feedback),
                                                 upstart_feedback=upstart_feedback, setup=setup))
         selected.extend(startup_audio.DECODER)
     if mcompositor:
@@ -427,8 +449,8 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     records = [(name, tree.rows.pop(name).data) for name in selected]
     raw = b''.join(data for _, data in records)
     limit = rom.MAX_WIRE if resident else RAM_DESKTOP_WIRE if retail else MAX_WIRE
-    raw_limit = MOBILE_RAW if wcn in wcn739.CELLULAR_WLAN else DESKTOP_RAW if retail else MAX_RAW
-    require(0 < len(raw) <= raw_limit + setup_bytes(setup), 'hardware pack too large')
+    maximum = raw_limit(wcn, retail, setup, resources, upstart_feedback)
+    require(0 < len(raw) <= maximum, f'hardware pack too large: {len(raw)} bytes, limit {maximum}')
     if resident and wcn:
         wire = resident_xz.compress(raw, limit)
     elif retail:
@@ -892,8 +914,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
                 'wireless input in a radio-free image')
     if not embedded:
         wire = wire_bytes(folder, info)
-        limit = MOBILE_RAW if stage in wcn739.CELLULAR_WLAN else DESKTOP_RAW if info.get('desktop') else MAX_RAW
-        limit += setup_bytes(setup)
+        limit = raw_limit(stage, info.get('desktop'), setup, resources, upstart_feedback)
         if wcn739.resident(info):
             raw = resident_xz.decompress(wire, limit)
         else:
@@ -966,7 +987,8 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
         if info.get('desktop'):
             # Earlier captures either omitted the game or carried its code
             # in the boot archive. Their pack order remains verifiable.
-            files = (retail_ui.desktop_files(station_rom=on_device, upstart_feedback=upstart_feedback, setup=setup)
+            files = (retail_ui.desktop_files(station_rom=on_device, upstart_feedback=upstart_feedback,
+                                             daily_zh=daily_zh(stage, resources, upstart_feedback), setup=setup)
                      if game and angrybirds.BINARY not in tree.rows
                      else retail_ui.LEGACY_DESKTOP_FILES) | startup_audio.DECODER
         for name, pin in files.items():

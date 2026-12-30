@@ -40,7 +40,7 @@ static int vt = -1;
  * Workload logs include every observed task. Keep the ordinary bound. */
 #if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE_LIVE) || \
     (defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP)) || defined(PR13_NETWORKS) || \
-    (defined(PR13_UPSTART) && defined(WCN739_ONLINE))
+    defined(PR13_MODEM_OBSERVER)
 /* The extended session preserves every USB prefix and ten-second lease. */
 static char report[131072];
 #elif defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(PR13_UPSTART)
@@ -255,7 +255,7 @@ static void as_user(void) {
 }
 #ifdef PR13_UPSTART
 static void poll_indicator(void);
-#ifdef WCN739_ONLINE
+#ifdef PR13_MODEM_OBSERVER
 static void cellular_progress(void);
 #endif
 #endif
@@ -292,7 +292,7 @@ static int run(const char *tag, char *const argv[], const char *expected) {
     while (1) {
 #ifdef PR13_UPSTART
         poll_indicator();
-#ifdef WCN739_ONLINE
+#ifdef PR13_MODEM_OBSERVER
         cellular_progress();
 #endif
 #endif
@@ -361,7 +361,7 @@ static int cgroup_ready;
 #endif
 #ifdef WITH_HARDWARE
 #include "extension.h"
-#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+#ifdef PR13_MODEM_OBSERVER
 static int starting_desktop;
 static void observe_reception(void) {
     static struct reception { int64_t since; unsigned phase; } state;
@@ -506,6 +506,7 @@ static int user_service(int argc, char **argv) {
         return 127;
     }
 #endif
+#ifndef PR13_WCN_DESKTOP
     if (!strcmp(argv[1], "--launch")) {
         const char *script = up_launch(job);
         if (!script)
@@ -531,8 +532,9 @@ static int user_service(int argc, char **argv) {
         execl("/bin/sh", "sh", script, (char *)NULL);
         return 127;
     }
+#endif
     for (int i = 0; i < UP_COUNT; ++i) {
-        if (strcmp(up_names[i], job) || strcmp(up_programs[i], argv[1]))
+        if (!up_names[i][0] || strcmp(up_names[i], job) || strcmp(up_programs[i], argv[1]))
             continue;
         if (up_channels(i) > 0) {
             const char *param = getenv("PAR1");
@@ -557,8 +559,10 @@ static int user_service(int argc, char **argv) {
             return 125;
         const char *respawn = getenv("UPSTART_JOB_RESPAWNED");
         int again = respawn && !strcmp(respawn, "1");
+#ifndef PR13_WCN_DESKTOP
         const char *param = getenv("PAR1");
         const char *prestart = !again && param && !strcmp(param, "-prestart") ? "-prestart" : NULL;
+#endif
 #ifdef PR13_NETWORKS
         station_user(argv[1]);
 #else
@@ -602,12 +606,13 @@ static int user_service(int argc, char **argv) {
         }
         if (i == UP_TIMED && setenv("LD_PRELOAD", "/usr/lib/libfajita-time-device.so", 1))
             return 125;
+#ifndef PR13_WCN_DESKTOP
         if (i == UP_CSD) {
             execl("/bin/sh", "sh", "-e", "/etc/init/csd.sh", "start", (char *)NULL);
             return 127;
         }
         if (i == UP_SSC) {
-#ifdef WCN739_ONLINE
+#ifdef PR13_MODEM_OBSERVER
             if (setenv("LD_PRELOAD", "/usr/lib/libfajita-ssc.so", 1))
                 return 125;
 #endif
@@ -629,6 +634,7 @@ static int user_service(int argc, char **argv) {
             execl(argv[1], argv[1], i == UP_BLUEZ ? "-n" : "-l2", (char *)NULL);
             return 127;
         }
+#endif
         if (i == UP_CONTEXT) {
             execl(argv[1], argv[1], "-c", "/etc/pcfd.conf", (char *)NULL);
             return 127;
@@ -1056,11 +1062,11 @@ int main(void) {
                 started = complete;
 #endif
                 if (started) {
-#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+#ifdef PR13_MODEM_OBSERVER
                     starting_desktop = 1;
 #endif
                     start_view();
-#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+#ifdef PR13_MODEM_OBSERVER
                     starting_desktop = 0;
 #endif
                 }
@@ -1153,11 +1159,13 @@ int main(void) {
 #else
             int recovery = 0;
 #endif
+#ifndef PR13_WCN_DESKTOP
             if (up_pid > 1)
-#ifdef WCN739_ONLINE
+#ifdef PR13_MODEM_OBSERVER
                 run("Modem final", (char *[]){"/bin/bus-check", "hal", "final", NULL}, NULL);
 #else
                 run("Offline final", (char *[]){"/bin/bus-check", "hal", "final", NULL}, NULL);
+#endif
 #endif
 #ifdef PR13_NETWORKS
             if (up_pid > 1) {
@@ -1197,7 +1205,7 @@ int main(void) {
 #ifdef WITH_HARDWARE
         if (sampled && !finish_at) {
             monitor_hardware();
-#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+#ifdef PR13_MODEM_OBSERVER
             /* Observe the same read-only services on both diagnostic
              * samples. Neither check initiates a QMI transaction. */
             static int observed;

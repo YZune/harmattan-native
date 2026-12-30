@@ -14,6 +14,13 @@ from tools.host.checks import file_sha, require, sha
 from tools.host.newc import valid_name
 
 
+CHINESE_IME = 'usr/lib/meego-imengines/drivers/words/libmeegosogou.so'
+CHINESE_IME_PIN = dict(size=3_980_208, sha256='f15332eab15490b2daf40d68795dc09c91e40f599564b891eb4cabe3e95b82b5')
+CHINESE_FONT = 'usr/share/fonts/nokia/MHei18030C5.ttf'
+CHINESE_FONT_SIZE = 1_887_456
+CHINESE_FONT_SHA256 = '5514cb7f3c8b88419eca1a3de78aa06a07234182fd6705e622e8403967764fb5'
+
+
 # PR1.3 clock.css explicitly names these Blanco images, independently of
 # the desktop accent. Keep the original directory used by images.cache.
 CLOCK_ACCENT = 'usr/share/themes/blanco/meegotouch/images/theme/color16/color16-meegotouch-'
@@ -296,8 +303,8 @@ class Retail:
                 self.include(path, executable=True)
 
     def chinese(self):
-        self.include('/usr/share/fonts/nokia/MHei18030C5.ttf')
-        self.include('/usr/lib/meego-imengines/drivers/words/libmeegosogou.so', executable=True)
+        self.include('/'+CHINESE_FONT)
+        self.include('/'+CHINESE_IME, executable=True)
         self.subtree('/usr/share/l10n/meegotouch', lambda n: re.fullmatch(
             r'(common|essentials|home|notes|calendar|clock|date-time|region|synchronization|theme|'
             r'virtual-keyboard|chinese-input|text-input-settings|notification|status|volume)_zh\.qm', n))

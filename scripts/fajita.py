@@ -123,7 +123,7 @@ def kernel(args, env):
     options = ['--openssl', env['OPENSSL_PREFIX']] if env.get('OPENSSL_PREFIX') else []
     run([*PYTHON, PORT/'build_linux739.py', '--inputs', args.inputs/'kernel',
          '--llvm', env['LLVM_BIN'], '--make', env['GNUMAKE'], '--out', args.work/'build',
-         '--jobs', str(args.jobs), '--keep-work', *options], env, out/'kernel.log')
+         '--jobs', str(args.jobs), '--keep-work', '--bluetooth', *options], env, out/'kernel.log')
     run([*PYTHON, SCRIPTS/'inputs.py', 'bundle-offline', '--check', args.work/'build/bundle'],
         env, out/'verify.log')
 

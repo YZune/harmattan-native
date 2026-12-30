@@ -4,9 +4,17 @@
 #ifdef PR13_UPSTART
 #if !defined(FAJITA_LINUX_739) || defined(WITH_RESIDENT) || defined(WITH_WIFI)
 #error Upstart requires a dedicated 7.3.9 RAM session
+#elif defined(PR13_WCN_DESKTOP)
+#if !defined(WITH_RADIO_GUARD) || !(defined(WCN739_INTERACTIVE) || defined(WCN739_DAILY)) || defined(UI_CHECK) || defined(PR13_NETWORKS)
+#error The interactive radio desktop must keep its original network owners
+#endif
 #elif defined(WITH_RADIO_GUARD)
 #if !defined(WCN739_ONLINE) || defined(WCN739_RMNET) || defined(WCN739_WLAN) || defined(UI_CHECK)
 #error Only the online status panel can pair Upstart with a powered modem
+#endif
+#elif defined(PR13_RAM)
+#if defined(UI_CHECK) || !defined(PR13_SETUP) || !defined(PR13_NETWORKS) || defined(PR13_BLUETOOTH)
+#error Offline Upstart desktop requires the configured RAM session and no radio controller
 #endif
 #elif !defined(UI_CHECK) || (!defined(PROBE_HISTORY) && !defined(PROBE_MEDIA) && !defined(PROBE_KEYBOARD) && !defined(PROBE_FEEDBACK))
 #error Upstart requires a dedicated offline replay
@@ -522,13 +530,13 @@ void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
         process_report(icd, "Internet", "libconnsettings.so.0");
         process_report(icd, "InternetPolicy", "libicd_policy_one.so");
         process_report(icd, "InternetNetwork", "libicd_network_wlan.so");
-#ifdef WCN739_ONLINE
+#ifdef PR13_MODEM_OBSERVER
         process_report(icd, "InternetGPRS", "libicd_network_gprs.so");
 #endif
     }
     say("UP init=%s outer=%d inner=%d parent=1\n", phase, s->rows[UP_COUNT].outer, s->rows[UP_COUNT].inner);
     for (size_t i = 0; i < (final && s->rows[UP_BLUEZ].inner > 1 ? UP_COUNT : count); ++i) {
-        if (i >= count && i < UP_BLUEZ)
+        if (!up_names[i][0] || (i >= count && i < UP_BLUEZ))
             continue;
 #ifdef PR13_SETUP
         if (i == UP_FIFO-1) {
@@ -551,7 +559,7 @@ static void up_heartbeat_poll(void) {
 }
 
 void up_wait(unsigned delay) {
-#ifdef WCN739_ONLINE
+#ifdef PR13_MODEM_OBSERVER
     cellular_progress();
 #endif
     up_heartbeat_poll();

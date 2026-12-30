@@ -101,6 +101,12 @@ def offline_radios(data):
     return disabled
 
 
+def ram_radios(data):
+    # Leave flight mode off without enabling any individual radio. Only the
+    # replay exercises the original flight confirmation and SIM banner.
+    return offline_radios(data).replace(b'MasterRadioState=false', b'MasterRadioState=true')
+
+
 def radio_config(data, *, resident=False):
     require(sha(data) == PINS[RADIOS][1] and data.count(b'CellularRadioState=true') == 1,
             'changed original MCE defaults')
@@ -144,7 +150,8 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
     if offline:
         import upstart
         defaults = (bluetooth_radios if meta.get('upstart') == upstart.BLUETOOTH_MODE else
-                    modem_radios if meta.get('upstart') in upstart.MODEM_MODES else offline_radios)
+                    modem_radios if meta.get('upstart') in upstart.MODEM_MODES else
+                    ram_radios if upstart.offline_ram(meta) else offline_radios)
         require(not (enabled or mobile or daily) and tree.resolve(RADIOS) == defaults(tree.resolve(ORIGINAL)),
                 'unexpected MCE radio state')
     info = meta.get('hardware') or {}

@@ -946,7 +946,11 @@ fn serve() -> Result<()> {
         }
         if driver.ready && !dialogs {
             // conndlgs signals readiness to the original Upstart FIFO.
-            if unsafe { open(c"/var/run/upstart.fifo".as_ptr(), 0x80800) } < 0 {
+            // A supervised desktop already has the stock reader. A second
+            // reader could consume VIDEO_END before the init job receives it.
+            if !cfg!(pr13_upstart)
+                && unsafe { open(c"/var/run/upstart.fifo".as_ptr(), 0x80800) } < 0
+            {
                 return Err(42);
             }
             launch(&[

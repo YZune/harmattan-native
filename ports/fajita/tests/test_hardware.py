@@ -19,6 +19,27 @@ import rom
 
 
 class Hardware(unittest.TestCase):
+    def test_only_supervised_chinese_daily_reserves_locked_files(self):
+        from core.pr13 import retail
+        import retail_ui
+        normal = retail_ui.desktop_files(upstart_feedback=True)
+        chinese = retail_ui.desktop_files(upstart_feedback=True, daily_zh=True)
+        self.assertNotIn(retail.CHINESE_IME, normal)
+        self.assertEqual(chinese, normal | {retail.CHINESE_IME: retail.CHINESE_IME_PIN})
+        self.assertEqual(hw.DAILY_ZH_RAW - hw.MOBILE_RAW,
+                         hw.CHINESE_FONT_SIZE + retail.CHINESE_IME_PIN["size"]
+                         + sum(file["size"] for file in retail_ui.RESIDENT_LATE.values()))
+        font = dict(size=hw.CHINESE_FONT_SIZE, sha256=hw.CHINESE_FONT_SHA256)
+        assets = {hw.CHINESE_FONT: font}
+        self.assertEqual(hw.raw_limit('daily', True, None, assets, True), hw.DAILY_ZH_RAW)
+        self.assertEqual(hw.raw_limit('daily', True, None, assets, False), hw.MOBILE_RAW)
+        self.assertEqual(hw.raw_limit('daily', True, None, {}, True), hw.MOBILE_RAW)
+        self.assertEqual(hw.raw_limit('mobile', True, None, assets, True), hw.MOBILE_RAW)
+        self.assertEqual(hw.raw_limit('station', True, None, assets, True), hw.DESKTOP_RAW)
+        for change in (dict(size=1), dict(sha256='0'*64)):
+            with self.assertRaises(ValueError):
+                hw.raw_limit('daily', True, None, {hw.CHINESE_FONT: font | change}, True)
+
     def test_system_assets_are_original_data_under_existing_directories(self):
         name = 'usr/share/fonts/nokia/Nokia Pure/test.ttf'
         tree = image.Tree()

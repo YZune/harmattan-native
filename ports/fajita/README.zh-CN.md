@@ -2,7 +2,7 @@
 
 [English](README.md) · [输入锁](inputs.json) · [原始介质](../../docs/guest-media.json) · [项目声明](../../NOTICE)
 
-[PR1.3 差异审计](pr13-audit.zh-CN.md)对照原版文件系统和五种构建的启动任务、应用入口。[后续移植方案](../../docs/pr13-port-plan.zh-CN.md)说明如何恢复缺失的跨应用动作和验证原版启动流程。[第二阶段实验](pr13-layer.zh-CN.md)记录完整只读层与媒体入口实测。[第三阶段实验](upstart.zh-CN.md)在专用离线 RAM 回放中用原版 Upstart 管理 29 个常驻服务和启动动画播放器，反馈回放另加 3 个服务。原版 `group-hal` 启动 `csd` 和 `sscd`，由 SIM 插件、SSC 和 MCE 提供离线状态。另有[实体基带 RAM 诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)，在 Cell UI 启动前通过原版 SIM1、SSC 和 CSNet 发布 6T 基带读数，主动中断一次注册，并核对重新注册和原版状态栏变化。原版 `group-mce` 在 MCE 和传感器服务之间启动 `ohmd`，桌面组按原有顺序启动 `fifo-to-initctl`、`timed`、`policy-cfd`、`qmkeyd`，并预启动 `devicelockd` 和 `celluid`。原版 FIFO 脚本转发唤醒这两个进程的事件。另有两组键盘回放，分别验证四个服务独立重启后的策略恢复和原有按键客户端重连，以及输入法和合成器恢复。
+[PR1.3 差异审计](pr13-audit.zh-CN.md)对照原版文件系统和五种构建的启动任务、应用入口。[后续移植方案](../../docs/pr13-port-plan.zh-CN.md)说明如何恢复缺失的跨应用动作和验证原版启动流程。[第二阶段实验](pr13-layer.zh-CN.md)记录完整只读层与媒体入口实测。[第三阶段](upstart.zh-CN.md)已接入默认 RAM 桌面。离线桌面由原版 Upstart 从两条 D-Bus 一直调度到 `INIT_DONE`。Wi-Fi 交互版和蜂窝日常版共用原版系统服务、桌面组和事件管道，保留各自的联网服务。常驻版和专用诊断单独选择启动路径。[实体基带诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)单独验证了原版 SIM1、SSC、CSNet 和 Cell UI 在失去注册及恢复时的状态。
 
 [原版网络组](upstart.zh-CN.md#从-device_lock_done-到-networks_started)可在设备锁流程结束后由 Upstart 启动 `bluetoothd` 和 `icd2`。离线协议栈与 6T 实体蓝牙分开选择，常驻镜像保持原样。
 
@@ -75,7 +75,7 @@ D="$(mktemp -d "$PWD/extracted/fajita.XXXXXX")"
 
 # 内核构建。使用 LINUX_INPUTS、仓库内源码和工具链。
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --make "$GNUMAKE" --llvm "$LLVM_BIN" --out "$D/k739"
+  --make "$GNUMAKE" --llvm "$LLVM_BIN" --bluetooth --out "$D/k739"
 export HARMATTAN_LINUX_739="$D/k739/bundle"
 
 # 后续桌面输入。内核构建不使用这些输入。
@@ -87,7 +87,7 @@ python3.12 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
 ```
 
-上面的 `export` 只对本次示例的当前 shell 生效并供后续步骤复用。后续未传 `--linux-739` 的 `fajita_hardware_build` 离线示例会使用该环境。已有内核包的用户可直接设置 `HARMATTAN_LINUX_739`，或在命令中传入 `--linux-739 DIR`，或按 `PACKAGES/linux-739` 约定放置。
+上面的 `export` 只对本次示例的当前 shell 生效并供后续步骤复用。后续未传 `--linux-739` 的 `fajita_hardware_build` 离线示例会使用该环境。已有内核包的用户可直接设置 `HARMATTAN_LINUX_739`，或在命令中传入 `--linux-739 DIR`，或按 `PACKAGES/linux-739` 约定放置。普通离线 RAM 桌面需要上述 `--bluetooth` 导出的协议模块。复用旧内核包时，可设置 `HARMATTAN_BT_739` 指向对应的 `bluetooth/` 目录。
 
 先准备[硬件缓存](hardware.zh-CN.md#构建和核对)、[Mesa 和显示驱动的锁定输入](mcompositor.zh-CN.md)。将 `DUMMY_INPUTS` 指向显示驱动源码和头文件目录。所有桌面构建共用这些输入。
 
@@ -116,7 +116,7 @@ python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.
 
 [配对启动器](paired_boot.py) 默认只检查本地文件。使用者需在可信环境独立核对设备和镜像，提供私有 JSON 配置。字段为 `model`（`oneplus,fajita`）、`serial_sha256`（无换行的 fastboot 序列号摘要）、`image_sha256`（未写时间的镜像摘要）与 `ab`。`ab` 保存 `current-slot` 及两个槽各自的 `slot-unbootable`、`slot-successful`、`slot-retry-count`，键名含槽后缀，值均为字符串。请参照 [A/B 状态定义](https://source.android.com/docs/core/architecture/bootloader/updating)。
 
-在私有配置中加入构建时的 `panel_usb_id` 和[硬件配对字段](hardware.zh-CN.md)。接收器使用 macOS IOKit，每轮使用新目录。下列命令只检查设备。
+普通离线桌面在私有配置中指定 `upstart="networks"`，Wi-Fi 交互版和蜂窝日常版指定 `upstart="fifo"`。在私有配置中加入构建时的 `panel_usb_id` 和[硬件配对字段](hardware.zh-CN.md)。接收器使用 macOS IOKit，每轮使用新目录。下列命令只检查设备。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \

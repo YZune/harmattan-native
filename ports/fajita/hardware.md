@@ -33,7 +33,7 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
 
 ### Wi-Fi, China Mobile data and VoLTE
 
-Use the Settings variant of the 7.3.9 WLAN bundle above. Supply the [RMNET and TLS inputs](#china-mobile-ipv4) in the hardware directory. To request the combined build explicitly, add `--wcn-739 daily --session-seconds 600` to the build command. Use a ready China Mobile USIM in the first slot. This mode uses metered data and checks two fixed HTTPS pages. Pair the new image and hardware digests with `wcn739="daily"` and `wifi_calibration_readonly=true`. It needs no separate preflight image, volume-key chord or station credentials on the Mac.
+Use the Settings variant of the 7.3.9 WLAN bundle above. Supply the [RMNET and TLS inputs](#china-mobile-ipv4) in the hardware directory. To request the combined build explicitly, add `--wcn-739 daily --session-seconds 600` to the build command. Use a ready China Mobile USIM in the first slot. This mode uses metered data and checks two fixed HTTPS pages. Pair the new image and hardware digests with `upstart="fifo"`, `wcn739="daily"` and `wifi_calibration_readonly=true`. It needs no separate preflight image, volume-key chord or station credentials on the Mac.
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot --wcn-daily-once \
@@ -72,7 +72,7 @@ In a separate 540 s run the original Settings app connected to Wi-Fi. After Wi-F
 
 ### Wi-Fi only
 
-Leave `rmnet.ko` out of the hardware directory for the station workflow. Independently check the [pairing fields](README.md#physical-device-precautions) and both file digests. The private profile for new images needs `wcn739="station"`, `wcn_interactive=true`, `wcn_settings=true`, `wifi_calibration_readonly=true` and `wcn_driver_sha256` pinned to the boot image of a completed [host-driver](#paired-739-radio-stages) check on this phone. Set `DRIVER_EVIDENCE` to that build directory. Omit `wcn_web`. The paired launcher recognizes the interactive profile, verifies the image, original files and predecessor, then consumes a fresh one-use request. No volume keys or extra launch flag are needed.
+Leave `rmnet.ko` out of the hardware directory for the station workflow. Independently check the [pairing fields](README.md#physical-device-precautions) and both file digests. The private profile for new images needs `upstart="fifo"`, `wcn739="station"`, `wcn_interactive=true`, `wcn_settings=true`, `wifi_calibration_readonly=true` and `wcn_driver_sha256` pinned to the boot image of a completed [host-driver](#paired-739-radio-stages) check on this phone. Set `DRIVER_EVIDENCE` to that build directory. Omit `wcn_web`. The paired launcher recognizes the interactive profile, verifies the image, original files and predecessor, then consumes a fresh one-use request. No volume keys or extra launch flag are needed.
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \

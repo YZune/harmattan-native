@@ -344,12 +344,27 @@ impl Snapshot {
         true
     }
 
+    // The live desktop already supplies the cellular interfaces and
+    // network clients. Never accept an extra owner in a reserved slot.
+    fn expected(&self, slot: usize, wireless: bool) -> bool {
+        let row = self.owners[slot];
+        if wireless && matches!(slot, CSD | SSC | DEVLOCK | CELL) {
+            row == Owner::default()
+        } else {
+            row.inner > 1
+        }
+    }
+
     fn playing(&self, home: i32) -> bool {
+        self.playing_for(home, cfg!(pr13_wireless))
+    }
+
+    fn playing_for(&self, home: i32, wireless: bool) -> bool {
         self.owners[INIT].inner == 1
-            && self.owners[..=HOME as usize].iter().all(|r| r.inner > 1)
+            && (0..=HOME as usize).all(|i| self.expected(i, wireless))
             && self.owners[HOME as usize].inner == home
             && self.owners[FIFO].inner > 1
-            && self.owners[DEVLOCK].inner > 1
+            && self.expected(DEVLOCK, wireless)
             && self.owners[PLAYER as usize].inner > 1
     }
 
@@ -368,6 +383,17 @@ impl Snapshot {
     }
 
     fn matches_feed(&self, services: usize, allow_player: bool, setup: bool, fresh: bool) -> bool {
+        self.matches_profile(services, allow_player, setup, fresh, cfg!(pr13_wireless))
+    }
+
+    fn matches_profile(
+        &self,
+        services: usize,
+        allow_player: bool,
+        setup: bool,
+        fresh: bool,
+        wireless: bool,
+    ) -> bool {
         // The network group starts after the session snapshot. Its two
         // children must appear together and be gone on core shutdown.
         let end = if allow_player {
@@ -379,13 +405,13 @@ impl Snapshot {
         let absent = late.iter().all(|r| r.outer == 0);
         let present = late.iter().all(|r| r.inner > 1);
         services <= end
-            && (absent || (services > CELL && !allow_player && present))
+            && (absent || (!wireless && services > CELL && !allow_player && present))
             && self.owners[INIT].inner == 1
             && self.owners[..services].iter().enumerate().all(|(i, r)| {
                 if setup && i == FEED && (allow_player || fresh) {
                     *r == Owner::default()
                 } else {
-                    r.inner > 1
+                    self.expected(i, wireless)
                 }
             })
             && self.owners[services..end].iter().all(|r| r.outer == 0)
@@ -796,7 +822,9 @@ mod native {
             3 => c"xsession/dbus",
             4 => c"group-x",
             5 => c"group-dsme",
-            n if n == SSC + 1 => return started(c"group-mce") && started(c"group-hal"),
+            n if n == SSC + 1 => {
+                return started(c"group-mce") && (cfg!(pr13_wireless) || started(c"group-hal"));
+            }
             n if n == HOME as usize + 1 => c"xsession/mthome",
             _ => return true,
         };
@@ -956,7 +984,14 @@ mod native {
 
     #[unsafe(no_mangle)]
     extern "C" fn up_welcome() -> i32 {
-        (up_ohm_poll(1200) == 1 && control(c"welcome", &[c"status", c"xsession/mwelcome"])) as i32
+        let args: &[&CStr] = if cfg!(pr13_wireless) {
+            // The live desktop stops at the FIFO generation. Its welcome
+            // waits for the real OHM startup event and GROUP_DESKTOP_DONE.
+            &[c"emit", c"fajita-welcome-ready"]
+        } else {
+            &[c"status", c"xsession/mwelcome"]
+        };
+        (up_ohm_poll(1200) == 1 && control(c"welcome", args)) as i32
     }
 
     #[unsafe(no_mangle)]
@@ -1325,6 +1360,51 @@ mod tests {
     }
 
     #[test]
+    fn live_desktop_requires_all_shared_jobs_and_excludes_the_second_cell_stack() {
+        let mut s = Snapshot::default();
+        s.owners[INIT] = Owner {
+            outer: 34,
+            inner: 1,
+        };
+        for i in 0..=PLAYER as usize {
+            if !matches!(i, CSD | SSC | DEVLOCK | CELL) {
+                s.owners[i] = Owner {
+                    outer: 100 + i as i32,
+                    inner: 10 + i as i32,
+                };
+            }
+        }
+        assert!(s.playing_for(28, true));
+        assert!(!s.playing_for(28, false));
+        let ready = |s: &Snapshot| s.matches_profile(PLAYER as usize, true, false, false, true);
+        assert!(ready(&s));
+        for i in 0..PLAYER as usize {
+            let saved = s.owners[i];
+            s.owners[i] = if saved.inner > 1 {
+                Owner::default()
+            } else {
+                Owner {
+                    outer: 72,
+                    inner: 4,
+                }
+            };
+            assert!(!ready(&s));
+            s.owners[i] = saved;
+        }
+        s.owners[PLAYER as usize] = Owner::default();
+        assert!(s.matches_profile(PLAYER as usize, false, false, false, true));
+        assert!(!s.matches_profile(PLAYER as usize, false, false, false, false));
+    }
+
+    fn select_test_owners(s: &mut Snapshot) {
+        if cfg!(pr13_wireless) {
+            for slot in [CSD, SSC, DEVLOCK, CELL] {
+                s.owners[slot] = Owner::default();
+            }
+        }
+    }
+
+    #[test]
     fn player_is_a_required_child_until_home_and_must_leave_by_final() {
         assert_eq!(launcher_main(GCONF, 5), Some(true));
         assert_eq!(launcher_main(GCONF, 6), Some(false));
@@ -1340,24 +1420,35 @@ mod tests {
                 inner: 10 + i as i32,
             };
         }
-        assert!(!s.playing(28));
-        s.owners[PLAYER as usize] = Owner {
+        let player = Owner {
             outer: 89,
             inner: 8,
         };
+        if cfg!(pr13_wireless) {
+            s.owners[PLAYER as usize] = player;
+            assert!(!s.playing(28)); // The full HAL session conflicts with live owners.
+            select_test_owners(&mut s);
+            s.owners[PLAYER as usize] = Owner::default();
+        }
+        assert!(!s.playing(28));
+        s.owners[PLAYER as usize] = player;
         let reader = s.owners[FIFO];
         s.owners[FIFO] = Owner::default();
         assert!(!s.playing(28));
         s.owners[FIFO] = reader;
-        let lock = s.owners[DEVLOCK];
-        s.owners[DEVLOCK] = Owner::default();
-        assert!(!s.playing(28));
-        s.owners[DEVLOCK] = lock;
         assert!(s.playing(28));
         assert!(!s.playing(27));
-        for slot in [CSD, SSC] {
+        let wrong = if cfg!(pr13_wireless) {
+            Owner {
+                outer: 77,
+                inner: 9,
+            }
+        } else {
+            Owner::default()
+        };
+        for slot in [CSD, SSC, DEVLOCK] {
             let provider = s.owners[slot];
-            s.owners[slot] = Owner::default();
+            s.owners[slot] = wrong;
             assert!(!s.playing(28));
             s.owners[slot] = provider;
         }
@@ -1366,7 +1457,7 @@ mod tests {
             s.owners[FEED] = Owner::default();
         }
         let cell = s.owners[CELL];
-        s.owners[CELL] = Owner::default();
+        s.owners[CELL] = wrong;
         assert!(s.playing(28)); // Cell UI follows Home and DESKTOP_READY.
         assert!(!s.matches(CELL + 1, true));
         s.owners[CELL] = cell;
@@ -1533,6 +1624,7 @@ mod tests {
                 outer: i as i32 + 4,
             };
         }
+        select_test_owners(&mut s);
         let feed = s.owners[FEED];
         assert!(!s.matches_feed(count, true, true, false));
         assert_eq!(s.rebind_ready(count), !cfg!(pr13_fresh));
@@ -1549,11 +1641,17 @@ mod tests {
             inner: 67,
             outer: 71,
         };
-        assert!(s.matches_feed(count, false, true, true));
+        assert_eq!(
+            s.matches_feed(count, false, true, true),
+            !cfg!(pr13_wireless)
+        );
         assert!(!s.matches_feed(count, false, true, false));
         s.owners[FEED] = feed;
         assert!(!s.matches_feed(count, false, true, true));
-        assert!(s.matches_feed(count, false, true, false));
+        assert_eq!(
+            s.matches_feed(count, false, true, false),
+            !cfg!(pr13_wireless)
+        );
         s.owners[CELL] = Owner::default();
         assert!(!s.matches_feed(count, false, true, false));
     }
@@ -1642,6 +1740,7 @@ mod tests {
                 outer: i as i32 + 20,
             };
         }
+        select_test_owners(&mut s);
         let feed = s.owners[FEED];
         if cfg!(pr13_setup) {
             s.owners[FEED] = Owner::default();
@@ -1659,7 +1758,8 @@ mod tests {
         if !cfg!(pr13_fresh) {
             s.owners[FEED] = feed;
         }
-        assert!(s.ready(count) && !s.matches(count, true));
+        assert_eq!(s.ready(count), !cfg!(pr13_wireless));
+        assert!(!s.matches(count, true));
         assert!(!s.ready(SERVICES));
         s.owners[..count].fill(Owner::default());
         assert!(!s.ready(0));

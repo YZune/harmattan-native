@@ -92,6 +92,11 @@
 #if defined(WCN739_DIRECT) && !defined(WCN739_DRIVER)
 #error Direct authorization requires the separate WCN driver
 #endif
+/* The dedicated online observer publishes CSD samples. Capture its
+ * selection before the data and voice profiles imply WCN739_ONLINE. */
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+#define PR13_MODEM_OBSERVER 1
+#endif
 #ifdef WCN739_DAILY
 #if !defined(WCN739_MOBILE_LIVE) || UI_SECONDS < 300 || defined(WCN739_INCOMING) || defined(WCN739_PHONE)
 #error Daily radio requires an interactive paired RAM desktop

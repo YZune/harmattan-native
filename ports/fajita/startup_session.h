@@ -50,7 +50,11 @@ static int indicator_receipt(int sig, int target) {
 }
 
 static int indicator_signal(int sig) {
+#ifdef PR13_WCN_DESKTOP
+    return (sig != SIGUSR2 || up_welcome()) && indicator_receipt(sig, mpi_pid);
+#else
     return indicator_receipt(sig, mpi_pid) && (sig != SIGUSR2 || up_welcome());
+#endif
 }
 #else
 static int indicator_signal(int number) {

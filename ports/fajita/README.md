@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Input lock](inputs.json) · [Original media](../../docs/guest-media.json) · [Notices](../../NOTICE)
 
-The [PR1.3 inventory](pr13-audit.md) compares the retail filesystem, startup jobs and application entry points across five builds. The [porting plan](../../docs/pr13-port-plan.md) describes how to restore missing actions and evaluate retail startup. The [phase 2 experiment](pr13-layer.md) covers the full read-only layer and media actions. In [phase 3](upstart.md), retail Upstart manages 29 long-running services and the startup player in dedicated offline RAM replays. Feedback adds three services. Retail `group-hal` starts `csd` and `sscd`. The SIM plugin, SSC and MCE supply offline state. A separate [online RAM session](upstart.md#physical-modem-and-retail-sim1-plugin) publishes 6T modem readings through retail SIM1, SSC and CSNet before Cell UI starts. It verifies one controlled loss of registration and recovery against the original status bar. The retail `group-mce` starts `ohmd` between MCE and sensord. The desktop group starts `fifo-to-initctl`, `timed`, `policy-cfd` and `qmkeyd` in their original positions. It also prestarts `devicelockd` and `celluid`. The FIFO reader relays the events that release both prestarts in the offline session. Two additional keyboard replays exercise policy recovery and reconnection of existing key clients across four individual service restarts and recovery of the input method and compositor.
+The [PR1.3 inventory](pr13-audit.md) compares the retail filesystem, startup jobs and application entry points across five builds. The [porting plan](../../docs/pr13-port-plan.md) describes how to restore missing actions and evaluate retail startup. The [phase 2 experiment](pr13-layer.md) covers the full read-only layer and media actions. In [phase 3](upstart.md), the default offline RAM desktop runs retail Upstart from both D-Bus jobs through `INIT_DONE`. Interactive Wi-Fi and daily cellular RAM desktops share the system jobs, desktop group and event FIFO while keeping their own network services. Installed systems and dedicated diagnostics select their own startup paths. A separate [modem diagnostic](upstart.md#physical-modem-and-retail-sim1-plugin) checks retail SIM1, SSC, CSNet and Cell UI through registration loss and recovery.
 
 [Retail network startup](upstart.md#from-device_lock_done-to-networks_started) lets Upstart start `bluetoothd` and `icd2` after device lock. The offline stack and the 6T controller have separate options. Installed images remain unchanged.
 
@@ -75,7 +75,7 @@ D="$(mktemp -d "$PWD/extracted/fajita.XXXXXX")"
 
 # Kernel build. It uses LINUX_INPUTS, repository sources and the toolchain.
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --make "$GNUMAKE" --llvm "$LLVM_BIN" --out "$D/k739"
+  --make "$GNUMAKE" --llvm "$LLVM_BIN" --bluetooth --out "$D/k739"
 export HARMATTAN_LINUX_739="$D/k739/bundle"
 
 # Later desktop inputs. The kernel build does not use them.
@@ -87,7 +87,7 @@ python3.12 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
 ```
 
-The `export` above applies only to this example's current shell and subsequent steps in that shell. Later offline examples that call `fajita_hardware_build` without `--linux-739` reuse it. With an existing bundle, set `HARMATTAN_LINUX_739` directly, pass `--linux-739 DIR`, or use the `PACKAGES/linux-739` convention.
+The `export` above applies only to this example's current shell and subsequent steps in that shell. Later offline examples that call `fajita_hardware_build` without `--linux-739` reuse it. With an existing bundle, set `HARMATTAN_LINUX_739` directly, pass `--linux-739 DIR`, or use the `PACKAGES/linux-739` convention. The ordinary offline RAM desktop requires the protocol modules exported by `--bluetooth` above. When reusing an older bundle, set `HARMATTAN_BT_739` to the matching `bluetooth/` directory.
 
 Prepare the [hardware cache](hardware.md#build-and-verify) and [locked Mesa and display driver inputs](mcompositor.md). Set `DUMMY_INPUTS` to the display source and header directory. All desktop builds use these inputs.
 
@@ -116,7 +116,7 @@ Use only a previously unlocked, independently identified test handset with suffi
 
 The [paired launcher](paired_boot.py) defaults to a local check. Independently verify the hardware and image in a trusted environment and supply a private JSON profile. Fields are `model` (`oneplus,fajita`), `serial_sha256` (fastboot serial without a trailing newline), `image_sha256` (base image before stamping) and `ab`. Under `ab`, record `current-slot` and both slots' `slot-unbootable`, `slot-successful` and `slot-retry-count` with the respective slot suffixes. Keep the values as strings. See the [A/B state definitions](https://source.android.com/docs/core/architecture/bootloader/updating).
 
-Add the same `panel_usb_id` and the [hardware pairing fields](hardware.md) to the private profile. The receiver uses macOS IOKit. Use a fresh directory per session. This checks the phone without booting.
+Pin `upstart="networks"` for the ordinary offline desktop or `upstart="fifo"` for interactive Wi-Fi and daily desktops. Add the same `panel_usb_id` and the [hardware pairing fields](hardware.md) to the private profile. The receiver uses macOS IOKit. Use a fresh directory per session. This checks the phone without booting.
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \

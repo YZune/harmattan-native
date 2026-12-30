@@ -101,7 +101,7 @@ def build(python, root, folder, media, panel, setup):
         else:
             env = os.environ.copy()
             if args[0] == 'desktop':
-                env['PANEL_USB_ID'] = panel
+                env.update(PANEL_USB_ID=panel, HARMATTAN_BT_739=str(stack))
             status = host_work.execute(command, env=env, cwd=ROOT)
             hint = ' (sh start sources, downloads/public/)' if args[0] in ('prepare', 'tools') else ''
             require(status == 0, 'Stopped at / 停在 fajita.py ' + args[0] + hint)
@@ -127,6 +127,15 @@ def build(python, root, folder, media, panel, setup):
     if not bundle.exists() and not os.environ.get('HARMATTAN_LINUX_739'):
         step('kernel', *dirs, '--out', folder/'kernel')
         (folder/'kernel').rename(root/'kernel')
+    # BlueZ needs the protocol modules even with the controller disabled.
+    # Older verified bundles have no adjacent export. Rebuild it once from
+    # locked inputs without changing the bundle or writing to a custom path.
+    stack = location('HARMATTAN_BT_739', bundle.parent/'bluetooth')
+    if not stack.exists() and not os.environ.get('HARMATTAN_BT_739') and bundle.is_dir():
+        stack = root/'bluetooth-739'
+        if not stack.exists():
+            step('kernel', *dirs, '--out', folder/'protocols')
+            (folder/'protocols/build/bluetooth').rename(stack)
     # Never publish an interrupted first build as a base for --reuse-from.
     base = previous_image(root)
     reuse = ['--reuse-from', base] if base else []

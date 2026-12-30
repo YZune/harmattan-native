@@ -286,6 +286,8 @@ static int hal_services(const char *phase) {
     const uint expected = 11; // master, cellular, Bluetooth
 #elif defined(WCN739_ONLINE)
     const uint expected = 3; // master and cellular, no WLAN
+#elif defined(PR13_RAM)
+    const uint expected = 1; // master only, no individual radios
 #else
     const uint expected = 0;
 #endif

@@ -38,8 +38,9 @@ import llvm739
 import wcn739
 
 from image import PAGE, check_dtb, require, sha, verified_tree
-from receiver import check_ui_report_space, decode, modem_report, report_limit, wide_ui_report
-from core.pr13.retail import CLOCK_IMAGES, accent_images, read_originals
+from receiver import check_ui_report_space, decode, interactive_report, modem_report, report_limit, wide_ui_report
+from core.pr13.retail import (CHINESE_FONT, CHINESE_FONT_SHA256, CHINESE_IME, CHINESE_IME_PIN,
+                              CLOCK_IMAGES, accent_images, read_originals)
 
 RETAIL = {
     'usr/bin/meegotouchhome': 'ed36fd7097327d490ec8ea5ada334d37382573a2cbb1fb81907ee9e899cb0f76',
@@ -64,10 +65,8 @@ ORGANISER = {
     'usr/bin/organiser': '3ace0645929ce85afa0151485a196f71f2cec8dae77ac995dd1aff595cea00df',
 }
 CHINESE = {
-    'usr/lib/meego-imengines/drivers/words/libmeegosogou.so':
-        'f15332eab15490b2daf40d68795dc09c91e40f599564b891eb4cabe3e95b82b5',
-    'usr/share/fonts/nokia/MHei18030C5.ttf':
-        '5514cb7f3c8b88419eca1a3de78aa06a07234182fd6705e622e8403967764fb5',
+    CHINESE_IME: CHINESE_IME_PIN['sha256'],
+    CHINESE_FONT: CHINESE_FONT_SHA256,
     'usr/share/l10n/meegotouch/essentials_zh.qm':
         '6ceef9970a0eef11b3686edfbfaafc3c19ffb279790a7a4eee8d48108af8bbf5',
     'usr/share/l10n/meegotouch/home_zh.qm':
@@ -332,7 +331,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         for name in first_use.LATE:
             tree.file(name, late[name], 0o755)
     upstart.verify(tree, meta)
-    for name in angrybirds.LATE | retail_ui.RESIDENT_LATE:
+    for name in (*angrybirds.LATE, *retail_ui.RESIDENT_LATE, CHINESE_IME):
         if name in late:
             tree.file(name, late[name], 0o755)
     copy = meta.get('rescue_copy')
@@ -545,7 +544,9 @@ def compare_retail(meta, rootfs):
     if retail_ui.mode(meta):
         import upstart
         late = (retail_ui.desktop_files(station_rom=wcn739.resident(meta['hardware']),
-                                        upstart_feedback=upstart.feedback_pack(meta), setup=meta.get('pr13_setup'))
+                                        daily_zh=upstart.wireless_ram(meta) and meta['hardware'].get('wcn739') == 'daily'
+                                        and meta.get('chinese'), upstart_feedback=upstart.feedback_pack(meta),
+                                        setup=meta.get('pr13_setup'))
                 if meta['hardware'].get('desktop') else retail_ui.LATE)
     entries = meta['entries'] | late | meta.get('system_files', {})
     requests = []
@@ -1259,9 +1260,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     limit = report_limit(meta.get('workload'), motion=meta.get('motion_check') and meta['mode'] == 'ui-check',
                          modem_jobs=modem_report(meta),
                          ui=wide_ui_report(meta), web=(meta.get('hardware') or {}).get('wcn_web'),
-                         interactive=(meta.get('hardware') or {}).get('wcn_interactive') or
-                         wcn739.mobile_live((meta.get('hardware') or {}).get('wcn739'),
-                                            (meta.get('hardware') or {}).get('seconds')))
+                         interactive=interactive_report(meta.get('hardware') or {}))
     require(len(report) < limit and b'\0' not in report, 'invalid panel report')
     text = report.decode(errors='replace')
     import pr13_layer

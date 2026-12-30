@@ -1101,7 +1101,7 @@ int main(int argc, char **argv) {
     long start = msec(), next = 0, inspect_at = 0;
     long home_start = start;
 #ifdef PR13_FIRST_BOOT_EXTRA_MS
-    /* Only the online panel waits for Home or the setup window. Charge
+    /* Interactive panels wait for Home or the setup window. Charge
      * the extra first-boot sleep to group-desktop, before init-done clears
      * the marker. Keep the normal watchdog and session clocks unchanged. */
     if (!access("/var/run/first-boot", F_OK))
@@ -1465,7 +1465,14 @@ int main(int argc, char **argv) {
 #else
         const int home_timeout = 12500;
 #endif
-        if (!ready && now - home_start > home_timeout) {
+        if (!ready && now - home_start > home_timeout
+#ifdef PR13_CELL_WAIT_MS
+            /* Only a real VIDEO_END -> start-celluid can add the stock
+             * no-modem wait. Never extend the session or replay clock. */
+            && (now - home_start > home_timeout + PR13_CELL_WAIT_MS ||
+                access("/run/start-celluid", F_OK))
+#endif
+        ) {
             printf("Home timeout\n");
             status = 7;
             break;

@@ -823,6 +823,14 @@ static void start_view(void) {
 #ifndef PR13_UPSTART
     child_status(&xpid, "server");
 #endif
+#if defined(WCN739_DAILY) && defined(PR13_WCN_DESKTOP)
+}
+
+/* Xorg can start when the DSP writers appear. Wait for their first
+ * sample before group-mce so the OHM plugin's synchronous request and
+ * all desktop channel handoffs can be serviced without a gap. */
+static void start_view(void) {
+#endif
     if (xpid <= 0)
         return;
 #ifdef SYSTEM_UI
@@ -1024,7 +1032,7 @@ static void start_view(void) {
     /* Start clients once the display observer is listening for their maps. */
     for (int i = 0; i < 40 && access("/tmp/observer-ready", F_OK); i++)
         usleep(25000);
-#ifdef WCN739_DAILY
+#if defined(WCN739_DAILY) && !defined(PR13_WCN_DESKTOP)
 }
 
 /* The stock compositor waits for MCE. Start its animation clock only

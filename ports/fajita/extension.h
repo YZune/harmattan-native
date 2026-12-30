@@ -250,7 +250,7 @@ static void monitor_hardware(void) {
      * desktop. This cannot confirm, start or configure any radio. */
     static int panel_check;
     if (!panel_check &&
-#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+#ifdef PR13_MODEM_OBSERVER
         /* Opening Settings drives the compositor past the tenth swap.
          * Leave Home visible for the three reception observations. */
         !access("/run/registration-done", F_OK) &&

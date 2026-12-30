@@ -209,7 +209,7 @@ static void request_host_power(long now, long begin, int quiet) {
     }
 #else
     static long awaiting;
-#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+#ifdef PR13_MODEM_OBSERVER
     const long settle = 0, limit = 8000;
 #elif defined(WCN739_DAILY)
     const long settle = 0, limit = 38000;
@@ -233,7 +233,7 @@ static void request_host_power(long now, long begin, int quiet) {
         if (!permit)
             return;
         if (permit == 1) {
-#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+#ifdef PR13_MODEM_OBSERVER
             /* X has no deadline file yet. Bound this earlier request by
              * the hardware session clock and the same compiled duration. */
             {

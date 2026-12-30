@@ -115,7 +115,11 @@ static pid_t station_owners(pid_t wlan, pid_t eap, pid_t icd, char *mode) {
 static int observe_station(long now, pid_t wlan) {
 #ifdef WCN739_SETTINGS
     static pid_t dialogs, checking;
+#ifdef PR13_WCN_DESKTOP
+    static int waiting;
+#else
     static int fifo = -1;
+#endif
     static long startup_by;
     static int rearmed;
     static long verify_by;
@@ -172,6 +176,15 @@ static int observe_station(long now, pid_t wlan) {
         child_status(&dialogs, "wcn-dialogs");
         if (dialogs <= 1)
             return 0;
+#ifdef PR13_WCN_DESKTOP
+        if (waiting) {
+            char marker[32];
+            if (get("/run/wcn-dialogs-ready", marker, sizeof marker) || !marker[0])
+                return now < startup_by;
+            if (strcmp(marker, "CONNDLGS_READY"))
+                return 0;
+            waiting = 0;
+#else
         if (fifo >= 0) {
             char marker[32];
             ssize_t n = read(fifo, marker, sizeof marker);
@@ -183,6 +196,7 @@ static int observe_station(long now, pid_t wlan) {
             if (n != sizeof fifo_line - 1 || memcmp(marker, fifo_line, sizeof fifo_line - 1) || close(fifo))
                 return 0;
             fifo = -1;
+#endif
 #ifdef WCN739_RESIDENT
             if (!resident_marker("/run/wcn-connected"))
                 return 0;
@@ -247,6 +261,9 @@ static int observe_station(long now, pid_t wlan) {
 #ifdef WCN739_SETTINGS
             /* The UI is a client of all three original services. Start it
              * only after their private owners have been confirmed. */
+#ifdef PR13_WCN_DESKTOP
+            waiting = 1;
+#else
             /* The startup indicator closed its Upstart reader after
              * VIDEO_END. conndlgs opens this same FIFO for a blocking
              * write before entering its event loop. A bus name alone
@@ -256,6 +273,7 @@ static int observe_station(long now, pid_t wlan) {
             if (fifo < 0 || fstat(fifo, &st) || !S_ISFIFO(st.st_mode) ||
                 st.st_uid != 1000 || st.st_nlink != 1 || (st.st_mode & 0777) != 0600)
                 return 0;
+#endif
             startup_by = now + 10000;
             dialogs = launch("/dev/null", (char *[]){"/usr/bin/invoker", "--type=m", "--wait-term",
                 "/usr/bin/conndlgs", NULL});

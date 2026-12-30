@@ -2,6 +2,28 @@
 
 [简体中文](upstart.zh-CN.md) · [Porting plan](../../docs/pr13-port-plan.md) · [Retail services](services.md)
 
+## Default RAM desktops on the paired 6T
+
+An ordinary Linux 7.3.9 RAM desktop selects the jobs at build time. No `--pr13-upstart` switch is needed. Use the matching `upstart` value in the private [pairing profile](README.md#physical-device-precautions). The board supervisor still handles devices, file descriptors, deadlines and return to fastboot. Retail Upstart runs in its own PID namespace. It starts both buses, DSME, MCE, OHM, sensord, Xorg, the compositor, input method, Home and the other selected jobs. There is no second launch of these services if a handoff fails.
+
+| Entry | Profile | Last shared step |
+| --- | --- | --- |
+| `sh start` build or run, plain offline panel or short desktop | `networks`, `pr13_setup=configured` in the manifest | The configured path reaches `BASE_BOOT_DONE`, the third-party group, `EXT_APPS_STARTED` and `INIT_DONE`. |
+| Interactive Wi-Fi (`station`) or cellular and Wi-Fi (`daily`) | `fifo` | Retail `group-desktop` prestarts Home and reads startup events. The board still requests Home activation and retains the working network providers. |
+
+The offline desktop creates the writable MCE state directory in RAM. The master bit stays on and all individual radios stay off. This avoids a flight-mode confirmation. BlueZ uses the offline protocol modules without a controller. The original Cell UI can wait ten seconds for a missing modem. Only the real `start-celluid` marker after `VIDEO_END` allows this extra wait for Home. The first-boot pause, session deadline and graphics checks remain separate. The original setup markers live only in RAM and the application launcher waits for `BASE_BOOT_DONE`.
+
+On the [wireless desktops](hardware.md#daily-ram-wi-fi), only the stock `fifo-to-initctl` reads the FIFO. A short job reports `CONNDLGS_READY` to the station adapter. Daily mode can prepare Xorg when the DSP writers start. It waits for the first sensor sample before releasing MCE, OHM and the desktop jobs. This keeps the synchronous OHM reply and keyboard handoff within their original deadlines. The Chinese daily image delivers the locked input engine and photo library in the authenticated extension before those jobs start. Only the raw RAM allowance increases by the sizes of the locked font and libraries. Boot and USB limits stay fixed.
+
+Keep the live cellular and ICD2 owners unique. The next step is to feed the daily modem state to retail SSC and CSNet and hand the existing ICD2 instance to the network group. Check the live bearers and lock events before using the later setup jobs and removing the remaining Home activation call. Installed systems, dedicated replays and the separate modem diagnostic keep their own profiles.
+
+### Unattended checks on 30 December 2026
+
+- Two 180 s offline sessions reached `INIT_DONE` and returned in 225 s each with both slots unchanged. The earlier failures exposed the missing MCE state directory and the Cell UI wait. The first successful boot lacked the keyboard and Home mapping records. The second verified 34 service owners, 96 stopped jobs, one Cell UI and lock attempt each, and a 10,050 ms wait to completion of that pair. The stock launcher was released after `BASE_BOOT_DONE`. The third-party queue was empty. The operator executable was absent.
+- The first daily image stalled at the keyboard handoff. Waiting for the sensor sample just before the desktop group still left the OHM reply late. Both attempts returned before modem startup. With only Xorg prepared early, the Chinese daily session reported 28 supervised services, the stock animation and a working FIFO. The first USB reports containing desktop readiness, libconic, IMS registration and phone listening arrived at 41.7, 62.5, 64.4 and 65.8 s. Both fixed HTTPS checks succeeded once. No calls or messages were sent.
+- The daily receiver used the touch prompt to choose its buffer size. The last intact prefix held 49,100 bytes at 186.4 s. All 135 prefix digests match. The phone returned in 342 s with both slots unchanged. The receiver now uses the same 128 KiB interactive limit as the device and verifier. A 76,264-byte offline capture reproduced the old 48 KiB rejection and passed the corrected transport check. We did not repeat the metered run. Daily shutdown and the complete network report remain unverified.
+- The offline compositor loaded Nokia Swipe. The last recorded swap count was three during the untouched session. The original minimum of ten still applies. These results do not establish a full `RAM_VERIFIED` pass, physical visibility, touch or L4 acceptance. The interactive Wi-Fi image was built and verified against the original filesystem only.
+
 ## Trace the original events
 
 Run from the repository root. Set `ROOTFS` to the locked N9 retail ext4 and `PRIVATE` to a private evidence directory. The output directory must be new. The tool checks the volume digest and [phase 1 inventory](pr13-audit.md) without executing retail scripts.
@@ -26,7 +48,7 @@ Investigate the first missing prerequisite before downstream timeouts. The exper
 
 ## System and session jobs
 
-Six offline replays and one dedicated online diagnostic use this path on the paired 6T with Linux 7.3.9 in RAM. Ordinary builds, installed systems and other boards retain their existing startup.
+The default paired Linux 7.3.9 RAM desktops, six offline replays and a dedicated online diagnostic share this mechanism. Each profile loads its own set of retail jobs. Installed systems and other boards retain their existing startup.
 
 The board PID 1 prepares the volatile filesystems and keeps the independent deadline and bootloader return. It starts the original ARM32 `/sbin/init` as PID 1 in private PID, mount and UTS namespaces **before** either D-Bus daemon starts. The desktop worker joins the guest PID namespace with its own hardware mounts. Both buses, the desktop and the supervised jobs can now resolve one another's process IDs. A client outside a daemon's PID namespace could otherwise appear as PID zero. The worker retains an outer proc descriptor for the ownership check. The services share volatile `/dev/shm`. Xorg keeps its separate network namespace. Other clients use the shared offline network namespace.
 
