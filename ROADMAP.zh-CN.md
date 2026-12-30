@@ -4,16 +4,15 @@
 
 认领任务时，请点击任务旁的 Issue 链接，留言说明准备从哪一步开始。中英文共用同一组任务编号，GitHub 的 Issue 单独编号。若任务没有 Issue 链接，请先按任务编号搜索[已有 Issue](https://github.com/YZune/harmattan-native/issues)。尚无相关讨论时，可用[提案表单](https://github.com/YZune/harmattan-native/issues/new?template=proposal.yml)说明主机环境、第一步改动和能执行的检查。在 PR 中附上讨论链接。
 
-想补一个 Python 测试可以从 **02** 开始，熟悉 Linux 可以选 **04** 或 **11**，研究硬件服务可以选 **07** 或 **08**，希望[适配其他设备](docs/porting.zh-CN.md)可以选 **10**。研究类任务可以先交一份简短的源码分析。涉及私有输入或配对真机的检查由维护者协调。
+想补一个 Python 测试可以从 **02** 开始，熟悉 Linux 可以选 **04**，研究硬件服务可以选 **07** 或 **08**，希望[适配其他设备](docs/porting.zh-CN.md)可以选 **10**。研究类任务可以先交一份简短的源码分析。涉及私有输入或配对真机的检查由维护者协调。
 
 ## Linux 主机
 
-Ubuntu arm64 和 macOS arm64 已构建出[字节一致的离线镜像](STATUS.zh-CN.md#如何理解验证结果)。Linux x86_64 已锁定 LLVM 工具链，仍需实测构建。真机引导流程中的 USB 接收器和配对弹窗均依赖 macOS。
+Ubuntu arm64 和 macOS arm64 已构建出[字节一致的离线镜像](STATUS.zh-CN.md#如何理解验证结果)。Linux x86_64 已锁定 LLVM 工具链，仍需实测构建。
 
 | 任务 | 从这里开始 | 首个 PR 可交付什么 |
 | --- | --- | --- |
 | 04 · 在 Linux x86_64 上复现构建 · [Issue #3](https://github.com/YZune/harmattan-native/issues/3) | [主机套件](docs/development.zh-CN.md#完整主机测试)和[内核构建](docs/build-from-scratch.zh-CN.md#2-构建离线-linux-739-内核包) | 记录发行版、架构、工具版本和跳过项。单独复现第一个平台相关失败，或报告内核包核验结果。桌面镜像构建结果另列。 |
-| 11 · 在 Linux 上测试 USB 设备选择 · [Issue #4](https://github.com/YZune/harmattan-native/issues/4) | [接收器](ports/fajita/receiver.py)、[配对流程](scripts/start_phone.py)和[启动测试](ports/fajita/tests/test_start.py) | 用合成的 Linux USB 设备树验证串口属于预期的父设备，拒绝身份不符、缺少子设备或多个匹配的情况。只做设备识别，不打开串口，保留现有配对、双槽核对和启动流程。 |
 
 ## 从小改动开始
 
@@ -32,10 +31,14 @@ Ubuntu arm64 和 macOS arm64 已构建出[字节一致的离线镜像](STATUS.zh
 | 方向 | 首先要弄清的问题 | 希望提供的证据 |
 | --- | --- | --- |
 | 07 · [待机与唤醒](ports/fajita/linux739.zh-CN.md#传感器音频和-cpu-唤醒) · [Issue #6](https://github.com/YZune/harmattan-native/issues/6) | 不同显示状态下，哪些 PR1.3 任务或内核事件唤醒 CPU？ | 找到定时器或事件来源，设计亮屏、待机时钟可见和接近感应熄屏三种状态下的可比测量。 |
-| 08 · [音频](ports/fajita/services.zh-CN.md#系统音频与扬声器) | 选一条缺失的输出路径，找到它从哪里开始偏离原版策略。 | 追踪 PR1.3 客户端、PulseAudio 路由和设备端点。说明主机测试样例和仍需人工试听的内容。 |
-| 09 · [相机与应用](ports/fajita/desktop.zh-CN.md#离线应用) | 原版客户端最先请求哪个接口？ | 指出一项缺失调用及其提供方，给出预期结果、失败用例和范围明确的适配方案。 |
+| 08 · [通话音频](ports/fajita/hardware.zh-CN.md#ram-中的-pr13-原版电话) | 后续实测已确认双向语音，早期测试中接通之初的语音为何较模糊？ | 追踪听筒路由和麦克风启动时序，设计主机测试和一次只改变一个条件的人工试听方案。[其他输出路径](ports/fajita/services.zh-CN.md#系统音频与扬声器)另行分析。 |
+| 09 · [后置主摄](ports/fajita/desktop.zh-CN.md#后置主摄实验) | 暗场已拍出 JPEG，如何在光线充足时验证对焦和构图？ | 对比裁切后的取景、回看与完整照片。设计远近对焦、闪光照明检查和间歇黑屏复现步骤，保留提示框像素检查标准。 |
 | 10 · [其他 SDM845 设备](docs/porting.zh-CN.md) · [Issue #5](https://github.com/YZune/harmattan-native/issues/5) | 哪些代码可与 fajita 共用，哪些仅适用于特定主板？ | 对比已公开的内核和设备树源码，列出面板、输入和电源差异。第一步只做源码分析。 |
+
+## 已完成的工作
+
+**11 · Linux USB 串口选择。** [PR #20](https://github.com/YZune/harmattan-native/pull/20) 已关闭 [Issue #4](https://github.com/YZune/harmattan-native/issues/4)。[离线样例](docs/development.zh-CN.md#linux-usb-串口选择样例)可选出唯一匹配的串口，拒绝父设备不符、缺少串口子设备和多个匹配的情况。这组 L1 测试仅使用合成数据。USB 接收器和配对弹窗仍依赖 macOS，引导真机启动仍需 Apple Silicon Mac。
 
 ## 维护者确认支持前的检查
 
-固定一个 7.3.9 候选版本，完成 [RAM 分组回放](ports/fajita/gles.zh-CN.md#739-合并专项)、连续四轮 Desktop、独立 Power 演练、受影响的应用与硬件检查以及镜像比对。常驻联网候选需单独核对相符的存储证据、明确的安装授权和人工实测结果。把确切版本及待验内容写入[状态页](STATUS.zh-CN.md)。路线图不授权启动其他手机、重启旧试验或改动持久存储。
+[相机、蜂窝通信、启动和短信](STATUS.zh-CN.md#12-月-25-至-29-日专项结果)分别做过 RAM 专项测试。完整 L4 验收须固定一个 7.3.9 候选版本，完成 [RAM 分组回放](ports/fajita/gles.zh-CN.md#739-合并专项)、连续四轮 Desktop、独立 Power 演练、受影响的应用与硬件检查以及镜像比对。常驻联网候选需单独核对相符的存储证据、明确的安装授权和人工实测结果。把确切版本及待验内容写入[状态页](STATUS.zh-CN.md)。路线图不授权拨打电话、发送短信、启动其他手机、重启旧试验或改动持久存储。

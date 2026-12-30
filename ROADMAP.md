@@ -4,16 +4,15 @@
 
 To claim a task, follow its issue link and comment with your first step. Both languages use the same task IDs. GitHub numbers issues separately. If a task has no issue link, search [existing issues](https://github.com/YZune/harmattan-native/issues) for its ID before opening a [proposal](https://github.com/YZune/harmattan-native/issues/new?template=proposal.yml). Include your host environment, first step and the checks you can run. Link the discussion from your PR.
 
-Start with **02** for a small Python test, **04** or **11** for Linux, **07** or **08** for hardware services, or **10** for [another device](docs/porting.md). A short source analysis is a useful first contribution for a research task. Maintainers coordinate checks that need private inputs or the paired phone.
+Start with **02** for a small Python test, **04** for Linux, **07** or **08** for hardware services, or **10** for [another device](docs/porting.md). A short source analysis is a useful first contribution for a research task. Maintainers coordinate checks that need private inputs or the paired phone.
 
 ## Linux hosts
 
-Ubuntu arm64 and macOS arm64 have produced [matching offline images](STATUS.md#reading-the-evidence). Linux x86_64 has a pinned LLVM toolchain but still needs a recorded build. The guided USB session depends on macOS for both the receiver and the pairing dialog.
+Ubuntu arm64 and macOS arm64 have produced [matching offline images](STATUS.md#reading-the-evidence). Linux x86_64 has a pinned LLVM toolchain but still needs a recorded build.
 
 | Task | Starting point | A useful first PR |
 | --- | --- | --- |
 | 04 · Reproduce the Linux x86_64 build · [Issue #3](https://github.com/YZune/harmattan-native/issues/3) | [Host suite](docs/development.md#full-host-suite) and [kernel build](docs/build-from-scratch.md#2-build-the-offline-linux-739-bundle) | Record the distribution, architecture, tool versions and skips. Isolate the first platform-specific failure or report verification of the kernel bundle. Report a full desktop build separately. |
-| 11 · Test USB device selection on Linux · [Issue #4](https://github.com/YZune/harmattan-native/issues/4) | [Receiver](ports/fajita/receiver.py), [pairing](scripts/start_phone.py) and [startup tests](ports/fajita/tests/test_start.py) | Use a synthetic Linux USB tree to match one serial port to its expected parent. Reject a wrong identity, a missing child and multiple matches. Keep discovery separate from opening a port. Leave real pairing, slot checks and startup unchanged. |
 
 ## Start with a small change
 
@@ -32,10 +31,14 @@ Tasks 01–03 suit a first contribution (`good first issue`). All other tasks we
 | Topic | First question | Evidence to bring |
 | --- | --- | --- |
 | 07 · [Standby and wakeup](ports/fajita/linux739.md#sensors-audio-and-cpu-wakeups) · [Issue #6](https://github.com/YZune/harmattan-native/issues/6) | Which PR1.3 jobs or kernel events wake the CPU in each display state? | Map the timer or event owner and propose comparable measurements with the screen on, standby clock visible and proximity blanking active. |
-| 08 · [Audio](ports/fajita/services.md#system-sound-and-speaker) | Where does one missing output route diverge from the original policy? | Trace the PR1.3 client, PulseAudio route and device endpoint. Specify a host fixture and the listening check still required. |
-| 09 · [Camera and applications](ports/fajita/desktop.md#offline-applications) | Which interface does the original client request first? | Identify one missing call and its owner. Provide an expected result, a failure case and a bounded adapter proposal. |
+| 08 · [Call audio](ports/fajita/hardware.md#original-pr13-phone-in-ram) | What could explain faint speech just after pickup despite a later hands-on two-way call? | Trace handset route setup and microphone timing. Propose a host test and a listening check that changes one variable at a time. Keep [other output routes](ports/fajita/services.md#system-sound-and-speaker) separate. |
+| 09 · [Rear camera](ports/fajita/desktop.md#rear-camera-experiment) | How can we verify focus and framing in good light after the dark-scene JPEG test? | Compare the cropped preview and review with the full still. Propose near and far targets, a flash check and a way to reproduce preview blackouts without relaxing the prompt pixel check. |
 | 10 · [Another SDM845 board](docs/porting.md) · [Issue #5](https://github.com/YZune/harmattan-native/issues/5) | What is shared with fajita and what is board-specific? | Compare published kernel and device-tree sources. List differences in panel, input and power. Begin with a source-only proposal. |
+
+## Completed work
+
+**11 · Linux USB port selection.** [PR #20](https://github.com/YZune/harmattan-native/pull/20) closed [Issue #4](https://github.com/YZune/harmattan-native/issues/4). The [offline fixture](docs/development.md#linux-usb-selection-fixture) selects one matching serial port and rejects a wrong parent, a missing serial child or multiple matches. These L1 tests use synthetic data only. The USB receiver and pairing dialog still require macOS. The guided session needs an Apple Silicon Mac.
 
 ## Maintainer checks before claiming support
 
-Freeze one 7.3.9 candidate and complete the [grouped RAM checks](ports/fajita/gles.md#grouped-739-diagnostics), four consecutive Desktop passes, separate Power rehearsal, affected app and hardware checks and image comparison. Keep the resident WLAN candidate separate until matching storage evidence, explicit installation authorization and hands-on results exist. Update [the status page](STATUS.md) with the exact revision and remaining gaps. A roadmap entry grants no permission to boot another phone, enable retired trials or change persistent storage.
+The [camera, cellular, startup and SMS results](STATUS.md#targeted-results-from-25-to-29-december) cover separate RAM tests. For full L4 acceptance, freeze one 7.3.9 candidate and complete the [grouped RAM checks](ports/fajita/gles.md#grouped-739-diagnostics), four consecutive Desktop passes, separate Power rehearsal, affected app and hardware checks and image comparison. Keep the resident WLAN candidate separate until matching storage evidence, explicit installation authorization and hands-on results exist. Update [the status page](STATUS.md) with the exact revision and remaining gaps. A roadmap entry grants no permission to place calls, send texts, boot another phone, enable retired trials or change persistent storage.
