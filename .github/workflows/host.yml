@@ -66,7 +66,7 @@ jobs:
         run: |
           rustup default stable
           rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-gnueabihf
-          for formula in pkgconf glib curl xz lld; do
+          for formula in pkgconf glib curl xz zstd lld; do
             brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
           done
       - name: Test a clean export without device inputs
@@ -97,7 +97,7 @@ jobs:
             "$HARMATTAN_SCRATCH/astonc-adreno"
             rustc --edition=2024 --test -Dwarnings adapters/graphics/readback.rs -o "$HARMATTAN_SCRATCH/graphics-readback"
             "$HARMATTAN_SCRATCH/graphics-readback"
-            python -B scripts/check-host.py
+            DYLD_LIBRARY_PATH="$(brew --prefix zstd)/lib" python -B scripts/check-host.py
             python -B ports/fajita/check_gles.py --extended
             python -B scripts/check-public-tree.py
           '
