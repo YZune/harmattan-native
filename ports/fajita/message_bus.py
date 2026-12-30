@@ -89,7 +89,7 @@ def select(retail):
         retail.include(PIN[name][0], name)
 
 
-def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None):
+def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None, managed=False):
     """Keep the original system transport, limits and default-deny policy.
     No Aegis, privileged service helper or unrelated system.d services here."""
     require(not settings or station, 'WLAN settings require a real station')
@@ -165,6 +165,12 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
                 ('com.nokia.SSC.Modem', '/com/nokia/ssc/modem', 'com.nokia.SSC.Modem', 'GetProperties')):
             ET.SubElement(policy, 'allow', send_type='method_call', send_destination=name,
                           send_path=path, send_interface=interface, send_member=method)
+    if hal and mobile and managed:
+        # SSC asks the stock Cell UI to display the PIN prompt. No code,
+        # retry or SIM write method is authorized by this projection.
+        ET.SubElement(policy, 'allow', send_type='method_call', send_destination='com.nokia.cellui.pin',
+                      send_path='/com/nokia/cellui/pin', send_interface='com.nokia.cellui.pin.PinCodeQuery',
+                      send_member='LaunchPinQuery')
     if hal and mobile:
         # CSD already supplies SIM and CSNet. Only the packet bearer needs
         # a new name. Keep card and network reads on the retail interfaces.
@@ -227,7 +233,8 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
 
 def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None):
     tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                 station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=setup))
+                                 station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=setup,
+                                 managed=mobile and phone and networks))
     tree.directory('var/run/dbus')
 
 
@@ -266,11 +273,18 @@ def verify(tree, meta):
     for name, (path, digest) in PIN.items():
         require(meta['sources'].get(name) == dict(source=path, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed PR1.3 bus input '+name)
+    from core.pr13 import upstart as original
+    # No privileged launch helper. The stock wrapper runs with the
+    # system bus's existing user credentials and published session address.
+    activation = {GCONF, desktop.INFO_SERVICE}
+    if original.WLAN_JOB in tree.rows:
+        activation.add(original.EAP_SERVICE)
     require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                               station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=meta.get("pr13_setup")) and
+                                               station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=meta.get("pr13_setup"),
+                                               managed=original.WLAN_JOB in tree.rows) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
-            {GCONF, desktop.INFO_SERVICE}, 'unexpected system bus or activation policy')
+            activation, 'unexpected system bus or activation policy')
     observer = tree.rows.get('bin/bus-check')
     init = tree.resolve('init')
     require(observer and stat.S_ISREG(observer.mode) and observer.mode & 0o111 and

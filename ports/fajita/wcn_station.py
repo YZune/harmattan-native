@@ -177,7 +177,9 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
     require((MCE_SUBSCRIBER in tree.rows) == context, 'unexpected MCE radio adapter')
     if mobile:
         mode = tree.resolve('usr/lib/libfajita-mode-input.so')
-        require(all(key in mode for key in (b'/run/mobile-online', b'req_radio_states_change', b'wcn_radio_init')),
+        from core.pr13.upstart import WLAN_JOB
+        permit = b'/run/host-power-once' if WLAN_JOB in tree.rows else b'/run/mobile-online'
+        require(all(key in mode for key in (permit, b'req_radio_states_change', b'wcn_radio_init')),
                 'missing cellular MCE mask check')
     if enabled:
         mode = tree.resolve('usr/lib/libfajita-mode-input.so')

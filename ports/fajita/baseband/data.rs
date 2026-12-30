@@ -17,11 +17,10 @@ pub(super) const fn mux(ims: bool) -> u8 {
 const fn channel_id(combined: bool, ims: bool) -> u8 {
     if combined && !ims { 2 } else { MUX }
 }
-// A completed WLAN handoff may restore the previous CMNET request once.
-// A DHCP renewal, an explicit cellular disconnect or a failed start cannot.
+// A queued ICD2 request never outlives the registration that authorized it.
 #[cfg(any(test, daily))]
-pub(super) fn left_wlan(wlan_dns: Option<bool>, has_cmnet: bool, carrier: bool) -> bool {
-    wlan_dns == Some(true) && !has_cmnet && !carrier
+fn may_open(available: bool, requested: bool, released: bool, ims_starting: bool) -> bool {
+    available && requested && !released && !ims_starting
 }
 
 const EMBEDDED: &[u8] = &[4, 0, 0, 0, 1, 0, 0, 0];
@@ -205,8 +204,11 @@ mod live {
         #[cfg(mobile)]
         signal: crate::signal::Monitor,
         link: Link,
-        web: u8,
-        web_done: bool,
+        active: bool,
+        #[cfg(daily)]
+        available: bool,
+        #[cfg(not(daily))]
+        probe: u8,
         failure: Option<&'static str>,
     }
 
@@ -232,10 +234,24 @@ mod live {
                 #[cfg(mobile)]
                 signal: crate::signal::Monitor::new(),
                 link: Link::data(),
-                web: 0,
-                web_done: cfg!(resident), // Never run paired web measurements on local service.
+                active: false,
+                #[cfg(daily)]
+                available: true,
+                #[cfg(not(daily))]
+                probe: 0,
                 failure: None,
             }
+        }
+        #[cfg(daily)]
+        pub fn availability(&mut self, available: bool) -> Result<()> {
+            if self.available != available {
+                self.client.notify(&[b'G', u8::from(available)])?;
+                self.available = available;
+                if !available && self.started {
+                    self.client.release = true;
+                }
+            }
+            Ok(())
         }
         #[cfg(daily)]
         pub fn formatting(&self) -> bool {
@@ -272,13 +288,16 @@ mod live {
                 {
                     self.attached_at = now;
                 }
-                // Local service waits for the original ICD2 Create. Once it
-                // arrives, send() applies the ordinary QMI transaction timeout.
-                self.deadline = if cfg!(resident) {
-                    i64::MAX
-                } else {
-                    now + 25000
-                };
+                // ICD2 may never request a context. Bound only live QMI
+                // transactions and the paired session, never user selection.
+                #[cfg(daily)]
+                {
+                    self.deadline = crate::timing::LIVE_END.saturating_add(2500);
+                }
+                #[cfg(not(daily))]
+                {
+                    self.deadline = now + 25000;
+                }
                 self.client.start()
             }
             #[cfg(not(mobile))]
@@ -334,18 +353,19 @@ mod live {
                         io.close(Channel::Signal);
                         return Ok(true);
                     }
-                    #[cfg(daily)]
-                    if self.op == Op::Stop && self.web_done && !self.client.requested {
-                        match self.link.update_dns(now, io)? {
-                            Some(true) => io.report(format_args!("MOBILE resolver=wlan\n"))?,
-                            Some(false) => self.client.notify(b"W")?,
-                            None => (),
-                        }
-                    }
                     if self.client.requested {
                         #[cfg(daily)]
                         {
-                            if self.ims_starting {
+                            if !may_open(
+                                self.available,
+                                self.client.requested,
+                                self.client.release,
+                                self.ims_starting,
+                            ) {
+                                if !self.available || self.client.release {
+                                    self.client.notify(&[0])?;
+                                    self.idle();
+                                }
                                 return Ok(false);
                             }
                             if self.op == Op::Stop {
@@ -372,7 +392,7 @@ mod live {
                 }
             }
             #[cfg(daily)]
-            if self.web != 0 {
+            if self.active {
                 if let Some(wifi) = self.link.update_dns(now, io)? {
                     io.report(format_args!(
                         "MOBILE resolver={}\n",
@@ -380,20 +400,19 @@ mod live {
                     ))?;
                 }
             }
-            if self.web != 0 {
-                if !cfg!(resident)
-                    && let Some(code) = self.link.wait()?
-                {
+            if self.active {
+                #[cfg(not(daily))]
+                if let Some(code) = self.link.wait()? {
                     io.report(format_args!(
                         "BASEBAND data=https{} status={code}\n",
-                        self.web
+                        self.probe
                     ))?;
-                    if self.web == 1 && now < 170000 {
-                        self.web = 2;
+                    if self.probe == 1 && now < 170000 {
+                        self.probe = 2;
                         self.link.probe(2)?;
                         return Ok(false);
                     }
-                    self.web_done = true;
+                    self.probe = 0;
                 }
                 // Include a full 10 s link monitor interval even on a fast response.
                 #[cfg(mobile)]
@@ -401,11 +420,13 @@ mod live {
                 #[cfg(not(mobile))]
                 let finished = now >= self.link.since + 11500;
                 #[cfg(daily)]
-                let finished = finished || now >= crate::timing::LIVE_END;
-                if self.web_done && finished {
+                let finished = finished || !self.available || now >= crate::timing::LIVE_END;
+                #[cfg(not(daily))]
+                let finished = finished && self.probe == 0;
+                if finished {
                     let (tx, rx) = self.link.traffic()?;
                     io.report(format_args!("BASEBAND data=traffic tx={tx} rx={rx}\n"))?;
-                    self.web = 0;
+                    self.active = false;
                     self.send(io, inventory, now, Op::Stop)?;
                 }
                 return Ok(false);
@@ -462,6 +483,11 @@ mod live {
                         .ok_or("handle")?;
                     ("started", Op::Settings)
                 }
+                #[cfg(daily)]
+                Op::Settings if !self.available || self.client.release => {
+                    self.send(io, inventory, now, Op::Stop)?;
+                    return Ok(false);
+                }
                 Op::Settings => {
                     if let Err(e) = settings(&f).and_then(|lease| {
                         #[cfg(mobile)]
@@ -485,12 +511,12 @@ mod live {
                         return Ok(false);
                     }
                     io.report(format_args!("BASEBAND data=up dns=1 route=1\n"))?;
-                    // Only the first connection owns the two metered web
-                    // checks. Subsequent connections belong to ICD2.
-                    if !cfg!(resident) && !self.web_done {
+                    #[cfg(not(daily))]
+                    {
                         self.link.probe(1)?;
+                        self.probe = 1;
                     }
-                    self.web = 1;
+                    self.active = true;
                     #[cfg(daily)]
                     {
                         self.deadline = crate::timing::LIVE_END.saturating_add(10000);
@@ -514,7 +540,7 @@ mod live {
                     {
                         self.client.notify(&[0])?;
                         #[cfg(daily)]
-                        if self.client.release && now < crate::timing::LIVE_END {
+                        if now < crate::timing::LIVE_END {
                             // A WLAN handoff ends this WDS context, not the
                             // SIM or registration providers. Only a fresh ICD2
                             // Connect may open another CMNET context.
@@ -529,6 +555,21 @@ mod live {
                 }
             };
             io.report(format_args!("BASEBAND data={stage}\n"))?;
+            #[cfg(daily)]
+            if next == Op::Start
+                && !may_open(
+                    self.available,
+                    self.client.requested,
+                    self.client.release,
+                    false,
+                )
+            {
+                self.link.clear()?;
+                io.close(Channel::Status);
+                self.client.notify(&[0])?;
+                self.idle();
+                return Ok(false);
+            }
             self.send(io, inventory, now, next)?;
             Ok(false)
         }
@@ -538,13 +579,13 @@ mod live {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn wifi_loss_only_after_an_actual_handoff() {
-        assert!(super::left_wlan(Some(true), false, false));
-        for previous in [None, Some(false)] {
-            assert!(!super::left_wlan(previous, false, false));
+    fn icd2_request_and_current_eligibility_are_both_required() {
+        for mask in 0..16 {
+            assert_eq!(
+                super::may_open(mask & 1 != 0, mask & 2 != 0, mask & 4 != 0, mask & 8 != 0),
+                mask == 3
+            );
         }
-        assert!(!super::left_wlan(Some(true), false, true));
-        assert!(!super::left_wlan(Some(true), true, false));
     }
 
     #[test]

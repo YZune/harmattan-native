@@ -16,7 +16,7 @@ unsafe extern "C" {
     fn sched_setaffinity(pid: i32, size: usize, mask: *const u64) -> i32;
     fn dup2(old: i32, new: i32) -> i32;
     fn close(fd: i32) -> i32;
-    #[cfg(mobile)]
+    #[cfg(all(mobile, not(daily)))]
     fn unlink(path: *const c_char) -> i32;
     fn open(path: *const c_char, flags: i32, ...) -> i32;
     fn setgroups(n: usize, groups: *const u32) -> i32;
@@ -192,7 +192,7 @@ impl Client {
             if socketpair(1, 0x80005, 0, pair.as_mut_ptr()) != 0 {
                 return Err("mobile-socket");
             }
-            #[cfg(mobile)]
+            #[cfg(all(mobile, not(daily)))]
             if !self.voice {
                 let permit = open(c"/run/mobile-online".as_ptr(), 0x800c1, 0o600u32);
                 if permit < 0 {
@@ -206,7 +206,7 @@ impl Client {
             close(pair[1]);
             if pid < 0 {
                 close(pair[0]);
-                #[cfg(mobile)]
+                #[cfg(all(mobile, not(daily)))]
                 if !self.voice {
                     unlink(c"/run/mobile-online".as_ptr());
                 }
@@ -225,7 +225,7 @@ impl Client {
     pub fn close(&mut self) {
         if self.fd >= 0 {
             unsafe {
-                #[cfg(mobile)]
+                #[cfg(all(mobile, not(daily)))]
                 if !self.voice {
                     unlink(c"/run/mobile-online".as_ptr());
                 }
@@ -268,7 +268,6 @@ impl Client {
                 continue;
             }
             let event = match b[0] {
-                b'w' if cfg!(daily) => "wlan-owner",
                 b'B' => "bus",
                 b'P' => "profile",
                 b'I' => "icd2",
@@ -283,7 +282,7 @@ impl Client {
                 b'W' => "registration",
                 b'G' => "attached",
                 b'R' => "request",
-                b'r' if cfg!(daily) => "restore-request",
+                b'u' if cfg!(daily) => "unavailable",
                 b'a' if cfg!(daily) => "available",
                 b'N' => "create",
                 b'A' => "apn",
@@ -301,6 +300,7 @@ impl Client {
                 b'Q' => "browser-open",
                 b'H' => "browser-sample",
                 b'T' => "settings",
+                b'D' if cfg!(daily) && self.release => continue, // loss already requested teardown
                 b'D' if self.requested && !self.release => {
                     self.release = true;
                     "disconnect"

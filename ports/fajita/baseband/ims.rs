@@ -704,7 +704,14 @@ mod live {
                         let o = self.owner.as_ref().ok_or("ims-owner")?;
                         io.send(PORT, o.peer, Message::result(o.header, 13).packet())?;
                         io.report(format_args!("IMSD pdn=ineligible\n"))?;
-                        self.phase = Phase::Done;
+                        // A later unsolicited modem request must pass a new
+                        // guard. Never originate one after a coverage change.
+                        self.owner = None;
+                        self.phase = if cfg!(daily) {
+                            Phase::Idle
+                        } else {
+                            Phase::Done
+                        };
                         return Ok(());
                     }
                     if i + 1 < CHECK.len() {
@@ -883,7 +890,7 @@ mod live {
                     if self.phase == Phase::Idle
                         && self.confirmed
                         && self.online
-                        && now < 140000 =>
+                        && now < crate::timing::session_end(140_000) =>
                 {
                     self.owner = Some(Owner {
                         peer: from,

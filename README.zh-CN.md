@@ -101,7 +101,7 @@ python3.12 -B scripts/check-public-tree.py
 
 请先阅读[真机边界](ports/fajita/README.zh-CN.md#真机边界)。目前适配已解锁、已配对的一加 6T。首次构建加 `--offline` 排除基带和 WLAN。临时 RAM 会话持续 2 至 30 分钟，可能影响引导元数据。[硬件指南](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)记录了过去的 CrashDump 故障。遇到异常请停止。
 
-符合条件的[日常 RAM 会话](ports/fajita/hardware.zh-CN.md#日常-ram-联网)统一使用包含蓝牙和 Wi-Fi 的镜像。无卡启动由软件测试覆盖。卡槽 1 有就绪的中国移动 USIM 时，[同一镜像](ports/fajita/hardware.zh-CN.md#wi-fi中国移动蜂窝数据和-volte)启动时会消耗计费流量进行两次 HTTPS 检查，Wi-Fi 断开后可能恢复 CMNET 数据连接。请等蜂窝账户上线后再打开[「信息」](ports/fajita/services.zh-CN.md#日常-ram-桌面短信)。发送短信可能产生费用，历史记录重启后丢失。重要通话和短信请使用其他手机。
+符合条件的[日常 RAM 会话](ports/fajita/hardware.zh-CN.md#日常-ram-联网)统一使用包含蓝牙和 Wi-Fi 的镜像。ICD2 启动无需等待蜂窝注册。卡槽 1 有就绪的中国移动 USIM 时，[同一镜像](ports/fajita/hardware.zh-CN.md#wi-fi中国移动蜂窝数据和-volte)可提供 CMNET，网络选择由原版连接设置决定。适配层不发起测试请求，使用蜂窝数据仍可能计费。请等蜂窝账户上线后再打开[「信息」](ports/fajita/services.zh-CN.md#日常-ram-桌面短信)。发送短信可能产生费用，历史记录重启后丢失。重要通话和短信请使用其他手机。
 
 [常驻安装](ports/fajita/resident.zh-CN.md)会覆盖现有系统的部分内容，须另行获得授权、核验备份并演练恢复。设置和应用数据库只保存在内存中。只有专门配置的 [MyDocs 挂载](ports/fajita/resident.zh-CN.md#mydocs-持久化)可以保留导入文件。重要文件请另行备份。
 

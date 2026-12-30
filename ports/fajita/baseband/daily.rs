@@ -67,6 +67,12 @@ impl Session {
         self.calls.online = self.online;
         self.data.begin(io, inv, now)
     }
+    pub fn availability(&mut self, available: bool) -> Result<()> {
+        if !self.data_done {
+            self.data.availability(available)?;
+        }
+        Ok(())
+    }
     pub fn sync(&mut self, ims: &mut ims::Observer, now: i64) {
         if self.data.formatting() {
             ims.data_formatting = true;

@@ -283,17 +283,11 @@ static void monitor_hardware(void) {
     if (hardware_service > 0)
         monitor_host_power();
 #ifdef WCN739_DAILY
-    /* Launch only the pinned PR1.3 processes through station_user(). */
-    static pid_t daily_wlan, daily_eap;
     if (hardware_service > 0 && host_granted && !host_fault()) {
-        if (!daily_wlan && strstr(report, "\nMODEM ready=1 ipa=1 ")) {
-            daily_wlan = launch("/dev/null", (char *[]){"/usr/sbin/wlancond", NULL});
-            daily_eap = launch("/dev/null", (char *[]){"/usr/bin/eapd.real", NULL});
-            if (daily_wlan <= 1 || daily_eap <= 1)
-                say("MODEM failed=wlan\n");
-            else
-                say("MOBILE wlan-started\n");
-        }
+        extern int up_wlan_ready(const void *, size_t);
+        int result = up_wlan_ready(report, used);
+        if (result)
+            say(result > 0 ? "MOBILE wlan-ready\n" : "MODEM failed=wlan-event\n");
         extern unsigned up_daily_readback(unsigned *, const void *, size_t);
         static unsigned observed;
         unsigned check = up_daily_readback(&observed, report, used);

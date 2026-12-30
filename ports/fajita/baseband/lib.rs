@@ -115,6 +115,8 @@ enum Phase {
     Late(bool),
     Watch,
     Stable,
+    #[cfg(all(pr13_upstart, any(test, daily)))]
+    Unavailable,
     Stopped,
 }
 
@@ -204,11 +206,73 @@ impl Observer {
         return cfg!(online);
     }
 
+    #[cfg(all(pr13_upstart, any(test, daily)))]
+    fn desktop(&self) -> bool {
+        #[cfg(test)]
+        return self.daily_desktop;
+        #[cfg(not(test))]
+        return true;
+    }
+
+    #[cfg(all(pr13_upstart, any(test, daily)))]
+    fn passive(&mut self, io: &mut impl Io, reason: &str) -> Result<()> {
+        self.feed.daily = true;
+        self.feed.started = true;
+        // The periodic read-only feed continues. Never retry activation
+        // or an RF command, including for a locked or ambiguous card.
+        self.phase = Phase::Late(reason == "locked");
+        io.report(format_args!(
+            "BASEBAND online=skipped\nBASEBAND cellular={reason}\n"
+        ))
+    }
+
+    #[cfg(all(pr13_upstart, any(test, daily)))]
+    fn waiting_for_service(&self, elapsed: i64) -> bool {
+        #[cfg(daily)]
+        if !self.session.online {
+            return true;
+        }
+        self.desktop() && (!self.feed.packet || elapsed >= timing::LIVE_END)
+    }
+
+    fn snapshot_time(&self) -> i64 {
+        #[cfg(all(pr13_upstart, any(test, daily)))]
+        if self.desktop() {
+            return self.deadline;
+        }
+        SNAPSHOT_MS
+    }
+
     fn tick(&mut self, io: &mut impl Io, now: i64, local: u32, permit: i32) -> bool {
         if self.phase == Phase::Stopped {
             return false;
         }
         if let Err(reason) = self.step(io, now, local, permit) {
+            #[cfg(all(pr13_upstart, any(test, daily)))]
+            if self.desktop()
+                && matches!(reason, "missing" | "timeout")
+                && matches!(
+                    self.phase,
+                    Phase::Listing(_)
+                        | Phase::Early
+                        | Phase::Query(Batch::Before, ..)
+                        | Phase::Prepare
+                        | Phase::Inspect(_)
+                )
+            {
+                // No SIM selection, RF command or bearer has been attempted.
+                // Never mask an ambiguous transaction or a corrupt registry.
+                #[cfg(ims)]
+                if self.ims.stop(io).is_err() {
+                    return false;
+                }
+                io.close(Channel::Status);
+                io.close(Channel::Registry);
+                self.phase = Phase::Unavailable;
+                return io
+                    .report(format_args!("BASEBAND cellular=isolated cause={reason}\n"))
+                    .is_ok();
+            }
             #[cfg(any(data, voice))]
             self.session.abort(io, &self.inventory);
             #[cfg(ims)]
@@ -237,6 +301,10 @@ impl Observer {
             return Err("clock");
         }
         self.last = now;
+        #[cfg(all(pr13_upstart, any(test, daily)))]
+        if self.phase == Phase::Unavailable {
+            return Ok(());
+        }
         let elapsed = now - start;
         // DMS is used for provisioning. DPM is needed for packet bearers.
         let lookups = if self.activation() {
@@ -341,14 +409,18 @@ impl Observer {
                     Phase::CheckPrimary(peer) | Phase::RequestOnline(peer) => {
                         self.online_reply(io, peer, elapsed)?;
                     }
-                    Phase::Settle
-                        if elapsed
-                            >= if cfg!(daily) {
-                                self.deadline
-                            } else {
-                                SNAPSHOT_MS
-                            } =>
-                    {
+                    // Registration is a runtime observation, never a boot
+                    // deadline. Keep the cheap serving feed running while
+                    // waiting. Only a fresh eligible sample warrants the
+                    // separate packet/voice guard snapshot.
+                    #[cfg(all(pr13_upstart, any(test, daily)))]
+                    Phase::Settle if self.waiting_for_service(elapsed) => {
+                        if elapsed >= timing::LIVE_END {
+                            io.report(format_args!("BASEBAND cellular=unavailable\n"))?;
+                            self.phase = Phase::Late(false);
+                        }
+                    }
+                    Phase::Settle if elapsed >= self.snapshot_time() => {
                         io.report(format_args!("BASEBAND snapshot=1\n"))?;
                         self.query(io, Batch::Snapshot, 0, elapsed, false)?;
                     }
@@ -356,7 +428,10 @@ impl Observer {
                     #[cfg(any(data, voice))]
                     Phase::Session => {
                         #[cfg(daily)]
-                        self.session.sync(&mut self.ims, elapsed);
+                        {
+                            self.session.sync(&mut self.ims, elapsed);
+                            self.session.availability(self.feed.packet)?;
+                        }
                         if self.session.poll(io, &self.inventory, elapsed)? {
                             self.phase = Phase::Late(false);
                         }
@@ -451,10 +526,8 @@ impl Observer {
             Batch::Snapshot if !locked => {
                 #[cfg(daily)]
                 if !self.session.ready() {
-                    if elapsed >= 90_000 {
-                        return Err("registration");
-                    }
-                    self.deadline = elapsed + 1000;
+                    self.feed.packet = false;
+                    self.deadline = elapsed;
                     self.phase = Phase::Settle;
                     return Ok(());
                 }
@@ -480,6 +553,12 @@ impl Observer {
         if self.phase == Phase::Inspect(peer) {
             let (status, target) = activation::inspect(packet).ok_or("inspect")?;
             io.report(format_args!("BASEBAND before={status}\n"))?;
+            #[cfg(all(pr13_upstart, any(test, daily)))]
+            if self.desktop() && status.locked() && !status.voltage_mismatch() {
+                io.close(Channel::Status);
+                io.report(format_args!("BASEBAND activation=skipped\n"))?;
+                return self.passive(io, "locked");
+            }
             if status.locked()
                 || status.voltage_mismatch()
                 || matches!(status, qmi::Status::Rejected(_))
@@ -528,6 +607,10 @@ impl Observer {
         if self.phase == Phase::CheckPrimary(peer) {
             let (status, ready) = online::check(packet).ok_or("primary")?;
             io.report(format_args!("BASEBAND primary={status}\n"))?;
+            #[cfg(all(pr13_upstart, any(test, daily)))]
+            if self.desktop() && status.locked() && !status.voltage_mismatch() {
+                return self.passive(io, "locked");
+            }
             if status.locked()
                 || status.voltage_mismatch()
                 || matches!(status, qmi::Status::Rejected(_))
@@ -536,11 +619,7 @@ impl Observer {
             }
             #[cfg(all(pr13_upstart, any(test, daily)))]
             {
-                #[cfg(test)]
-                let desktop = self.daily_desktop;
-                #[cfg(not(test))]
-                let desktop = true;
-                if desktop && !ready {
+                if self.desktop() && !ready {
                     // Only a completed UIM read with no subscription can
                     // dispense with a packet session. Keep polling NAS/UIM.
                     if matches!(
@@ -550,21 +629,14 @@ impl Observer {
                             gw: ["none", "none"]
                         }
                     ) {
-                        self.feed.output.no_subscription()?;
-                        self.feed.started = true;
-                        io.report(format_args!(
-                            "BASEBAND online=skipped
-BASEBAND cellular=absent
-"
-                        ))?;
-                        self.phase = Phase::Late(false);
-                        return Ok(());
+                        return self.passive(io, "absent");
                     }
                     if elapsed < 30_000 {
                         self.deadline = elapsed + 500;
                         self.phase = Phase::WaitOnline;
                         return Ok(());
                     }
+                    return self.passive(io, "unready");
                 }
             }
             #[cfg(pr13_upstart)]

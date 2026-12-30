@@ -9,7 +9,7 @@ The 6T boots a 64-bit Linux kernel with AArch32 compatibility. The original ARM3
 In a standard RAM boot the [6T supervisor](../ports/fajita/init.c) prepares the devices and RAM filesystems, keeps the session deadline and handles the return to fastboot. It starts the N9's ARM32 `/sbin/init` as PID 1 in a private PID namespace. [Retail Upstart](../ports/fajita/upstart.md) manages the system and session buses, mode and sensor services, Xorg, the compositor, input method and Home.
 
 1. The original FIFO reader delivers `VIDEO_END` to Cell UI. Device lock completes before `group-networks` starts BlueZ and ICD2.
-2. On the [daily image](../ports/fajita/hardware.md#daily-ram-wi-fi), the board loads shared radio drivers once, starts WLAN and EAP services and supplies live modem samples to SSC and CSNet. The offline trial runs the network jobs with the radios off.
+2. On the [daily image](../ports/fajita/hardware.md#daily-ram-wi-fi), the board loads the shared radio drivers once. Upstart starts `wlancond` after driver readiness and the desktop request. The system bus activates EAP on demand. Rust adapters supply modem state to SIM1, SSC and CSNet. ICD2 starts independently of cellular registration and applies the original connection policy. The offline trial runs the network jobs with the radios off.
 3. The original setup and application jobs decide when to show the desktop. `BASE_BOOT_DONE` releases the launcher. The third-party group then runs before `EXT_APPS_STARTED` and `INIT_DONE`. [Boot completion and interaction](../STATUS.md#daily-ram-boot-on-30-december) have separate checks.
 
 ## Follow a swipe

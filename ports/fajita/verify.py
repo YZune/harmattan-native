@@ -1126,7 +1126,7 @@ def check_timeline(session, info=None, *, early_cell=False):
                     'incomplete live MSS handshake')
             if stage == 'daily':
                 import baseband
-                baseband.daily_timeline(received, samples, absent=b'\nBASEBAND cellular=absent\n' in data)
+                baseband.daily_timeline(received, samples, report=data, absent=b'\nBASEBAND cellular=absent\n' in data)
                 if b'\nSERVING ' in data:
                     import upstart
                     upstart.serving_timeline(data, received, samples[0][0])
@@ -1499,7 +1499,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             if info.get('wcn739') == 'daily':
                 import baseband
                 result['daily_startup_ms'] = baseband.daily_startup_ms(report, radio_times)
-                if 'usr/share/telepathy/clients/Messaging.client' in meta.get('sources', {}):
+                if ('usr/share/telepathy/clients/Messaging.client' in meta.get('sources', {}) and
+                        b'\nBASEBAND cellular=' not in report):
                     result['sms'] = baseband.check_sms(text)
             if info.get('wcn_settings_check'):
                 import wcn_ui

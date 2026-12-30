@@ -173,7 +173,11 @@ int up_ctl(const char *what, char *const argv[], char *buf, size_t size, int *ch
 /* /proc enumeration and the synchronous Rust observer share this ABI. */
 struct up_owner { int outer, inner; };
 struct up_snapshot { struct up_owner rows[UP_COUNT+1]; };
+#ifdef WCN739_DAILY
+_Static_assert(UP_COUNT == 36 && UP_WLAN+1 == UP_COUNT, "Daily Upstart PID table size");
+#else
 _Static_assert(UP_COUNT == 35 && UP_ICD+1 == UP_COUNT, "Upstart PID table size");
+#endif
 static pid_t up_owners[UP_COUNT];
 static struct up_snapshot up_live;
 extern int up_boot(void), up_desktop(void), up_mode(void), up_sensors(void), up_session(void), up_shutdown(int);
@@ -530,6 +534,10 @@ void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
     }
     if (final && s->rows[UP_ICD].inner > 1) {
         int icd = s->rows[UP_ICD].inner;
+#ifdef WCN739_DAILY
+        if (s->rows[UP_WLAN].inner > 1)
+            process_report(s->rows[UP_WLAN].inner, "WLAN", "libnl.so.1");
+#endif
         if (s->rows[UP_BLUEZ].inner > 1)
             process_report(s->rows[UP_BLUEZ].inner, "BlueZ", "libbluetooth.so.3");
         process_report(icd, "Internet", "libconnsettings.so.0");
@@ -549,6 +557,10 @@ void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
                 continue;
             process_report(s->rows[i].inner, "FeedEngine", "libFeedsCore.so.1");
         }
+#endif
+#ifdef WCN739_RESIDENT
+        if (i == UP_WLAN && !s->rows[i].inner)
+            continue;
 #endif
         up_owners[i] = s->rows[i].inner;
         say("UP owner=%s job=%s outer=%d inner=%d parent=%d\n", phase, up_names[i],

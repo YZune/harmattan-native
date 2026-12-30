@@ -7,7 +7,7 @@ The **OnePlus 6T (fajita)** boots a 64-bit Linux kernel from RAM and runs the No
 ## Choose a RAM session
 
 - **First trial or regression.** Follow the [three-minute quick start](../../docs/start.md) or [build offline](#offline-build). The network services start with the modem, WLAN and Bluetooth controller off.
-- **Everyday testing on a paired phone.** The [daily RAM desktop](hardware.md#daily-ram-wi-fi) includes Bluetooth, [Wi-Fi](services.md#original-wlan-station) and cellular service in one image. The default is 600 s. With a ready China Mobile USIM in slot 1, `--wcn-daily-once` makes two metered HTTPS requests. Startup without a SIM has software coverage only. See [tested configurations](../../STATUS.md).
+- **Everyday testing on a paired phone.** The [daily RAM desktop](hardware.md#daily-ram-wi-fi) includes Bluetooth, [Wi-Fi](services.md#original-wlan-station) and cellular service in one image. The default is 600 s. ICD2 starts independently of mobile account availability. `--wcn-daily-once` leaves network selection to the original connection settings. Mobile data can incur charges. See [tested configurations](../../STATUS.md).
 
 Both use the [original PR1.3 Upstart jobs](upstart.md) for the two buses, desktop, device lock and network group. Upstart starts `bluetoothd` and `icd2` and follows the configured first-use path through `INIT_DONE`. The daily build feeds physical modem state to SSC and CSNet. The [modem diagnostic](upstart.md#physical-modem-and-retail-sim1-plugin) separately tests registration loss and recovery. See the [PR1.3 inventory](pr13-audit.md), [read-only filesystem experiment](pr13-layer.md) and [porting plan](../../docs/pr13-port-plan.md).
 

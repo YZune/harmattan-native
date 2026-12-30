@@ -61,6 +61,13 @@ OHM_INPUTS = {
     OHM_PLUGIN: '903f691b415975546016301c8c8eaa7fa8a9943feefd043c07a37e583eb7e856',
     'etc/init/ohmd.conf': '5af1a1f56a0cae85d4ac0645bcaf9ebccc3dacb7c8c37a9afb648b4a56db2b80',
 }
+WLAN_JOB = PREFIX+'xsession/wlancond.conf'
+EAP_SERVICE = 'usr/share/dbus-1/system-services/com.nokia.eap.service'
+WLAN_INPUTS = {
+    WLAN_JOB: '5faa5a534f10ec09899083a0c05e9cfc82ef30aba308e3b643d8297b772cb7c7',
+    EAP_SERVICE: '99493a4c9fa1a1ac74d9608c6c75119fb5da9d5606980c02c4985132676eb6e1',
+    'usr/bin/eapd': '71530921a4a320a55c103e87697fd0a6a6dd713c36384dc931feb5fc8ee1e7ab',
+}
 NETWORK_INPUTS = {
     PREFIX+'xsession/group-networks.conf': '7ba3314a7a9466ed4fe22d99ec2e36caf56d842029e3f148b8b529690ae04db1',
     PREFIX+'xsession/bluetoothd.conf': '6a3bd8c6b74c55c1f6a24cdbe28ed27dc526370bbaf38ac0dc52459f3ebc8a34',

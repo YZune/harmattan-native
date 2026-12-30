@@ -9,7 +9,7 @@
 普通 RAM 启动时，[6T 板级进程](../ports/fajita/init.c)准备硬件与内存文件系统，控制会话时限并负责返回 fastboot。它在独立 PID 命名空间中运行 N9 的 ARM32 `/sbin/init`，使其成为该空间的 PID 1。[原版 Upstart](../ports/fajita/upstart.zh-CN.md) 管理系统与会话总线、模式与传感器服务、Xorg、合成器、输入法和 Home。
 
 1. 原版 FIFO 读取器将 `VIDEO_END` 交给 Cell UI 启动任务。设备锁流程结束后，`group-networks` 启动 BlueZ 和 ICD2。
-2. [日常版](../ports/fajita/hardware.zh-CN.md#日常-ram-联网)由板级进程加载一次共用无线驱动，启动 WLAN 和 EAP 服务，并向 SSC 与 CSNet 提供真实基带采样。离线体验也运行网络组任务，实体无线设备保持关闭。
+2. [日常版](../ports/fajita/hardware.zh-CN.md#日常-ram-联网)由板级进程加载一次共用无线驱动。Upstart 收到桌面请求和驱动就绪事件后启动 `wlancond`，系统总线按需激活 EAP。Rust 适配层向 SIM1、SSC 和 CSNet 提供基带状态。ICD2 启动无需等待蜂窝注册，按原版策略选择连接。离线体验也运行网络组任务，实体无线设备保持关闭。
 3. 原版首启与应用任务决定何时显示桌面。`BASE_BOOT_DONE` 放行应用启动器。第三方应用组执行后，依次产生 `EXT_APPS_STARTED` 和 `INIT_DONE`。[启动完成与交互体验](../STATUS.zh-CN.md#12-月-30-日统一日常版)分别验收。
 
 ## 跟踪一次滑动

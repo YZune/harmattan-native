@@ -697,6 +697,23 @@ class FirstUse(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     board.check_wizard_views(report.replace(key, bad), peers, bars, clients)
 
+    def test_only_daily_can_request_the_stock_pin_ui(self):
+        import message_bus as bus
+        from unittest.mock import patch
+        import xml.etree.ElementTree as ET
+
+        data = b'<busconfig><policy context="default"><allow user="*"/></policy></busconfig>'
+        with patch.dict(bus.PIN, {bus.ORIGINAL: ('/system.conf', board.sha(data))}):
+            for managed in (True, False):
+                doc = ET.fromstring(bus.system_bus(data, cell=True, hal=True, networks=True,
+                                    bluetooth=True, setup='configured', mobile=True, phone=True, managed=managed))
+                rules = doc.findall('policy/allow[@send_destination="com.nokia.cellui.pin"]')
+                self.assertEqual([rule.attrib for rule in rules], [dict(send_type='method_call',
+                    send_destination='com.nokia.cellui.pin', send_path='/com/nokia/cellui/pin',
+                    send_interface='com.nokia.cellui.pin.PinCodeQuery', send_member='LaunchPinQuery')] if managed else [])
+                self.assertFalse(any('pin' in rule.get('send_member', '').lower() and rule not in rules
+                                     for rule in doc.findall('policy/allow')))
+
     def test_system_jobs_can_only_connect_and_publish_boot_signals(self):
         import message_bus as bus
         from unittest.mock import patch
@@ -988,6 +1005,7 @@ class Upstart(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder)/'roles'
             for crate, flags in [('upstart/lib.rs', []), ('upstart/lib.rs', ['--cfg', 'pr13_wireless']),
+                                 ('upstart/lib.rs', ['--cfg', 'pr13_networks', '--cfg', 'daily']),
                                  ('qmkeys/lib.rs', []), ('uim/lib.rs', []), ('memnotify.rs', [])]:
                 subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test', *flags,
                                 Path(board.__file__).parent/crate, '-o', binary], check=True)
@@ -1042,6 +1060,18 @@ class Upstart(unittest.TestCase):
         self.assertEqual(icd.count('exec /init /usr/sbin/icd2\n'), 1)
         self.assertIn('exec /init --wait-icd\nend script', icd)
         self.assertNotIn('start on ', icd)
+        for path, digest in stock.WLAN_INPUTS.items():
+            source = retail.read('cat /'+path)
+            self.assertEqual(board.sha(source.encode()), digest)
+            if path == stock.WLAN_JOB:
+                jobs[board.WLAN] = source
+        jobs[board.BLUETOOTH] = retail.read('cat /'+stock.PREFIX+board.BLUETOOTH+'.conf')
+        board.network_jobs(result, jobs.__getitem__, wireless=True, bluetooth=True, wlan=True)
+        self.assertNotIn('--wait-icd', result[board.ICD])
+        self.assertIn('start on fajita-wlan-requested and fajita-wlan-ready\n', result[board.WLAN])
+        self.assertIn('respawn limit 3 300\n', result[board.WLAN])
+        self.assertEqual(result[board.NETWORK_GROUP], jobs[board.NETWORK_GROUP])
+        self.assertNotIn('eapd', ''.join(result.values()))
         with self.assertRaises(ValueError):
             board.network_jobs({}, lambda name: jobs[name].replace('NETWORKS_STARTED', 'EARLY'), wireless=True)
         with self.assertRaises(ValueError):
@@ -1708,7 +1738,7 @@ class Upstart(unittest.TestCase):
                 jobs = list(csv.DictReader(stream, delimiter='\t'))
             self.assertEqual(len(jobs), 147)
             self.assertEqual({j['job'] for j in jobs if j['projection'] != 'excluded'},
-                             set(board.HAL_JOBS | board.FEEDBACK | board.ANIMATION | board.NETWORK_JOBS) |
+                             set(board.HAL_JOBS | board.FEEDBACK | board.ANIMATION | board.NETWORK_JOBS | board.WLAN_JOBS) |
                              set(board.SHELL_GROUPS) | set(board.LAUNCHES) | {'group-hal', board.NETWORK_GROUP})
             data = (output/'edges.tsv').read_text()
             self.assertIn('xsession\tpossible emit\tXSESSION_DEFAULT_STARTING\n', data)
@@ -1725,6 +1755,7 @@ class Upstart(unittest.TestCase):
                 self.assertIn(f'/{stock.FIFO}\tfifo emit\t{event}\n', data)
             self.assertIn('xsession/mwelcome\tstart on\tCELLUI_READY and ohm-running and GROUP_DESKTOP_DONE\n', data)
             self.assertIn('xsession/group-networks\tstart on\tDEVICE_LOCK_DONE\n', data)
+            self.assertIn('xsession/group-desktop\tstart\txsession/wlancond\n', data)
             for group in ('group-hal', 'group-mce'):
                 self.assertIn(f'{group}\tstart on\tstarted stserver-normal\n', data)
             for daemon in ('csd', 'sscd'):

@@ -94,6 +94,11 @@ struct Mock {
     allow_online: bool,
     switched: bool,
     empty: Option<u8>,
+    lock: Option<(u8, u8)>,
+    #[cfg(pr13_upstart)]
+    searching: bool,
+    #[cfg(pr13_upstart)]
+    foreign: Option<bool>,
 }
 
 impl Io for Mock {
@@ -115,6 +120,21 @@ impl Io for Mock {
                     response(data[1], 0x2e, &[OK])
                 }
                 2 if self.low => response(2, 0x24, &[OK, (1, &[0, 2, 2, 0, 0])]),
+                2 if let Some(roaming) = self.foreign => response(
+                    2,
+                    0x24,
+                    &[
+                        (1, &[1, 2, 1, 2, 1, 8]),
+                        OK,
+                        (0x10, &[u8::from(!roaming)]),
+                        (0x12, &[0xcc, 1, 1, 0, 0]),
+                        (0x27, &[0xcc, 1, 1, 0, 0]),
+                    ],
+                ),
+                2 if self.searching => response(2, 0x24, &[OK, (1, &[2, 2, 2, 0, 0])]),
+                12 if let Some((a, p)) = self.lock => {
+                    response(12, 0x2f, &[OK, (0x10, &card(a, p))])
+                }
                 12 if self.empty.is_some() => empty_card(12, self.empty.unwrap()),
                 12 => {
                     let mut after = card(7, 3);
@@ -207,6 +227,9 @@ impl Io for Mock {
                     }
                 );
                 let reply = match data[1] {
+                    1 | 5 | 12 if let Some((a, p)) = self.lock => {
+                        response(data[1], 0x2f, &[OK, (0x10, &card(a, p))])
+                    }
                     1 | 5 | 12 if self.empty.is_some() => empty_card(data[1], self.empty.unwrap()),
                     5 => response(5, 0x2f, &[OK, (0x10, &card(1, 0))]),
                     6 => response(6, 0x38, &[OK]),
@@ -1020,7 +1043,6 @@ pub(super) mod uim_io {
     pub struct Uim {
         pub state: Option<[u8; 5]>,
         pub trigger: bool,
-        pub wlan_only: bool,
         pub writes: usize,
     }
 
@@ -1029,15 +1051,8 @@ pub(super) mod uim_io {
             Self {
                 state: None,
                 trigger: false,
-                wlan_only: false,
                 writes: 0,
             }
-        }
-
-        pub fn no_subscription(&mut self) -> Result<()> {
-            assert!(!self.wlan_only);
-            self.wlan_only = true;
-            Ok(())
         }
 
         pub fn requested(&self) -> bool {
@@ -1105,7 +1120,6 @@ fn daily_without_a_subscription_keeps_wlan_and_the_serving_feed() {
         assert!(obs.tick(&mut io, 1000, LOCAL, 1));
         advance(&mut obs, &mut io, 280000);
         let absent = empty.is_some();
-        assert_eq!(obs.feed.output.wlan_only, absent);
         assert_eq!(io.activated, !absent);
         assert_eq!(io.switched, !absent);
         assert!(io.cycle.is_empty());
@@ -1121,6 +1135,151 @@ fn daily_without_a_subscription_keeps_wlan_and_the_serving_feed() {
         } else {
             assert_eq!(obs.feed.output.state, Some([2, 1, 1, 4, 180]));
         }
+    }
+}
+
+#[cfg(pr13_upstart)]
+fn daily(io: &mut Mock) -> Observer {
+    let mut obs = Observer::new();
+    io.allow_online = true;
+    obs.accelerated = true;
+    obs.activate = true;
+    obs.enable_online = true;
+    obs.daily_desktop = true;
+    assert!(obs.tick(io, 1000, LOCAL, 1));
+    obs
+}
+
+#[cfg(pr13_upstart)]
+#[test]
+fn locked_card_is_observed_without_provisioning() {
+    for (lock, code) in [((2, 1), 2), ((3, 4), 3)] {
+        let mut io = Mock {
+            lock: Some(lock),
+            ..Mock::default()
+        };
+        let mut obs = daily(&mut io);
+        advance(&mut obs, &mut io, 280000);
+        assert!(!io.activated && !io.switched && io.cycle.is_empty());
+        assert_eq!(obs.feed.output.state, Some([2, code, 0, 0, 0]));
+        if code == 2 {
+            print!("{}", io.events);
+        }
+        assert!(io.events.contains("BASEBAND cellular=locked\n"));
+        assert!(io.events.contains("BASEBAND stable=1"));
+        assert!(!io.events.contains("BASEBAND snapshot="));
+    }
+}
+
+#[cfg(pr13_upstart)]
+#[test]
+fn daily_registration_can_arrive_after_ninety_seconds_or_never() {
+    for recover in [true, false] {
+        let mut io = Mock {
+            searching: true,
+            ..Mock::default()
+        };
+        let mut obs = daily(&mut io);
+        advance(&mut obs, &mut io, 135000);
+        assert_eq!(obs.feed.output.state, Some([2, 1, 3, 0, 0]));
+        assert!(!io.events.contains("BASEBAND snapshot="));
+        io.searching = !recover;
+        advance(&mut obs, &mut io, 280000);
+        assert_eq!(obs.feed.packet, recover);
+        if !recover {
+            print!("{}", io.events);
+        }
+        assert_eq!(
+            io.events.matches("BASEBAND snapshot=").count(),
+            recover as usize
+        );
+        assert_eq!(io.events.contains("cellular=unavailable"), !recover);
+        assert!(io.events.contains("BASEBAND stable=1"));
+        assert!(io.activated && io.switched && io.cycle.is_empty());
+    }
+}
+
+#[cfg(pr13_upstart)]
+#[test]
+fn another_carrier_is_visible_without_a_cmnet_session() {
+    for roaming in [true, false] {
+        let mut io = Mock {
+            foreign: Some(roaming),
+            ..Mock::default()
+        };
+        let mut obs = daily(&mut io);
+        advance(&mut obs, &mut io, 145_000);
+        let registered = if roaming { 2 } else { 1 };
+        assert_eq!(obs.feed.output.state, Some([2, 1, registered, 4, 180]));
+        assert!(!obs.feed.packet && !io.events.contains("BASEBAND snapshot="));
+        io.foreign = None;
+        advance(&mut obs, &mut io, 175_000);
+        assert!(obs.feed.packet);
+        assert_eq!(io.events.matches("BASEBAND snapshot=").count(), 1);
+        assert!(io.cycle.is_empty());
+    }
+}
+
+#[cfg(pr13_upstart)]
+#[test]
+fn daily_packet_eligibility_tracks_the_current_sample() {
+    let mut io = Mock::default();
+    let mut obs = daily(&mut io);
+    advance(&mut obs, &mut io, 30_000);
+    assert!(obs.feed.packet);
+    io.searching = true;
+    advance(&mut obs, &mut io, 70_000);
+    assert!(!obs.feed.packet);
+    assert_eq!(obs.feed.output.state, Some([2, 1, 3, 0, 0]));
+    io.searching = false;
+    advance(&mut obs, &mut io, 110_000);
+    assert!(obs.feed.packet);
+    assert_eq!(io.events.matches("BASEBAND online=accepted").count(), 1);
+    assert_eq!(io.events.matches("BASEBAND activation=accepted").count(), 1);
+    assert!(io.cycle.is_empty());
+}
+
+#[cfg(pr13_upstart)]
+#[test]
+fn missing_uim_does_not_disable_the_hardware_monitor() {
+    let mut io = Mock {
+        omit: Some(qrtr::UIM),
+        ..Mock::default()
+    };
+    let mut obs = daily(&mut io);
+    advance(&mut obs, &mut io, 280000);
+    assert_eq!(obs.phase, Phase::Unavailable);
+    assert!(!io.activated && !io.switched);
+    assert_eq!(
+        io.events.matches("cellular=isolated cause=missing").count(),
+        1
+    );
+    assert!(!obs.tick(&mut io, 280100, LOCAL, 0));
+    assert!(io.events.contains("failed=guard"));
+}
+
+#[cfg(pr13_upstart)]
+#[test]
+fn initial_read_timeout_can_be_isolated_but_activation_timeout_is_terminal() {
+    for tx in [5, 6] {
+        let mut io = Mock::default();
+        let mut obs = daily(&mut io);
+        while obs.last < 10_000 && io.replies.front().map(|(_, reply)| reply[1]) != Some(tx) {
+            let next = obs.last + 100;
+            advance(&mut obs, &mut io, next);
+        }
+        assert_eq!(io.replies.pop_front().unwrap().1[1], tx);
+        let deadline = obs.origin.unwrap().0 + obs.deadline;
+        advance(&mut obs, &mut io, deadline - 100);
+        if tx == 5 {
+            advance(&mut obs, &mut io, 120_000);
+            assert_eq!(obs.phase, Phase::Unavailable);
+            assert!(!io.activated);
+        } else {
+            terminal(&mut obs, &mut io, deadline);
+            assert!(io.activated);
+        }
+        assert!(!io.switched);
     }
 }
 
