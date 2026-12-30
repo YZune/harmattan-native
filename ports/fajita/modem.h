@@ -84,10 +84,7 @@ static long host_expires;
  * blocked in module setup. Re-read both the UDC and PID 1's revocable
  * permission before touching calibration or starting the modem. */
 static int host_token(void) {
-#ifdef WCN739_RESIDENT
-    if (access("/run/wcn-request", F_OK))
-        return -1;
-#else
+#ifndef WCN739_RESIDENT
     char udc[256], path[320], state_text[64];
     if (get("/config/usb_gadget/h/UDC", udc, sizeof udc) || !*udc ||
         udc[0] == '.' || strchr(udc, '/'))
@@ -99,6 +96,12 @@ static int host_token(void) {
     struct stat st;
     if (lstat("/run/host-power-once", &st))
         return errno == ENOENT ? 0 : -1;
+#ifdef WCN739_RESIDENT
+    /* PID 1 can withdraw a pending request between the idle check and
+     * lstat. Once a permit exists both markers are mandatory. */
+    if (access("/run/wcn-request", F_OK))
+        return -1;
+#endif
     return S_ISREG(st.st_mode) && (st.st_mode & 07777) == 0600 && st.st_uid == 0 &&
            st.st_nlink == 1 && !st.st_size ? 1 : -1;
 }

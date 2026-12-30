@@ -347,14 +347,17 @@ class Wcn739(unittest.TestCase):
                              ['-DWCN739_DAILY', '-DWCN739_MOBILE', '-DWCN739_MOBILE_LIVE', '-DPR13_LIVE_ICD',
                               '-DPR13_UPSTART', '-DPR13_BLUETOOTH', '-DPR13_SETUP', '-DPR13_NETWORKS']):
                     daily = '-DWCN739_DAILY' in role
-                    subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DFAJITA_LINUX_739',
-                                    '-DWITH_RETAIL_UI', '-DWITH_MCOMPOSITOR', '-DWITH_RESIDENT', '-DWITH_ROM',
-                                    '-DUI_SECONDS=600', '-DWCN739_RESIDENT', *role, *flags,
-                                    SRC/'tests/host_power.c', *([lib, '-lpthread', '-ldl', '-lm'] if daily else []),
+                    cc = ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DFAJITA_LINUX_739',
+                          '-DWITH_RETAIL_UI', '-DWITH_MCOMPOSITOR', '-DWITH_RESIDENT', '-DWITH_ROM',
+                          '-DUI_SECONDS=600', '-DWCN739_RESIDENT', *role, *flags]
+                    if daily and installed:
+                        subprocess.run([*cc, SRC/'tests/modem.c', '-o', exe], check=True)
+                        subprocess.run([exe], env=dict(os.environ, HOST_TEST='cancel-wait'), check=True)
+                    subprocess.run([*cc, SRC/'tests/host_power.c', *([lib, '-lpthread', '-ldl', '-lm'] if daily else []),
                                     '-o', exe], check=True)
                     cases = ('normal', 'expired', 'cancel', 'hot', 'offline', 'crash', 'lost', 'driver')
                     if daily:
-                        cases += ('peer', 'inflight', 'handover')
+                        cases += ('peer', 'inflight', 'master-off', 'ready-off', 'cancel-fault', 'handover')
                     for first in (('wlan', 'cellular', 'bluetooth') if daily else (None,)):
                         for case in cases if installed else ('preview',):
                             with self.subTest(case=case, role=role, first=first):

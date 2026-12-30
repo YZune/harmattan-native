@@ -1312,22 +1312,12 @@ int main(void) {
                 performance_poll(port, cpid, xpid, bridge, system_ui);
 #endif
 #ifdef WITH_RADIO_GUARD
-            if (hardware_service > 0 &&
-#ifdef WCN739_RESIDENT
-                host_granted &&
-#endif
-                !host_connected()) {
-                say("Early return: modem monitor disconnected\n");
-                finish_at = ms() + 2600;
-            } else if (host_fault() || used >= sizeof report - 2048) {
-                say("Early return: modem observation stopped\n");
-                finish_at = ms() + 2600;
-            }
+            finish_at = host_stop_deadline(hardware_service > 0, used);
 #if defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP)
             /* There is no USB report on an installed phone. After checking
              * every event, keep boot evidence and the latest whole lines.
              * Periodic gauge and lease samples must not end the session. */
-            else if (used > sizeof report * 3 / 4) {
+            if (!finish_at && used > sizeof report * 3 / 4) {
                 char *head = strchr(report + sizeof report / 2, '\n');
                 char *tail = strchr(report + sizeof report * 5 / 8, '\n');
                 if (head && tail && head < tail) {
