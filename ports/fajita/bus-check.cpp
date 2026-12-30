@@ -58,7 +58,7 @@ static QByteArray antenna() {
     return tile ? QCryptographicHash::hash(rgb, QCryptographicHash::Sha1).toHex() : QByteArray("no-image");
 }
 
-#ifdef PR13_FRESH
+#ifdef PR13_SETUP
 // MStartup covers the status area. Observe the actual X focus together
 // with Sysuid's shared pixmap. Do not activate a missing status service.
 extern "C" {
@@ -155,7 +155,7 @@ static void observe_cell(const char *phase, QDBusConnectionInterface *info) {
            phase, owner, key ? key : "invalid", qPrintable(reg.value().toString()),
            qPrintable(service.value().toString()), bars.value().isValid() ? bars.value().toInt() : -1,
            pixel ? antenna().constData() : "unused");
-#ifdef PR13_FRESH
+#ifdef PR13_SETUP
     if (pixel)
         wizard_surface(phase);
 #endif
@@ -574,7 +574,8 @@ int main(int argc, char **argv) {
         const char *names[] = {"com.nokia.icd_ui", "com.nokia.mstartup", "com.meego.msyncd",
             "com.nokia.conndlgs.launch", "org.freedesktop.Telepathy.MissionControl5",
             "org.freedesktop.Telepathy.AccountManager", "com.ovi.mb.notifications",
-            "com.nokia.FeedEngine", "com.nokia.omb", "com.nokia.asdbus", NULL};
+            "com.nokia.FeedEngine", "com.nokia.omb", "com.nokia.asdbus",
+            "com.nokia.cherry", "com.nokia.OviStartup", "com.nokia.swipe-tutorial", NULL};
         for (int i = 0; names[i]; ++i) {
             QDBusConnectionInterface *bus = (i ? session : system).interface();
             QDBusConnectionInterface *other = (i ? system : session).interface();

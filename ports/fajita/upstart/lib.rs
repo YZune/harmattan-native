@@ -32,11 +32,11 @@ const NETWORKS: usize = PLAYER as usize + 1;
 const FEEDBACK: core::ops::RangeInclusive<i32> = CELL as i32 + 1..=PLAYER - 1;
 
 #[cfg(any(test, pr13_setup))]
-// Forward only the parameters used by the two retail jobs. A respawn
+// Forward only the parameters used by the retail jobs. A respawn
 // loses the wizard prestart flag and uses normal (non-boot) mail timing.
 fn launch_arg(job: &[u8], param: &[u8], again: bool) -> &'static core::ffi::CStr {
     match (job, param, again) {
-        (b"xsession/mstartup", b"-prestart", false) => c"-prestart",
+        (b"xsession/mstartup" | b"xsession/cherryui", b"-prestart", false) => c"-prestart",
         (b"xsession/messageserver", b"0", false) => c"0",
         (b"xsession/messageserver", _, _) => c"1",
         _ => c"",
@@ -45,6 +45,16 @@ fn launch_arg(job: &[u8], param: &[u8], again: bool) -> &'static core::ffi::CStr
 
 fn launch_script(job: &[u8]) -> Option<&'static core::ffi::CStr> {
     match job {
+        b"xsession/cherryui" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/cherryui.sh"),
+        b"xsession/ui-startup/start-cherry" if cfg!(pr13_setup) => {
+            Some(c"/etc/init/xsession/ui-startup/start-cherry.sh")
+        }
+        b"xsession/ui-startup/start-desktop" if cfg!(pr13_setup) => {
+            Some(c"/etc/init/xsession/ui-startup/start-desktop.sh")
+        }
+        b"xsession/swipe-tutorial" if cfg!(pr13_setup) => {
+            Some(c"/etc/init/xsession/swipe-tutorial.sh")
+        }
         b"xsession/mstartup" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/mstartup.sh"),
         b"xsession/ui-startup/start-suw" if cfg!(pr13_setup) => {
             Some(c"/etc/init/xsession/ui-startup/start-suw.sh")
@@ -1295,6 +1305,10 @@ mod tests {
             assert!(!s.playing(28));
             s.owners[slot] = provider;
         }
+        let feed = s.owners[FEED];
+        if cfg!(pr13_setup) {
+            s.owners[FEED] = Owner::default();
+        }
         let cell = s.owners[CELL];
         s.owners[CELL] = Owner::default();
         assert!(s.playing(28)); // Cell UI follows Home and DESKTOP_READY.
@@ -1302,6 +1316,9 @@ mod tests {
         s.owners[CELL] = cell;
         assert!(s.matches(CELL + 1, true));
         assert!(!s.matches(PLAYER as usize, true));
+        if !cfg!(pr13_fresh) {
+            s.owners[FEED] = feed;
+        }
         assert!(!s.ready(CELL + 1));
         s.owners[PLAYER as usize] = Owner::default();
         assert!(s.ready(CELL + 1));
@@ -1462,7 +1479,7 @@ mod tests {
         }
         let feed = s.owners[FEED];
         assert!(!s.matches_feed(count, true, true, false));
-        assert!(s.rebind_ready(count));
+        assert_eq!(s.rebind_ready(count), !cfg!(pr13_fresh));
         assert!(s.matches_feed(count, true, false, false));
         s.owners[FEED] = Owner::default();
         assert!(s.matches_feed(count, true, true, true));
@@ -1486,12 +1503,42 @@ mod tests {
     }
 
     #[test]
+    fn only_setup_exposes_completion_jobs_and_only_the_exact_paths() {
+        for name in [
+            "xsession/cherryui",
+            "xsession/ui-startup/start-cherry",
+            "xsession/swipe-tutorial",
+            "xsession/ui-startup/start-desktop",
+        ] {
+            let script = launch_script(name.as_bytes());
+            if cfg!(pr13_setup) {
+                assert_eq!(
+                    script.unwrap().to_str().unwrap(),
+                    format!("/etc/init/{name}.sh")
+                );
+            } else {
+                assert!(script.is_none());
+            }
+            assert!(launch_script(format!("{name}/extra").as_bytes()).is_none());
+        }
+    }
+
+    #[test]
     fn only_the_first_invocation_gets_retail_boot_arguments() {
         assert_eq!(
             launch_arg(b"xsession/mstartup", b"-prestart", false),
             c"-prestart"
         );
         assert_eq!(launch_arg(b"xsession/mstartup", b"-prestart", true), c"");
+        assert_eq!(
+            launch_arg(b"xsession/cherryui", b"-prestart", false),
+            c"-prestart"
+        );
+        assert_eq!(launch_arg(b"xsession/cherryui", b"-prestart", true), c"");
+        assert_eq!(
+            launch_arg(b"xsession/swipe-tutorial", b"-prestart", false),
+            c""
+        );
         assert_eq!(launch_arg(b"xsession/msyncd", b"-prestart", false), c"");
         assert_eq!(launch_arg(b"xsession/messageserver", b"0", false), c"0");
         assert_eq!(launch_arg(b"xsession/messageserver", b"0", true), c"1");
@@ -1512,6 +1559,10 @@ mod tests {
                 outer: i as i32 + 20,
             };
         }
+        let feed = s.owners[FEED];
+        if cfg!(pr13_setup) {
+            s.owners[FEED] = Owner::default();
+        }
         assert!(s.matches(count, true));
         s.owners[NETWORKS] = Owner {
             inner: 92,
@@ -1522,6 +1573,9 @@ mod tests {
             inner: 93,
             outer: 206,
         };
+        if !cfg!(pr13_fresh) {
+            s.owners[FEED] = feed;
+        }
         assert!(s.ready(count) && !s.matches(count, true));
         assert!(!s.ready(SERVICES));
         s.owners[..count].fill(Owner::default());

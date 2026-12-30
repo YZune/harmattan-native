@@ -381,6 +381,13 @@ static pid_t launch(const char *name, char *const args[]) {
     close(f);
     return pid;
 }
+#ifdef WITH_RETAIL_UI
+static void start_sensor_check(void) {
+    sensor_observer = launch(SENSOR_LOG, (char *[]){"/bin/sensor-check", SENSOR_WINDOW, NULL});
+    if (sensor_observer > 0)
+        sensor_output = fopen(SENSOR_LOG, "re");
+}
+#endif
 #if defined(UI_CHECK) || defined(WITH_RETAIL_UI)
 #if defined(PROBE_DRIVE_CLEAN) || defined(PROBE_TERMINAL)
 static int process_gone(int pid) {
@@ -1114,7 +1121,7 @@ static void start_view(void) {
         return;
 #ifdef WITH_MCOMPOSITOR
     mpi_home = ms();
-#ifdef PR13_UPSTART
+#if defined(PR13_UPSTART) && !defined(PR13_SETUP)
     if (!run("Desktop Home launch", (char *[]){"/usr/bin/qdbus", "com.nokia.meegotouchhome",
              "/org/maemo/m", "com.nokia.MApplicationIf.launch", NULL}, NULL))
         return;
@@ -1194,9 +1201,9 @@ static void start_view(void) {
     child_status(&sensor_pid, "sensord");
 #endif
     process_report(sensor_pid, "SensorService", "libsensorfw.so.1");
-    sensor_observer = launch(SENSOR_LOG, (char *[]){"/bin/sensor-check", SENSOR_WINDOW, NULL});
-    if (sensor_observer > 0)
-        sensor_output = fopen(SENSOR_LOG, "re");
+#if !defined(PR13_SETUP) || !defined(UI_CHECK)
+    start_sensor_check();
+#endif
     process_report(store, "TrackerStore", "libtracker-data.so");
 #ifdef WCN739_MOBILE
     if (
@@ -1314,6 +1321,12 @@ static void check_view(void) {
 #endif
 #ifndef PR13_UPSTART
     child_status(&sensor_pid, "sensord");
+#endif
+#if defined(PR13_SETUP) && defined(UI_CHECK)
+    /* The short observer compares both orientation angles. Its five
+     * seconds start when the compositor has a desktop to measure. */
+    if (!sensor_observer && !access("/var/run/boot-desktop-visible", F_OK))
+        start_sensor_check();
 #endif
     pid_t observing = sensor_observer;
     child_status(&sensor_observer, "sensor-check");

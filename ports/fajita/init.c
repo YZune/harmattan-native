@@ -366,7 +366,15 @@ static int starting_desktop;
 static void observe_reception(void) {
     static struct reception { int64_t since; unsigned phase; } state;
     extern unsigned up_reception(struct reception *, int64_t, int, const void *, size_t);
-    unsigned step = up_reception(&state, ms(), !access("/run/device-lock-done", F_OK), report, used);
+    /* Observe registration only after the selected original UI has its
+     * turn. DEVICE_LOCK_DONE alone predates the visible desktop. */
+#ifndef PR13_SETUP
+    int placed = !access("/run/device-lock-done", F_OK);
+#else
+    struct stat marker;
+    int placed = !stat(PR13_SETUP_HANDOFF, &marker) && marker.st_size > 0;
+#endif
+    unsigned step = up_reception(&state, ms(), placed, report, used);
     if (!step)
         return;
     char *labels[] = {NULL, "home", "lost", "back"};
@@ -480,14 +488,21 @@ static int user_service(int argc, char **argv) {
     }
 #endif
 #ifdef PR13_SETUP
-    if (!strcmp(argv[1], "--checker") && !strcmp(job, "xsession/mstartup")) {
+    if (!strcmp(argv[1], "--checker") &&
+        (!strcmp(job, "xsession/mstartup") || !strcmp(job, "xsession/cherryui"))) {
+        int cherry = !strcmp(job, "xsession/cherryui");
+        if (cherry && unshare(CLONE_NEWNET))
+            return 125;
         as_user();
         base_environment();
         session_environment();
         if (setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1) ||
             setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1))
             return 125;
-        execl("/usr/bin/mstartup-checker", "mstartup-checker", (char *)NULL);
+        if (cherry)
+            execl("/usr/bin/cherry-checker", "cherry-checker", (char *)NULL);
+        else
+            execl("/usr/bin/mstartup-checker", "mstartup-checker", (char *)NULL);
         return 127;
     }
 #endif

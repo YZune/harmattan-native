@@ -324,7 +324,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         # Reconstruct it only after checking the boot tree and entire pack.
         for name in resources:
             tree.file(name, late[name])
-        require(resources == hardware.desktop_resources(tree, meta['sources'], game=game),
+        require(resources == hardware.desktop_resources(tree, meta['sources'], game=game, setup=meta.get('pr13_setup')),
                 'incomplete system resources')
     if 'pr13_setup' in meta:
         from core.pr13 import first_use

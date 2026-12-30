@@ -459,7 +459,7 @@ class FirstUse(unittest.TestCase):
                         dict(pr13_setup='fresh'), dict(probe='history'), dict(mode='panel')):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 board.check_mode(valid | changed)
-        for mode in ('fresh', 'configured'):
+        for mode in board.SETUP_MODES:
             board.check_mode(dict(upstart=board.BLUETOOTH_MODE, pr13_setup=mode, chinese=True,
                                   kernel_source='argument', kernel_release=meta()['kernel_release'],
                                   mode='panel', feedback=True, hardware=dict(wcn739='online', seconds=300,
@@ -503,7 +503,8 @@ class FirstUse(unittest.TestCase):
             peers = {'com.nokia.icd_ui': 120, 'com.nokia.mstartup': 0, 'com.meego.msyncd': 80,
                      'com.nokia.conndlgs.launch': 120, 'org.freedesktop.Telepathy.MissionControl5': 130,
                      'org.freedesktop.Telepathy.AccountManager': 130, 'com.ovi.mb.notifications': 0,
-                     'com.nokia.FeedEngine': 83, 'com.nokia.omb': 0, 'com.nokia.asdbus': 0}
+                     'com.nokia.FeedEngine': 83, 'com.nokia.omb': 0, 'com.nokia.asdbus': 0,
+                     'com.nokia.cherry': 0, 'com.nokia.OviStartup': 0, 'com.nokia.swipe-tutorial': 0}
             lines = ['NETWORK event=44.10 NETWORKS_STARTED', '[OK] First use rc=0']
             if fresh:
                 peers = {k: 66 if k == 'com.nokia.mstartup' else 0 for k in peers}
@@ -539,34 +540,116 @@ class FirstUse(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read(changed, 'fresh')
 
-    def test_status_area_hidden_only_under_the_original_wizard(self):
-        import hashlib
-        self.assertEqual(board.COVERED_TILE, hashlib.sha1(bytes(20*20*3)).hexdigest())
-        clients = ['CELLULAR phase='+s for s in ('home', 'lost', 'back')]
-        icon = board.ANTENNA[4]
-        report = ''.join(f'{client}\nWIZARD phase={phase} active={pid} focus={pid} size=854x480 '
-                         f'status=43 equal=1 pixmap=854x72 a={icon} b={icon}\n'
-                         for client, phase, pid in zip(clients, ('home', 'lost', 'back'), (51, 67, 67)))
-        peers = (51, 67, 43)
-        board.check_wizard_views(report, peers, 4, 4, clients)
-        change = report.replace(icon, board.ANTENNA[3], 2)
-        board.check_wizard_views(change, peers, 3, 4, clients)
+    def test_base_boot_requires_events_real_home_and_matching_launcher(self):
+        from core.pr13 import desktop_boot as boot
+
+        def read(log, mode='configured'):
+            def once(prefix, pattern):
+                import re
+                rows = re.findall('^'+re.escape(prefix)+'(.*)$', log, re.M)
+                row = len(rows) == 1 and re.fullmatch(pattern, rows[0])
+                if not row:
+                    raise ValueError(prefix)
+                return row
+
+            def process(name, *args):
+                return {'Tutorial': 31, 'Cherry': 32}[name]
+
+            return board.boot_receipt('\n'+log, mode, {board.APP_LAUNCHER: (88, 12)}, process, once)
+
+        def event(name, stamp):
+            return f'SETUP {name}={stamp} {name}\n'
+
+        start = event('LOAD_LAUNCHER_DONE', '38.90')
+        apps = ('SETUP nw-conndlgs=39.20 75 0\n'+event('CONNDLGS_READY', '39.30')+
+                event('NETWORK_APPS_STARTED', '41.20')+event('OPERATOR_STARTUP_DONE', '41.23'))
+        skip = 'SETUP cherry-check=no\n'+event('CHERRYUI_DONE', '41.24')
+        finish = ('SETUP fajita-result-swipe-tutorial=ok  \n'+event('SWIPE_TUTORIAL_DONE', '41.25')+'SETUP start-desktop=41.26 41.28 1\n'+
+                  event('DESKTOP_VISIBLE', '41.29')+event('BASE_BOOT_DONE', '41.30')+
+                  'SETUP launcher-normal=41.31 12 BASE_BOOT_DONE\n')
+        completed = (start+apps+skip+finish+
+                     'SETUP boot desktop=1 tutorial=1 cherry=0 operator=0 launcher=12\n')
+        self.assertEqual(read(completed)['launcher_ms'], 110)
+        for key in (*board.BOOT_EVENTS.values(), 'start-desktop', 'launcher-normal', 'fajita-result-swipe-tutorial'):
+            with self.assertRaises(ValueError):
+                read(completed.replace(key+'=', 'absent='))
+        for before, after in (('41.23', '41.19'), ('39.30', '41.29'), ('38.90', '41.35'),
+                              ('41.30', '41.26'), ('41.31', '41.28'), ('41.28 1', '41.28 2'),
+                              ('41.31 12', '41.31 77'), ('desktop=1', 'desktop=0'),
+                              ('operator=0', 'operator=1'), ('launcher=12', 'launcher=7')):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                read(completed.replace(before, after))
+        tutorial = (start+apps+skip+'SETUP bus=com.nokia.swipe-tutorial pid=31 other=0\n'
+                    'SETUP boot desktop=0 tutorial=0 cherry=0 operator=0 launcher=-\n')
         with self.assertRaises(ValueError):
-            board.check_wizard_views(change, peers, 3, 3, clients)
-        for owners in (None, (51, 51, 43), (67, 51, 43), (51, 67, 44)):
+            read(tutorial.replace('pid=31', 'pid=32'), 'tutorial')
+        self.assertFalse(read(tutorial, 'tutorial')['visible'])
+        pending = ('SETUP cherry-check=yes\nSETUP bus=com.nokia.cherry pid=32 other=0\n'
+                   'SETUP bus=com.nokia.OviStartup pid=0 other=0\n'
+                   'SETUP boot desktop=0 tutorial=0 cherry=1 operator=0 launcher=-\n')
+        self.assertFalse(read(start+pending, 'fresh')['visible'])
+        cherry = start+apps+pending+'SETUP start-cherry=41.24 41.26 1\n'
+        self.assertFalse(read(cherry, 'cherry')['visible'])
+        for log, mode in ((start+pending, 'fresh'), (cherry, 'cherry'), (tutorial, 'tutorial')):
+            for extra in (event('DESKTOP_VISIBLE', '41.50'), finish, 'SETUP launcher-normal=41.25 12 BASE_BOOT_DONE\n'):
+                with self.assertRaises(ValueError):
+                    read(log+extra, mode)
+        self.assertEqual(board.setup_files('fresh'), {})
+        self.assertEqual(board.setup_files('cherry'), {board.ACCEPTED: b''})
+        self.assertNotIn(boot.TUTORIAL_DONE, board.setup_files('tutorial'))
+        self.assertEqual(board.setup_files('configured')[boot.TUTORIAL_DONE], b'')
+
+    def test_status_area_under_home_and_during_setup(self):
+        phases = ('home', 'lost', 'back')
+        clients = ['CELLULAR phase='+s for s in phases]
+        bars = [4, 0, 3]
+        for front in (51, 67):
+            icons = [board.ANTENNA[4], board.NO_GSM, board.ANTENNA[3]] if front == 51 else [board.ANTENNA[bars[0]]]*3
+            report = ''.join(f'{client}\nWIZARD phase={phase} active={front} focus={front} size=854x480 '
+                             f'status=43 equal=1 pixmap=854x72 a={icon} b={icon}\n'
+                             for client, phase, icon in zip(clients, phases, icons, strict=True))
+            peers = (51, front, 43)
+            board.check_wizard_views(report, peers, bars, clients)
             with self.assertRaises(ValueError):
-                board.check_wizard_views(report, owners, 4, 4, clients)
-        for key, bad in (('focus=67', 'focus=51'), ('equal=1', 'equal=0'), ('854x480', '480x854'),
-                         ('b='+icon, 'b='+board.COVERED_TILE), ('phase=back', 'phase=lost')):
-            with self.assertRaises(ValueError):
-                board.check_wizard_views(report.replace(key, bad), peers, 4, 4, clients)
+                board.check_wizard_views(report, peers, [2, 0, 3], clients)
+            for owners in (None, (51, front, front), (51, 70, 43), (51, front, 44)):
+                with self.assertRaises(ValueError):
+                    board.check_wizard_views(report, owners, bars, clients)
+            for key, bad in ((f'focus={front}', 'focus=58'), ('equal=1', 'equal=0'), ('854x480', '480x854'),
+                             ('b='+icons[1], 'b='+board.ANTENNA[1]), ('phase=back', 'phase=lost')):
+                with self.assertRaises(ValueError):
+                    board.check_wizard_views(report.replace(key, bad), peers, bars, clients)
+
+    def test_system_jobs_can_only_connect_and_publish_boot_signals(self):
+        import message_bus as bus
+        from unittest.mock import patch
+        import xml.etree.ElementTree as ET
+
+        data = b'<busconfig><policy context="default"><allow user="*"/></policy></busconfig>'
+        with patch.dict(bus.PIN, {bus.ORIGINAL: ('/system.conf', board.sha(data))}):
+            for mode in (None, *board.SETUP_MODES):
+                doc = ET.fromstring(bus.system_bus(data, cell=True, hal=True, networks=True, setup=mode))
+                root = doc.find('policy[@user="root"]')
+                self.assertEqual(root is not None, bool(mode))
+                self.assertEqual(doc.find('policy/allow[@user="root"]') is not None, bool(mode))
+                if not mode:
+                    continue
+                self.assertIsNotNone(root.find('deny[@own="*"]'))
+                self.assertEqual({n.get('send_type') for n in root.findall('deny[@send_type]')},
+                                 {'method_call', 'signal', 'error', 'method_return'})
+                self.assertEqual([r.attrib for r in root.findall('allow')], [
+                    dict(send_type='method_call', send_destination='org.freedesktop.DBus',
+                         send_interface='org.freedesktop.DBus', send_member='Hello'),
+                    *(dict(send_type='signal', send_path='/com/nokia/startup/signal',
+                           send_interface='com.nokia.startup.signal', send_member=name)
+                      for name in ('desktop_visible', 'base_boot_done'))])
 
     def test_first_use_input_locks_and_jobs(self):
         import json
         from core.pr13 import first_use as fu
         from core.pr13.retail import Retail
 
-        self.assertEqual((len(fu.INPUTS), len(fu.LATE), fu.EXTRA_BYTES), (60, 35, 10520605))
+        self.assertEqual((len(fu.INPUTS), len(fu.LATE), fu.EXTRA_BYTES), (121, 40, 11851187))
         self.assertEqual(board.NETWORK, fu.GROUP)
         for name in (set(fu.APPLICATIONS) - {fu.FEED}) | {fu.WIZARD, fu.START}:
             self.assertIn('etc/init/'+name+'.conf', fu.INPUTS)
@@ -591,11 +674,28 @@ class FirstUse(unittest.TestCase):
         result = {fu.FEED: 'exec /init /usr/bin/feedengine\n'}
         scripts = {}
         for mode, event in ((None, 'GROUP_DESKTOP_DONE'), ('fresh', 'BASE_BOOT_DONE'),
-                            ('configured', 'NETWORK_APPS_STARTED')):
+                            ('configured', 'BASE_BOOT_DONE')):
             signals = {}
             board.shell_jobs(signals, job, False, False, mode)
-            self.assertIn('start on '+event+'\n', signals[board.SIGNALS[2]])
+            signal = signals[board.SIGNALS[2]]
+            self.assertIn('start on '+event+'\n', signal)
+            self.assertNotIn('NETWORK_APPS_STARTED', signal)
+            self.assertIn('exec /init --signal "$4"\nend script', signal)
         board.first_use_jobs(result, job, scripts, 'fresh')
+        boot = board.boot
+        self.assertNotIn('aegis-exec', ''.join(result.values()))
+        board.completion_jobs(result, job, scripts, 'env RUNLEVEL=2\nenv PREVLEVEL=N\n')
+        self.assertTrue(set(boot.JOBS).issubset(result))
+        for name in (boot.OPERATOR, boot.BASE):
+            self.assertEqual(result[name], job(name))
+        self.assertIn('start on OPERATOR_STARTUP_DONE and CONNDLGS_READY', result[boot.START_CHERRY])
+        self.assertIn('test "$(/bin/busybox cat /run/cherry-check)" = no', result[boot.START_CHERRY])
+        self.assertIn('exec /usr/bin/ovi-startup "$PAR1"', scripts[board.ROOT+boot.CHERRY+'.sh'].decode())
+        self.assertIn('exec /usr/bin/swipe-tutorial', scripts[board.ROOT+boot.TUTORIAL+'.sh'].decode())
+        self.assertIn('exec /init --launch > /run/start-desktop\nend script', result[boot.START_DESKTOP])
+        self.assertIn('test -s /run/start-desktop || exit 1', result[boot.START_DESKTOP])
+        self.assertIn(b'--dest=com.nokia.meegotouchhome ', scripts[board.ROOT+boot.START_DESKTOP+'.sh'])
+        self.assertIn('initctl emit --no-wait LOAD_LAUNCHER_DONE', result[board.LOAD])
         self.assertTrue(result[board.NETWORK].endswith(job(board.NETWORK)))
         self.assertEqual(result[board.NETWORK].count('sleep 1'), 2)
         self.assertIn('start on NETWORKS_STARTED', result[fu.START])
@@ -623,8 +723,24 @@ class FirstUse(unittest.TestCase):
             self.assertTrue(complete())
             Path(root, 'start-suw').write_text('')
             self.assertFalse(complete())
+        # A normal shutdown can stop a prestarted Cherry before its
+        # activation. Run the actual guard with each missing prerequisite.
+        condition = result[board.CHERRY_STOP].split('script\n', 1)[1].strip().splitlines()[0]
+        for path in ('/var/run/cherry-started', '/run/start-cherry', '/'+boot.CHERRY_STATE):
+            condition = condition.replace(path, Path(path).name)
+        self.assertNotIn('/', condition)
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, 'cherry-started').touch()
+            Path(root, 'start-cherry').touch()
+            Path(root, 'state').write_text('999/0/1/3\n')
+            self.assertFalse(complete())
+            Path(root, 'start-cherry').write_text('1.20 1.21 1\n')
+            self.assertFalse(complete('failed'))
+            self.assertTrue(complete())
+            Path(root, 'state').write_text('')
+            self.assertFalse(complete())
         self.assertIn('start on MSTARTUP_DONE', result[board.NETWORK])
-        self.assertNotIn('aegis-exec', ''.join(result.values()))
+        self.assertEqual([n for n, v in result.items() if 'aegis-exec' in v], [boot.OPERATOR])
         self.assertIn(b'/usr/bin/qmftool -q', scripts[board.ROOT+'xsession/messageserver.sh'])
         self.assertIn(b'--type=m --wait-term', scripts[board.ROOT+'xsession/conndlgs.sh'])
         self.assertIn(b'com.nokia.MApplicationIf.launch', scripts[board.ROOT+fu.START+'.sh'])

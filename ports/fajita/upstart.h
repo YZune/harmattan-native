@@ -87,7 +87,7 @@ static int up_child(void *unused) {
         !up_capacity_files(cpu) ||
 #endif
         mount(NULL, "/sys", NULL, MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC|MS_RDONLY, NULL) ||
-#if defined(PR13_SETUP) && !defined(PR13_FRESH)
+#if defined(PR13_SETUP) && !defined(PR13_FRESH) && !defined(PR13_PENDING)
         !up_bind("/etc/board-browser.service", "/usr/share/dbus-1/services/com.nokia.browser.service") ||
         !up_bind("/etc/board-prestart.conf", "/etc/prestart/nokia.conf") ||
 #endif
@@ -420,7 +420,10 @@ static void up_setup_report(void) {
         "nw-msyncd", "nw-conndlgs", "nw-mission-control", "nw-feedengine", "nw-active-syncd",
         "nw-messageserver", "nw-applifed", "nw-ombengine", "qmf-gate",
         "fajita-result-active-syncd", "fajita-result-messageserver", "fajita-result-applifed",
-        "fajita-result-ombengine", NULL};
+        "fajita-result-swipe-tutorial",
+        "fajita-result-ombengine", "cherry-check", "start-cherry", "start-desktop",
+        "LOAD_LAUNCHER_DONE", "OPERATOR_STARTUP_DONE", "CONNDLGS_READY", "CHERRYUI_DONE",
+        "SWIPE_TUTORIAL_DONE", "DESKTOP_VISIBLE", "BASE_BOOT_DONE", "launcher-normal", NULL};
     for (int i = 0; files[i]; ++i) {
         char path[96], stamp[192];
         snprintf(path, sizeof path, "/run/%s", files[i]);
@@ -436,10 +439,17 @@ static void up_setup_report(void) {
         get("/syspart/registered", system, sizeof system) ? "-" : system);
 #undef APP_MEMORY
     say("SETUP marker=%d\n", !access("/var/run/suw-started", F_OK));
+    char signal[32];
+    say("SETUP boot desktop=%d tutorial=%d cherry=%d operator=%d launcher=%s\n",
+        !access("/var/run/boot-desktop-visible", F_OK), !access("/var/mstartup/swipe-tutorial-done", F_OK),
+        !access("/var/run/cherry-started", F_OK), !access("/usr/bin/operator-startup", X_OK),
+        get("/run/up-signal-10", signal, sizeof signal) ? "-" : signal);
     /* Observe the real process behind invoker and D-Bus activation as
      * well as the job wrapper visible to initctl. */
     static const struct { const char *exe, *role, *module; } apps[] = {
         {"/usr/bin/mstartup", "Wizard", "libmeegotouchcore.so"},
+        {"/usr/bin/ovi-startup", "Cherry", "libphoneactivation.so"},
+        {"/usr/bin/swipe-tutorial", "Tutorial", "libQtDeclarative.so"},
         {"/usr/bin/msyncd", "Sync", "libQtCore.so.4"},
         {"/usr/bin/invoker", "Invoker", "libc.so.6"},
         {"/usr/bin/conndlgs", "Dialogs", "libQtGui.so.4"},

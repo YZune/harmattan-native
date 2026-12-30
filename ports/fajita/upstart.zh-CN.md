@@ -43,19 +43,19 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 | `started xomap`、`stopped tracker-init RESULT=ok` 与 `fajita-desktop-ready` | `xsession` 在普通用户路径发出 `XSESSION_DEFAULT_STARTING`。 | 先准备启动动画 FIFO、渲染进程和传递描述符的套接字。板级继续配置用户环境，尚未接入 Aegis 及完整的 Xsession 脚本。 |
 | `XSESSION_DEFAULT_STARTING` | `xsession/group-desktop` 异步请求 `mprogressindicator` 和 `fifo-to-initctl`，随后启动 `timed`、`mthemedaemon`、`policy-cfd`、`applauncherd PAR1=--boot-mode` 和 `mcompositor`。等一秒启动 `sysuid`、`qmkeyd` 和 `devicelockd PAR1=-prestart`，再等一秒启动 `mpi-animation`、`meego-im-uiserver` 和 `mthome PAR1=-prestart`。 | 保留原版主题套接字别名和启动器脚本预留的 50 字节参数空间。开机模式推迟 booster 缓存预热，键盘启动后核对 `/tmp/boostm`。 |
 | Home 预启动三秒后 | 发出 `DESKTOP_READY`，启动 `celluid PAR1=-prestart`，等一秒。在反馈回放和在线诊断中依次启动 `immvibed`、`ngfd` 和 `mfeedbackd`，最后两次各等一秒，发出 `GROUP_DESKTOP_DONE`。 | 这两种镜像都提供 6T 振动驱动和对应的设备节点。在线诊断只检查进程归属和马达的初末状态。 |
-| `GROUP_DESKTOP_DONE` | 原版加载脚本依次启动文件索引、OHM 会话代理、contactsd、commhistoryd、剪贴板和 SmartSearch。未启用 `--pr13-setup` 时还会启动离线 FeedEngine。 | 仅未开启首启实验的模式用这个事件代替 `BASE_BOOT_DONE` 触发 `signal-applauncherd`。首启实验将 FeedEngine 延后到原版网络应用组，不发出 `BASE_BOOT_DONE`。 |
+| `GROUP_DESKTOP_DONE` | 原版加载脚本依次启动文件索引、OHM 会话代理、contactsd、commhistoryd、剪贴板和 SmartSearch。未启用 `--pr13-setup` 时还会启动离线 FeedEngine。 | 仅未开启首启实验的模式用这个事件代替 `BASE_BOOT_DONE` 触发 `signal-applauncherd`。首启实验将 FeedEngine 延后到原版网络应用组，等待原版的三个事件到齐才释放启动器。 |
 
 ### 让 Upstart 启动桌面
 
-构建器按顺序核对锁定的 `group-desktop` 脚本和所选命令。N9 的 26 个直接启动项中，14 个在组内执行，反馈回放为 17 个。会话总线提前启动，Xorg 按 N9 的分工放在 `group-x`。29 个常驻服务（反馈回放为 32 个）是整个实验的合计，启动动画播放器单独核对。
+构建器按顺序核对锁定的 `group-desktop` 脚本和所选命令。N9 的 26 个直接启动项中，基础实验有 14 个在组内执行，反馈回放为 17 个，首启流程为 19 个。会话总线提前启动，Xorg 按 N9 的分工放在 `group-x`。早期桌面实验的 29 个常驻服务（反馈回放为 32 个）不含后续网络与首启作业，启动动画播放器单独核对。
 
-反馈回放中还有 9 个直接启动项未在组内执行。下表省略 `xsession/` 前缀。
+普通反馈回放中还有 9 个直接启动项未在组内执行。下表省略 `xsession/` 前缀。
 
 | 原版任务 | 目前的处理方式 |
 | --- | --- |
 | `dbus` | 已交给 Upstart 管理。传输离线扩展包前就要发布会话地址。 |
 | `extra-modules`、`wl1271-cal`、`usb_moded` | 前两个依赖 OMAP3 和 WL12xx 硬件。USB 继续专用于配对传输和返回。 |
-| `mstartup`、`cherryui` | 首次启动设置仍待接入。网络组的事件不能代替首次配置结果。 |
+| `mstartup`、`cherryui` | 首启模式在动画和输入法之间恢复两次预启动。由各自的原版检查器决定是否显示界面。 |
 | `signond-launch`、`wlancond`、`wappushd` | 单点登录激活、Wi-Fi 策略和 WAP 推送留在离线测试范围之外。 |
 
 [图形接口](desktop_jobs.h)为每个任务分配一个仅 root 可用的 Unix 套接字，让播放器和主题服务可以按任意顺序连接。传递日志及设备描述符前，板级核对对端身份、可执行文件和任务编号。applauncherd 加入 apps 控制组，Xorg、合成器、sysuid、输入法和 Home 加入 UI 控制组。Xorg 接收渲染与扫描通道和光栅缓冲区，播放器和合成器分别接收自己的渲染通道和共享内存，Home 接收卡片通道。物理面板、X 桥接和 GPU 工作进程仍由板级管理。X 和反馈映射只接触转换后的虚拟触摸设备。
@@ -107,9 +107,9 @@ Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。确认 `start/
 
 ### 从 NETWORKS_STARTED 到 NETWORK_APPS_STARTED
 
-在网络组的反馈回放或 300 秒在线面板命令中增加 `--pr13-setup configured`。无人操作的首启向导用面板模式加 `--pr13-setup fresh`。两种模式均需 `--pr13-upstart --pr13-networks DIR` 和与新镜像绑定的配对配置，仅适用于 RAM 会话。未加该参数的网络组镜像保持原来的 FeedEngine 启动时机。
+网络反馈回放和 300 秒在线测试均可加 `--pr13-setup configured`。在线测试还支持 `fresh`、`cherry` 和 `tutorial`。都需要 `--pr13-upstart --pr13-networks DIR` 和匹配新镜像的配对配置。所有恢复点只存在于本次 RAM 会话。未启用首启流程的网络镜像保持原来的 FeedEngine 启动时机。
 
-* 桌面组在 `mpi-animation` 后、输入法和 Home 之前请求 `mstartup PAR1=-prestart`。与其他作业一样，板级入口负责切换到用户身份（UID 1000），接替 Aegis。原版 `mstartup-checker` 读取当前语言、地区、时钟状态和确认文件。已配置回放仅在 RAM 中提供空的可读文件 `/var/mstartup/settings_accepted_by_user`，不写常驻系统。
+* 桌面组在 `mpi-animation` 后、输入法和 Home 之前请求 `mstartup PAR1=-prestart`。与其他作业一样，板级入口负责切换到用户身份（UID 1000），接替 Aegis。原版 `mstartup-checker` 读取当前语言、地区、时钟状态和确认文件。已配置回放为这个检查器在 RAM 中提供空的可读文件 `/var/mstartup/settings_accepted_by_user`，不写常驻系统。
 * 收到 `NETWORKS_STARTED` 时，如果原版检查器确认无需向导，`xsession/ui-startup/start-suw` 发出 `MSTARTUP_DONE`。需要向导时则通过原版会话总线调用启动界面。无人操作的首启必须停在向导，不能发出完成事件或启动网络应用。PR1.3 将 `RESULT` 交给 `stopped` 监听作业。因此由监听作业执行带检查的原版退出脚本，要求正常退出、D-Bus 启动调用成功且存在用户确认文件。随 Xsession 停止未经确认的向导后，所有网络应用都应保持停止。
 * 原版 Upstart 执行 `group-nw-apps` 的原始主体。独立会话没有 utmp，作业通过环境变量为原版 `runlevel` 命令提供当前运行级别。它启动 `msyncd` 和 `conndlgs`，等待一秒，再依次请求 `mission-control`、`feedengine`、`active-syncd`、`messageserver PAR1=0`、`applifed` 和 `ombengine`，再等待一秒发出 `NETWORK_APPS_STARTED`。原版允许任何一次启动失败，需独立检查作业状态、进程映射和总线归属。
 
@@ -126,13 +126,29 @@ Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。确认 `start/
 | `applifed` | 原版脚本使用 Qt booster，检查它映射的程序及下面两条内存订阅。 |
 | `ombengine` | 此测试要求正常退出并释放两个名称。尚未验证已登录账户的通知投递。 |
 
-新用户模式让 `signal-applauncherd` 等待原版 `BASE_BOOT_DONE`。已配置的 RAM 会话已进入 Home，尚未接入运营商步骤、滑动教程和 `DESKTOP_VISIBLE`，暂由真实的 `NETWORK_APPS_STARTED` 触发该作业。两种模式都不发出 `BASE_BOOT_DONE`。原版要求的三个前置事件齐备后，再让已配置会话也使用该事件。
+### 从 NETWORK_APPS_STARTED 到 BASE_BOOT_DONE
 
-原版启动器在开机模式下暂不初始化缓存，重建 booster 时也不等待。进入 Home 后继续保持开机模式，便签虽在 256 毫秒内打开，Maliit 却没有映射键盘窗口。随网络应用组完成退出开机模式后，原版待机队列中浏览器的启动请求又让便签等了 4.20 秒，超过原有 3.9 秒时限。降低 CPU 负载阈值没有解决排队问题，已撤销。
+启用首启流程后，Home 在桌面作业调用前一直处于预启动状态。6T 不再在桌面组结束时提前激活 Home。显示桥允许原版飞行模式对话框和全屏向导先显示。离线回放仍需匹配标题、两个按钮和连续两次相同的 Cell UI 进程，才会点一次“否”。看到真实 SIM 提示条后才能开始 Home 验收。
+
+| RAM 模式 | 初始条件 | 无人操作时应停留的位置 |
+| --- | --- | --- |
+| `fresh` | 无首启确认、Cherry 状态和教程标记 | 首启向导等待用户，尚未发出 `MSTARTUP_DONE`。 |
+| `cherry` | 仅有首启确认文件 | 原版 Cherry 检查器允许启动 Ovi Startup，等待运营商和连接对话框都就绪后激活。 |
+| `tutorial` | 已确认首启，Cherry 状态为已完成 | Cherry 跳过，原版 `swipe-tutorial` 占据前台。 |
+| `configured` | 三个恢复点均已具备 | 激活 Home，三个前置事件到齐后释放启动器。 |
+
+1. `group-load-launcher` 保留原版紧急状态判断、运行级别和发出 `LOAD_LAUNCHER_DONE` 的收尾逻辑。队列仍为已接入的六个会话服务。网络应用启动后，原版 `start-operator` 启动 `operator-startup`。这版 PR1.3 有作业，没有可选的 `/usr/bin/operator-startup`。原版自己检查可执行文件并跳过命令，在 post-stop 发出 `OPERATOR_STARTUP_DONE`。
+2. `cherryui` 在原版桌面组的预启动位置运行原版检查器。6T 用用户身份交接代替 Aegis 包装，交给 uid 1000 运行原版 `ovi-startup`。`start-cherry` 同时等待 `OPERATOR_STARTUP_DONE` 和原版连接对话框经 FIFO 发来的 `CONNDLGS_READY`。检查结果为否时可直接继续。结果为是时，要求激活成功、正常退出并写入状态。RAM 镜像没有激活短信发送程序，也未提供数据连接。
+3. `CHERRYUI_DONE` 触发原版滑动教程作业。已有完成标记时，作业自行发出 `SWIPE_TUTORIAL_DONE`。没有标记时，由教程负责完成。`start-desktop` 在 pre-start 发起原版会话总线调用，保证切换用户时仍是 Upstart 的直接子进程。收到成功答复后，post-start 才能写入标记、发出 `DESKTOP_VISIBLE` 和 `desktop_visible` 信号。
+4. 未修改的 `base-boot-done` 作业同时要求 `LOAD_LAUNCHER_DONE`、`DESKTOP_VISIBLE` 和 `NETWORK_APPS_STARTED`。它先发出系统总线信号 `base_boot_done`，再发出 `BASE_BOOT_DONE`。两个原版系统作业所用的 root 连接只允许总线握手和这两个信号。验收对照启动器原始 PID 核实唯一一次 `SIGUSR1` 送达。包括离线反馈回放在内，所有首启模式都只由该事件触发放行。
+
+原版启动器在开机模式下暂不初始化缓存，重建 booster 时也不等待。进入 Home 后继续保持开机模式，便签虽在 256 毫秒内打开，Maliit 却没有映射键盘窗口。上一批随网络应用组完成退出开机模式后，原版待机队列中浏览器的启动请求又让便签等了 4.20 秒，超过原有 3.9 秒时限。降低 CPU 负载阈值没有解决排队问题，已撤销。
+
+首启流程锁定 121 个原版文件，其中 40 个随可执行文件扩展包加载。17 张教程原图共 344,026 字节，沿用桌面资源包传输，原有摘要和路径保持不变。只有首启镜像允许这个额外目录。QML 保留在 RAM 盘内，继续遵守 60,500,000 字节的启动镜像上限。离线传感器检查从桌面标记出现时开始，保留五秒观察期，让合成器的两个方向角都可供核对。在线长时观察仍从会话开始。
 
 已配置会话有两处经过校验的私有绑定挂载。`nokia.conf` 仅省略预启动时会把取景窗口带到 Home 前面的 `camera-ui`。`com.nokia.browser.service` 给这次待机请求的原版 invoker 增加 `--respawn 0`，使下一个 M booster 无需等待即可启动。两份原文件与所有程序保持原样。离线回放要求严格按序派发两个服务、通话记录、Fenix、通讯录、日历、浏览器和用户打开的便签。后续需单独复查相机预启动。
 
-新用户在线测试先校验 Home 信号图标，再用 X 焦点和活动窗口进程核对全屏向导接管。向导遮挡状态栏时，要求被遮挡的 20 × 20 区域为纯黑，隐藏的两条状态栏图像保留射频切换前最后一次真实信号读数对应的图标。该读数可能在 Home 首次采样后变化。X 属性中的图像句柄必须与持有 `com.meego.core.MStatusBar` 的原版 Sysuid 进程返回值一致。掉网和重新注册期间仍检查实体射频、CSNet 和原版客户端。仅已配置的在线测试能验收完整的三次可见图标变化。
+在线观测等待当前首启步骤激活或收到启动器回执后，再执行受控掉网与重新注册。核对活动窗口与 X 焦点是否同属对应的原版进程。根窗口的共享图像句柄须与持有 `com.meego.core.MStatusBar` 的原版 Sysuid 返回值一致。应用遮挡状态栏时仍需核对原版蜂窝客户端和基带。仅已配置会话可验收 Home 的三次可见图标变化。
 
 `libmemnotifyqt` 同时读取 `default.mn` 和 `applifed.mn`。固定内核使用 cgroup v2，没有 N9 的 v1 事件接口和独立的待机应用内存池。Qt booster 子进程仅在 RAM 中提供这两个控制入口。[适配层](memnotify.rs)每 500 毫秒采样一次 `MemTotal - MemAvailable`。两组均用整机数据，容量和用量统一以 KiB 表示以适配 32 位调用方。仅该库对系统容量做有符号校验时也使用同样的 KiB 单位。原版库计算 90% 和 85% 两个阈值。内核将控制管道的多次写入合并交付时，适配层只接受逐字节相同的重复订阅。适配层核对每组 eventfd 和传感器描述符，跨过阈值或退回时发出通知。阈值双向变化由主机测试，真机完成注册不能证明实际低内存时的表现。
 
@@ -263,6 +279,26 @@ PR1.3 收到 `stopping xsession/mcompositor` 后停止输入法。只有合成�
 4. 同步等待插件会卡住桌面启动。该轮原版 init 已启动八个早期服务，未返回图像。改为启动桌面时异步接收请求，最迟在原有欢迎检查时等待 1,200 毫秒。核对原版信号回执，保留原来的动画时间窗口。
 5. 接入插件并异步接收后，首次完整卷回放多派发了一次图库启动请求。第二个进程拥有总线名并显示两张照片。相同代码的一次独立回放通过。未确认第一个进程未取得服务名的原因，保留单次冷启动的验收规则。
 6. 反馈回放中，首次检查插件请求已晚至 Home 进程交接。对端身份匹配，但回执失败，欢迎信号缺失。修正后在各个桌面任务交接前后都非阻塞检查请求，并由 Rust 记录发送结果。任何回执失败都禁止重发。原有 3 秒套接字超时、欢迎信号时限和动画检查不变。
+
+## 2026 年 12 月 30 日 6T 真机桌面启动验收
+
+以下是接续下方首启批次的 Linux 7.3.9 临时 RAM 专项。带加号的时间以 `NETWORK_APPS_STARTED` 为起点，时间戳分辨率为 10 毫秒。启动器时间记录发送请求，另用 pidfd 回执核对信号确实送达同一进程。
+
+| 会话 | 实测结果 |
+| --- | --- |
+| 已配置，离线反馈 | 运营商 +30 毫秒，Cherry +50 毫秒，教程 +70 毫秒，`DESKTOP_VISIBLE` +100 毫秒，`BASE_BOOT_DONE` +120 毫秒，启动器请求 +130 毫秒。两次亮度刷新均有内容，8 张画面和 14 次回读通过。便签 1257 毫秒进入前台，手机 90 秒返回。 |
+| 已配置，在线 | 运营商 +30 毫秒，Cherry +50 毫秒，教程 +70 毫秒，`DESKTOP_VISIBLE` +110 毫秒，`BASE_BOOT_DONE` 和启动器请求 +130 毫秒。Home 可见图标、两条状态栏图像和原版蜂窝客户端一起从 4 格降至 0 格、再恢复至 5 格。基带在切换后 834 毫秒报告掉网，恢复指令后 2166 毫秒报告重新注册。 |
+| 全新首启 | `NETWORKS_STARTED` 后 20 毫秒，`mstartup` 首次激活调用完成。向导持有焦点，Cherry 保持预启动。未发出 `MSTARTUP_DONE`，网络应用组未启动。 |
+| Cherry | 原版检查器返回 `yes`。运营商作业在 +30 毫秒时结束，连接对话框此前已经就绪。首次激活调用在 +50 毫秒时成功返回。Ovi Startup 持续持有焦点，没有发出 `CHERRYUI_DONE`，也没有启动教程。 |
+| 滑动教程 | 原版检查器决定跳过 Cherry。应用组完成 50 毫秒后收到 `CHERRYUI_DONE`。Upstart、`com.nokia.swipe-tutorial`、QtDeclarative 进程和 854 × 480 前台窗口归属一致。教程停留在前台，没有发出 `SWIPE_TUTORIAL_DONE`。 |
+
+各在线会话持续 301 至 302 秒，蓝牙控制器保持上电，ICD2 保持断开。首启界面遮住状态栏时，核对隐藏的两条图像仍与最初注册时的信号一致，遮挡区域为纯黑。只有 Home 会话计入三次可见图标验收。五次会话都正常停止了 88 个作业，通过原文件和硬件检查，返回后两个槽位均未变化。
+
+保留失败记录。撤掉提前激活 Home 的调用后，离线回放起初还在等 Cell UI 下方出现桌面。随后多出的一层 shell 使用户身份交接无法通过直接子进程检查。修正后，系统总线又拒绝了原版 root 作业发信。教程在获得确切的会话总线名称 `com.nokia.swipe-tutorial` 之前未能映射窗口。离线短时传感器检查和桌面刷新也曾在 Home 提供方向和画面之前开始。五秒传感器观察现在从桌面标记出现时开始。两次亮度刷新从 Home 首次提交画面时起算，最早分别在 350 毫秒和 1900 毫秒触发。保留原时限和像素检查。
+
+主机公开套件运行 1034 项，3 项依赖私有原文件的测试按预期跳过。带原版文件系统的专项覆盖这些测试，498 项全部通过。Upstart 的 25 项 Rust 测试分别在普通、首启和全新用户配置下通过。另有 12 份早期真机采集通过离线复核。
+
+四个起点分别使用独立的 RAM 会话。未代用户完成向导、登录账号、发送激活短信或执行教程手势。已配置分支由原版检查既有完成记录。用户亲自确认后连续走完整条链、肉眼可见性、真实触摸、常驻启动和完整 L4 均待单独验收。
 
 ## 2026 年 12 月 30 日 6T 真机首启与网络应用
 
@@ -539,4 +575,4 @@ PR1.3 收到 `stopping xsession/mcompositor` 后停止输入法。只有合成�
 
 ## 下一批
 
-若图库再次重复派发，先根据已有跟踪中的退出码或信号和名称变化缩小故障范围，再决定是否需要调整驱动。受控射频切换已覆盖原版状态栏。射频保持在线时的自然失网、漫游和已有客户端逐条收到的信号仍需单独取证。原版 `xsession/group-networks` 收到 `DEVICE_LOCK_DONE` 后依次请求启动 `bluetoothd` 和 `icd2`，即使启动失败也会在一秒后发出 `NETWORKS_STARTED`。网络组已分别检查服务归属和实际连接状态。首启实验后，沿 `NETWORK_APPS_STARTED` 跟踪运营商启动步骤。向导交互和用户确认更换语言仍需单独验收。区分调制解调器未就绪、无卡和需要 PIN 三种状态。离线回放继续隔离蜂窝激活。核对两条总线上的按需激活及依赖客户端。另行验证 Xorg、Home 故障，以及渲染或打字过程中的恢复。保留当前默认启动和全部异常退出记录。完整 `INIT_DONE`、锁码输入、首启和关机充电均待单独验收。
+若图库再次重复派发，先根据已有跟踪中的退出码或信号和名称变化缩小故障范围，再决定是否需要调整驱动。受控射频切换已覆盖原版状态栏。射频保持在线时的自然失网、漫游和已有客户端逐条收到的信号仍需单独取证。原版 `xsession/group-networks` 收到 `DEVICE_LOCK_DONE` 后依次请求启动 `bluetoothd` 和 `icd2`，即使启动失败也会在一秒后发出 `NETWORKS_STARTED`。网络组已分别检查服务归属和实际连接状态。下一步沿 `BASE_BOOT_DONE` 跟踪第三方应用组、`EXT_APPS_STARTED` 和 `INIT_DONE`。向导交互和用户确认更换语言仍需单独验收。区分调制解调器未就绪、无卡和需要 PIN 三种状态。离线回放继续隔离蜂窝激活。核对两条总线上的按需激活及依赖客户端。另行验证 Xorg、Home 故障，以及渲染或打字过程中的恢复。保留当前默认启动和全部异常退出记录。完整 `INIT_DONE`、锁码输入、首启和关机充电均待单独验收。

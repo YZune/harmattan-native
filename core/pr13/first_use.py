@@ -1,12 +1,14 @@
 """Original PR1.3 first-use and network application inputs, including ELF dependencies."""
 
+from . import desktop_boot
+
 ACTIVATION = 'usr/share/dbus-1/services/org.freedesktop.Telepathy.MissionControl5.service'
 WIZARD = 'xsession/mstartup'
 START = 'xsession/ui-startup/start-suw'
 GROUP = 'xsession/group-nw-apps'
 FEED = 'xsession/feedengine'
 SESSION_NAMES = (
-    'com.nokia.mstartup', 'com.meego.msyncd', 'com.nokia.conndlgs.launch',
+    *desktop_boot.CHERRY_NAMES, desktop_boot.TUTORIAL_NAME, 'com.nokia.mstartup', 'com.meego.msyncd', 'com.nokia.conndlgs.launch',
     'org.freedesktop.Telepathy.MissionControl5', 'org.freedesktop.Telepathy.AccountManager',
     'org.freedesktop.Telepathy.ChannelDispatcher', 'com.nokia.asdbus',
     'com.nokia.omb', 'com.ovi.mb.notifications',
@@ -145,7 +147,7 @@ INPUTS = {
         ('/usr/share/mstartup/mstartup.conf', 53, '1f3fb71a45c5060b339a40056bd857616cf599cd9f1a8dc260781def9b27e95e'),
     'usr/share/themes/base/meegotouch/mstartup/style/mstartup.css':
         ('/usr/share/themes/base/meegotouch/mstartup/style/mstartup.css', 4888, 'dd9a8af40093e5e1a1d50db2769c4220345476cb8aae0d4f50f3ac0ad8fc32d7'),
-}
+} | desktop_boot.INPUTS
 LATE = {k: dict(size=size, sha256=h) for k, (_, size, h) in INPUTS.items()
         if not k.startswith(('etc/', 'usr/share/'))}
 EXTRA_BYTES = sum(pin['size'] for pin in LATE.values())

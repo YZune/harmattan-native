@@ -799,7 +799,13 @@ extern long offline_step(struct offline_startup *, long, const unsigned char *, 
 static unsigned long flight_dialog(void) {
     Window r, parent, *children;
     unsigned count;
-    if (front != DESKTOP || !win[DESKTOP] || guard.window || guard.switching ||
+    int home = front == DESKTOP && win[DESKTOP];
+#ifdef PR13_SETUP
+    /* Until start-desktop activates the original Home there may be no
+     * ordinary application window below the stock flight dialog. */
+    home |= front == EMPTY && !win[DESKTOP];
+#endif
+    if (!home || guard.window || guard.switching ||
         !XQueryTree(d, root, &r, &parent, &children, &count))
         return 0;
     unsigned long pid = 0;

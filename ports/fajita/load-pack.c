@@ -88,6 +88,9 @@ static int retail_file(const char *path) {
 static int resource_file(const char *path) {
     static const char *const dirs[] = {"/usr/share/fonts/", "/usr/share/l10n/", "/usr/share/mlocale/",
                                        "/usr/share/themes/", "/usr/share/userguide/",
+#ifdef PR13_SETUP
+                                       "/usr/share/swipe-tutorial/images/",
+#endif
                                        "/opt/rovio/angrybirdsfreemagic/data/"};
     for (unsigned i = 0; i < sizeof dirs / sizeof dirs[0]; ++i)
         if (!strncmp(path, dirs[i], strlen(dirs[i])))

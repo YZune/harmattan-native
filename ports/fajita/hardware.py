@@ -320,10 +320,15 @@ def descriptor(wire, records):
     return data.encode('ascii')
 
 
-def desktop_resources(tree, sources, *, game=True):
+def desktop_resource_dirs(game, setup):
+    dirs = GAME_RESOURCE_DIRS if game else RESOURCE_DIRS
+    return dirs + ('usr/share/swipe-tutorial/images/',) if setup else dirs
+
+
+def desktop_resources(tree, sources, *, game=True, setup=None):
     """Move only original regular data files. Keep the pre-loader MPI logo local."""
     result = {}
-    dirs = GAME_RESOURCE_DIRS if game else RESOURCE_DIRS
+    dirs = desktop_resource_dirs(game, setup)
     for name in sorted(sources):
         if name.startswith(dirs) and name not in retail_ui.DESKTOP_FILES:
             item = tree.rows[name]
@@ -334,10 +339,10 @@ def desktop_resources(tree, sources, *, game=True):
     return result
 
 
-def check_resources(tree, resources, sources, *, game=False):
+def check_resources(tree, resources, sources, *, game=False, setup=None):
     """Only the initramfs supplies paths. The payload is a flat stream of file contents."""
     require(isinstance(resources, dict) and resources, 'empty resource list')
-    dirs = GAME_RESOURCE_DIRS if game else RESOURCE_DIRS
+    dirs = desktop_resource_dirs(game, setup)
     for name, pin in resources.items():
         parent = name.rpartition('/')[0]
         require(name.startswith(dirs) and valid_name(name) and len(name) <= 254 and
@@ -593,7 +598,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
            board_check=None, game=False, archived_graphics=False, upstart_feedback=False, setup=None):
     if resources is not None:
         require(info and info.get('mcompositor') and sources, 'resources require the original desktop')
-        check_resources(tree, resources, sources, game=game)
+        check_resources(tree, resources, sources, game=game, setup=setup)
     init = tree.resolve('init')
     if info is None:
         require(BOOT not in tree.rows and b'/bin/load-pack' not in init and

@@ -43,6 +43,22 @@ class Hardware(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hw.check_resources(tree, {name: resources[name] | wrong}, sources)
 
+    def test_only_setup_can_move_the_tutorial_images_to_the_resource_pack(self):
+        tree = image.Tree()
+        name = 'usr/share/swipe-tutorial/images/dropshadow.png'
+        qml = 'usr/share/swipe-tutorial/Main.qml'
+        for path in (name, qml):
+            tree.file(path, b'data')
+        sources = {k: dict(sha256=image.sha(b'data'), source='/'+k) for k in (name, qml)}
+        self.assertEqual(hw.desktop_resources(tree, sources), {})
+        resources = hw.desktop_resources(tree, sources, setup='tutorial')
+        self.assertEqual(list(resources), [name])
+        self.assertEqual(hw.permissions(name), 0o644)
+        tree.rows.pop(name)
+        with self.assertRaises(ValueError):
+            hw.check_resources(tree, resources, sources)
+        hw.check_resources(tree, resources, sources, setup='tutorial')
+
     def test_hardware_bridge_and_independent_shader(self):
         import verify
         prefix = (b'/xl/lib/libvulkan_freedreno.so\0GPU device=630 backend=turnip compare=exact\0'

@@ -465,6 +465,10 @@ def assemble(args, stack):
             flags.append('-DPR13_SETUP=1')
             if setup == 'fresh':
                 flags.append('-DPR13_FRESH=1')
+            elif setup in ('cherry', 'tutorial'):
+                flags.append('-DPR13_PENDING=1')
+            if wcn == 'online':
+                flags.append(f'-DPR13_SETUP_HANDOFF="{upstart.SETUP_HANDOFF[setup]}"')
         if bluetooth:
             flags.append('-DPR13_BLUETOOTH=1')
         if graphics_recovery:
@@ -731,7 +735,7 @@ def assemble(args, stack):
             panel_state=True, haptics=bool(haptics), nl80211=probe == 'wlancond',
             kernel_power=False, bt_stack=bool(bt_modules), bluetooth=bluetooth)
         if args.hardware:
-            resources = hardware.desktop_resources(tree, retail.origins) if retail_mode else None
+            resources = hardware.desktop_resources(tree, retail.origins, setup=setup) if retail_mode else None
             staged = scratch/'image'
             staged.mkdir(mode=0o700)
             extra = hardware.pack(tree, staged, False, args.session_seconds,
@@ -899,8 +903,9 @@ def main(argv=None):
                         help='test timed, policy-cfd, qmkeyd and OHM respawn and original key client delivery')
     parser.add_argument('--pr13-graphics-recovery', action='store_true',
                         help='exercise supervised compositor and keyboard restart before the keyboard replay')
-    parser.add_argument('--pr13-setup', choices=('fresh', 'configured'),
-                        help='run retail first use in RAM, fresh or with a configured test fixture')
+    from upstart import SETUP_MODES
+    parser.add_argument('--pr13-setup', choices=SETUP_MODES,
+                        help='resume PR1.3 UI startup at a selected first-use step in temporary RAM')
     parser.add_argument('--pr13-networks', type=Path, metavar='DIR',
                         help='add group-networks with Bluetooth core modules exported by build_linux739.py')
     parser.add_argument('--pr13-bluetooth', action='store_true',
