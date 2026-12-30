@@ -679,6 +679,11 @@ static int user_service(int argc, char **argv) {
             execl(argv[1], argv[1], i == UP_BLUEZ ? "-n" : "-l2", (char *)NULL);
             return 127;
         }
+        if (i == UP_TONE) {
+            /* The retail no-MCC branch, without a SIM identity read. */
+            execl(argv[1], argv[1], "-b", "100", "-r", "20", (char *)NULL);
+            return 127;
+        }
         if (i == UP_CONTEXT) {
             execl(argv[1], argv[1], "-c", "/etc/pcfd.conf", (char *)NULL);
             return 127;

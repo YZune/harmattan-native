@@ -12,9 +12,7 @@ static pid_t music_index;
 #endif
 
 #ifdef PR13_UPSTART
-#ifdef PR13_SETUP
 int up_welcomed(void) { return mpi_welcome != 0; }
-#endif
 
 void up_session_checks(void) {
 #if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
@@ -38,6 +36,8 @@ static void start_session_jobs(void) {
         say("UP session=failed\n");
         return;
     }
+    process_report(up_owners[UP_TONE], "ToneGenerator", "libpulse-mainloop-glib.so.0");
+    process_report(up_owners[UP_MCE], "AudioRouting", "libaudiorouting.so");
     process_report(up_owners[UP_CSD], "Cellular", "libcsd-sim1.so");
     process_report(up_owners[UP_CSD], "CellularNetwork", "libcsd-csnet.so");
     process_report(up_owners[UP_SSC], "ModemState", "libisi.so.1");
@@ -46,9 +46,6 @@ static void start_session_jobs(void) {
 #if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
     process_report(up_owners[UP_SSC], "SSCDriver", "libfajita-ssc.so");
     process_report(up_owners[UP_CSD], "UIM", "libfajita-uim.so");
-#endif
-#ifndef PR13_SETUP
-    up_session_checks();
 #endif
     process_report(up_owners[UP_CELL], "CellUI", "libcellular-qt.so.1");
     process_report(up_owners[UP_DEVLOCK], "DeviceLock", "libMssfCryptoQt.so.0");

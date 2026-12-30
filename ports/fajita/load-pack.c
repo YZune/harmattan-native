@@ -92,6 +92,9 @@ static int retail_file(const char *path) {
 static int resource_file(const char *path) {
     static const char *const dirs[] = {"/usr/share/fonts/", "/usr/share/l10n/", "/usr/share/mlocale/",
                                        "/usr/share/themes/", "/usr/share/userguide/",
+#ifdef PR13_UPSTART
+                                       "/usr/share/sounds/ui-tones/", "/usr/share/sounds/ring-tones/",
+#endif
 #ifdef PR13_SETUP
                                        "/usr/share/swipe-tutorial/images/",
 #endif

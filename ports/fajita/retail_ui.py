@@ -562,7 +562,8 @@ def client_owners(text, roles):
     for role, (program, module) in roles.items():
         lines = re.findall(rf'^PROCESS {role} (.*)$', text, re.M)
         gui = int(program != xserver.SERVER and role not in device_mode.CLIENTS and
-                  role not in sensors.CLIENTS and role not in feedback.CLIENTS and role not in
+                  role not in sensors.CLIENTS and role not in feedback.CLIENTS and
+                  program != 'usr/bin/ngfd' and role not in
                   ('ScreenService', 'Store', 'Freedreno', 'AppGLHub', 'Policy', 'KeyService', 'PolicyContext'))
         boosted_app = program in launcher.ALL_APPS
         executable = launcher.DAEMON if boosted_app else program

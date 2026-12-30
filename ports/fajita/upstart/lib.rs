@@ -53,29 +53,30 @@ fn only_explicit_worker_exits_request_power() {
     }
 }
 
-const SERVICES: usize = 35 + cfg!(daily) as usize;
+const SERVICES: usize = 37 + cfg!(daily) as usize;
 const INIT: usize = SERVICES;
-const CLIPBOARD: usize = 23;
+const CLIPBOARD: usize = 24;
 const XORG: i32 = 3;
 const OHM: i32 = 6;
-const CSD: usize = 8;
+const PULSE: usize = 8;
+const CSD: usize = PULSE + 1;
 const SSC: usize = CSD + 1;
-const TIMED: i32 = 10;
-const THEME: i32 = 11;
-const CONTEXT: i32 = 12;
-const LAUNCHER: i32 = 13;
-const COMPOSITOR: i32 = 14;
-const SYSTEM_UI: i32 = 15;
-const KEYS: i32 = 16;
-const KEYBOARD: i32 = 17;
-const HOME: i32 = 18;
-const FIFO: usize = 26;
+const TIMED: i32 = 11;
+const THEME: i32 = 12;
+const CONTEXT: i32 = 13;
+const LAUNCHER: i32 = 14;
+const COMPOSITOR: i32 = 15;
+const SYSTEM_UI: i32 = 16;
+const KEYS: i32 = 17;
+const KEYBOARD: i32 = 18;
+const HOME: i32 = 19;
+const FIFO: usize = 27;
 const FEED: usize = FIFO - 1;
-const DEVLOCK: usize = 27;
-const CELL: usize = 28;
-const PLAYER: i32 = 32;
+const DEVLOCK: usize = 28;
+const CELL: usize = 29;
+const PLAYER: i32 = 34;
 const NETWORKS: usize = PLAYER as usize + 1;
-const FEEDBACK: core::ops::RangeInclusive<i32> = CELL as i32 + 1..=PLAYER - 1;
+const FEEDBACK: core::ops::RangeInclusive<i32> = CELL as i32 + 2..=PLAYER - 1;
 
 #[cfg(any(test, pr13_setup))]
 // Forward only the parameters used by the retail jobs. A respawn
@@ -269,6 +270,55 @@ fn key_sample(
         wait(25);
     }
     false
+}
+
+// The private hardware pipe reports the native socket peer only after
+// the monitor, PCM worker and card have delivered a complete block.
+fn mix_event(previous: i32, line: &[u8]) -> i32 {
+    if line.starts_with(b"AUDIO monitor_exit=") || line.starts_with(b"AUDIO fifo=0") {
+        return -1;
+    }
+    let Some(data) = line.strip_prefix(b"AUDIO pr13=") else {
+        return previous;
+    };
+    let parse = |v: &[u8]| {
+        core::str::from_utf8(v)
+            .ok()?
+            .parse::<i32>()
+            .ok()
+            .filter(|v| *v > 1)
+    };
+    let mut fields = data.split(|b| *b == b' ');
+    let mut record = || {
+        let pid = parse(fields.next()?)?;
+        let monitor = parse(fields.next()?.strip_prefix(b"monitor=")?)?;
+        let worker = parse(fields.next()?.strip_prefix(b"worker=")?)?;
+        (previous == 0
+            && fields.next().is_none()
+            && pid != monitor
+            && pid != worker
+            && monitor != worker)
+            .then_some(pid)
+    };
+    record().unwrap_or(-1)
+}
+
+#[test]
+fn sound_needs_one_complete_mix_and_live_workers() {
+    let ready = b"AUDIO pr13=75 monitor=79 worker=80";
+    assert_eq!(mix_event(0, ready), 75);
+    assert_eq!(mix_event(75, b"AUDIO server=1 fifo=1"), 75);
+    assert_eq!(mix_event(75, ready), -1);
+    assert_eq!(mix_event(-1, ready), -1);
+    for bad in [
+        b"AUDIO pr13=75 monitor=79 worker=79".as_slice(),
+        b"AUDIO pr13=1 monitor=79 worker=80",
+        b"AUDIO pr13=75 monitor=79",
+        b"AUDIO monitor_exit=3",
+        b"AUDIO fifo=0 errno=11",
+    ] {
+        assert_eq!(mix_event(0, bad), -1);
+    }
 }
 
 // The original ohm-session-agent announces the session at second-scale
@@ -657,7 +707,6 @@ fn sample(
 // The load queue and the video run concurrently. Inspect the already
 // prestarted clients on the first poll after welcome, while the video
 // is playing. Never re-enter the subprocess runner from poll_indicator.
-#[cfg(any(test, pr13_setup))]
 fn check_welcome(pending: &mut bool, welcomed: bool, check: impl FnOnce()) {
     if *pending && welcomed {
         *pending = false;
@@ -758,9 +807,8 @@ mod native {
         fn up_scan(rows: &mut Snapshot) -> i32;
         fn up_report(label: *const c_char, rows: &Snapshot, count: usize);
         fn up_wait(ms: u32);
-        #[cfg(pr13_setup)]
+        fn up_audio_poll();
         fn up_welcomed() -> i32;
-        #[cfg(pr13_setup)]
         fn up_session_checks();
         fn up_fault(slot: i32, pid: i32) -> i32;
         fn up_key_ready() -> i32;
@@ -933,21 +981,34 @@ mod native {
         len > 0 && running(group.to_bytes(), &response[..len as usize])
     }
 
+    use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
+    static MIX: AtomicI32 = AtomicI32::new(0);
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn up_audio_event(line: *const c_char) {
+        // SAFETY: event_byte supplies one complete NUL-terminated line
+        // on the same worker thread as observe().
+        let data = unsafe { CStr::from_ptr(line) }.to_bytes();
+        MIX.store(mix_event(MIX.load(Relaxed), data), Relaxed);
+    }
+
     fn observe(label: &CStr, count: usize, polls: u32) -> bool {
-        #[cfg(pr13_setup)]
         let mut pending = label == c"session";
         if let Some(rows) = sample(
             polls,
             // SAFETY: synchronous calls on the desktop worker. up_scan
             // holds no pointer after return.
             |rows| unsafe {
-                #[cfg(pr13_setup)]
                 check_welcome(&mut pending, up_welcomed() == 1, || up_session_checks());
+                if label == c"devices" {
+                    up_audio_poll();
+                }
                 up_scan(rows) == 1
             },
             |rows| {
                 // The load queue can finish before the introductory movie does.
-                rows.matches(count, label == c"session")
+                (label != c"devices" || MIX.load(Relaxed) == rows.owners[PULSE].inner)
+                    && rows.matches(count, label == c"session")
                     && (label != c"final"
                         || if cfg!(pr13_wireless) {
                             rows.owners[NETWORKS + 1].inner > 1
@@ -1480,19 +1541,19 @@ mod tests {
             outer: 89,
             inner: 8,
         };
-        assert!(!s.playing(28));
+        assert!(!s.playing(29));
         s.owners[PLAYER as usize] = player;
         let reader = s.owners[FIFO];
         s.owners[FIFO] = Owner::default();
-        assert!(!s.playing(28));
+        assert!(!s.playing(29));
         s.owners[FIFO] = reader;
-        assert!(s.playing(28));
-        assert!(!s.playing(27));
+        assert!(s.playing(29));
+        assert!(!s.playing(28));
         let wrong = Owner::default();
-        for slot in [CSD, SSC, DEVLOCK] {
+        for slot in [PULSE, CSD, SSC, DEVLOCK] {
             let provider = s.owners[slot];
             s.owners[slot] = wrong;
-            assert!(!s.playing(28));
+            assert!(!s.playing(29));
             s.owners[slot] = provider;
         }
         let feed = s.owners[FEED];
@@ -1501,7 +1562,7 @@ mod tests {
         }
         let cell = s.owners[CELL];
         s.owners[CELL] = wrong;
-        assert!(s.playing(28)); // Cell UI follows Home and DESKTOP_READY.
+        assert!(s.playing(29)); // Cell UI follows Home and DESKTOP_READY.
         assert!(!s.matches(CELL + 1, true));
         s.owners[CELL] = cell;
         assert!(s.matches(CELL + 1, true));
@@ -1590,7 +1651,7 @@ mod tests {
             [4, 3, 1, 2]
         );
         for slot in 0..SERVICES as i32 {
-            let allowed = matches!(slot, 3 | 11 | 13..=15 | 17 | 18 | 29..=32);
+            let allowed = matches!(slot, 3 | 12 | 14..=16 | 18 | 19 | 31..=34);
             assert_eq!(up_client(slot, slot as u8, 15, 0, 0), i32::from(allowed));
             assert_eq!(up_client(slot, slot as u8 + 1, 15, 0, 0), 0);
             assert_eq!(up_client(slot, slot as u8, 1, 0, 0), 0);

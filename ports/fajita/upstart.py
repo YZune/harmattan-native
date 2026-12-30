@@ -8,7 +8,7 @@ import stat
 from image import require, sha
 import linux739
 import startup_audio
-from core.pr13 import desktop_boot as boot, upstart as original
+from core.pr13 import audio, desktop_boot as boot, upstart as original
 
 SERVICES = {
     'gconfd': ('GConf', '/usr/lib/gconf2/gconfd-2'),
@@ -91,6 +91,23 @@ HAL_JOBS = {
     'sscd': ('ModemState', '/usr/sbin/sscd'),
     **dict(list(CELL_JOBS.items())[8:]),
 }
+# Older reports have no audio jobs. Keep their slot order for offline checks.
+AUDIO_JOBS = {
+    **dict(list(HAL_JOBS.items())[:8]),
+    audio.PULSE: ('SoundServer', '/usr/bin/pulseaudio'),
+    **dict(list(HAL_JOBS.items())[8:]),
+    audio.TONE: ('ToneGenerator', '/usr/bin/tonegend'),
+}
+
+
+def supervised_audio(meta):
+    # Old image receipts contain neither job. A partial handoff is invalid.
+    jobs = audio.JOBS.keys() & meta.get('sources', {}).keys()
+    require(not jobs or (jobs == audio.JOBS.keys() and meta.get('upstart') in HAL_MODES),
+            'incomplete Upstart audio jobs')
+    return bool(jobs)
+
+
 LOCK_ORIENTATION = 'usr/lib/libfajita-lock-orientation.so'
 LOCK_UI = 'usr/lib/devicelock/liblockui.so'
 LAUNCHES = {
@@ -149,6 +166,10 @@ def select(retail, *, hal=True, networks=False, setup=None, wireless=False):
             retail.include('/'+path, executable=path == 'usr/bin/eapd')
     for path in original.NETWORK_INPUTS if networks else ICD_INPUTS if wireless else ():
         retail.include('/'+path, executable=path.startswith('usr/sbin/'))
+    if hal:
+        for path in audio.JOBS | audio.DAEMONS:
+            retail.include('/'+path, executable=path.startswith('usr/'))
+        retail.include(audio.MAINLOOP_SOURCE[0], audio.MAINLOOP, executable=True)
     for path in original.HAL_INPUTS if hal else ():
         retail.include('/'+path, executable=path.startswith('usr/sbin/') or path.endswith('.so'))
     for path in original.CELL_INPUTS if hal else ():
@@ -324,14 +345,37 @@ def csd_script(data, *, modem=False):
     return start+pid+prepare+console+launch
 
 
-def hal_jobs(result, job):
+def audio_jobs(result, job):
+    # Keep the original restart limits. The N9 pre-start script, Aegis,
+    # global reboot and SIM identity lookup have no role on this adapter.
+    pulse = list(original.lines(job(audio.PULSE)))
+    tone = list(original.lines(job(audio.TONE)))
+    life = ('start on ', 'stop on ', 'respawn', 'nice ', 'oom ')
+    server = [s for s in pulse if s.startswith(life)]
+    generator = [s for s in tone if s.startswith(life)]
+    require(server == ['stop on core_shutdown', 'respawn', 'respawn limit 3 300', 'oom -2'] and
+            any(s.startswith('exec /usr/bin/pulseaudio --system ') for s in pulse) and
+            generator == ['start on cellmo-sim-ready', 'stop on stopping xsession or cellmo-sim-ready',
+                          'nice 5', 'respawn', 'respawn limit 3 300', 'oom -1'] and
+            'exec /usr/bin/tonegend $signal_option -b 100 -r 20 > /dev/null' in tone, 'changed sound jobs')
+    result[audio.PULSE] = (COMMON+'\n'.join(server)+'\n'
+                           'exec /usr/bin/pulseaudio --system -n -F /etc/pulse/fajita.pa -p /lib '
+                           '--daemonize=no --use-pid-file=no --high-priority=no --realtime=no '
+                           '--disallow-module-loading=yes --disallow-exit=yes --log-target=stderr\n')
+    result[audio.TONE] = COMMON+'\n'.join(generator)+'\nexec /init /usr/bin/tonegend\n'
+
+
+def hal_jobs(result, job, sound):
     lines = list(original.lines(job('group-hal')))
+    starts = (['start pulseaudio'] if sound else []) + ['start csd', 'start sscd']
     require('start on started stserver-normal' in lines and 'stop on core_shutdown' in lines and
-            [line for line in lines if line in ('start csd', 'start sscd')] == ['start csd', 'start sscd'],
+            [line for line in lines if line in starts] == starts,
             'changed HAL group')
     # Both original groups follow the same stserver-normal event.
     result['group-hal'] = (COMMON+DEVICE_TRIGGER+
-                           'post-start script\n  start csd\n  start sscd\nend script\n')
+                           'post-start script\n  '+'\n  '.join(starts)+'\nend script\n')
+    if sound:
+        audio_jobs(result, job)
     for name in ('csd', 'sscd'):
         source = list(original.lines(job(name)))
         lifecycle = [line for line in source if line.startswith(
@@ -457,17 +501,22 @@ BOOT_EVENTS = {
 }
 
 
+def load_queue(data, sound):
+    requested = list(SERVICES)[1:-1] + ([audio.TONE] if sound else [])
+    selected = [n for n in original.load_order(data) if n in requested]
+    require(selected == requested, 'changed projected launcher order')
+    return ' '.join(n.split('/')[1] for n in selected)
+
+
 def completion_jobs(result, job, scripts, level):
     """Keep PR1.3 event producers and joins inside the Upstart namespace."""
     load = job(LOAD)
-    selected = [n for n in original.load_order(load) if n in SERVICES]
-    require('LOAD_LAUNCHER_DONE' in load and 'start on GROUP_DESKTOP_DONE' in load and
-            selected == list(SERVICES)[1:-1], 'wrong load launcher')
+    require('LOAD_LAUNCHER_DONE' in load and 'start on GROUP_DESKTOP_DONE' in load, 'wrong load launcher')
     # Use the same projected queue as the other RAM replays. Keep the
     # emergency check and the original runlevel and completion body.
     begin = load.index('  /'+original.LAUNCHER)
     end = load.index('  RUNLEVEL=', begin)
-    queue = ' '.join(n.split('/')[1] for n in selected)
+    queue = load_queue(load, audio.TONE in result)
     result[LOAD] = level+load[:begin]+'  /'+original.LAUNCHER+' 0 1 xsession '+queue+'\n'+load[end:]
 
     require('start on NETWORK_APPS_STARTED' in job(boot.START_OPERATOR) and
@@ -831,8 +880,8 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
     bus = job('group-dbus')
     require('start on runlevel [25]' in bus and 'start gconfd' in bus, 'changed runlevel group')
     result['group-dbus'] = COMMON+'start on runlevel [25]\nstop on core_shutdown\npost-start exec /sbin/start gconfd\n'
-    sequence = [n for n in original.load_order(job(LOAD)) if n in SERVICES]
-    require(sequence == list(SERVICES)[1:-1], 'changed projected launcher order')
+    sound = hal and 'etc/init/pulseaudio.conf' in tree.rows
+    sequence = load_queue(job(LOAD), sound)
     require('start xsession/feedengine' in job(NETWORK), 'changed offline feed group')
     # This event describes the actual board handoff. No artificial device
     # lock, network, desktop-visible or init-done signals.
@@ -840,13 +889,13 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
     result['xsession'] = COMMON+'start on fajita-home-started\nstop on core_shutdown\n'
     trigger = COMMON+'start on started xsession\nstop on stopping xsession\n'
     result[LOAD] = (trigger+'task\nexec /'+original.LAUNCHER+' 0 1 xsession '+
-                    ' '.join(n.split('/')[1] for n in sequence)+'\n')
+                    sequence+'\n')
     result[NETWORK] = trigger+'post-start exec /sbin/start xsession/feedengine\n'
     if system:
         system_jobs(result, job, ohm, setup)
     if hal:
         require(cell, 'HAL group requires Cell UI')
-        hal_jobs(result, job)
+        hal_jobs(result, job, sound)
     live_icd = wireless and hal
     if networks or live_icd:
         require(hal and (not wireless or (networks == bluetooth and
@@ -890,6 +939,8 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
         selected.append('mandatory /'+original.FIFO)
     if hal:
         selected += ['mandatorybinary '+HAL_JOBS[name][1] for name in ('csd', 'sscd')]
+    if sound:
+        selected.append('mandatorybinary /usr/bin/pulseaudio')
     if WLAN in result:
         selected.append('mandatorybinary '+WLAN_JOBS[WLAN][1])
     if networks:
@@ -910,7 +961,7 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
         selected += ['mandatorybinary /usr/bin/mstartup-checker', 'mandatorybinary /usr/bin/mstartup']
     selected += ['mandatory /etc/init/'+n+'.conf' for n in result]
     manifest = [line for line in selected if line in mandatory]
-    require(len(manifest) == (64 if WLAN in result else 62 if setup else 53 if networks else 51 if live_icd else 50 if hal else 45 if cell else 39 if fifo else 37 if ohm else 35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
+    require(len(manifest) == 2*sound + (64 if WLAN in result else 62 if setup else 53 if networks else 51 if live_icd else 50 if hal else 45 if cell else 39 if fifo else 37 if ohm else 35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
     return scripts | {ROOT+name+'.conf': value.encode() for name, value in result.items()} | {
         'etc/board-init.conf': ('\n'.join(manifest)+'\n').encode()}
 
@@ -1256,6 +1307,15 @@ def verify(tree, meta):
             inputs |= original.OHM_INPUTS
         if hal:
             inputs |= original.HAL_INPUTS
+            supervised = supervised_audio(meta)
+            for name in (*audio.JOBS, *audio.DAEMONS, audio.MAINLOOP):
+                require((name in tree.rows) == (name in meta['sources']) == supervised,
+                        'inconsistent audio projection '+name)
+            if supervised:
+                inputs |= audio.JOBS | audio.DAEMONS
+                source, digest = audio.MAINLOOP_SOURCE
+                require(meta['sources'].get(audio.MAINLOOP) == dict(source=source, sha256=digest) and
+                        sha(tree.resolve(audio.MAINLOOP)) == digest, 'changed PulseAudio GLib mainloop')
         if managed:
             inputs |= original.WLAN_INPUTS
         if wireless:
@@ -1527,7 +1587,7 @@ def serving_receipt(text, csd, ssc, mce, plugin, status):
             all(f'[OK] Modem {phase} rc=0\n'+reading in text for phase, reading in zip(
                 ('session', 'refresh', 'snapshot', 'final'), (session, *expected[2:]), strict=True)),
             'wrong SSC or CSNet owner, property or readback')
-    order = [text.find(tag) for tag in ('UP end=session', session, plugin, 'FIFO VIDEO_END=', 'MODEM host_check=1',
+    order = [text.find(tag) for tag in (*session_checks(text, session, plugin, False), 'MODEM host_check=1',
              'BASEBAND primary=', 'BASEBAND online=', rows[0][0], 'BASEBAND uim=', expected[2],
              'BASEBAND nas_late=', 'BASEBAND complete=1', expected[3], 'BASEBAND stable=1', rows[-1][0],
              expected[4], 'CELL ')]
@@ -1588,12 +1648,34 @@ def check_wizard_views(text, owners, bars, clients):
             'wrong foreground process or status area')
 
 
-def session_checks(session, plugin, setup):
-    # Check the initial bus clients before VIDEO_END. In setup profiles
-    # the six-service queue may consume most of the movie's running time.
-    if setup:
-        return 'MPI welcome=1 ', session, plugin, 'UP end=session'
-    return 'UP end=session', session, plugin
+def video_before_session(text):
+    return 0 <= text.find('FIFO VIDEO_END=') < text.find('UP init=session ')
+
+
+def bluetooth_prestart(states, owners):
+    """The lock released group-networks while Tonegend was still loading."""
+    group = re.fullmatch(r'start/post-start, \(post-start\) process (\d+)', states[NETWORK_GROUP])
+    config = re.fullmatch(r'start/pre-start, process (\d+)', states[BLUETOOTH])
+    require(group and config and
+            all(states[job] == 'start/running' for job in (*LAUNCHES, LOCK_DONE)) and
+            states[ICD] == states[NETWORK_EVENT] == 'stop/waiting',
+            'incomplete Bluetooth pre-start sequence')
+    parent, child = int(group[1]), int(config[1])
+    require(owners[CELL][1] < parent < child < owners[BLUETOOTH][1] < owners[ICD][1] and
+            not {parent, child}.intersection(pid for _, pid in owners.values()),
+            'invalid Bluetooth pre-start processes')
+    return {NETWORK_GROUP, BLUETOOTH, *LAUNCHES, LOCK_DONE}
+
+
+def session_checks(text, session, plugin, setup):
+    # With Tonegend the load queue can outlast the movie, with or without
+    # setup. The HAL and lock plugin must still be checked before VIDEO_END.
+    end, video = 'UP end=session', 'FIFO VIDEO_END='
+    sound = 'UP owner=session job='+audio.TONE+' ' in text
+    if not setup and not sound:
+        return end, session, plugin, video
+    early_video = sound and video_before_session(text)
+    return 'MPI welcome=1 ', session, plugin, *((video, end) if early_video else (end, video))
 
 
 def cellular_receipt(text, csd, ssc, mce, plugin, status, *, bluetooth=False, wizard=None):
@@ -1663,7 +1745,7 @@ def cellular_receipt(text, csd, ssc, mce, plugin, status, *, bluetooth=False, wi
             '[OK] Lock plugin rc=0\n'+plugin in text and re.findall(r'^CELLULAR .+$', text, re.M) == clients,
             'unexpected cellular report')
     order = [text.find(x) for x in ('MODEM host_check=1', 'BASEBAND online=', rows[0][0],
-             *session_checks(expected[0], plugin, wizard), 'FIFO VIDEO_END=', expected[1], mode[0][0], expected[2], mode[1][0],
+             *session_checks(text, expected[0], plugin, wizard), expected[1], mode[0][0], expected[2], mode[1][0],
              expected[3], 'WCN739 settings=1', 'BASEBAND uim=', expected[4], 'BASEBAND complete=1',
              expected[5], 'BASEBAND stable=1', rows[-1][0], expected[6], 'CELL ')]
     require(min(order) >= 0 and order == sorted(order), 'wrong Cell UI or network sequence')
@@ -1746,13 +1828,13 @@ def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellula
                     wizard = home, front, owners[SYSUI][1]
                 return cellular_receipt(text, csd, ssc, mce, plugin, status, bluetooth=bluetooth, wizard=wizard)
             return serving_receipt(text, csd, ssc, mce, plugin, status)
-        order = [text.find(tag) for tag in ('UP end=session', session, plugin, 'FIFO VIDEO_END=', 'MODEM host_check=1',
+        order = [text.find(tag) for tag in (*session_checks(text, session, plugin, False), 'MODEM host_check=1',
                  'BASEBAND primary=', 'BASEBAND uim=', 'BASEBAND nas_late=', 'BASEBAND complete=1',
                  snapshot, 'BASEBAND stable=1', final, 'CELL ')]
         require(min(order) >= 0 and order == sorted(order), 'unexpected SIM observation window')
         return dict(sim='Ok', modem='online', registered=True, csnet=False, radios=3, plugin='LockUIPlugin')
     if ram:
-        order = [text.find(label) for label in (*session_checks(session, plugin, setup), 'FIFO VIDEO_END=', final, 'CELL ')]
+        order = [text.find(label) for label in (*session_checks(text, session, plugin, setup), final, 'CELL ')]
         require(min(order) >= 0 and order == sorted(order) and
                 not re.search(r'^WM (?:flight_decline|sim_banner_ms)=', text, re.M) and
                 bool(re.search(r'^UI_TEST ', text, re.M)) == power,
@@ -1761,7 +1843,7 @@ def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellula
     prompt = once('WM flight_decline=', rf'{cell} ms=(\d+)')
     delay = int(prompt[1])
     banner = int(once('WM sim_banner_ms=', r'(\d+)')[1])
-    order = [text.find(label) for label in (*session_checks(session, plugin, setup), 'FIFO VIDEO_END=',
+    order = [text.find(label) for label in (*session_checks(text, session, plugin, setup),
                                            'WM flight_decline=', 'WM sim_banner_ms=', 'UI_TEST image=0 label=home ', final, 'CELL ')]
     require(0 < delay < 4500 and 0 < banner-delay < 6000 and min(order) >= 0 and order == sorted(order), 'wrong offline prompt sequence')
     return dict(sim='ModemNotReady', modem='Starting', csnet=False, radios=0,
@@ -2147,10 +2229,11 @@ def receipt(text, meta):
     require(init == process('UpstartBus', '/sbin/init', 0, r'libnih-dbus\.so\.1'),
             'inconsistent init mappings')
     system = desktop or meta['upstart'] == 'system'
+    sound = hal and supervised_audio(meta)
     services = DESKTOP if desktop else HANDOFF if system else SERVICES
     groups = DESKTOP_GROUPS if desktop else SYSTEM_GROUPS if system else GROUPS
     if shell:
-        services = (HAL_JOBS if hal else CELL_JOBS if cell else FIFO_JOBS if fifo else OHM if ohm else POLICY if policy else SHELL) | (FEEDBACK if haptics else {})
+        services = (AUDIO_JOBS if sound else HAL_JOBS if hal else CELL_JOBS if cell else FIFO_JOBS if fifo else OHM if ohm else POLICY if policy else SHELL) | (FEEDBACK if haptics else {})
         groups = (*SHELL_GROUPS, PLAYER, PLAYER_RESULT)
         if fifo:
             groups += (VIDEO_END,)
@@ -2179,7 +2262,10 @@ def receipt(text, meta):
                           'dsme': 'system com.nokia.dsme', 'mce': 'system com.nokia.mce',
                           'sensord': 'system com.nokia.SensorService',
                           'xsession/mcompositor': 'session org.maemo.mcompositor.context'}
-    modules = {'csd': r'libcsd-sim1\.so', 'sscd': r'libisi\.so\.1',
+    if sound:
+        routes.update({audio.TONE: 'system '+audio.TONES, audio.PULSE: 'system org.pulseaudio.Server'})
+    modules = {audio.TONE: r'libpulse-mainloop-glib\.so\.0', audio.PULSE: r'libpulsecore-0\.9\.19\.so',
+               'csd': r'libcsd-sim1\.so', 'sscd': r'libisi\.so\.1',
                CELL: r'libcellular-qt\.so\.1', DEVLOCK: r'libMssfCryptoQt\.so\.0',
                FIFO: r'libc\.so\.6', 'ohmd': r'libohm_resource\.so', 'dbus': r'libexpat\.so', 'xsession/dbus': r'libexpat\.so',
                'dsme': r'/lib/dsme/dbusproxy\.so', 'mce': r'/usr/lib/mce/modules/libdisplay\.so',
@@ -2199,7 +2285,7 @@ def receipt(text, meta):
     for name, (role, program) in services.items():
         if rejoin and role == 'Keyboard':
             role = 'InitialKeyboard'
-        pid = process(role, program, 0 if name == FIFO else 1000, modules.get(name, r'[^ ]+'))
+        pid = process(role, program, 0 if name == FIFO else 1002 if name == audio.PULSE else 1000, modules.get(name, r'[^ ]+'))
         if name in routes:
             once('BUS '+routes[name]+' ', f'pid={pid} other=0')
         first = 'final' if name in NETWORK_JOBS or name == WLAN or (setup and name == FEED) else 'session'
@@ -2208,6 +2294,14 @@ def receipt(text, meta):
         require(outer > 1 and pid == (inner if system else outer), 'wrong PID view '+name)
         seen.append(outer)
         owners[name] = outer, inner
+    if sound:
+        server = owners[audio.PULSE][1]
+        require(owners['dsme'][1] < server < owners['csd'][1] and
+                owners['xsession/smartsearch'][1] < owners[audio.TONE][1] and
+                process('StreamRestore', AUDIO_JOBS[audio.PULSE][1], 1002, r'module-stream-restore\.so') == server and
+                process('AudioRouting', '/sbin/mce', 1000, r'libaudiorouting\.so') == owners['mce'][1] and
+                text.find('UP control=samples ') < text.find('AUDIO pr13=') < text.find('UP control=desktop '),
+                'unconfirmed original audio handoff')
     if ohm:
         daemon = owners['ohmd'][1]
         once('BUS system org.maemo.resource.manager ', f'pid={daemon} other=0')
@@ -2387,7 +2481,7 @@ def receipt(text, meta):
     startup = ('player', 'welcome') if shell else ()
     blocks = ('before', 'level', 'system', *early, release, *startup, 'session', *controls, 'final', *recovery,
               'stop', 'shutdown', *power, 'stopped')
-    counts = dict(before=0, system=2 if system else 1, buses=3, x=4, dsme=4+desktop, devices=6+desktop+ohm+2*hal,
+    counts = dict(before=0, system=2 if system else 1, buses=3, x=4, dsme=4+desktop, devices=6+desktop+ohm+2*hal+sound,
                   session=initial_count, final=len(owners), stopped=0)
     expected, offset = [], 0
     stop = 'xomap stop/waiting' if desktop else 'xsession stop/waiting'
@@ -2432,7 +2526,16 @@ def receipt(text, meta):
             continue
         states = {line.partition(' ')[0]: line.partition(' ')[2] for line in lines}
         require(len(states) == len(lines) and states.keys() == owners.keys() | set(groups), 'unexpected active job')
+        early_video = sound and phase == 'session' and video_before_session(text)
+        starting = set()
+        if early_video:
+            require(states[PLAYER] == 'stop/waiting' and states[VIDEO_END] == 'start/running' and
+                    text.index('MPI reaped=1') < text.index('UP init=session '), 'incomplete early VIDEO_END')
+            if daily and managed and not resident_desktop(meta) and states[BLUETOOTH] != 'stop/waiting':
+                starting = bluetooth_prestart(states, owners)
         for name, state in states.items():
+            if name in starting:
+                continue
             wanted = 'stop/waiting'
             if name in active:
                 wanted = 'start/running, process '+str(current[name][1])
@@ -2468,7 +2571,10 @@ def receipt(text, meta):
             elif hal and name == 'group-hal' and phase in ('devices', 'session', 'final'):
                 wanted = 'start/running'
             elif cell and (name in LAUNCHES or name == LOCK_DONE) and phase in ('session', 'final'):
-                wanted = 'start/running' if phase == 'final' else 'stop/waiting'
+                # The load queue can outlast the player. Only VIDEO_END releases
+                # Cell UI, and neither observation releases the device lock.
+                released = early_video and LAUNCHES.get(name) == ('VIDEO_END', CELL)
+                wanted = 'start/running' if phase == 'final' or released else 'stop/waiting'
             elif fifo and name == VIDEO_END and phase in ('session', 'final'):
                 require(state == ('start/running' if phase == 'final' or states[PLAYER] == 'stop/waiting'
                                   else 'stop/waiting'), 'wrong VIDEO_END state')
@@ -2581,7 +2687,7 @@ def trace(rootfs, out):
         text = data.decode('utf-8')
         refs = list(original.edges(text))
         edges.extend((name, action, target) for action, target in refs)
-        role = 'service' if name in HAL_JOBS | FEEDBACK | ANIMATION | NETWORK_JOBS | WLAN_JOBS else 'group' if name in (*SHELL_GROUPS, *LAUNCHES, 'group-hal', NETWORK_GROUP) else 'excluded'
+        role = 'service' if name in AUDIO_JOBS | FEEDBACK | ANIMATION | NETWORK_JOBS | WLAN_JOBS else 'group' if name in (*SHELL_GROUPS, *LAUNCHES, 'group-hal', NETWORK_GROUP) else 'excluded'
         variables = sorted(set(re.findall(r'\$\{?([A-Z][A-Z0-9_]+)', '\n'.join(original.lines(text)))))
         jobs.append((name, queues[path], role, sha(data), ' '.join(variables)))
     for script in (original.RC, original.FIFO):

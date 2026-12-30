@@ -63,11 +63,22 @@ static void read_hardware_events(void) {
         ssize_t n = read(events[0], data, sizeof data);
         for (ssize_t i = 0; i < n; ++i) {
             const char *line = event_byte(&input, data[i]);
-            if (line)
+            if (line) {
+#ifdef PR13_UPSTART
+                extern void up_audio_event(const char *);
+                up_audio_event(line);
+#endif
                 say("%s\n", line);
+            }
         }
     }
 }
+
+#ifdef PR13_UPSTART
+void up_audio_poll(void) {
+    read_hardware_events();
+}
+#endif
 
 #if defined(FAJITA_LINUX_739) && defined(WITH_USB) && !defined(WITH_RESIDENT) && \
     !defined(WITH_EMBEDDED) && (defined(WCN739_DAILY) || (defined(PR13_SETUP) && defined(WCN739_ONLINE)) || \

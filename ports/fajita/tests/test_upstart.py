@@ -559,10 +559,38 @@ class FirstUse(unittest.TestCase):
                 read(changed, 'fresh')
 
     def test_setup_observes_cell_and_lock_before_the_load_queue_finishes(self):
-        self.assertEqual(board.session_checks('cell', 'lock', True),
-                         ('MPI welcome=1 ', 'cell', 'lock', 'UP end=session'))
-        self.assertEqual(board.session_checks('cell', 'lock', False),
-                         ('UP end=session', 'cell', 'lock'))
+        video, end = 'FIFO VIDEO_END=', 'UP end=session'
+        early = video+'\nUP init=session outer=6\nUP owner=session job=xsession/tonegend outer=80'
+        self.assertFalse(board.video_before_session('UP init=session outer=6'))
+        self.assertTrue(board.video_before_session(early))
+        self.assertEqual(board.session_checks(early, 'cell', 'lock', True),
+                         ('MPI welcome=1 ', 'cell', 'lock', video, end))
+        for other in (early.replace('tonegend', 'other'), early[len(video):]+video):
+            self.assertEqual(board.session_checks(other, 'cell', 'lock', True),
+                             ('MPI welcome=1 ', 'cell', 'lock', end, video))
+        self.assertEqual(board.session_checks(early, 'cell', 'lock', False),
+                         ('MPI welcome=1 ', 'cell', 'lock', video, end))
+        self.assertEqual(board.session_checks('', 'cell', 'lock', False),
+                         (end, 'cell', 'lock', video))
+
+    def test_bluetooth_prestart_needs_lock_and_ordered_transient_processes(self):
+        states = {job: 'start/running' for job in (*board.LAUNCHES, board.LOCK_DONE)}
+        states.update({board.NETWORK_GROUP: 'start/post-start, (post-start) process 50',
+                       board.BLUETOOTH: 'start/pre-start, process 51',
+                       board.ICD: 'stop/waiting', board.NETWORK_EVENT: 'stop/waiting'})
+        owners = {board.CELL: (100, 30), board.BLUETOOTH: (150, 70), board.ICD: (160, 80)}
+        self.assertEqual(board.bluetooth_prestart(states, owners),
+                         {*board.LAUNCHES, board.LOCK_DONE, board.NETWORK_GROUP, board.BLUETOOTH})
+        for job, bad in [*((job, 'stop/waiting') for job in (*board.LAUNCHES, board.LOCK_DONE)),
+                         (board.NETWORK_GROUP, 'start/running'),
+                         (board.BLUETOOTH, 'start/running, process 51'),
+                         (board.BLUETOOTH, 'start/pre-start, process 50'),
+                         (board.BLUETOOTH, 'start/pre-start, process 71'),
+                         (board.ICD, 'start/running, process 80'), (board.NETWORK_EVENT, 'start/running')]:
+            with self.subTest(job=job, value=bad), self.assertRaises(ValueError):
+                board.bluetooth_prestart(states | {job: bad}, owners)
+        with self.assertRaises(ValueError):
+            board.bluetooth_prestart(states, owners | {board.WLAN: (120, 51)})
 
     def test_base_boot_requires_events_real_home_and_matching_launcher(self):
         from core.pr13 import desktop_boot as boot
@@ -875,6 +903,48 @@ class FirstUse(unittest.TestCase):
 
 
 class Upstart(unittest.TestCase):
+    def test_audio_jobs_are_paired_and_bound_to_hal(self):
+        jobs = board.audio.JOBS
+        self.assertTrue(board.supervised_audio(dict(upstart='networks', sources=jobs)))
+        self.assertFalse(board.supervised_audio(dict(upstart='hal', sources={})))
+        with self.assertRaises(ValueError):
+            board.supervised_audio(dict(upstart='fifo', sources=jobs))
+        for name in jobs:
+            with self.assertRaises(ValueError):
+                board.supervised_audio(dict(upstart='hal', sources={name: jobs[name]}))
+
+    def test_original_audio_lifetimes_and_load_order(self):
+        jobs = {
+            'group-hal': 'start on started stserver-normal\nstop on core_shutdown\n'
+                         'start hal\nstart pulseaudio\nstart infoserver\nstart csd\nstart sscd\n',
+            'pulseaudio': 'stop on core_shutdown\nrespawn\nrespawn limit 3 300\nreboot\noom -2\n'
+                          'exec /usr/bin/pulseaudio --system --high-priority\n',
+            'xsession/tonegend': 'start on cellmo-sim-ready\nstop on stopping xsession or cellmo-sim-ready\n'
+                                 'nice 5\nrespawn\nrespawn limit 3 300\noom -1\n'
+                                 'exec /usr/bin/tonegend $signal_option -b 100 -r 20 > /dev/null\n',
+            'csd': 'stop on core_shutdown\nexpect stop\nexec $CSD start',
+            'sscd': 'stop on core_shutdown\nexec /usr/sbin/sscd --no-info $SSC_OPTIONS',
+        }
+        active = {}
+        board.hal_jobs(active, jobs.__getitem__, True)
+        self.assertIn('start pulseaudio\n  start csd\n  start sscd\n', active['group-hal'])
+        self.assertIn('exec /usr/bin/pulseaudio --system -n -F /etc/pulse/fajita.pa', active['pulseaudio'])
+        self.assertIn('stop on stopping xsession or cellmo-sim-ready', active['xsession/tonegend'])
+        for name in ('pulseaudio', 'xsession/tonegend'):
+            self.assertIn('respawn limit 3 300', active[name])
+            self.assertNotIn('reboot', active[name])
+        queue = 'tracker-miner ohm-session-agent contactsd commhistoryd clipboard smartsearch tonegend'
+        line = '/'+stock.LAUNCHER+' 0 1 xsession '+queue
+        self.assertEqual(board.load_queue(line, True), queue)
+        self.assertEqual(board.load_queue(line, False), queue.removesuffix(' tonegend'))
+        with self.assertRaises(ValueError):
+            board.load_queue(line.replace('smartsearch tonegend', 'tonegend smartsearch'), True)
+        for name, token in [('group-hal', 'start pulseaudio'), ('pulseaudio', 'stop on core_shutdown'),
+                            ('xsession/tonegend', 'respawn limit 3 300')]:
+            changed = jobs | {name: jobs[name].replace(token, '')}
+            with self.assertRaises(ValueError):
+                board.hal_jobs({}, changed.__getitem__, True)
+
     def test_original_csd_discovery_and_hal_lifecycle(self):
         from dataclasses import replace
         from unittest.mock import patch
@@ -1749,7 +1819,7 @@ class Upstart(unittest.TestCase):
                 jobs = list(csv.DictReader(stream, delimiter='\t'))
             self.assertEqual(len(jobs), 147)
             self.assertEqual({j['job'] for j in jobs if j['projection'] != 'excluded'},
-                             set(board.HAL_JOBS | board.FEEDBACK | board.ANIMATION | board.NETWORK_JOBS | board.WLAN_JOBS) |
+                             set(board.AUDIO_JOBS | board.FEEDBACK | board.ANIMATION | board.NETWORK_JOBS | board.WLAN_JOBS) |
                              set(board.SHELL_GROUPS) | set(board.LAUNCHES) | {'group-hal', board.NETWORK_GROUP})
             data = (output/'edges.tsv').read_text()
             self.assertIn('xsession\tpossible emit\tXSESSION_DEFAULT_STARTING\n', data)

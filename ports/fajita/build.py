@@ -693,7 +693,7 @@ def assemble(args, stack):
                 retail.include('/'+xsession.FEED_UTILITY, executable=True)
             pulse_service.select(retail)
             if haptics:
-                feedback.select(retail, tree, args.ams641rw, lock['hardware'])
+                feedback.select(retail, tree, args.ams641rw, lock['hardware'], sound=boot_jobs)
             retail_ui.select(retail, args.chinese)
             desktop.select(retail, args.chinese)
             if camera:
@@ -727,9 +727,9 @@ def assemble(args, stack):
             message_bus.install(tree, haptics=haptics, probe=probe, wcn_driver=wcn in wcn739.DRIVERS,
                                 station=wcn == 'station', settings=interactive, mobile=wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET, cell=boot_jobs, hal=boot_jobs,
                                 networks=bool(bt_modules), bluetooth=bluetooth, setup=setup)
-            pulse_service.install(tree)
+            pulse_service.install(tree, sound=boot_jobs)
             if haptics:
-                feedback.install(tree)
+                feedback.install(tree, sound=boot_jobs)
             retail_ui.sysuid.install(tree)
             if daily:
                 tree.file(wcn_station.RADIOS, wcn_station.ram_radios(tree.resolve(wcn_station.ORIGINAL)))
@@ -737,7 +737,7 @@ def assemble(args, stack):
                 defaults = (wcn_station.bluetooth_radios if bluetooth else wcn_station.modem_radios if wcn
                             else wcn_station.ram_radios if offline else wcn_station.offline_radios)
                 tree.file(wcn_station.RADIOS, defaults(tree.resolve(wcn_station.ORIGINAL)))
-            retail_ui.device_mode.install(tree, station=boot_jobs or wcn in ('station', *wcn739.CELLULAR_WLAN))
+            retail_ui.device_mode.install(tree, audio=boot_jobs, station=boot_jobs or wcn in ('station', *wcn739.CELLULAR_WLAN))
             if wcn in wcn739.CELLULAR_WLAN:
                 tree.directory('etc/ssl/certs')
                 for action in ('up', 'down'):

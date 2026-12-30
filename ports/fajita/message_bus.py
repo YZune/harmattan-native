@@ -14,6 +14,7 @@ import feedback
 import sensors
 import sysuid
 import xsession
+from core.pr13 import audio
 from image import require, sha
 
 SYSTEM = 'etc/dbus-1/system.conf'
@@ -89,7 +90,7 @@ def select(retail):
         retail.include(PIN[name][0], name)
 
 
-def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None, managed=False, radio_settings=False):
+def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None, managed=False, radio_settings=False, sound=False):
     """Keep the original system transport, limits and default-deny policy.
     No Aegis, privileged service helper or unrelated system.d services here."""
     require(not settings or station, 'WLAN settings require a real station')
@@ -114,6 +115,13 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
         ET.SubElement(policy, 'allow', own=name)
         if name != 'com.nokia.time':
             ET.SubElement(policy, 'allow', send_destination=name)
+    if sound:
+        require(hal, 'Tonegend requires the HAL jobs')
+        ET.SubElement(policy, 'allow', own=audio.TONES)
+        if haptics:
+            for member in ('StartEventTone', 'StopTone'):
+                ET.SubElement(policy, 'allow', send_type='method_call', send_destination=audio.TONES,
+                              send_path='/com/Nokia/Telephony/Tones', send_member=member)
     if cell:
         require(not (station or wcn_driver or mobile or phone) or (hal and (not networks or (mobile and bluetooth and setup == 'configured')) and probe is None and
                 ((station and settings and wcn_driver and not (mobile or phone)) or
@@ -246,7 +254,7 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
 def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None):
     tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
                                  station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=setup,
-                                 managed=mobile and phone and networks, radio_settings=mobile and bluetooth))
+                                 managed=mobile and phone and networks, radio_settings=mobile and bluetooth, sound=hal))
     tree.directory('var/run/dbus')
 
 
@@ -293,7 +301,7 @@ def verify(tree, meta):
         activation.add(original.EAP_SERVICE)
     require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
                                                station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=meta.get("pr13_setup"),
-                                               managed=original.WLAN_JOB in tree.rows,
+                                               managed=original.WLAN_JOB in tree.rows, sound=upstart.supervised_audio(meta),
                                                radio_settings=wcn_station.independent_radios(tree, meta)) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
@@ -343,7 +351,7 @@ PROCESSES = {
 }
 
 
-def check_runtime(text, *, haptics=False, fresh=False):
+def check_runtime(text, *, haptics=False, fresh=False, sound=False):
     """Also require negative lookups on the opposite bus. An aliased
     connection or service started on both sides cannot satisfy this."""
     for label in ('PR1.3 system bus', 'PR1.3 qdbus ListNames', 'PR1.3 services',
@@ -354,6 +362,8 @@ def check_runtime(text, *, haptics=False, fresh=False):
             not re.search(r'^EXIT (?:SystemBus|SessionBus|gconf|mapper|sensord|battery-hal|hald-addon-bme|tracker-store|tracker-miner-fs)=', text, re.M),
             'missing or stopped message bus service')
     expected_routes = ROUTES | {'system': ROUTES['system'] | feedback.ROUTES} if haptics else ROUTES
+    if sound:
+        expected_routes = expected_routes | {'system': expected_routes['system'] | {audio.TONES: 'ToneGenerator'}}
     if fresh:
         expected_routes = expected_routes | {'session': {n: r for n, r in ROUTES['session'].items()
                                                         if r != 'FeedEngine'}}

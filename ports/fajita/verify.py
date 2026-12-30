@@ -1415,7 +1415,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             first_boot=bool(meta.get('pr13_setup')))
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = retail_ui.feedback.enabled(meta)
-        result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics, fresh=meta.get('pr13_setup') == 'fresh')
+        result['retail_ui']['buses'] = message_bus.check_runtime(text, sound=upstart.supervised_audio(meta), haptics=haptics, fresh=meta.get('pr13_setup') == 'fresh')
         if upstart_info is not None:
             result['retail_ui']['upstart'] = upstart_info
         retail_ui.xsession.check_search_peer(text, query=meta.get('probe') == 'search')
@@ -1423,7 +1423,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             text, replay=bool(meta.get('desktop_check')), history=meta.get('probe') == 'history')
         if haptics:
             result['retail_ui']['feedback'] = retail_ui.feedback.check_runtime(
-                text, manual=meta.get('feedback_test', False), desktop=meta.get('feedback', False),
+                text, sound=upstart.supervised_audio(meta), manual=meta.get('feedback_test', False), desktop=meta.get('feedback', False),
                 upstart_owner=upstart_info['feedback_owner'] if upstart_info is not None else None)
         result['retail_ui']['sensors'] = sensors.check_runtime(
             text, lock_probe='lock' in probe_groups.interactions(meta.get('probe')))

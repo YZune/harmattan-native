@@ -562,6 +562,9 @@ static void report_sound(void) {
                 process_report(server, "SoundSink", "module-null-sink.so");
                 process_report(server, "SoundNative", "module-native-protocol-unix.so");
                 process_report(server, "SoundMatch", "module-match.so");
+#ifdef PR13_UPSTART
+                process_report(server, "StreamRestore", "module-stream-restore.so");
+#endif
                 break;
             }
         }

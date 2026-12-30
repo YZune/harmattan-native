@@ -495,6 +495,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                    'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DPROBE_FEEDBACK=1' in flags:
             compile_one('bin/ngf-check', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
+                        *(f for f in flags if f == '-DPR13_UPSTART=1'),
                         '-isystem', inc/'dbus-1.0', SRC/'ngf-check.c',
                         *libraries('lib/libngf0-0.1.so.0', 'lib/libdbus-1.so.3', 'lib/libgcc_s.so.1',
                                    'lib/libc.so.6'))
@@ -526,7 +527,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             import upstart
             if '-DPR13_MEDIA=1' in flags:
                 opts = (*opts, media_entries())
-            slots = upstart.HAL_JOBS | upstart.FEEDBACK | upstart.ANIMATION | upstart.NETWORK_JOBS
+            slots = upstart.AUDIO_JOBS | upstart.FEEDBACK | upstart.ANIMATION | upstart.NETWORK_JOBS
             if daily:
                 slots |= upstart.WLAN_JOBS
             enabled = [(n not in upstart.FEEDBACK or '-DWITH_FEEDBACK=1' in flags)
@@ -645,7 +646,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     raw = DAILY_ZH_RAW if daily_zh else MOBILE_RAW
                     if daily:
                         from hardware import daily_extra
-                        raw += daily_extra()
+                        raw += daily_extra(sound='-DWITH_FEEDBACK=1' in flags)
                     opts.append(f'-DMOBILE_RAW={raw}')
                 elif daily_zh:
                     from core.pr13.retail import CHINESE_IME_PIN

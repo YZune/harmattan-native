@@ -10,7 +10,7 @@
 |---|---|---|
 | 设备 | DSME、MCE、qmkeyd2、timed、sensord | [输入](mode_device.h)、[时钟](time-device.c)、[环境光和接近驱动](fajita_apds.c)、[加速度计驱动](fajita_accel.c)接入本机设备。检查原版状态模块、心跳、按键路径、亮度、时钟和传感器读数 |
 | 系统服务 | dbus-daemon、GConf、OHM、pcfd、sysuid、hald-addon-bme、PulseAudio | 检查总线名称、属主进程和加载模块。只启用[离线策略模块](sysuid.py)。缺少 Aegis 时，[DSME 适配](mode-peer.c)只认本次启动的 MCE |
-| 会话服务 | ohm-session-agent、contactsd、commhistoryd、clipboard、smartsearch、feedengine、immvibed、ngfd、meegofeedbackd | 核对[原版任务](#会话服务)、播放信号、联系人变化、Telepathy 观察者和 X11 选区 |
+| 会话服务 | ohm-session-agent、contactsd、commhistoryd、clipboard、smartsearch、tonegend、feedengine、immvibed、ngfd、meegofeedbackd | 核对[原版任务](#会话服务)、播放信号、联系人变化、Telepathy 观察者和 X11 选区 |
 | 框架和数据 | ContextKit、libbmeipc、Tracker、MServiceFw、QMAFW | [电池接口](bme-socket.h)提供本板只读状态。诺基亚 MainVolume 控制[板级增益](main_volume.h)。检查订阅值、查询结果、播放资源和 PCM 计数 |
 | 客户端 | applauncherd、M/E booster、Home、应用、mcompositor 和 Nokia Swipe | 复用同一桌面。服务通过后，再核对进程、实际交互、[中间帧和时序](mcompositor.zh-CN.md) |
 
@@ -20,12 +20,12 @@
 
 | 总线 | 套接字 | 启动时核对的名称 |
 |---|---|---|
-| 系统 | `/var/run/dbus/system_bus_socket` | GConf、DSME、MCE、timed、sysuid 的 `com.nokia.system_ui`、OHM、资源管理器、pcfd、`com.nokia.SensorService`、`com.nokia.bme`、`org.pulseaudio.Server` |
+| 系统 | `/var/run/dbus/system_bus_socket` | GConf、DSME、MCE、timed、sysuid 的 `com.nokia.system_ui`、OHM、资源管理器、pcfd、`com.nokia.SensorService`、`com.nokia.bme`、`org.pulseaudio.Server`，启用 Upstart 时另有 `com.Nokia.Telephony.Tones` |
 | 会话 | `/tmp/bus` | MServiceFw、Tracker 存储、Files、Files.Index、Applications、Userguides、sysuid 的 ScreenLock、`org.maemo.mcompositor.context`、OHM 会话代理、播放管理、`com.nokia.FeedEngine`、contactsd 和两个 CommHistory 名称 |
 
 两条总线都以 UID 1000 运行。系统总线还接受 PulseAudio 专用账号，它只能持有 `org.pulseaudio.Server`。6T 的 RAM 环境运行选定的 PR1.3 任务，未启用 Aegis 和特权激活助手。[系统配置](message_bus.py)保留原版监听地址、EXTERNAL 认证、限制和默认拒绝规则，只开放已移植的名称和回调。系统服务目录只有 GConf 和按需激活的 SystemInfo，两者均不提权。应用仍从[会话目录](build.py)激活。按键注入、系统电源请求和蜂窝授时仍受限。
 
-[只读检查程序](bus-check.cpp)核对两个总线实例的 ID 不同，逐项查询唯一连接、UID、PID，并检查另一条总线上没有同名服务。它直接向文件索引器的唯一连接请求状态。主机现将系统总线的 11 个名称、会话总线的 14 个名称与 PID 1 从进程和模块取得的记录交叉核对。sysuid 和 ohmd 各自跨两条总线，四个索引名称属于同一个进程。交互桌面和两种[触觉专项](#触觉反馈)还会核对通知策略与后端的两个系统总线名称。
+[只读检查程序](bus-check.cpp)核对两个总线实例的 ID 不同，逐项查询唯一连接、UID、PID，并检查另一条总线上没有同名服务。它直接向文件索引器的唯一连接请求状态。主机将系统总线的 11 个基础名称、会话总线的 14 个名称与 PID 1 从进程和模块取得的记录交叉核对。启用 Upstart 时另核对系统总线上 Tones 服务的属主。sysuid 和 ohmd 各自跨两条总线，四个索引名称属于同一个进程。交互桌面和两种[触觉专项](#触觉反馈)还会核对通知策略与后端的两个系统总线名称。
 
 ## 离线连接服务
 
@@ -201,9 +201,13 @@ MCE 和原版 `/usr/sbin/sensord` 初始化时都会同步读取设备。板级�
 
 [锁定的 PR1.3 服务](pulse_service.py)沿用 `pulseaudio.conf` 的 `/usr/bin/pulseaudio --system`，在提供本地套接字前降权到 UID 和 GID 1002。原版启动前脚本会配置 OMAP 音频 FIFO，`system.pa` 依赖诺基亚 ALSA 声卡、通话、无线和麦克风路径。保留原版配置供核对，只加载明确列出的 6T 配置。原版程序的 ELF 依赖包含部分未启用的模块，映射这些库不会启动相应设备。
 
+启用[原版 Upstart](upstart.zh-CN.md) 时，`group-hal` 先启动 PulseAudio，再启动 CSD 和 SSC。硬件进程核对本地套接字对端，启动监听客户端，等待 PCM 设备就绪并收到首个完整立体声数据块。静音块也有效，因此混音无需等待开机动画或无线设备上电。[Rust 观察器](upstart/lib.rs) 确认该对端是原版 init 的直接子进程，随后才允许桌面启动。未启用 Upstart 的独立诊断保留原启动路径。
+
+加载队列第七项以会话用户运行 `tonegend`，沿用原版默认参数，不读取 SIM 身份信息。系统总线允许 NGFD 在 Tones 对象上调用 `StartEventTone` 和 `StopTone`。PulseAudio 在接受本地客户端之前加载 `module-stream-restore` 和[两份原版表](../../core/pr13/audio.py)，关闭设备选择和静音状态的恢复。MCE 加载 `libaudiorouting.so`。物理输出仍走 6T 扬声器，尚未接入 N9 的 OHM 通话和外设路由。
+
 * PR1.3 客户端通过本地 Unix 套接字提交音频。原版 `module-match` 和 `module-null-sink` 负责音频流匹配和按时钟输出的 48 kHz 立体声混音。该固件没有管道输出模块。[非特权 ARM32 客户端](pulse-output.c)只读取 `fajita.monitor`，通过内存管道把混音交给 [PCM 进程](sound.h)。后者控制 ADSP、WCD934x 和 TFA9894 物理通路。桌面不再保留第二套服务器或直放回退。独立硬件诊断沿用原有服务。
 * 原版 `module-meego-parameters` 按当前模式的相对链接找到扬声器参数。`module-meego-mainvolume` 在 PulseAudio 本地 D-Bus 连接上提供 `com.Nokia.MainVolume1`，设置和 sysuid 共用它。[板级客户端](main_volume.h)核验对端，一次性设置初始档位，随后监听 `StepsUpdated`。沿用 6T 的六档受限媒体音量，从静音到满幅的 5/16。PCM 进程在混音后只施加一次增益。诺基亚扬声器曲线和通话路由未启用。
-* 主机核对系统总线属主、套接字对端、模块映射和 `/proc/PID/status` 中四组 UID、GID，确认均来自驱动启动的同一个服务进程。[桌面回放](desktop.zh-CN.md)分别检查控件、硬件增益和静音播放数据。PCM 计数不能证明外放可听或音质。
+* 主机核对系统总线属主、套接字对端、模块映射和 `/proc/PID/status` 中四组 UID、GID，确认均来自同一个服务进程。[桌面回放](desktop.zh-CN.md)分别检查控件、硬件增益和静音播放数据。PCM 计数不能证明外放可听或音质。
 
 ### 启动音
 
@@ -260,7 +264,9 @@ MPI 仍完整解码原片和音轨。[PCM 进程](sound.h)对 MPI 结束前打�
 PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibed`、`ngfd` 和 `mfeedbackd`。普通 RAM 桌面由[板级适配器](feedback.h)为 Upstart 准备振动和触摸设备，原版守护进程以会话用户身份运行。两条路径共用原版 TouchSense 守护进程。
 
 * **触控**　原版 `meegofeedbackd` 读取播放套接字、反应映射和 GConf 优先级。反应映射插件通过 `/dev/input/ts` 读取 Xorg 使用的同一份转换后触摸输入。振动后端通过 `libimmvibe` 与 `/var/run/immvibed` 下的请求和应答管道通信。主题效果、6,500 微秒延迟上限和 1,000 毫秒时长上限均来自原始文件系统。
-* **通知**　只有回放版包含[一次性客户端](ngf-check.c)，通过 libngf 请求原版 `warning_tacticon` 事件。OHM 在系统总线上持有 `com.nokia.NonGraphicFeedback1`，通过通知和振动策略管理请求。原版 `ngfd` 在同一总线上持有带 `.Backend` 后缀的名称。[离线配置](feedback.py)保留原版总线、转换、资源、情景模式、ImmVibe 插件及事件文件。这份 ngfd 配置不加载声音播放、通话和背光插件。
+* **通知**　只有回放版包含[一次性客户端](ngf-check.c)，通过 libngf 请求原版 `warning_tacticon` 事件。OHM 在系统总线上持有 `com.nokia.NonGraphicFeedback1`，通过通知和振动策略管理请求。原版 `ngfd` 在同一总线上持有带 `.Backend` 后缀的名称。启用 Upstart 时，[构建器](feedback.py)保留原版 `ngfd.ini`，在总线、转换、资源、情景模式和 ImmVibe 之外加载 GST、Tonegen、StreamRestore、CallState 和 MCE。未启用 Upstart 的诊断沿用五插件振动配置。
+
+Upstart 反馈回放在振动回调后单独请求 `warning_snd`。验收要求两次客户端调用均正常退出，原版 NGFD 进程同时加载 WAV 解析器和 PulseAudio 输出插件，打开便笺前新增一次无中断的 PCM 排空。这样可以单独检查通知音，避免把开机音计入结果。实际听感、通话内提示音和真实来电联动仍需另验。
 
 锁定的 SDM845 驱动接受普通振动效果。RM-696 守护进程向 `/dev/input/vibra` 上传 32 个自定义周期效果，每个包含 306 个 16 位字，周期和时长均为 6 毫秒。[输入驱动](vibra_ff.h)实现原版接口，保留 Linux 的 SPMI 寄存器访问和故障处理，按板级配置使用 PMI8998 的 4,255 微秒载波周期。按[脉冲密度](vibra_wave.h)换算幅度，上限为 18 档，每档 116 毫伏。平衡波形立即停机。正向驱动期间收到负向波形时，立即发出 STOP，最多留一个 6 毫秒采样周期供硬件制动。
 

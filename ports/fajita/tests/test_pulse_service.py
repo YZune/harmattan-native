@@ -31,6 +31,16 @@ class AudioService(unittest.TestCase):
         self.assertIn('auth-group=pulse-access', profile[-1])
         self.assertIn('access=local', profile[3])
 
+    def test_stream_restore_after_dbus_before_native_clients(self):
+        self.assertEqual(pulse.profile(False), pulse.SCRIPT)
+        lines = pulse.profile(True).splitlines()
+        self.assertEqual(len(lines), len(pulse.SCRIPT.splitlines())+1)
+        self.assertTrue(lines[-2].startswith(b'load-module module-stream-restore '))
+        self.assertIn(b'restore_muted=no restore_device=no', lines[-2])
+        self.assertIn(b'module-native-protocol-unix', lines[-1])
+        self.assertIn(b'auth-anonymous=no', lines[-1])
+        self.assertIn('lib/module-stream-restore.so', pulse.LATE)
+
     def test_parameters_resolve_relative_to_mode_directory(self):
         tree = image.Tree()
         first = b'x-maemo.mainvolume.call = "0:-3500,1:0"\n'

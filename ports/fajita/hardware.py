@@ -18,6 +18,7 @@ import rom
 import sensors
 import startup_audio
 import wcn739
+from core.pr13 import audio
 from core.pr13.retail import CHINESE_FONT, CHINESE_FONT_SHA256, CHINESE_FONT_SIZE, CHINESE_IME_PIN
 from image import PAGE, require, sha, valid_name
 from packages import kernel_archive, kernel_module, payload
@@ -44,13 +45,14 @@ DAILY_ZH_RAW = (MOBILE_RAW + CHINESE_FONT_SIZE + CHINESE_IME_PIN['size']
                 + sum(pin['size'] for pin in retail_ui.RESIDENT_LATE.values()))
 
 
-def daily_extra():
+def daily_extra(*, sound=False):
     # The merged pack adds the startup data (including locales and tutorial
     # assets), its late binaries and only the non-shared Bluetooth drivers.
     from core.pr13 import first_use
     assets = sum(n for k, (_, n, _) in first_use.INPUTS.items()
                  if k.startswith(desktop_resource_dirs(False, 'configured')) and k not in first_use.LATE)
-    return assets + first_use.EXTRA_BYTES + sum(size for size, _ in bluetooth739.files(True, wlan=True).values())
+    drivers = sum(size for size, _ in bluetooth739.files(True, wlan=True).values())
+    return assets + first_use.EXTRA_BYTES + drivers + (audio.SOUND_BYTES if sound else 0)
 
 
 def daily_zh(stage, resources, upstart_feedback, live_icd=False):
@@ -58,19 +60,34 @@ def daily_zh(stage, resources, upstart_feedback, live_icd=False):
     return (stage == 'daily' or (stage == 'station' and live_icd)) and upstart_feedback and CHINESE_FONT in (resources or {})
 
 
+def notification_sounds(resources):
+    tones = {name for name in resources if name.startswith('usr/share/sounds/')}
+    if not tones:
+        return False
+    require(tones == audio.SOUNDS.keys() and
+            all(isinstance(resources[n], dict) and resources[n].get('sha256') == audio.SOUNDS[n] and
+                type(resources[n].get('size')) is int and resources[n]['size'] > 0 for n in tones) and
+            sum(resources[n]['size'] for n in tones) == audio.SOUND_BYTES, 'wrong PR1.3 notification sounds')
+    return True
+
+
 def raw_limit(stage, desktop, setup, resources, upstart_feedback, *, live_icd=False):
+    extra = setup_bytes(setup)
+    if stage == 'daily' and setup:
+        extra = daily_extra(sound=notification_sounds(resources or {}))
     if daily_zh(stage, resources, upstart_feedback, live_icd):
         require(resources[CHINESE_FONT] == dict(size=CHINESE_FONT_SIZE, sha256=CHINESE_FONT_SHA256),
                 'wrong PR1.3 Chinese font')
         if stage == 'daily':
-            return DAILY_ZH_RAW + (daily_extra() if setup else 0)
+            return DAILY_ZH_RAW + extra
         return DESKTOP_RAW + CHINESE_IME_PIN['size']
     size = MOBILE_RAW if stage in wcn739.CELLULAR_WLAN else DESKTOP_RAW if desktop else MAX_RAW
-    return size + (daily_extra() if setup and stage == 'daily' else setup_bytes(setup))
+    return size + extra
 
 
 
-RESOURCE_DIRS = tuple('usr/share/'+d+'/' for d in ('themes', 'fonts', 'l10n', 'mlocale', 'userguide'))
+RESOURCE_DIRS = tuple('usr/share/'+d+'/' for d in ('themes', 'fonts', 'l10n', 'mlocale', 'userguide',
+                                                 'sounds/ui-tones', 'sounds/ring-tones'))
 GAME_RESOURCE_DIRS = RESOURCE_DIRS + (angrybirds.DATA+'/',)
 SCAN_SECONDS = 300
 DRIVER_SECONDS = 300
@@ -381,6 +398,7 @@ def check_resources(tree, resources, sources, *, game=False, setup=None):
     """Only the initramfs supplies paths. The payload is a flat stream of file contents."""
     require(isinstance(resources, dict) and resources, 'empty resource list')
     dirs = desktop_resource_dirs(game, setup)
+    notification_sounds(resources)
     for name, pin in resources.items():
         parent = name.rpartition('/')[0]
         require(name.startswith(dirs) and valid_name(name) and len(name) <= 254 and

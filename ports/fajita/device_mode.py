@@ -58,11 +58,13 @@ def restrict_bus(policy):
     SubElement(policy, 'deny', send_destination='com.nokia.csd.CSNet', send_type='method_call')
 
 
-def config(data, *, station=False):
+def config(data, *, station=False, audio=False):
     # Only the hardware module selection changes. In particular do not
     # rewrite PowerKey, TKLock or the display timing policy.
     require(sha(data) == PIN[CONFIG]['sha256'], 'wrong original mode configuration')
     selected = MODULES + (b';radiostates' if station else b'')
+    if audio:
+        selected = selected.replace(b'callstate;', b'callstate;audiorouting;')
     settings, count = re.subn(rb'^Modules=.*$', selected, data, flags=re.M)
     require(count == 1, 'missing mode module list')
     return settings
@@ -101,9 +103,9 @@ def select(retail):
             retail.include(PIN[path].get('source', '/'+path), path, executable=True)
 
 
-def install(tree, *, station=False):
+def install(tree, *, station=False, audio=False):
     time_service.install(tree)
-    tree.file(CONFIG, config(tree.resolve(ORIGINAL), station=station))
+    tree.file(CONFIG, config(tree.resolve(ORIGINAL), station=station, audio=audio))
 
 
 def verify(tree, meta):
@@ -116,7 +118,8 @@ def verify(tree, meta):
     import upstart
     station = ((meta.get('hardware') or {}).get('wcn739') in ('station', 'mobile', 'daily') or
                meta.get('upstart') in upstart.HAL_MODES)
-    require(tree.resolve(CONFIG) == config(tree.resolve(ORIGINAL), station=station), 'changed PR1.3 key or lock policy')
+    audio = upstart.supervised_audio(meta)
+    require(tree.resolve(CONFIG) == config(tree.resolve(ORIGINAL), station=station, audio=audio), 'changed PR1.3 key or lock policy')
     peer = tree.resolve('bin/battery-hal')
     require(all(t in peer for t in (b'AddonIsReady', b'SetMultipleProperties', b'battery_state_changed',
                                      b'battery.charge_level.percentage', b'battery.charge_level.current',
@@ -127,6 +130,8 @@ def verify(tree, meta):
             not {'usr/sbin/bme_RX-71', 'usr/lib/hwi/hw/rx71.so', 'usr/sbin/hald'} & tree.rows.keys(),
             'missing battery add-on or unexpected board control')
     modules = set(PIN)
+    if audio:
+        modules.add('usr/lib/mce/modules/libaudiorouting.so')
     if station:
         import wcn_station
         modules.add(wcn_station.MODULE)
