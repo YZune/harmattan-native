@@ -376,6 +376,9 @@ static void devices(void) {
 #endif
 static int cgroup_ready;
 #include "session.h"
+#ifdef WITH_HARDWARE
+static pid_t hardware_service;
+#endif
 #ifdef WITH_RADIO_GUARD
 #include "host_power.h"
 #endif

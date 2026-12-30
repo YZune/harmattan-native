@@ -1,7 +1,7 @@
 /* Only the paired reader receives a readable USB descriptor, once.
  * Standalone reads one fixed slot or uses built-in files. No privileged shell. */
 #include "hardware_events.h"
-static pid_t loader, hardware_service;
+static pid_t loader;
 static int events[2];
 #ifndef WITH_EMBEDDED
 static long pack_deadline;

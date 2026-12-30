@@ -12,6 +12,7 @@
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include "../battery.h"
@@ -20,6 +21,8 @@
 static int grant, revoked, lost, failed, connected = 1, unsafe;
 #ifdef WCN739_RESIDENT
 static int wlan_request[2] = {22, 23}, contact, local, request, pending = -1;
+static pid_t hardware_service;
+static int marker_fd = -1;
 #ifdef WCN739_DAILY
 static int cellular, bluetooth, wlan;
 static int first = 0x44;
@@ -30,14 +33,13 @@ static int first = 0x44;
 #define SWITCH_OFF 0
 #endif
 static long current = 9000;
+#ifndef WCN739_DAILY
 static int guest_access(const char *name, int mode) {
-    assert(mode == F_OK);
-    if (!strcmp(name, "/run/wcn-connected"))
-        return -1;
-    assert(!strcmp(name, "/run/wcn-request"));
-    return request ? 0 : -1;
+    assert(mode == F_OK && !strcmp(name, "/run/wcn-connected"));
+    return -1;
 }
 #define access guest_access
+#endif
 #endif
 #ifdef INSTALLED_DESKTOP
 static int resident_supply_ok(void) { return connected; }
@@ -62,6 +64,14 @@ static void say(const char *fmt, ...) {
 }
 #ifdef WCN739_RESIDENT
 static long ms(void) { return current; }
+/* The separate modem harness owns a real lock in the private test directory.
+ * Advance it explicitly so cancellation and event delivery can be reordered. */
+static void hardware_poll(long now, int quiet, char expected) {
+    assert(hardware_service > 1);
+    printf("%ld %d %d\n", now, quiet, grant && !revoked);
+    assert(!fflush(stdout));
+    assert(getchar() == expected);
+}
 #else
 static long ms(void) { return 9000; }
 #endif
@@ -84,11 +94,18 @@ static int guest_open(const char *name, int mode, ...) {
 #endif
     if (!strcmp(name, "/run/ui-alive"))
         return 14;
-    if (!strcmp(name, "/run/wcn-local") || !strcmp(name, "/run/wcn-request")) {
+    if (!strcmp(name, "/run/wcn-request")) {
+        if (mode & O_CREAT) {
+            assert(!request && mode == (O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW));
+            request = 1;
+        }
+        assert(marker_fd == -1);
+        return marker_fd = open("wcn-request", mode, 0600);
+    }
+    if (!strcmp(name, "/run/wcn-local")) {
         assert(mode == (O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW));
-        int *item = !strcmp(name, "/run/wcn-local") ? &local : &request;
-        assert(!*item);
-        *item = 1;
+        assert(!local);
+        local = 1;
         return 13;
     }
 #endif
@@ -97,7 +114,16 @@ static int guest_open(const char *name, int mode, ...) {
     assert(grant++ == 0);
     return 13;
 }
-static int guest_close(int fd) { assert(fd == 13 || fd == 14); return 0; }
+static int guest_close(int fd) {
+#ifdef WCN739_RESIDENT
+    if (fd == marker_fd) {
+        marker_fd = -1;
+        return close(fd);
+    }
+#endif
+    assert(fd == 13 || fd == 14);
+    return 0;
+}
 static int guest_unlink(const char *name) {
 #ifdef WCN739_RESIDENT
     if (strcmp(name, "/run/host-power-once")) {
@@ -107,6 +133,8 @@ static int guest_unlink(const char *name) {
             errno = ENOENT;
             return -1;
         }
+        if (item == &request)
+            assert(!strcmp(name, "/run/wcn-request") && !unlink("wcn-request"));
         *item = 0;
         return 0;
     }
@@ -208,6 +236,9 @@ int main(int argc, char **argv) {
     if (failed)
         say("RADIO_LOG event=remote ms=9700\n");
 #ifdef WCN739_RESIDENT
+    const char *child = getenv("MODEM_PID");
+    assert(child);
+    hardware_service = atoi(child);
     pending = SWITCH_ON;
     monitor_host_power();
     assert(!grant && !request);  /* MCE alone cannot start any device. */
@@ -225,11 +256,34 @@ int main(int argc, char **argv) {
         return 0;
     }
     assert(!grant && request);
-    if (!strcmp(argv[1], "cancel")) {
+    int retry = !strcmp(argv[1], "retry") || !strcmp(argv[1], "delayed");
+    if (retry || !strcmp(argv[1], "cancel")) {
+        hardware_poll(30000, 1, 'A');
+        if (!strcmp(argv[1], "retry"))
+            say("MODEM awaiting=settings\n");
         contact = 1;
         pending = SWITCH_OFF;
         monitor_host_power();
-        assert(!request);
+        assert(!request && !grant && !host_stop_deadline(1, strlen(report)));
+    }
+    if (retry) {
+#ifdef WCN739_DAILY
+        pending = SWITCH_ON;
+        monitor_host_power();
+        assert(!request && !grant && !local); /* no reuse of the cancellation touch */
+#endif
+        contact = 1;
+        pending = SWITCH_ON;
+        monitor_host_power();
+        assert(request && !grant && !samples);
+        if (!strcmp(argv[1], "delayed"))
+            say("MODEM awaiting=settings\n");
+        current += 6000; /* The first wait has expired. */
+        hardware_poll(36000, 0, 'I');
+        hardware_poll(36100, 0, 'I');
+        monitor_host_power();
+        assert(!grant && !samples && !host_stop_deadline(1, strlen(report)));
+        normal = 1;
     }
 #ifdef WCN739_DAILY
     assert(!wlan && !cellular && !bluetooth);
@@ -250,11 +304,23 @@ int main(int argc, char **argv) {
     if (cancel_after_grant || !strcmp(argv[1], "handover"))
         normal = 1;
 #endif
-    say("MODEM awaiting=settings\n");
     if (!strcmp(argv[1], "cancel")) {
+        hardware_poll(36000, 1, 'I');
+        say("MODEM awaiting=settings\n");
         monitor_host_power();
         assert(!grant && !request && !host_stop_deadline(1, strlen(report)));
         return 0;
+    }
+    hardware_poll(37000, 1, 'A');
+    if (retry) {
+        /* Even a live lock must come from the supervised hardware child. */
+        pid_t owner = hardware_service;
+        hardware_service = getpid();
+        monitor_host_power();
+        assert(!grant && !samples && !host_stop_deadline(1, strlen(report)));
+        hardware_service = owner;
+    } else if (!normal) {
+        say("MODEM awaiting=settings\n");
     }
 #elif defined(WCN739_LOCAL)
     if (!strcmp(argv[1], "wlan"))
@@ -314,6 +380,9 @@ int main(int argc, char **argv) {
 #endif
     assert(host_connected() && host_fault() != normal);
     if (normal) {
+#ifdef WCN739_RESIDENT
+        hardware_poll(37100, 1, 'S');
+#endif
 #ifdef WCN739_DAILY
         assert(!wlan && !cellular && !bluetooth);
         size_t before_ready = strlen(report);

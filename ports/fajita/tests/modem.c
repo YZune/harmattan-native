@@ -35,7 +35,12 @@ static int client, lost_event, adsp_down;
 static int revoked, lose_at_open;
 #endif
 #ifdef WCN739_RESIDENT
-static int requested, cancel_on_read;
+static int cancel_on_read, marker = -1;
+
+static void create_request(void) {
+    int fd = open("wcn-request", O_CREAT | O_EXCL | O_WRONLY, 0600);
+    assert(fd >= 0 && !close(fd));
+}
 #endif
 static int fail_read, reads, wlan_index, inject_at, injection, module_open;
 static const char *group;
@@ -121,6 +126,10 @@ static void stop_client(pid_t pid) {
 static int device_stat(const char *path, struct stat *st) {
 #ifdef WITH_RADIO_GUARD
     if (!strcmp(path, "/run/host-power-once")) {
+#ifdef WCN739_RESIDENT
+        if (cancel_on_read)
+            assert(!unlink("wcn-request"));
+#endif
         const char *token = getenv("HOST_TEST");
         if (revoked || (token && !strcmp(token, "absent"))) {
             errno = ENOENT;
@@ -142,12 +151,8 @@ static int present(const char *path, int mode) {
     assert(mode == F_OK);
     errno = ENOENT;
 #ifdef WCN739_RESIDENT
-    if (!strcmp(path, "/run/wcn-request")) {
-        int seen = requested;
-        if (cancel_on_read)
-            requested = 0;
-        return seen ? 0 : -1;
-    }
+    if (!strcmp(path, "/run/wcn-request"))
+        return access("wcn-request", mode);
 #endif
     if (!strcmp(path, "/sys/class/net/rmnet_ipa0"))
         return netdev ? 0 : -1;
@@ -160,6 +165,12 @@ static int present(const char *path, int mode) {
     return wlan ? 0 : -1;
 }
 static int open_attr(const char *path, int mode) {
+#ifdef WCN739_RESIDENT
+    if (!strcmp(path, "/run/wcn-request")) {
+        assert(marker == -1);
+        return marker = open("wcn-request", mode);
+    }
+#endif
     if (!strncmp(path, "/modules/", 9)) {
         assert(mode == (O_RDONLY | O_CLOEXEC | O_NOFOLLOW) && !module_open);
         module_open = 1;
@@ -213,6 +224,12 @@ static ssize_t write_attr(int fd, const void *s, size_t size) {
     return size;
 }
 static int close_fd(int fd) {
+#ifdef WCN739_RESIDENT
+    if (fd == marker) {
+        marker = -1;
+        return close(fd);
+    }
+#endif
     if (fd == MODULE) {
         assert(module_open);
         module_open = 0;
@@ -350,9 +367,28 @@ int main(void) {
 #ifdef WITH_RADIO_GUARD
     const char *token = getenv("HOST_TEST");
 #ifdef WCN739_RESIDENT
+    if (token && !strcmp(token, "gate")) {
+        int quiet, grant;
+        while (scanf("%ld %d %d", &clock_ms, &quiet, &grant) == 3) {
+            revoked = !grant;
+            events[0] = 0;
+            request_host_power(clock_ms, 0, quiet);
+            assert(!copies && !starts && !loads);
+            if (radio_state.stage == WAIT_FOR_SOUND) {
+                assert(grant && marker < 0 && host_start_allowed());
+                putchar('S');
+            } else {
+                assert(radio_state.stage == RADIO_IDLE);
+                assert(!*events || !strcmp(events, "MODEM awaiting=settings\n"));
+                putchar(*events ? 'A' : 'I');
+            }
+            assert(!fflush(stdout));
+        }
+        return 0;
+    }
     if (token && !strcmp(token, "cancel-wait")) {
         rmt = qrtr_fd = -1;
-        requested = 1;
+        create_request();
         revoked = 1; /* PID 1 has not issued a permit. */
         request_host_power(30000, 0, 1);
         assert(!strcmp(events, "MODEM awaiting=settings\n"));
@@ -361,18 +397,36 @@ int main(void) {
         request_host_power(30100, 0, 1);
         cancel_on_read = 0;
         request_host_power(40000, 0, 1);
-        assert(!requested && radio_state.stage == RADIO_IDLE && !strstr(events, "MODEM failed="));
+        assert(marker < 0 && radio_state.stage == RADIO_IDLE && !strstr(events, "MODEM failed="));
         assert(!copies && !starts && !loads);
-        requested = 1;
+        create_request();
         request_host_power(50000, 0, 1);
         revoked = 0;
         clock_ms = 50100;
         request_host_power(clock_ms, 0, 1);
         assert(radio_state.stage == WAIT_FOR_SOUND && host_start_allowed());
-        requested = 0;
+        assert(!unlink("wcn-request"));
         assert(!host_start_allowed()); /* loss after the grant is still a fault */
         fail(50600);
         assert(!copies && !starts && !loads && strstr(events, "reason=host\n"));
+        return 0;
+    }
+    if (token && (!strcmp(token, "timeout") || !strcmp(token, "lost-marker"))) {
+        create_request();
+        revoked = 1;
+        request_host_power(30000, 0, 1);
+        assert(marker >= 0 && !strcmp(events, "MODEM awaiting=settings\n"));
+        if (!strcmp(token, "lost-marker")) {
+            revoked = 0;
+            assert(!unlink("wcn-request"));
+            request_host_power(30100, 0, 1);
+        } else {
+            request_host_power(34999, 0, 1);
+            assert(marker >= 0 && radio_state.stage == RADIO_IDLE);
+            request_host_power(35000, 0, 1);
+        }
+        assert(marker < 0 && radio_state.stage == RADIO_STOPPED && strstr(events, "reason=host\n"));
+        assert(!copies && !starts && !loads);
         return 0;
     }
 #endif

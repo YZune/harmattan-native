@@ -2,6 +2,8 @@
 //! Physical key, driver timing and IPv4 checks for the paired RAM images.
 #![cfg_attr(not(test), no_std)]
 
+mod permit;
+
 const DOWN: u16 = 114;
 const UP: u16 = 115;
 const REJECT: i32 = -1;
