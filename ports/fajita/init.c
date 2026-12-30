@@ -1249,11 +1249,9 @@ int main(void) {
             if (host_granted && !host_fault() && host_connected()) {
                 static int uart_started, sampled_hci;
                 /* WLAN has already installed rfkill and pwrseq by this point. */
-                if (!uart_started &&
+                if (!uart_started && daily_driver_ready
 #ifdef WCN739_RESIDENT
-                    !access("/run/bluetooth-request", F_OK) && local_driver_ready
-#else
-                    strstr(report, "\nMODEM ready=1 ipa=1 ")
+                    && !access("/run/bluetooth-request", F_OK)
 #endif
                 ) {
                     uart_started = 1;

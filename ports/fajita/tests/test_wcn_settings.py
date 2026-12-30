@@ -113,6 +113,35 @@ class WCNSettings(unittest.TestCase):
             self.assertFalse(any('bluetooth' in p or 'nfc' in p or 'gprs' in p or
                                  'libconcelldui' in p for p in fake.index))
 
+    def test_daily_bluetooth_applet_matches_each_board_policy(self):
+        retail_obj = _Retail()
+        wcn_station.select_mobile(retail_obj, daily=True, bluetooth=True)
+        for name in wcn_settings.BLUETOOTH:
+            self.assertEqual(retail_obj.index[name], ('/'+name, name, name.endswith('.so')))
+        for marker in (b'/var/lib/mce/radio_states.online', b'/run/wlan-request'):
+            tree, meta = _Tree(), _meta(False, False)
+            meta['hardware']['wcn739'] = 'daily'
+            tree.rows['init'] = image.Entry(stat.S_IFREG | 0o755, marker)
+            lookup = _populate(tree, meta)
+            name = wcn_settings.GPRS_IAP
+            additions = {name: (40796, '4cd191e505b700d2dd065bcbf02e70e01489ba31e741eef8b440148170b049d9'),
+                         **wcn_settings.BLUETOOTH}
+            mapping = {}
+            for name, (size, digest) in additions.items():
+                _add(tree, meta, name, '/'+name, size, digest, name.endswith('.so'), mapping)
+            def digest(blob):
+                return mapping.get(blob.split(b'\0', 1)[0]) or lookup(blob)
+            with patch.object(wcn_settings, 'sha', side_effect=digest):
+                wcn_settings.verify(tree, meta, False)
+                for name in wcn_settings.BLUETOOTH:
+                    entry = tree.rows.pop(name)
+                    with self.assertRaisesRegex(ValueError, 'changed PR1.3'):
+                        wcn_settings.verify(tree, meta, False)
+                    tree.rows[name] = entry
+                meta['hardware']['wcn739'] = 'mobile'
+                with self.assertRaisesRegex(ValueError, 'unexpected Bluetooth'):
+                    wcn_settings.verify(tree, meta, False)
+
     def test_policy_only_adds_dialog_names_once(self):
         root = ET.Element('busconfig')
         policy_el = ET.SubElement(root, 'policy', context='default')
@@ -207,6 +236,30 @@ class WCNSettings(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     wcn_settings.verify(bad, bad_meta, False)
 
+    def check_retail_radio_interfaces(self, original):
+        # Confirm the actual clients, method names and SSC argument types.
+        set_power = b'_ZN8Cellular13SystemControl8setPowerEb'
+        set_enabled = b'_ZN6ConnUi10RadioState10setEnabledEb'
+        routes = {
+            '/usr/bin/call-ui': (set_power,),
+            '/usr/lib/libcellular-qt.so.1': (set_power, b'RequestRadio', b'/com/nokia/ssc/modem'),
+            '/usr/sbin/sscd': (b'com.nokia.SSC.Modem', b'req_radio_states_change'),
+            '/usr/lib/duicontrolpanel/applets/libbluetoothapplet.so': (
+                b'_ZN6ConnUi16BluetoothAdapter14defaultAdapterEv',),
+            '/usr/lib/libconbtdui.so.0': (b'DefaultAdapter', b'_ZN6ConnUi16BluetoothAdapter10setPoweredEb', set_enabled),
+            '/usr/lib/libconinetdui.so.0': (set_enabled,),
+        }
+        files = retail.read_originals(original.fs, [original.resolve(path)[1:] for path in routes])
+        for (path, symbols), data in zip(routes.items(), files, strict=True):
+            with self.subTest(path=path):
+                for symbol in symbols:
+                    self.assertTrue(symbol+b'\0' in data, symbol)
+                if path == '/usr/sbin/sscd':
+                    start = data.index(b'<method name="RequestRadio">')
+                    xml = data[start:data.index(b'</method>', start)+len(b'</method>')]
+                    self.assertEqual([a.attrib for a in ET.fromstring(xml)], [
+                        dict(direction='in', name=name, type='b') for name in ('state', 'always')])
+
     def test_real_ext4_selection(self):
         rootfs = Path(os.environ.get('HARMATTAN_TEST_ROOTFS', ''))
         if not rootfs.is_file():
@@ -216,6 +269,7 @@ class WCNSettings(unittest.TestCase):
             self.skipTest('HARMATTAN_DEBUGFS is not available')
         lock = json.loads((SRC/'inputs.json').read_bytes())
         retail_obj = retail.Retail(rootfs, lock['retail_rootfs'])
+        self.check_retail_radio_interfaces(retail_obj)
         wcn_settings.select(retail_obj, True)
         tree = image.Tree()
         retail_obj.install(tree)

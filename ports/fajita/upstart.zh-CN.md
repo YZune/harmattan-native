@@ -19,7 +19,9 @@
 
 离线桌面在 RAM 中创建 MCE 所需的可写状态目录，并使用 `pr13_setup=configured`。只开启无线总开关，避免进入飞行模式确认。实体基带未启动时，原版 Cell UI 可能等待十秒。只有在 `VIDEO_END` 后实际出现 `start-celluid` 标记，才给 Home 增加这段等待。首启延时、会话时限和图形验收各自独立。应用启动器等待 `BASE_BOOT_DONE`。
 
-[日常 RAM 版](hardware.zh-CN.md#日常-ram-联网)在 MCE 默认配置的 RAM 副本中开启总开关、蜂窝、WLAN 和蓝牙。首次音量握手完成后，板级无线服务与桌面并行启动。WLAN 加载两个共用驱动，板级进程加载其余六个蓝牙模块，只向使用独立 sysfs 的 Upstart 通知 hci0 已出现。蓝牙启动前任务等内核管理接口列出控制器 0 后再配置。原版网络组依次启动 BlueZ 和 ICD2，保留停止条件和重启次数限制。在原版 `group-desktop` 启动 WLAN 的位置，Upstart 记录对 `xsession/wlancond` 的启动请求。WCN3990 驱动就绪事件取代 N9 的 WL1271 校准。两个事件到齐后启动任务，先后顺序不限，沿用原版停止和重启规则。系统总线通过原版 `/usr/bin/eapd` 脚本按需激活 `com.nokia.eap`。只有原版 FIFO 读取器消费启动事件。
+[日常 RAM 版](hardware.zh-CN.md#日常-ram-联网)与[常驻版](hardware.zh-CN.md#常驻版联网)共用只开总开关的 MCE 默认配置（1）和[请求校验逻辑](wcn739/requests.rs)。配对的 `--wcn-daily-once` 配置在原版插件加载前，通过易失的 `/var/lib/mce/radio_states.online` 和 `radio_states.offline` 两个文件预选总开关、蜂窝、WLAN 和蓝牙（15）。硬件仍需在首次音量握手后单独获准启动。已安装系统逐项等待本地请求，USB ROM 演练无法发放许可。
+
+共用驱动包括 rfkill 和 pwrseq。收到蓝牙请求后，板级进程加载其余六个模块，只向使用独立 sysfs 的 Upstart 通知 hci0 已出现。蓝牙启动前任务等内核管理接口列出控制器 0 后再配置。原版网络组依次启动 BlueZ 和 ICD2，保留停止条件和重启次数限制。在原版 `group-desktop` 启动 WLAN 的位置，Upstart 记录对 `xsession/wlancond` 的启动请求。WCN3990 驱动就绪事件取代 N9 的 WL1271 校准。PID 1 只在完成驱动握手且已有 WLAN 请求时发送一次该事件。两个事件到齐后启动任务，先后顺序不限，沿用原版停止和重启规则。系统总线通过原版 `/usr/bin/eapd` 脚本按需激活 `com.nokia.eap`。只有原版 FIFO 读取器消费启动事件。
 
 [Rust 基带适配层](baseband/serving.rs)向两个原版服务提供同一份射频模式、SIM 就绪、网络注册和信号采样。[SIM1 和 SSC 适配层](uim/lib.rs)拒绝过期样本。数据适配层只持有 GPRS 名称，电话适配层将基带名称留给 SSC。主卡就绪后，SIM1 只为匹配 RAM 接入点返回临时别名，不读取用户识别码或卡号。日常版没有主动掉网和重新注册的诊断操作。
 

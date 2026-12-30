@@ -321,22 +321,44 @@ class Wcn739(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     receiver.Capture(*args, panel=True, interactive=True, **extra)
 
+    def test_daily_mce_filter_uses_the_right_authority(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            obj, exe = Path(tmp)/'radio.o', Path(tmp)/'filter'
+            for resident in (False, True):
+                subprocess.run([toolchain.rustc(), '--edition=2024', '--crate-type=lib', '--emit=obj',
+                                '-Dwarnings', '-Cpanic=abort', '-Copt-level=s', '--cfg', 'mobile', '--cfg', 'daily',
+                                *(['--cfg', 'resident'] if resident else []),
+                                SRC/'wcn739/radio.rs', '-o', obj], check=True)
+                subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                                *(['-DRESIDENT'] if resident else []), SRC/'tests/radio_input.c',
+                                obj, '-o', exe], check=True)
+                subprocess.run([exe], check=True)
+
     def test_resident_power_follows_the_local_switch_without_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'resident'
+            lib = Path(tmp)/'librequests.a'
+            subprocess.run([toolchain.rustc(), '--edition=2024', '--crate-type=staticlib', '-Dwarnings',
+                            '--cfg', 'pr13_networks', '--cfg', 'resident', '-Cpanic=abort', '-O',
+                            SRC/'wcn739/requests.rs', '-o', lib], check=True)
             for installed in (False, True):
                 flags = ['-DINSTALLED_DESKTOP', '-DWITH_STANDALONE'] if installed else []
                 for role in (['-DWCN739_DRIVER', '-DWCN739_STATION', '-DWCN739_SETTINGS'],
                              ['-DWCN739_DAILY', '-DWCN739_MOBILE', '-DWCN739_MOBILE_LIVE', '-DPR13_LIVE_ICD',
                               '-DPR13_UPSTART', '-DPR13_BLUETOOTH', '-DPR13_SETUP', '-DPR13_NETWORKS']):
+                    daily = '-DWCN739_DAILY' in role
                     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DFAJITA_LINUX_739',
                                     '-DWITH_RETAIL_UI', '-DWITH_MCOMPOSITOR', '-DWITH_RESIDENT', '-DWITH_ROM',
                                     '-DUI_SECONDS=600', '-DWCN739_RESIDENT', *role, *flags,
-                                    SRC/'tests/host_power.c', '-o', exe], check=True)
+                                    SRC/'tests/host_power.c', *([lib, '-lpthread', '-ldl', '-lm'] if daily else []),
+                                    '-o', exe], check=True)
                     cases = ('normal', 'expired', 'cancel', 'hot', 'offline', 'crash', 'lost', 'driver')
-                    for case in cases if installed else ('preview',):
-                        with self.subTest(case=case, role=role):
-                            subprocess.run([exe, case], check=True)
+                    if daily:
+                        cases += ('peer', 'inflight', 'handover')
+                    for first in (('wlan', 'cellular', 'bluetooth') if daily else (None,)):
+                        for case in cases if installed else ('preview',):
+                            with self.subTest(case=case, role=role, first=first):
+                                subprocess.run([exe, case, *([first] if first else [])], check=True)
 
     def test_local_power_gate(self):
         with tempfile.TemporaryDirectory() as tmp:

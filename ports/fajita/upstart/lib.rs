@@ -6,6 +6,9 @@
 
 #[cfg(any(test, pr13_bluetooth))]
 mod bluetooth;
+#[cfg(all(daily, pr13_networks))]
+#[path = "../wcn739/requests.rs"]
+pub mod requests;
 
 // Only the direct desktop worker may request a real power action. The
 // outer PID 1 decodes its normal exit after waitpid. Every other result,
@@ -518,12 +521,6 @@ fn video_end(reader: i32, player: i32, receipt: &[u8]) -> bool {
         && lines.next().is_none()
 }
 
-#[cfg(any(test, daily))]
-fn wlan_ready(log: &[u8]) -> bool {
-    log.split_inclusive(|b| *b == b'\n')
-        .any(|line| line == b"MODEM ready=1 ipa=1 link_down=1 wlfw=1\n")
-}
-
 // Observe the original providers once the packet service is published and
 // again once the hardware monitor confirms a stable session. Neither
 // observation starts a service or changes the radio state.
@@ -870,16 +867,12 @@ mod native {
     // joins this with the request at the stock group-desktop position.
     #[cfg(daily)]
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn up_wlan_ready(data: *const u8, len: usize) -> i32 {
+    extern "C" fn up_wlan_ready() -> i32 {
         use core::sync::atomic::{AtomicBool, Ordering};
         static SENT: AtomicBool = AtomicBool::new(false);
-        // SAFETY: synchronous borrow from the guarded hardware monitor.
-        if SENT.load(Ordering::Relaxed)
-            || !wlan_ready(unsafe { core::slice::from_raw_parts(data, len) })
-        {
+        if SENT.swap(true, Ordering::Relaxed) {
             return 0;
         }
-        SENT.store(true, Ordering::Relaxed);
         if command(None, &[c"emit", c"--no-wait", c"fajita-wlan-ready"], &mut 0) {
             1
         } else {
@@ -1393,10 +1386,6 @@ mod tests {
 
     #[test]
     fn daily_observations_need_the_live_client_and_independent_refresh() {
-        assert!(wlan_ready(b"MODEM ready=1 ipa=1 link_down=1 wlfw=1\n"));
-        assert!(!wlan_ready(b"MODEM ready=1 ipa=1 link_down=1 wlfw=1"));
-        assert!(!wlan_ready(b"MODEM ready=1 ipa=1 link_down=1 wlfw=0\n"));
-        assert!(!wlan_ready(b"MOBILE profile\n"));
         let first = b"MOBILE profile\n";
         let phone = b"PHONE stage=listen\n";
         let stable = b"BASEBAND stable=1\n";

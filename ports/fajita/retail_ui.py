@@ -428,6 +428,9 @@ def verify(tree, meta):
     desktops = {'usr/lib/duicontrolpanel/'+k+'.desktop' for row in APPLETS.values() for k in row}
     if (meta.get('hardware') or {}).get('wcn_settings') or (meta.get('hardware') or {}).get('wcn739') in ('mobile', 'daily'):
         plugins |= wcn_settings.DCP_FILES
+        import wcn_station
+        if wcn_station.independent_radios(tree, meta):
+            plugins.update(k for k in wcn_settings.BLUETOOTH if k.startswith('usr/lib/duicontrolpanel/'))
     require({k for k in tree.rows if k.startswith('usr/lib/duicontrolpanel/') and k.endswith(('.so', '.desktop'))}
             == plugins | desktops and plugins | desktops <= meta['sources'].keys(),
             'unexpected control panel applet')

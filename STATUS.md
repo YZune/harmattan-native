@@ -35,7 +35,7 @@ Start with the [offline build](docs/build-from-scratch.md). The bundle names bel
 | [Daily RAM](ports/fajita/hardware.md#wi-fi-china-mobile-data-and-volte) | `bundle-daily` + RMNET and Bluetooth exports | One paired image for Bluetooth and Wi-Fi. No-card startup has software coverage. A ready China Mobile USIM in slot 1 enables CMNET, incoming VoLTE and experimental SMS. Texts can cost money. History lives only in RAM. |
 | [Dedicated Phone tests](ports/fajita/hardware.md#paired-739-radio-stages) | `bundle-diagnostic` + pinned `rmnet.ko` | Separate paired RAM stages for outgoing (`phone`) and incoming (`incoming`) calls. Each live test needs specific authorization. |
 | Resident with `--offline` | `bundle-offline` | The installed 22 December desktop has hands-on results. |
-| [Resident WLAN](ports/fajita/hardware.md#resident-wi-fi) | `bundle-daily` | Default for new `--resident` desktops. Wi-Fi is **off at startup**. Offline verification only. |
+| [Resident radios](ports/fajita/hardware.md#resident-wi-fi) | `bundle-daily` | New `--resident` desktops start with Wi-Fi, cellular and Bluetooth off. Offline checks passed. Interactive and installed checks pending. |
 
 USB ROM and Power rehearsals cannot start the radio. The [retired trials](ports/fajita/hardware.md#failed-passive-scan) stay closed.
 

@@ -777,7 +777,8 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             and (b'WCN_DESK preview=1\n' in init) == (on_device and not standalone),
             'wrong resident WLAN authorization')
     if stage == 'daily' and on_device:
-        require(all(path in init for path in (b'/run/up-radio', b'/run/wcn-local', b'/run/bluetooth-request')) and
+        require((b'/run/wlan-request' in init) == (b'/run/wlan-request' in service) and
+                all(path in init for path in (b'/run/up-radio', b'/run/wcn-local', b'/run/bluetooth-request')) and
                 (b'/run/cellular-request' in init) == standalone and b'/run/cellular-request' in service and
                 b'/bin/cmnet-web' not in service and b'MODEM awaiting=host' not in service and
                 b'/run/wcn-contact' in tree.resolve('bin/xbridge'),

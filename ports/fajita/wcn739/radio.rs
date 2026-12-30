@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-//! Bound the PR1.3 Internet switch at MCE's system-bus input. Bus policy
+//! Validate PR1.3 radio requests at MCE's system-bus input. Bus policy
 //! can match the method, but only the receiver can validate its bit mask.
 #![cfg_attr(not(test), no_std)]
 
@@ -10,16 +10,16 @@ fn mobile_request(states: u32, mask: u32) -> bool {
     states == 7 && mask == 7
 }
 
-#[cfg(any(not(mobile), resident, test))]
+#[cfg(any(not(mobile), test))]
 const MASTER_WLAN: u32 = 1 | 4;
 
-#[cfg(any(not(mobile), resident, test))]
+#[cfg(any(not(mobile), test))]
 fn permissible(states: u32, mask: u32) -> bool {
     mask != 0 && mask & !MASTER_WLAN == 0 && states & !MASTER_WLAN == 0
 }
 
 // The user can change the master bit without requesting a WLAN start.
-#[cfg(any(resident, test))]
+#[cfg(any(all(resident, not(daily)), test))]
 fn wlan_request(states: u32, mask: u32, contact: bool) -> bool {
     contact
         && permissible(states, mask)
@@ -27,62 +27,8 @@ fn wlan_request(states: u32, mask: u32, contact: bool) -> bool {
         && (mask & 1 == 0 || states & 1 != 0)
 }
 
-// The initial WLAN switch never authorizes cellular service or UART.
-// A later single-radio change must follow its own physical contact.
-// A master-only enable has no driver action.
-#[cfg(any(all(resident, daily), test))]
-#[derive(Debug, PartialEq)]
-enum Local {
-    Reject,
-    Forward,
-    Notify(u8),
-}
-
-#[cfg(any(all(resident, daily), test))]
-fn local_change(states: u32, mask: u32, contact: bool, permitted: bool) -> Local {
-    if !contact {
-        return Local::Reject;
-    }
-    if permissible(states, mask) {
-        return if wlan_request(states, mask, true) {
-            Local::Notify(1)
-        } else if mask & 4 != 0 || mask & 1 != 0 && states & 1 == 0 {
-            Local::Notify(0)
-        } else {
-            Local::Forward
-        };
-    }
-    if permitted && matches!(mask, 2 | 8) && states & !mask == 0 {
-        return if states == 0 {
-            Local::Forward
-        } else {
-            Local::Notify(states as u8)
-        };
-    }
-    Local::Reject
-}
-
-#[test]
-fn independent_local_requests() {
-    for m in 0..32 {
-        for s in 0..32 {
-            assert_eq!(local_change(s, m, false, true), Local::Reject);
-            assert_eq!(
-                local_change(s, m, true, false) == Local::Notify(1),
-                wlan_request(s, m, true)
-            );
-            for bit in [2, 8] {
-                assert_ne!(local_change(s, m, true, false), Local::Notify(bit));
-                assert_eq!(
-                    local_change(s, m, true, true) == Local::Notify(bit),
-                    s == u32::from(bit) && m == s
-                );
-            }
-        }
-    }
-    assert_eq!(local_change(0, 4, true, false), Local::Notify(0));
-    assert_eq!(local_change(7, 7, true, true), Local::Reject);
-}
+#[cfg(any(daily, test))]
+mod requests;
 
 #[cfg(test)]
 #[test]
@@ -152,7 +98,9 @@ mod input {
                 return CONTINUE;
             }
             let (mut states, mut mask) = (0u32, 0u32);
-            #[cfg(all(mobile, daily))]
+            // A paired daily session explicitly requests all three at boot.
+            // Resident MCE must be able to request the first driver permit.
+            #[cfg(all(daily, not(resident)))]
             let local = access(c"/run/host-power-once".as_ptr(), 0) == 0;
             #[cfg(all(mobile, not(daily)))]
             let local = access(c"/run/mobile-online".as_ptr(), 0) == 0;
@@ -161,7 +109,9 @@ mod input {
             #[cfg(resident)]
             let contact = access(c"/run/wcn-contact".as_ptr(), 0) == 0
                 || access(c"/run/wcn-local".as_ptr(), 0) == 0;
-            #[cfg(resident)]
+            #[cfg(all(resident, daily))]
+            let local = contact;
+            #[cfg(all(resident, not(daily)))]
             let local = local || contact;
             if local
                 && dbus_message_has_signature(message, c"uu".as_ptr()) != 0
@@ -175,22 +125,15 @@ mod input {
                     0i32,
                 ) != 0
                 && {
-                    #[cfg(all(daily, resident))]
+                    #[cfg(daily)]
                     {
-                        match super::local_change(
-                            states,
-                            mask,
-                            contact,
-                            access(c"/run/host-power-once".as_ptr(), 0) == 0,
-                        ) {
-                            super::Local::Forward => true,
-                            super::Local::Notify(change) => write(73, &change, 1) == 1,
-                            super::Local::Reject => false,
-                        }
-                    }
-                    #[cfg(all(mobile, not(resident), daily))]
-                    {
-                        mask == 4 && states & !4 == 0
+                        // No local grant is implied by another radio being on.
+                        let change = super::requests::command(states, mask);
+                        #[cfg(resident)]
+                        let allowed = change.is_some_and(|cmd| write(73, &cmd, 1) == 1);
+                        #[cfg(not(resident))]
+                        let allowed = change.is_some();
+                        allowed
                     }
                     #[cfg(all(mobile, not(resident), not(daily)))]
                     {

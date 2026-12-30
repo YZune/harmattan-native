@@ -9,8 +9,8 @@ DCP_FILES = frozenset({
     'usr/lib/duicontrolpanel/applets/libinternetapplet.so',
 })
 
-# Only the WLAN/internet settings, dialogs and GConf UI payloads. Cellular,
-# Bluetooth, NFC and USB unchanged components are deliberately absent.
+# WLAN and Internet settings, dialogs and GConf UI payloads. Daily
+# Bluetooth settings are pinned separately below.
 # Ordinary originals are read from '/' + destination; see _NEW_LIBS and
 # _SHARED_LIBS for SONAME aliases whose source path differs.
 _NEW = {
@@ -177,14 +177,23 @@ def locales(chinese):
 
 _ALLOWED_DIALOGS = frozenset(
     name for name in _NEW if name.startswith('usr/lib/conndlgs/'))
+# The Bluetooth status menu opens this category. Its stock settings view
+# calls BluetoothAdapter::setPowered -> RadioState::setEnabled (bit 8).
+BLUETOOTH = {
+    'usr/share/duicontrolpanel/categories/bluetooth.cpcategory': (
+        126, '565916dd410536d5d559cbabc2449743d30b9b509cedd57dce516447c93ad65a'),
+    'usr/lib/duicontrolpanel/bluetooth.desktop': (
+        382, 'fddcadd659df1f324ff2fd80b79013b473706fabd5e667d8858a0c30118d40c7'),
+    'usr/lib/duicontrolpanel/applets/libbluetoothapplet.so': (
+        66764, 'd4251ec9e18d5d77dc3562254bad44d1782b8123770dcd61cdd040902c48118a'),
+}
+
 GPRS_IAP = 'usr/lib/conniaptype/libgprsiaptype.so'
 _FORBIDDEN = (
     'usr/lib/conniaptype/libgprsiaptype.so',
     'usr/lib/duicontrolpanel/applets/libnetworkapplet.so',
-    'usr/lib/duicontrolpanel/applets/libbluetoothapplet.so',
     'usr/lib/duicontrolpanel/applets/libnfcapplet.so',
     'usr/lib/duicontrolpanel/network.desktop',
-    'usr/lib/duicontrolpanel/bluetooth.desktop',
     'usr/lib/duicontrolpanel/nfc.desktop',
 )
 _FORBIDDEN_PREFIXES = (
@@ -217,8 +226,8 @@ def policy(rules):
         allow(own=name)
     for name in _SYSTEM_SEND:
         allow(send_destination=name)
-    # The original switch uses this one MCE method. The mode adapter
-    # checks the argument mask against master/WLAN after a local gesture.
+    # Only MCE receives switch changes. The input adapter validates the
+    # mask and checks the authority for the selected board profile.
     allow(send_type='method_call', send_destination='com.nokia.mce', send_path='/com/nokia/mce/request',
           send_interface='com.nokia.mce.request', send_member='req_radio_states_change')
 
@@ -239,6 +248,13 @@ def verify(tree, meta, enabled):
     require(bool(enabled) == flag, 'WLAN settings flag mismatch')
     mobile = info.get('wcn739') in ('mobile', 'daily')
     enabled = enabled or mobile
+    import wcn_station
+    bluetooth = wcn_station.independent_radios(tree, meta)
+    for name, (size, digest) in BLUETOOTH.items():
+        if bluetooth:
+            _check_file(tree, meta, name, '/'+name, size, digest, name.endswith('.so'))
+        else:
+            require(name not in tree.rows, 'unexpected Bluetooth settings input')
     sources = meta.get('sources') or {}
     rows = tree.rows
     dialogs = set()
@@ -259,7 +275,7 @@ def verify(tree, meta, enabled):
         require(actual == allowed, 'unexpected WLAN dialog files in '+prefix)
     require(all(name not in rows for name in _FORBIDDEN if not mobile or name != GPRS_IAP) and
             not any(name.startswith(_FORBIDDEN_PREFIXES[2:] if mobile else _FORBIDDEN_PREFIXES) for name in rows),
-            'unexpected cellular, Bluetooth, NFC or USB UI')
+            'unexpected cellular, NFC or USB UI')
     if not enabled:
         require(all(name not in rows and name not in sources
                     for name in (*_NEW, *_NEW_LIBS) if name not in dialogs),
