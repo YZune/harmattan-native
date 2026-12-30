@@ -121,7 +121,7 @@ def _default_selection(args):
 
 
 def ram_desktop(args):
-    """Ordinary paired desktop only. Keep diagnostics and installed systems separate."""
+    """Ordinary paired desktop. Exclude diagnostic profiles and the ROM envelope."""
     return (bool(args.mcompositor and args.hardware and args.panel_usb) and
             not any(getattr(args, key, None) for key in NON_DESKTOP_OPTIONS | {
                 'resident', 'standalone_a', 'storage_survey', 'boot_audit', 'userdata_check',
@@ -135,20 +135,18 @@ def desktop_defaults(args):
     if args.offline:
         require(not (args.wcn_739 or args.wcn_web), '--offline conflicts with wireless diagnostics')
         return
-    if args.resident and args.mcompositor and args.hardware and not args.wcn_739 and not args.wcn_web:
-        args.wcn_739 = 'station'
-        args.wcn_interactive = True
-        if args.session_seconds is None:
-            args.session_seconds = wcn739.INTERACTIVE_DEFAULT
+    # A ROM preview carries the daily system with all radio grants disabled.
+    # Scripted Power uses the radio-free system just like other replays.
+    if getattr(args, 'power_check', False):
         return
-    if (not (args.mcompositor and args.hardware and args.panel_usb) or args.wcn_739 or args.wcn_web or
-            any(getattr(args, key, None) for key in NON_DESKTOP_OPTIONS | {
-                'resident', 'standalone_a', 'storage_survey', 'boot_audit', 'userdata_check',
-                'install_plan', 'rescue_copy', 'rehearse_rom', 'startup_sound'})):
+    if not args.resident and not getattr(args, 'wcn_settings_check', False) and (
+            not ram_desktop(args) or getattr(args, 'startup_sound', False)):
+        return
+    if not (args.mcompositor and args.hardware) or args.wcn_739 or args.wcn_web:
         return
     # Keep bounded short desktop checks offline. Firmware bring-up, the
     # original owners and the two kernel observations need a longer window.
-    if args.session_seconds is not None and args.session_seconds < wcn739.INTERACTIVE_MIN:
+    if not args.resident and args.session_seconds is not None and args.session_seconds < wcn739.INTERACTIVE_MIN:
         return
     if args.session_seconds is None:
         args.session_seconds = wcn739.INTERACTIVE_DEFAULT
@@ -254,9 +252,10 @@ def _check_build_args(args):
     if get('wcn_web'):
         require(get('wcn_739') == 'station', 'public web checks need a dedicated station')
     if resident and get('wcn_739') is not None:
-        require(get('wcn_interactive') and not get('wcn_settings_check') and retail
-                and not any((survey, install, rescue, audit, data_check)) and 120 <= seconds <= 1800,
-                'resident WLAN requires the original settings and no radio diagnostics')
+        require(get('wcn_739') == 'daily' and not get('wcn_interactive') and retail
+                and not any((survey, install, rescue, audit, data_check, get('wcn_settings_check'),
+                             get('power_check'), get('wcn_web'))) and 120 <= seconds <= 1800,
+                'resident radio requires the daily desktop without diagnostics')
     elif get('wcn_739') is not None:
         stage = get('wcn_739')
         require(wcn739.duration(stage, seconds, get('wcn_web'), interactive=get('wcn_interactive'))
@@ -313,11 +312,12 @@ def _check_build_args(args):
 
 
 def storage_board(meta):
-    """Match an explicitly supplied station kernel without selecting radio payloads."""
+    """Match an explicitly supplied WCN kernel without selecting radio payloads."""
+    import bluetooth739
     info = meta.get('hardware') or {}
     return (meta.get('kernel_source') == 'argument' and meta.get('kernel_release') == RELEASE
             and meta.get('kernel_sha256') == wcn739.board_for(meta)['vmlinuz']
-            and meta.get('dtb_sha256') == wcn739.KERNEL['panel_dtb']
+            and meta.get('dtb_sha256') in (wcn739.KERNEL['panel_dtb'], bluetooth739.PANEL)
             and info.get('wifi') is False and 'wcn739' not in info and
             (('maintenance' in meta) or
              (info.get('storage_survey') is True and info.get('boot_audit') is True)))
@@ -364,12 +364,18 @@ def check_mode(meta, pins):
         require(meta.get('kernel_sha256') == wcn739.KERNEL['vmlinuz'],
                 'baseband observation needs the current radio kernel')
     if storage_board(meta):
+        import bluetooth739
         pins = wcn739.pins(pins, settings=True)
+        if meta['dtb_sha256'] == bluetooth739.PANEL:
+            pins = pins | dict(panel_dtb=bluetooth739.PANEL)
     elif wcn739.resident(info):
+        require(stage != 'daily' or (meta.get('upstart') == 'networks' and
+                meta.get('pr13_setup') == 'configured' and 'power_check' not in meta),
+                'resident daily requires the original network group')
         require(meta.get('feedback') is True and meta.get('angry_birds') is True and
                 meta.get('kernel_source') in ('argument', 'environment', 'packages') and
                 not (set(meta) & ((REPLAY_META - {'power_check'}) | {'maintenance', 'rescue_copy'})),
-                'wrong resident station desktop')
+                'wrong resident radio desktop')
         pins = wcn739.pins(pins, settings=True)
     elif stage:
         require(meta.get('mode') == 'panel' and (meta.get('kernel_source') == 'argument' or
@@ -589,6 +595,9 @@ def configure(args, lock):
     storage = (args.linux_739_source == 'argument' and
                (getattr(args, 'storage_survey', False) or getattr(args, 'install_plan', None) is not None)
                and file_sha(path/'kernel.tar') == wcn739.SETTINGS_ARCHIVE)
+    if getattr(args, 'daily_board', False):
+        require(storage and args.offline and not getattr(args, 'wcn_739', None),
+                '--daily-board needs an offline storage operation with the explicit settings bundle')
     select(lock, wcn=storage or bool(getattr(args, 'wcn_739', None)),
            settings=storage or settings_kernel(args))
     return release
@@ -712,7 +721,7 @@ def check_launch_metrics(text):
     require(0 <= p50 <= p95 <= mx and (rn > 0 or mx == 0), 'invalid response metric order')
 
 
-def check_boost(text, *, replay=True):
+def check_boost(text, *, replay=True, standby_only=False):
     """Require the generic governor summary, cgroup placement and active evidence."""
     require('GOV unavailable=' not in text, 'interaction governor cgroup setup failed')
     require('GOV assign_failed=' not in text, 'interaction governor cgroup assignment failed')
@@ -734,7 +743,7 @@ def check_boost(text, *, replay=True):
     if replay:
         require(tr >= 2 and (act > 0 or launch > 0) and qos > 0 and gpu > 0,
                 'interaction governor did not activate during replay')
-        if 'BOOST app=' in text:
+        if 'BOOST app=' in text and not standby_only:
             require(pro > 0, 'foreground app promotion did not run')
 
 

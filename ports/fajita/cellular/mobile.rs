@@ -949,7 +949,11 @@ fn serve() -> Result<()> {
             bus.send(Message::signal(GPRS_PATH, GPRS, c"Attached")?)?;
             announced = true;
         }
-        if announced && search.scan == 0 && (cfg!(daily) || now - start >= 1_250_000) {
+        if !cfg!(resident)
+            && announced
+            && search.scan == 0
+            && (cfg!(daily) || now - start >= 1_250_000)
+        {
             search.begin(&scans)?
         }
         search.poll(&scans)?;
@@ -960,7 +964,7 @@ fn serve() -> Result<()> {
         } else {
             now - start >= 4_500_000
         };
-        if con.is_null() && announced && ready {
+        if !cfg!(resident) && con.is_null() && announced && ready {
             method(&scans, ICD, ICD_PATH, ICD, c"scan_cancel_req", false)?;
             if unsafe { dbus_bus_name_has_owner(scans.0, c"com.nokia.icd_ui".as_ptr(), null_mut()) }
                 != 0

@@ -49,8 +49,8 @@ static void start_loaded_hardware(pid_t *service) {
     int fd = open("/run/loaded", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
     if (fd >= 0) {
         close(fd);
-#if defined(PR13_NETWORKS) && !defined(PR13_BLUETOOTH)
-        bluetooth_modules();
+#if defined(BT_PROTOCOL_MODULES) || (defined(PR13_NETWORKS) && !defined(PR13_BLUETOOTH))
+        bluetooth_modules(1);
 #endif
         *service = start_hardware_child("/bin/hardware", -1);
     }
@@ -106,7 +106,9 @@ static void monitor_hardware(void) {
             say("HARDWARE session=" UI_SECONDS_TEXT " wifi=" RADIO_TEXT "\n");
 #ifdef WITH_STANDALONE
             say("ROM system_b\n");
-#ifdef WCN739_RESIDENT
+#ifdef WCN739_DAILY
+            say("WCN739 stage=daily\n");
+#elif defined(WCN739_RESIDENT)
             say("WCN739 stage=station\n");
 #endif
 #else
@@ -123,7 +125,9 @@ static void monitor_hardware(void) {
             say("MODEM_TEST mode=preflight\n");
 #elif defined(WCN739_DAILY)
             say("WCN739 stage=daily\n");
+#ifndef WCN739_RESIDENT
             say("MOBILE_DESK ready=1\n");
+#endif
 #elif defined(WCN739_MOBILE)
             say("WCN739 stage=mobile\n");
 #ifdef WCN739_MOBILE_LIVE

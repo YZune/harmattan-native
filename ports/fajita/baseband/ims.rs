@@ -679,8 +679,11 @@ mod live {
             let op = match self.phase {
                 Phase::Active
                     if now
-                        >= (if cfg!(daily) { 210_000 } else { 187_000 })
-                            + crate::timing::EXTRA_MS =>
+                        >= crate::timing::session_end(if cfg!(daily) {
+                            210_000
+                        } else {
+                            187_000
+                        }) =>
                 {
                     return self.finish(io, inv, now);
                 }

@@ -73,8 +73,7 @@ static void poll_power_menu(void) {
     power_reply(P_BUSY);
     if (action == P_FASTBOOT)
         reboot_loader();
-    flush_storage();
-    reboot(action == P_OFF ? RB_POWER_OFF : RB_AUTOBOOT);
+    installed_power(action);
     power_reply(P_FAILED);
 #else
     /* All actions including entry to the bootloader are previews. */

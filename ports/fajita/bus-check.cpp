@@ -282,7 +282,9 @@ static int hal_services(const char *phase) {
         QLatin1String("get_radio_states"));
     radio.setAutoStartService(false);
     QDBusReply<uint> radios = bus.call(radio, QDBus::Block, 1500);
-#if defined(PR13_BLUETOOTH) && defined(WCN739_DAILY)
+#if defined(WCN739_RESIDENT)
+    const uint expected = 1; // boot and USB rehearsal, before any local grant
+#elif defined(PR13_BLUETOOTH) && defined(WCN739_DAILY)
     const uint expected = 15; // master, cellular, WLAN and Bluetooth
 #elif defined(PR13_BLUETOOTH)
     const uint expected = 11; // master, cellular, Bluetooth
@@ -292,7 +294,7 @@ static int hal_services(const char *phase) {
     const uint expected = 5; // master and WLAN
 #elif defined(WCN739_ONLINE)
     const uint expected = 3; // master and cellular, no WLAN
-#elif defined(PR13_RAM)
+#elif defined(PR13_OFFLINE_DESKTOP)
     const uint expected = 1; // master only, no individual radios
 #else
     const uint expected = 0;
@@ -411,7 +413,7 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
         ok &= pid > 1 && shadow.isValid() && !shadow.value();
     }
     QDBusReply<bool> wlan = bus->isServiceRegistered(QLatin1String("com.nokia.wlancond"));
-#ifdef PR13_LIVE_ICD
+#if defined(PR13_LIVE_ICD) && !defined(WCN739_RESIDENT)
     if (!ok || !wlan.isValid() || !wlan.value() ||
         bus->serviceOwner(QLatin1String("com.nokia.icd2")).value() != target)
         return 7;
@@ -470,7 +472,7 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
         powered = value.type() == QVariant::Bool && value.toBool();
     }
 #endif
-#ifdef PR13_LIVE_ICD
+#if defined(PR13_LIVE_ICD) && !defined(WCN739_RESIDENT)
     printf("NETWORK phase=%s bluetooth=%u adapters=%d powered=%d icd=%u names=4 other=0 wlancond=1\n",
 #else
     printf("NETWORK phase=%s bluetooth=%u adapters=%d powered=%d icd=%u names=4 other=0 active=0 wlancond=0 context=disconnected\n",

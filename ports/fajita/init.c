@@ -133,6 +133,18 @@ static void reboot_loader(void) {
     for (;;)
         pause();
 }
+#ifdef INSTALLED_DESKTOP
+#include "power_menu.h"
+static void installed_power(int action) {
+#ifdef PR13_UPSTART
+    extern int up_power_exit(int);
+    if (up_worker)
+        _exit(up_power_exit(action));
+#endif
+    flush_storage();
+    reboot(action == P_OFF ? RB_POWER_OFF : RB_AUTOBOOT);
+}
+#endif
 static int module(const char *path) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     int rc = fd < 0 ? -1 : syscall(SYS_finit_module, fd, "", 0);
@@ -163,8 +175,16 @@ static void bluetooth_status(const char *phase) {
 }
 #endif
 #ifdef PR13_NETWORKS
-static void bluetooth_modules(void) {
-    static const char *const modules[] = {BT_MODULES, NULL};
+static void bluetooth_modules(int protocol) {
+    static const char *const drivers[] = {BT_MODULES, NULL};
+    const char *const *modules = drivers;
+#ifdef BT_PROTOCOL_MODULES
+    static const char *const stack[] = {BT_PROTOCOL_MODULES, NULL};
+    if (protocol)
+        modules = stack;
+#else
+    (void)protocol;
+#endif
     for (int i = 0; modules[i]; i++)
         if (module(modules[i]))
             break;
@@ -470,6 +490,11 @@ static int user_service(int argc, char **argv) {
         return 2;
 #ifdef PR13_BLUETOOTH
     if (!strcmp(argv[1], "--configure-bt") && !strcmp(job, up_names[UP_BLUEZ])) {
+#ifdef WCN739_RESIDENT
+        /* BlueZ starts with zero adapters. The board handles hotplug. */
+        if (access("/run/hci-present", F_OK))
+            return 0;
+#endif
         extern int up_bluetooth(void);
         int result = up_bluetooth();
         int fd = open("/run/hci-setup", O_CREAT | O_CLOEXEC | O_TRUNC | O_WRONLY, 0600);
@@ -487,6 +512,10 @@ static int user_service(int argc, char **argv) {
         || (!strcmp(argv[1], "--wait-icd") && !strcmp(job, up_names[UP_ICD]))
 #endif
     ) {
+#ifdef WCN739_RESIDENT
+        if (!observer)
+            return 0; /* ICD2 starts disconnected, as on the offline desktop. */
+#endif
         as_user();
         base_environment();
         session_environment();
@@ -599,6 +628,10 @@ static int user_service(int argc, char **argv) {
             return 127;
         }
         if (!strcmp(job, "mce")) {
+#ifdef WCN739_RESIDENT
+            if (!up_radio_connect())
+                return 125;
+#endif
             if (setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-input.so", 1))
                 return 125;
             execl(argv[1], argv[1], "--force-stderr", "--quiet", (char *)NULL);
@@ -980,8 +1013,7 @@ int main(void) {
 #endif
 #ifdef INSTALLED_DESKTOP
             if (stop) {
-                flush_storage();
-                reboot(RB_POWER_OFF);
+                installed_power(P_OFF);
             }
 #endif
             if (stop || !ok || !bus) {
@@ -1130,8 +1162,7 @@ int main(void) {
 #ifndef UI_CHECK
         if (!finish_at && shutdown_since && ms() - shutdown_since >= 5000) {
 #ifdef INSTALLED_DESKTOP
-            flush_storage();
-            reboot(RB_POWER_OFF);
+            installed_power(P_OFF);
 #else
             say("Early return: power key\n");
 #endif
@@ -1179,7 +1210,10 @@ int main(void) {
                 char setup[12];
                 if (!get("/run/hci-setup", setup, sizeof setup))
                     say("HCI setup=%s\n", setup);
-                bluetooth_status("final");
+#ifdef WCN739_RESIDENT
+                if (!access("/run/hci-present", F_OK))
+#endif
+                    bluetooth_status("final");
 #endif
                 char stamp[64], peers[192];
                 if (!get("/run/networks-started", stamp, sizeof stamp))
@@ -1215,16 +1249,28 @@ int main(void) {
             if (host_granted && !host_fault() && host_connected()) {
                 static int uart_started, sampled_hci;
                 /* WLAN has already installed rfkill and pwrseq by this point. */
-                if (!uart_started && strstr(report, "\nMODEM ready=1 ipa=1 ")) {
+                if (!uart_started &&
+#ifdef WCN739_RESIDENT
+                    !access("/run/bluetooth-request", F_OK) && local_driver_ready
+#else
+                    strstr(report, "\nMODEM ready=1 ipa=1 ")
+#endif
+                ) {
                     uart_started = 1;
-                    bluetooth_modules();
+                    bluetooth_modules(0);
                 }
                 /* The Upstart namespace has a private /sys. Export only
                  * the appearance of hci0, never the host sysfs tree. */
                 if (uart_started == 1 && !access("/sys/class/bluetooth/hci0", F_OK) &&
-                    !mkdir("/run/hci-present", 0500))
+                    !mkdir("/run/hci-present", 0500)) {
                     uart_started = 2;
-                if (!sampled_hci && !access("/run/network-owners", F_OK)) {
+#ifdef WCN739_RESIDENT
+                    extern int up_bluetooth(void);
+                    if (up_bluetooth() < 0)
+                        say("WCN_DAEMON failed=1\n");
+#endif
+                }
+                if (uart_started == 2 && !sampled_hci && !access("/run/network-owners", F_OK)) {
                     sampled_hci = 1;
                     bluetooth_status("started");
                 }
@@ -1239,7 +1285,7 @@ int main(void) {
                 static int uart_started;
                 if (!uart_started) {
                     uart_started = 1;
-                    bluetooth_modules();
+                    bluetooth_modules(0);
                 }
 #endif
                 if (started && mpi_end) {
@@ -1284,8 +1330,8 @@ int main(void) {
              * every event, keep boot evidence and the latest whole lines.
              * Periodic gauge and lease samples must not end the session. */
             else if (used > sizeof report * 3 / 4) {
-                char *head = strchr(report + sizeof report / 3, '\n');
-                char *tail = strchr(report + sizeof report / 2, '\n');
+                char *head = strchr(report + sizeof report / 2, '\n');
+                char *tail = strchr(report + sizeof report * 5 / 8, '\n');
                 if (head && tail && head < tail) {
                     memmove(head, tail, used - (tail - report) + 1);
                     used -= tail - head;

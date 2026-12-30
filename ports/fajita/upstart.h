@@ -1,9 +1,9 @@
-/* Paired RAM only. The board PID 1 keeps return and deadline authority.
+/* Board PID 1 owns deployment, power actions and any session deadline.
  * All D-Bus peers share the original init's PID namespace. Only the board
  * session worker retains the hardware mounts and the outer proc descriptor. */
 #ifdef PR13_UPSTART
-#if !defined(FAJITA_LINUX_739) || defined(WITH_RESIDENT) || defined(WITH_WIFI)
-#error Upstart requires a dedicated 7.3.9 RAM session
+#if !defined(FAJITA_LINUX_739) || defined(WITH_WIFI)
+#error Upstart requires the 7.3.9 desktop
 #elif defined(PR13_LIVE_ICD)
 #if !defined(WITH_RADIO_GUARD) || defined(UI_CHECK) || \
     !(defined(WCN739_INTERACTIVE) || defined(WCN739_DAILY))
@@ -16,9 +16,9 @@
 #if !defined(WCN739_ONLINE) || defined(WCN739_RMNET) || defined(WCN739_WLAN) || defined(UI_CHECK)
 #error Only the online status panel can pair Upstart with a powered modem
 #endif
-#elif defined(PR13_RAM)
-#if defined(UI_CHECK) || !defined(PR13_SETUP) || !defined(PR13_NETWORKS) || defined(PR13_BLUETOOTH)
-#error Offline Upstart desktop requires the configured RAM session and no radio controller
+#elif defined(PR13_OFFLINE_DESKTOP)
+#if (defined(UI_CHECK) && !defined(POWER_CHECK)) || !defined(PR13_SETUP) || !defined(PR13_NETWORKS) || defined(PR13_BLUETOOTH)
+#error Offline Upstart desktop requires the configured session and no radio controller
 #endif
 #elif !defined(UI_CHECK) || (!defined(PROBE_HISTORY) && !defined(PROBE_MEDIA) && !defined(PROBE_KEYBOARD) && !defined(PROBE_FEEDBACK))
 #error Upstart requires a dedicated offline replay
@@ -617,7 +617,7 @@ static int up_group_listen(const struct sockaddr_un *address, int (*start)(void)
         return -1;
     if (!bind(fd, (const struct sockaddr *)address, sizeof *address) &&
         !chown(address->sun_path, 0, 1000) && !chmod(address->sun_path, 0620) &&
-        !listen(fd, 1) && start())
+        !listen(fd, 1) && (!start || start()))
         return fd;
     close(fd);
     unlink(address->sun_path);
@@ -661,8 +661,29 @@ static int up_heartbeat(void) {
 static const struct sockaddr_un ohm_address = {.sun_family = AF_UNIX, .sun_path = "/run/up-ohm"};
 static int ohm_listener = -1;
 
+#ifdef WCN739_RESIDENT
+/* Upstart execs MCE independently, so the old parent-to-child pipe
+ * cannot be inherited. Authenticate the actual group-mce process. */
+static const struct sockaddr_un radio_address = {.sun_family = AF_UNIX, .sun_path = "/run/up-radio"};
+static int up_radio_connect(void) {
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    return fd >= 0 && !connect(fd, (const struct sockaddr *)&radio_address, sizeof radio_address) &&
+        dup2(fd, 73) == 73 && !fcntl(73, F_SETFD, 0) && (fd == 73 || !close(fd));
+}
+#endif
+
 static int up_start_policy(void) {
+#ifdef WCN739_RESIDENT
+    int listener = up_group_listen(&radio_address, NULL);
+    if (listener < 0)
+        return 0;
+#endif
     ohm_listener = up_group_listen(&ohm_address, up_sensors);
+#ifdef WCN739_RESIDENT
+    wlan_request[0] = up_group_peer(listener, &radio_address, UP_MCE, "MCE");
+    if (wlan_request[0] < 0)
+        return 0;
+#endif
     return ohm_listener >= 0;
 }
 
@@ -714,6 +735,12 @@ static int up_published(pid_t pid) {
 #include "desktop_recovery.h"
 
 static int up_spawn(void) {
+#ifdef MYDOCS_PIN
+    /* The verified bind is published after the pack arrives. Propagate
+     * only this mount to the PR1.3 namespace and outer shutdown path. */
+    if (mount(NULL, "/home/user/MyDocs", NULL, MS_SHARED, NULL))
+        return 0;
+#endif
     if (mkdir("/run/up-input", 0755) || !up_share_tree("/run/up-input") ||
         (mkdir("/dev/shm", 01777) && errno != EEXIST) || chmod("/dev/shm", 01777))
         return 0;
@@ -745,8 +772,21 @@ static int up_spawn(void) {
     close(ns);
     pid_t worker = fork();
     if (worker) {
-        if (worker > 1)
-            while (waitpid(worker, NULL, 0) < 0 && errno == EINTR) {}
+        if (worker > 1) {
+            int status;
+            pid_t result;
+            do {
+                result = waitpid(worker, &status, 0);
+            } while (result < 0 && errno == EINTR);
+#ifdef INSTALLED_DESKTOP
+            extern int up_power_action(int);
+            if (result == worker && WIFEXITED(status)) {
+                int action = up_power_action(WEXITSTATUS(status));
+                if (action)
+                    installed_power(action);
+            }
+#endif
+        }
         reboot_loader();
     }
     up_worker = 1;

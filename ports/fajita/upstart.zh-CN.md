@@ -6,6 +6,8 @@
 
 普通 Linux 7.3.9 RAM 桌面统一在私有[配对配置](README.zh-CN.md#真机边界)中使用 `upstart="networks"`。构建时自动选入原版任务，无需指定 `--pr13-upstart`。镜像摘要和无线授权仍逐份绑定。`sh start` 只规划离线流程，换用其他硬件包或旧配对文件不能开启联网。
 
+普通 RAM 桌面和常驻版使用同一套 `networks`、`configured` 启动任务。两种部署均可加 `--offline`。外层 PID 1 选择资源来源，负责存储、超时和退出。常驻版确认关机或重启后，外层 PID 1 只接受其直接子进程正常退出时的专用退出码，先同步存储，再执行相应操作。启用 MyDocs 持久化时，板级进程还要核对原版服务挂载空间中的目录与已授权目录一致。
+
 原版 Upstart 在独立的 PID 命名空间中管理两条 D-Bus、DSME、MCE、OHM、sensord、CSD、SSC、Xorg、合成器、输入法和 Home。原版 FIFO 读取器传递 `VIDEO_END`，启动 Cell UI 和设备锁。`DEVICE_LOCK_DONE` 触发未经修改的 `xsession/group-networks.conf`，由它启动 ICD2 并发出 `NETWORKS_STARTED`。任务失败时不会手动补起另一份 ICD2。板级管理进程负责设备、文件描述符交接、会话期限和返回 fastboot。
 
 | 可用硬件 | ICD2 的启动条件 | 网络组之后的行为 |
@@ -13,16 +15,23 @@
 | 离线，含短时桌面 | 加载离线协议模块，BlueZ 无控制器 | 按已完成首启设置的路径运行到 `BASE_BOOT_DONE`、第三方应用组、`EXT_APPS_STARTED` 和 `INIT_DONE`。 |
 | 日常 RAM 版，未检测到可用卡 | WLAN、EAP、CSNet 就绪且 UIM 确认没有可用卡 | ICD2 无需等待蜂窝账户，继续执行已配置设备的原版完成任务。此场景仅有软件测试。 |
 | 同一日常镜像，主卡就绪 | WLAN、原版 SIM1 和 CSNet 就绪，GPRS 服务已准备好 RAM 接入点 | Upstart 启动连接对话服务。原版 ICD2 插件和 libconic 接通 CMNET，IMS 使用单独的 QMAP 通道。 |
+| 日常常驻候选和 USB ROM 演练 | 先启动协议栈，BlueZ 无控制器，ICD2 处于断开状态 | 执行同一套原版完成任务。只有常驻版接受本机无线授权。 |
 
 离线桌面在 RAM 中创建 MCE 所需的可写状态目录，并使用 `pr13_setup=configured`。只开启无线总开关，避免进入飞行模式确认。实体基带未启动时，原版 Cell UI 可能等待十秒。只有在 `VIDEO_END` 后实际出现 `start-celluid` 标记，才给 Home 增加这段等待。首启延时、会话时限和图形验收各自独立。应用启动器等待 `BASE_BOOT_DONE`。
 
-[日常版](hardware.zh-CN.md#日常-ram-联网)在 MCE 默认配置的 RAM 副本中开启总开关、蜂窝、WLAN 和蓝牙。首次音量握手完成后，板级无线服务与桌面并行启动。WLAN 加载两个共用驱动，板级进程加载其余六个蓝牙模块，只向使用独立 sysfs 的 Upstart 通知 hci0 已出现。蓝牙启动前任务等内核管理接口列出控制器 0 后再配置。原版网络组依次启动 BlueZ 和 ICD2，保留停止条件和重启次数限制。WLAN 和 EAP 仍由板级进程启动。只有原版 FIFO 读取器消费启动事件。
+[日常 RAM 版](hardware.zh-CN.md#日常-ram-联网)在 MCE 默认配置的 RAM 副本中开启总开关、蜂窝、WLAN 和蓝牙。首次音量握手完成后，板级无线服务与桌面并行启动。WLAN 加载两个共用驱动，板级进程加载其余六个蓝牙模块，只向使用独立 sysfs 的 Upstart 通知 hci0 已出现。蓝牙启动前任务等内核管理接口列出控制器 0 后再配置。原版网络组依次启动 BlueZ 和 ICD2，保留停止条件和重启次数限制。WLAN 和 EAP 仍由板级进程启动。只有原版 FIFO 读取器消费启动事件。
 
 [Rust 基带适配层](baseband/serving.rs)向两个原版服务提供同一份射频模式、SIM 就绪、网络注册和信号采样。[SIM1 和 SSC 适配层](uim/lib.rs)拒绝过期样本。数据适配层只持有 GPRS 名称，电话适配层将基带名称留给 SSC。主卡就绪后，SIM1 只为匹配 RAM 接入点返回临时别名，不读取用户识别码或卡号。日常版没有主动掉网和重新注册的诊断操作。
 
 日常版在 DSP 数据写入端就绪后提前准备 Xorg，等传感器首样到达再启动 MCE、OHM 和桌面组。已校验的日常版扩展包使用 Zstandard 压缩原版输入引擎、照片库、首启资源及硬件文件。启动镜像和 USB 传输上限不变。
 
 有卡和无卡均使用 `pr13_setup=configured`。只有卡槽为空或没有复位应答，且两个 GW 会话均未选卡时，Rust 观察器才走无可用卡分支。它继续发布状态，跳过蜂窝上线、数据连接、IMS 承载和电话初始化。锁卡和初始化中不会触发这个分支。ICD2 启动前等待仍限 60 秒。`NETWORKS_STARTED` 触发首启判断、`MSTARTUP_DONE`、网络应用组、运营商初始化、Cherry 和教程判断。原版任务发布 `DESKTOP_VISIBLE` 和 `BASE_BOOT_DONE`，放行应用启动器，再通过第三方应用组、`EXT_APPS_STARTED` 到达 `INIT_DONE`。屏幕观察服务不再补发完成信号。历史 station 和 FIFO 记录仍可复核。
+
+### 2026 年 12 月 30 日共用桌面验证
+
+- 中文日常版的 RAM 镜像、USB ROM 演练和独立常驻候选使用相同的 PR1.3 启动任务和 9,856 份原版文件。[系统资源包](resident.zh-CN.md#系统资源与升级)压缩后的 131,833,302 字节逐字节相同。离线版共用 9,796 份原版文件和 108,654,655 字节的压缩包。比对范围不含外层加载器、部署配置和 ROM 包头。
+- 配对 6T 用 RAM 临时启动最终离线 Power 演练版，28 帧画面和 34 次回读通过核验。Upstart 到达 `INIT_DONE`，原版 mcompositor 加载 Nokia Swipe。外层 init 改动后，与旧版的比对未通过。独立重建最终演练版，启动镜像、系统包和清单逐字节一致。手机在 194 秒后返回 fastboot。
+- 普通离线 RAM 桌面在无人触摸时同样到达 `INIT_DONE` 并加载 Nokia Swipe。只记录到 3 次 GLES 交换，低于 10 次门槛，该轮采集未通过验收。手机在 195 秒后返回。两轮双槽状态均未改变。本批未安装系统，未做实体交互、无线实测、持久化、真实关机或完整 L4 验收。
 
 ### 2026 年 12 月 30 日统一日常版
 
@@ -82,7 +91,7 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 
 ## 系统与会话任务
 
-配对 6T 的 Linux 7.3.9 默认 RAM 桌面、六项离线回放和独立在线诊断共用以下机制。各模式仅载入所需的原版任务。常驻系统和其他设备保留原有路径。
+6T 的 Linux 7.3.9 RAM 桌面、常驻桌面、六项离线回放和独立在线诊断共用以下机制。两种部署的桌面载入同一套原版任务，诊断按需载入。先前已安装的镜像和其他设备保留原有启动路径。
 
 板级 PID 1 准备内存文件系统，保留独立超时保护和返回引导程序的职责。**两条总线启动前**，它先在独立的 PID、挂载和 UTS 命名空间里启动原版 ARM32 `/sbin/init`，作为内部 PID 1。桌面工作进程加入内部 PID 命名空间，保留自己的硬件挂载。这样两条总线、桌面和托管服务能识别彼此的进程号。若客户端留在总线守护进程的 PID 命名空间之外，查询它的进程号可能得到 0。桌面工作进程保留外层 proc 目录描述符以核对父子关系。各方共用内存中的 `/dev/shm`。Xorg 保留独立网络命名空间，其他客户端共用离线网络命名空间。
 
@@ -116,7 +125,7 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 
 [图形接口](desktop_jobs.h)为每个任务分配一个仅 root 可用的 Unix 套接字，让播放器和主题服务可以按任意顺序连接。传递日志及设备描述符前，板级核对对端身份、可执行文件和任务编号。applauncherd 加入 apps 控制组，Xorg、合成器、sysuid、输入法和 Home 加入 UI 控制组。Xorg 接收渲染与扫描通道和光栅缓冲区，播放器和合成器分别接收自己的渲染通道和共享内存，Home 接收卡片通道。物理面板、X 桥接和 GPU 工作进程仍由板级管理。X 和反馈映射只接触转换后的虚拟触摸设备。
 
-Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。普通 RAM 桌面完成教程判断后，由[原版桌面启动任务](#从-network_apps_started-到-base_boot_done)向 `com.nokia.meegotouchhome` 的 `/org/maemo/m` 调用 `com.nokia.MApplicationIf.launch`。早期未接入首启任务的诊断由板级进程在确认 `start/running` 后发起该调用。桌面事件和欢迎动画的时间窗口分别核对。
+Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。RAM 和常驻桌面完成教程判断后，由[原版桌面启动任务](#从-network_apps_started-到-base_boot_done)向 `com.nokia.meegotouchhome` 的 `/org/maemo/m` 调用 `com.nokia.MApplicationIf.launch`。早期未接入首启任务的诊断由板级进程在确认 `start/running` 后发起该调用。桌面事件和欢迎动画的时间窗口分别核对。
 
 三个信号任务通过原版 `initctl status` 查找目标。适配层核对信号、父进程、可执行文件及已安装的处理函数，再通过内核进程描述符发送信号。`mpi-animation` 给播放器发送信号 16，`signal-applauncherd` 给启动器发送 `SIGUSR1`。`mwelcome` 按原版条件 `CELLUI_READY and ohm-running and GROUP_DESKTOP_DONE` 向播放器发送 `SIGUSR2`。PID 1 核对信号回执和任务运行状态。此前 FIFO 版使用额外的板级事件 `fajita-welcome-ready`。
 

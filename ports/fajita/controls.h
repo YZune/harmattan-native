@@ -69,7 +69,8 @@
 #define WITH_WLAN_TRIAL 1
 #endif
 #if defined(WCN739_RESIDENT) && (!defined(WITH_RESIDENT) || !defined(WITH_ROM) || \
-    !defined(WCN739_STATION) || !defined(WCN739_DRIVER) || !defined(WCN739_SETTINGS) || \
+    (!defined(WCN739_DAILY) && (!defined(WCN739_STATION) || !defined(WCN739_DRIVER) || !defined(WCN739_SETTINGS))) || \
+    (defined(WCN739_DAILY) && (!defined(PR13_UPSTART) || !defined(PR13_LIVE_ICD) || defined(UI_CHECK))) || \
     defined(WCN739_DIRECT) || defined(WCN739_INTERACTIVE) || defined(WCN739_SETTINGS_CHECK) || \
     defined(WCN739_WEB) || defined(WITH_PERFORMANCE))
 #error The resident station uses only the on-device PR1.3 Internet settings
@@ -97,12 +98,13 @@
 #if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
 #define PR13_MODEM_OBSERVER 1
 #endif
-#if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
+#if defined(PR13_MODEM_OBSERVER) || (defined(WCN739_DAILY) && !defined(WCN739_RESIDENT))
 #define PR13_EARLY_RADIO 1
 #endif
 #ifdef WCN739_DAILY
-#if !defined(WCN739_MOBILE_LIVE) || UI_SECONDS < 300 || defined(WCN739_INCOMING) || defined(WCN739_PHONE)
-#error Daily radio requires an interactive paired RAM desktop
+#if !defined(WCN739_MOBILE_LIVE) || defined(WCN739_INCOMING) || defined(WCN739_PHONE) || \
+    (defined(WITH_RESIDENT) != defined(WCN739_RESIDENT)) || (!defined(WCN739_RESIDENT) && UI_SECONDS < 300)
+#error Daily radio requires paired RAM or the local resident desktop
 #endif
 #endif
 #if defined(WCN739_MOBILE_LIVE) && (!defined(WCN739_MOBILE) || (!defined(WCN739_DAILY) && UI_SECONDS < 420) || UI_SECONDS > 1800)
@@ -149,7 +151,7 @@
 #endif
 #ifdef WCN739_BASEBAND
 #if defined(WCN739_MODEM) || defined(WCN739_DIRECT) || defined(WITH_MODEM_PREFLIGHT) || \
-    defined(WITH_WIFI) || defined(WITH_USB_NET) || defined(WITH_ROM) || defined(WITH_WLFW_CHECK)
+    defined(WITH_WIFI) || defined(WITH_USB_NET) || (defined(WITH_ROM) && !(defined(WCN739_DAILY) && defined(WCN739_RESIDENT))) || defined(WITH_WLFW_CHECK)
 #error The baseband observer needs its own modem-only RAM image
 #endif
 #define WCN739_MODEM 1

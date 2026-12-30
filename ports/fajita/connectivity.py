@@ -182,6 +182,7 @@ def verify(tree, meta):
     station = stage == 'station'
     import upstart
     networks = upstart.bluetooth_jobs(meta) and not mobile
+    local = stage == 'daily' and wcn739.resident(meta['hardware'])
     if networks:
         pins = network_inputs(meta['upstart'] in upstart.EARLY_CELL)
     services = enabled or station or mobile or networks
@@ -192,7 +193,7 @@ def verify(tree, meta):
             (b'/bin/connectivity-board' in init) == enabled and (b'/usr/sbin/icd2' in init) == (enabled or networks or station or stage == 'daily') and
             (b'/usr/sbin/wlancond' in init) == (driver or stage == 'daily') and
             (b'wcn-owner' in observer) == driver and
-            (b'state_req\0' in observer) == (enabled or networks),
+            (b'state_req\0' in observer) == (enabled or networks or local),
             'wrong connectivity diagnostic contents')
     live = meta.get('upstart') in upstart.EARLY_CELL
     if live:
@@ -221,7 +222,7 @@ def verify(tree, meta):
         item = tree.rows.get(name+'.ko')
         require((item is not None) == control and
                 (not control or (item.mode == stat.S_IFREG | 0o600 and sha(item.data) == digest)) and
-                (('/'+name+'.ko').encode() in init) == (control or networks and name == 'rfkill'), 'wrong nl80211 module '+name)
+                (('/'+name+'.ko').encode() in init) == (control or (networks or local) and name == 'rfkill'), 'wrong nl80211 module '+name)
     files = {k for k, entry in tree.rows.items() if not stat.S_ISDIR(entry.mode)
              and (k.startswith('usr/lib/icd2/') or '/osso/connectivity/' in k)}
     expected = {k for k in pins if services and k.startswith(('usr/lib/icd2/', 'etc/gconf/'))}

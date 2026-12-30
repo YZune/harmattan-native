@@ -142,6 +142,21 @@ pub struct Link {
     pub since: i64,
 }
 impl Link {
+    #[cfg(data)]
+    pub const fn data() -> Self {
+        // The local desktop publishes the WLAN resolver before a possible
+        // cellular request. Only this data link can replace it, never IMS.
+        #[cfg(resident)]
+        {
+            Self {
+                wlan_dns: Some(true),
+                ..Self::new()
+            }
+        }
+        #[cfg(not(resident))]
+        Self::new()
+    }
+
     pub const fn new() -> Self {
         Self {
             #[cfg(daily)]

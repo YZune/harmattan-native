@@ -74,17 +74,21 @@ def mic_clock(dtb, lock, *, undo=False):
 def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams=False,
                    hardware=False, acoustic=False, *, embedded=False, resident=False, desktop=False,
                    trials=None, live_display=False, panel_driver=False, haptics=False, nl80211=False,
-                   bt_stack=False, bluetooth=False):
+                   bt_stack=False, bluetooth=False, daily_board=False):
     """Use the source lock independently of the output manifest."""
     require(sha(kernel) == lock['vmlinuz'], 'wrong kernel or DTB')
     if acoustic:
         require(hardware, 'microphone test requires hardware')
         dtb = mic_clock(dtb, lock, undo=True)
     modules = dict(lock['modules'])
+    if daily_board:
+        import bluetooth739
+        require(not (bt_stack or bluetooth or resident or nl80211), 'radio payload in storage check')
+        dtb = bluetooth739.uart(dtb, undo=True)
     if bt_stack or bluetooth:
         import bluetooth739
         require(bt_stack and desktop and hardware and ams and panel_state and
-                not (resident or embedded or acoustic or live_display or panel_driver or kernel_power or
+                not (embedded or acoustic or live_display or panel_driver or kernel_power or
                      trials or nl80211), 'unexpected Bluetooth payload')
         if bluetooth:
             dtb = bluetooth739.uart(dtb, undo=True)

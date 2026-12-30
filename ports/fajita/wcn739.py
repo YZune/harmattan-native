@@ -130,7 +130,11 @@ def duration(value, seconds, web=False, *, interactive=False):
 
 
 def resident(info):
-    return info.get('resident') is True and info.get('wcn739') == 'station'
+    return info.get('resident') is True and info.get('wcn739') in ('station', 'daily')
+
+
+def legacy_station(info):
+    return resident(info) and info['wcn739'] == 'station'
 
 
 def rehearsal(info):
@@ -149,7 +153,7 @@ def stage(info):
                      'wcn_settings_check', 'baseband_causes', 'baseband_gw', 'baseband_rf'}.intersection(info), 'unexpected WCN option')
         return None
     value = info['wcn739']
-    if resident(info):
+    if legacy_station(info):
         # The phone supplies its own access point through conndlgs. A USB
         # rehearsal carries the identical files and no host IAP reader.
         require(info.get('wcn_settings') is True and info.get('wifi') is False
@@ -188,6 +192,14 @@ def stage(info):
             extra.add(key)
     if 'wcn_settings_check' in extra:
         require(type(info.get('seconds')) is int and info['seconds'] >= SETTINGS_MIN, 'short WLAN Settings replay')
+    if resident(info):
+        rom = info.get('rom')
+        require(value == 'daily' and isinstance(rom, dict) and rom.get('source') in ('partition', 'usb')
+                and type(info.get('seconds')) is int and 120 <= info['seconds'] <= 1800
+                and info.get('wifi') is False and all(info.get(k) is True for k in ('desktop', 'mcompositor', 'retail_ui'))
+                and set(info) == extra | {'resident', 'rom', 'wcn739', 'desktop', 'mcompositor', 'retail_ui',
+                                          'wifi', 'seconds', 'sha256', 'bytes'}, 'invalid resident daily desktop')
+        return value
     require(duration(value, info.get('seconds'), info.get('wcn_web'), interactive=info.get('wcn_interactive'))
             and info.get('wifi') is False
             and info.get('desktop') is True and info.get('mcompositor') is True

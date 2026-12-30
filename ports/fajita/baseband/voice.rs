@@ -237,7 +237,9 @@ impl Session {
     }
 
     fn send(&mut self, io: &mut impl Io, step: Step, now: i64) -> Result<()> {
-        self.txn = self.txn.checked_add(1).ok_or("voice-txn")?;
+        // Only one VOICE exchange is outstanding. Continue polling past
+        // the first 65535 replies on a resident phone, skipping reserved 0.
+        self.txn = crate::timing::next_transaction(self.txn).ok_or("voice-txn")?;
         let bytes: &[u8] = match step {
             Step::Notify => &numbered(NOTIFY, self.txn),
             Step::Idle | Step::Observe | Step::Release => &numbered(LIST, self.txn),
@@ -409,7 +411,7 @@ impl Session {
                     b'L' if self.waiting => {
                         self.waiting = false;
                         self.end_at =
-                            (if cfg!(daily) { 200_000 } else { 174_000 }) + crate::timing::EXTRA_MS;
+                            crate::timing::session_end(if cfg!(daily) { 200_000 } else { 174_000 });
                         self.send(io, Step::Observe, now)?;
                         "listen"
                     }

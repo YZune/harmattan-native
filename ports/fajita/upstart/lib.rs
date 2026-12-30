@@ -7,6 +7,49 @@
 #[cfg(any(test, pr13_bluetooth))]
 mod bluetooth;
 
+// Only the direct desktop worker may request a real power action. The
+// outer PID 1 decodes its normal exit after waitpid. Every other result,
+// including a signal or an ordinary exit, retains the bootloader fallback.
+const POWER_OFF_EXIT: i32 = 201;
+const RESTART_EXIT: i32 = 202;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn up_power_exit(action: i32) -> i32 {
+    match action {
+        1 => POWER_OFF_EXIT, // P_OFF, P_RESTART in power_menu.h
+        2 => RESTART_EXIT,
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn up_power_action(code: i32) -> i32 {
+    match code {
+        POWER_OFF_EXIT => 1,
+        RESTART_EXIT => 2,
+        _ => 0,
+    }
+}
+
+#[test]
+fn only_explicit_worker_exits_request_power() {
+    for code in -1..=255 {
+        let action = up_power_action(code);
+        assert_eq!(
+            action,
+            match code {
+                201 => 1,
+                202 => 2,
+                _ => 0,
+            }
+        );
+        assert_eq!(
+            up_power_action(up_power_exit(code)),
+            if matches!(code, 1 | 2) { code } else { 0 }
+        );
+    }
+}
+
 const SERVICES: usize = 35;
 const INIT: usize = SERVICES;
 const CLIPBOARD: usize = 23;

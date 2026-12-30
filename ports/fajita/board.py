@@ -827,13 +827,20 @@ def verify(*, release, dtb, image=None, config=None, tree, records=(),
     mode = mode_for(release, info, ams=ams, panel_state=panel_state,
                     haptics=haptics, kernel_power=kernel_power, nl80211=nl80211)
     if bt_stack or bluetooth:
-        if not (bt_stack and release == linux739.RELEASE and mode.desktop and not (mode.resident or nl80211)
+        if not (bt_stack and release == linux739.RELEASE and mode.desktop and not nl80211
+                and (not mode.resident or mode.wcn in (None, 'daily'))
                 and (not mode.wcn or mode.wcn == 'online' or (mode.wcn == 'daily' and bluetooth))
                 and (not bluetooth or mode.wcn in ('online', 'daily'))):
-            _fail('Bluetooth requires the isolated RAM network group')
+            _fail('Bluetooth requires the 7.3.9 network group')
         if bluetooth:
             bluetooth739.uart(dtb, undo=True)
         mode = replace(mode, bt_stack=True, bluetooth=bluetooth)
+    if release == linux739.RELEASE and not mode.wcn and dtb is not None and sha(dtb) == bluetooth739.PANEL:
+        # The exact UART6 overlay matches the deployment. Validate its
+        # inverse and require the same absence of driver files as a survey.
+        if bt_stack or bluetooth:
+            _fail('unexpected Bluetooth stack in storage check')
+        dtb = bluetooth739.uart(dtb, undo=True)
     if (release == linux739.RELEASE and not mode.wcn and dtb is not None and
             sha(dtb) == wcn739.KERNEL['panel_dtb']):
         if mode.desktop and not (info.get('storage_survey') and info.get('boot_audit')):

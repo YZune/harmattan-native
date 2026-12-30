@@ -174,6 +174,14 @@ static int check_userdata(void) {
         close(root);
     if (umount(DATA_ROOT) || !attached)
         return 10;
+#ifdef PR13_UPSTART
+    /* Do not announce persistence if the services still see the RAM
+     * directory instead of the authenticated subtree. */
+    struct stat guest;
+    if (stat(MYDOCS_PATH, &st) || stat("/proc/1/root" MYDOCS_PATH, &guest) ||
+        st.st_dev != guest.st_dev || st.st_ino != guest.st_ino)
+        return 12;
+#endif
     int marker = open("/run/mydocs-persistent", O_CREAT | O_EXCL | O_CLOEXEC | O_WRONLY, 0444);
     if (marker < 0 || close(marker))
         return 11;

@@ -23,7 +23,7 @@ def rustc():
     return compiler
 
 
-def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, wireless=False, networks=False, bluetooth=False, setup=False, fresh=False, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False):
+def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, wireless=False, networks=False, bluetooth=False, setup=False, fresh=False, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False, resident=False):
     """Build from scratch. The link cache hashes this archive like any other input."""
     if name in ('egl', 'gles'):
         return bridge.library(scratch, rustc(), name, target)
@@ -51,6 +51,7 @@ def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, wireless=F
                     *(['--cfg', 'data'] if data else []),
                     *(['--cfg', 'mobile'] if mobile else []),
                     *(['--cfg', 'daily'] if daily else []),
+                    *(['--cfg', 'resident'] if resident else []),
                     *(['--cfg', 'mobile_live'] if live_ms or (daily and mobile) else []),
                     *(['-Crelocation-model=pic'] if name in ('camera', 'qmkeys', 'uim') else []),
                     SRC/name/'lib.rs', '-o', output], check=True,
@@ -64,9 +65,10 @@ def gles_library(scratch, *, target=RUST_TARGET):
 
 def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, *, cache=None, init_flags=()):
     daily = '-DWCN739_DAILY=1' in flags
+    resident = daily and '-DWCN739_RESIDENT=1' in flags
     wireless = '-DPR13_LIVE_ICD=1' in flags
     live_ms = 0
-    if '-DWCN739_MOBILE_LIVE=1' in flags:
+    if '-DWCN739_MOBILE_LIVE=1' in flags and not resident:
         import wcn739
         seconds, = (int(f.split('=')[1]) for f in flags if str(f).startswith('-DUI_SECONDS='))
         require(wcn739.mobile_live('daily' if daily else 'mobile', seconds), 'invalid mobile desktop duration')
@@ -358,7 +360,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         if cellular or '-DWCN739_STATION=1' in bus_flags:
             config = [rustc(), '--edition=2024', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s',
                       '-Clto=fat', '-Ccodegen-units=1', '--remap-path-prefix='+str(SRC)+'=ports/fajita']
-            if cellular or '-DWCN739_WEB=1' in flags:
+            if not resident and (cellular or '-DWCN739_WEB=1' in flags):
                 web = scratch/'libwcn_web.a'
                 subprocess.run([*config, '--target', RUST_TARGET, '--crate-type=staticlib',
                                 SRC/'wcn739/web.rs', '-o', web], check=True)
@@ -438,7 +440,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         if '-DPROBE_CELLULAR=1' in flags or mobile:
             obj = qt_object(touch_sysroot, 'cellular', '-fno-pie', '-fno-use-cxa-atexit',
                             '-isystem', inc/'dbus-1.0', *(['-DWCN739_MOBILE=1'] if mobile else []))
-            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, upstart=daily, mobile=mobile, live_ms=live_ms, daily=daily)
+            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, upstart=daily, mobile=mobile, live_ms=live_ms, daily=daily, resident=resident)
             libs = ('lib/libconic.so.0', 'lib/libconnsettings.so.0', 'lib/libdbus-glib-1.so.2',
                     'lib/libglib-2.0.so.0', 'lib/libgobject-2.0.so.0') if mobile else ()
             compile_one('bin/mobile' if mobile else 'bin/cellular', *arm32, '-Wl,--gc-sections,-s', obj, adapter,
@@ -447,11 +449,13 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                    'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DPR13_UPSTART=1' in flags:
             bus_flags.append('-DPR13_UPSTART=1')
-            bus_flags.extend(f for f in flags if f in ('-DPR13_NETWORKS=1', '-DPR13_BLUETOOTH=1', '-DPR13_RAM=1', '-DPR13_SETUP=1', '-DPR13_FRESH=1'))
+            bus_flags.extend(f for f in flags if f in ('-DPR13_NETWORKS=1', '-DPR13_BLUETOOTH=1', '-DPR13_OFFLINE_DESKTOP=1', '-DPR13_SETUP=1', '-DPR13_FRESH=1'))
             if wireless:
                 bus_flags.append('-DPR13_LIVE_ICD=1')
             if daily:
                 bus_flags.append('-DWCN739_DAILY=1')
+                if resident:
+                    bus_flags.append('-DWCN739_RESIDENT=1')
             if '-DWCN739_ONLINE=1' in flags:
                 bus_flags.append('-DWCN739_ONLINE=1')
         if trace:
@@ -622,7 +626,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     adapter = [rust_library(scratch, 'baseband', activation=activation, online=online, data=cellular,
                                             upstart='-DPR13_UPSTART=1' in flags,
                                             voice=voice, ims=ims or voice, phone=phone, inbound=inbound,
-                                            mobile='-DWCN739_MOBILE=1' in flags, live_ms=live_ms, daily=daily)]
+                                            mobile='-DWCN739_MOBILE=1' in flags, live_ms=live_ms, daily=daily, resident=resident)]
                 elif any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
                     adapter = [rust_library(scratch, 'wcn739')]
             if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:
