@@ -451,6 +451,197 @@ def example(history=True, system=False, desktop=False, *, shell=False, haptics=F
     return '\n'.join(rows)+'\n'
 
 
+class FirstUse(unittest.TestCase):
+    def test_setup_needs_network_jobs_and_a_matching_session(self):
+        valid = meta() | dict(upstart='networks', probe='feedback', pr13_setup='configured')
+        board.check_mode(valid)
+        for changed in (dict(upstart='hal'), dict(pr13_setup=None), dict(pr13_setup=True),
+                        dict(pr13_setup='fresh'), dict(probe='history'), dict(mode='panel')):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                board.check_mode(valid | changed)
+        for mode in ('fresh', 'configured'):
+            board.check_mode(dict(upstart=board.BLUETOOTH_MODE, pr13_setup=mode, chinese=True,
+                                  kernel_source='argument', kernel_release=meta()['kernel_release'],
+                                  mode='panel', feedback=True, hardware=dict(wcn739='online', seconds=300,
+                                  baseband_causes=True, baseband_gw=True, baseband_rf=True, wifi=False,
+                                  desktop=True, mcompositor=True, retail_ui=True, startup_muted=True,
+                                  sha256='0'*64, bytes=1)))
+
+    def test_first_use_session_policy_is_separate_from_settings(self):
+        import build
+        from core.pr13.first_use import SESSION_NAMES
+        import xml.etree.ElementTree as ET
+
+        def names(setup):
+            xml = build.session_bus(True, True, extended=True, cell=True, setup=setup)
+            return {rule.get('own') for rule in ET.fromstring(xml).iter('allow') if rule.get('own')}
+
+        original = names(None)
+        self.assertEqual(names('fresh'), names('configured'))
+        self.assertEqual(names('fresh') - original, set(SESSION_NAMES))
+        self.assertNotIn('com.nokia.internetsettings', names('fresh'))
+        self.assertNotIn('org.freedesktop.Telepathy.ConnectionManager.ring', names('fresh'))
+
+    def test_setup_uses_observed_events_and_bus_owners(self):
+        import re
+        from core.pr13.first_use import APPLICATIONS, FEED
+
+        def read(text, branch='configured'):
+            def once(prefix, pattern):
+                lines = re.findall('^'+re.escape(prefix)+r'(.*)$', text, re.M)
+                match = len(lines) == 1 and re.fullmatch(pattern, lines[0])
+                if not match:
+                    raise ValueError(prefix)
+                return match
+
+            def process(name, *args):
+                return dict(Sync=80, Dialogs=120, Mission=130, Wizard=66, ApplicationLife=125,
+                            MissionLauncher=82)[name]
+            return board.setup_receipt(text, branch, {FEED: (160, 83)}, process, once)
+
+        def sample(fresh):
+            peers = {'com.nokia.icd_ui': 120, 'com.nokia.mstartup': 0, 'com.meego.msyncd': 80,
+                     'com.nokia.conndlgs.launch': 120, 'org.freedesktop.Telepathy.MissionControl5': 130,
+                     'org.freedesktop.Telepathy.AccountManager': 130, 'com.ovi.mb.notifications': 0,
+                     'com.nokia.FeedEngine': 83, 'com.nokia.omb': 0, 'com.nokia.asdbus': 0}
+            lines = ['NETWORK event=44.10 NETWORKS_STARTED', '[OK] First use rc=0']
+            if fresh:
+                peers = {k: 66 if k == 'com.nokia.mstartup' else 0 for k in peers}
+                lines += ['SETUP suw-check=yes', 'SETUP marker=1', 'SETUP start-suw=44.11 44.15 1',
+                          'SETUP memory=- used=- watch=- system=-']
+            else:
+                lines += ['SETUP suw-check=no', 'SETUP marker=0', 'SETUP MSTARTUP_DONE=44.12 MSTARTUP_DONE',
+                          'SETUP NETWORK_APPS_STARTED=46.40 NETWORK_APPS_STARTED',
+                          'SETUP qmf-gate=0 skip', 'SETUP memory=1000 used=30 watch=850 system=900',
+                          'SETUP fajita-result-active-syncd=failed 5', 'SETUP fajita-result-messageserver=ok',
+                          'SETUP fajita-result-ombengine=ok']
+                for pid in (81, 86):
+                    lines += [f'PROCESS Invoker /usr/bin/invoker pid={pid} QtGui=0 libc.so.6=1 emulation=0',
+                              f'OWNER Invoker pid={pid} uid=1000 gid=1000']
+                for i, n in enumerate(APPLICATIONS):
+                    lines.append(f"SETUP nw-{n.split('/')[-1]}={44+(i>=2)}.{20+i} {80+i} 0")
+            lines += [f'SETUP bus={n} pid={pid} other=0' for n, pid in peers.items()]
+            return '\n'.join(lines)+'\n'
+
+        configured, fresh = sample(False), sample(True)
+        self.assertTrue(read(configured)['completed'])
+        self.assertFalse(read(fresh, 'fresh')['completed'])
+        for before, after in (('44.12', '44.01'), ('46.40', '45.40'), ('pid=120', 'pid=45'),
+                              ('OWNER Invoker pid=81', 'OWNER Invoker pid=82'), ('uid=1000', 'uid=0'),
+                              ('watch=850', 'watch=1'), ('failed 5', 'failed 127'),
+                              ('0 skip', '0 start'), ('suw-check=no', 'suw-check=yes'),
+                              ('nw-feedengine', 'other'), ('other=0', 'other=1')):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                read(configured.replace(before, after))
+        for changed in (fresh+'PROCESS Sync /usr/bin/msyncd pid=109\n',
+                        fresh+'SETUP MSTARTUP_DONE=44.21 MSTARTUP_DONE\n',
+                        fresh.replace('start-suw', 'absent'), fresh.replace('pid=66', 'pid=0')):
+            with self.assertRaises(ValueError):
+                read(changed, 'fresh')
+
+    def test_status_area_hidden_only_under_the_original_wizard(self):
+        import hashlib
+        self.assertEqual(board.COVERED_TILE, hashlib.sha1(bytes(20*20*3)).hexdigest())
+        clients = ['CELLULAR phase='+s for s in ('home', 'lost', 'back')]
+        icon = board.ANTENNA[4]
+        report = ''.join(f'{client}\nWIZARD phase={phase} active={pid} focus={pid} size=854x480 '
+                         f'status=43 equal=1 pixmap=854x72 a={icon} b={icon}\n'
+                         for client, phase, pid in zip(clients, ('home', 'lost', 'back'), (51, 67, 67)))
+        peers = (51, 67, 43)
+        board.check_wizard_views(report, peers, 4, 4, clients)
+        change = report.replace(icon, board.ANTENNA[3], 2)
+        board.check_wizard_views(change, peers, 3, 4, clients)
+        with self.assertRaises(ValueError):
+            board.check_wizard_views(change, peers, 3, 3, clients)
+        for owners in (None, (51, 51, 43), (67, 51, 43), (51, 67, 44)):
+            with self.assertRaises(ValueError):
+                board.check_wizard_views(report, owners, 4, 4, clients)
+        for key, bad in (('focus=67', 'focus=51'), ('equal=1', 'equal=0'), ('854x480', '480x854'),
+                         ('b='+icon, 'b='+board.COVERED_TILE), ('phase=back', 'phase=lost')):
+            with self.assertRaises(ValueError):
+                board.check_wizard_views(report.replace(key, bad), peers, 4, 4, clients)
+
+    def test_first_use_input_locks_and_jobs(self):
+        import json
+        from core.pr13 import first_use as fu
+        from core.pr13.retail import Retail
+
+        self.assertEqual((len(fu.INPUTS), len(fu.LATE), fu.EXTRA_BYTES), (60, 35, 10520605))
+        self.assertEqual(board.NETWORK, fu.GROUP)
+        for name in (set(fu.APPLICATIONS) - {fu.FEED}) | {fu.WIZARD, fu.START}:
+            self.assertIn('etc/init/'+name+'.conf', fu.INPUTS)
+        for path, (src, size, digest) in fu.INPUTS.items():
+            self.assertTrue(src.startswith('/') and size > 0)
+            self.assertRegex(digest, r'^[0-9a-f]{64}$')
+            if path in fu.LATE:
+                self.assertEqual(fu.LATE[path], dict(size=size, sha256=digest))
+        if not os.environ.get('HARMATTAN_TEST_ROOTFS'):
+            return
+        lock = json.loads((Path(board.__file__).parent/'inputs.json').read_bytes())
+        retail = Retail(Path(os.environ['HARMATTAN_TEST_ROOTFS']), lock['retail_rootfs'])
+        for dest, (src, _, _) in fu.INPUTS.items():
+            retail.include(src, dest, executable=dest in fu.LATE)
+        contents = {}
+        retail.extract(contents)
+        for name, (src, ino, size, executable) in retail.index.items():
+            self.assertEqual(fu.INPUTS[name], (src, size, board.sha(contents[ino])))
+            self.assertEqual(executable, name in fu.LATE)
+        def job(n):
+            return retail.read('cat /etc/init/'+n+'.conf')
+        result = {fu.FEED: 'exec /init /usr/bin/feedengine\n'}
+        scripts = {}
+        for mode, event in ((None, 'GROUP_DESKTOP_DONE'), ('fresh', 'BASE_BOOT_DONE'),
+                            ('configured', 'NETWORK_APPS_STARTED')):
+            signals = {}
+            board.shell_jobs(signals, job, False, False, mode)
+            self.assertIn('start on '+event+'\n', signals[board.SIGNALS[2]])
+        board.first_use_jobs(result, job, scripts, 'fresh')
+        self.assertTrue(result[board.NETWORK].endswith(job(board.NETWORK)))
+        self.assertEqual(result[board.NETWORK].count('sleep 1'), 2)
+        self.assertIn('start on NETWORKS_STARTED', result[fu.START])
+        self.assertIn('exec /init --checker', result[fu.WIZARD])
+        self.assertIn('start on stopped xsession/mstartup', result[board.WIZARD_STOP])
+        post = result[board.WIZARD_STOP].split('script\n')[1]
+        self.assertIn('[ "$RESULT" = ok ] && [ -s /run/start-suw ] && '
+                      '[ -f /var/mstartup/settings_accepted_by_user ]; then', post)
+        self.assertIn('cat /run/suw-check)" = no || exit 1', result[fu.START])
+        # Run the generated shell guard. Stopping an unconfirmed wizard at
+        # shutdown can report RESULT=ok without a completed first use.
+        condition = post.strip().splitlines()[0]
+        for path in ('/var/run/suw-started', '/run/start-suw', '/'+board.ACCEPTED):
+            condition = condition.replace(path, Path(path).name)
+        self.assertNotIn('/', condition)
+        with tempfile.TemporaryDirectory() as root:
+            def complete(result='ok'):
+                return subprocess.run(['sh', '-c', condition+' exit 0; fi; exit 1'],
+                                      cwd=root, env={'RESULT': result}).returncode == 0
+            Path(root, 'suw-started').touch()
+            Path(root, 'start-suw').write_text('1.20 1.21 1\n')
+            self.assertFalse(complete())
+            Path(root, Path(board.ACCEPTED).name).touch()
+            self.assertFalse(complete('failed'))
+            self.assertTrue(complete())
+            Path(root, 'start-suw').write_text('')
+            self.assertFalse(complete())
+        self.assertIn('start on MSTARTUP_DONE', result[board.NETWORK])
+        self.assertNotIn('aegis-exec', ''.join(result.values()))
+        self.assertIn(b'/usr/bin/qmftool -q', scripts[board.ROOT+'xsession/messageserver.sh'])
+        self.assertIn(b'--type=m --wait-term', scripts[board.ROOT+'xsession/conndlgs.sh'])
+        self.assertIn(b'com.nokia.MApplicationIf.launch', scripts[board.ROOT+fu.START+'.sh'])
+        browser = retail.read('cat /'+board.BROWSER).encode()
+        self.assertEqual(board.browser_activation(browser).replace(b' --respawn 0', b''), browser)
+        with self.assertRaises(ValueError):
+            board.browser_activation(browser.replace(b'-prestart', b''))
+        stock = retail.read('cat /'+board.PRESTART).encode()
+        trimmed = board.standby_entries(stock)
+        self.assertEqual(trimmed.splitlines(), [s for s in stock.splitlines() if b'name="camera-ui"' not in s])
+        for bad in (trimmed, stock+stock, stock.replace(b'CameraService', b'Other')):
+            with self.assertRaises(ValueError):
+                board.standby_entries(bad)
+        self.assertEqual(len(fu.APPLICATIONS), 8)
+        self.assertTrue(set(fu.APPLICATIONS) <= result.keys())
+
+
 class Upstart(unittest.TestCase):
     def test_original_csd_discovery_and_hal_lifecycle(self):
         from dataclasses import replace
@@ -589,9 +780,9 @@ class Upstart(unittest.TestCase):
         import toolchain
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder)/'roles'
-            for crate in ('upstart', 'qmkeys', 'uim'):
+            for crate in ('upstart/lib.rs', 'qmkeys/lib.rs', 'uim/lib.rs', 'memnotify.rs'):
                 subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test',
-                                Path(board.__file__).parent/crate/'lib.rs', '-o', binary], check=True)
+                                Path(board.__file__).parent/crate, '-o', binary], check=True)
                 subprocess.run([binary], check=True, capture_output=True)
 
     def test_ohm_is_between_mce_and_sensors(self):

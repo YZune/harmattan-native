@@ -21,9 +21,120 @@ extern int prctl(int, ...);
 #include "screen.h"
 #include "launcher_policy.h"
 
+#ifdef PR13_SETUP
+#include <pthread.h>
+#include <stdint.h>
+#define STANDBY "/syspart/system/applications/standby/"
+#define SYSTEM_POOL "/syspart/"
+static int mn_limit[2], mn_used[2], mn_control[2], mn_event[2] = {-1, -1};
+extern int mn_start(void);
+extern void *mn_worker(void *);
+
+int mn_read(void *buf, size_t len, int control) {
+    if (control == 0 || control == 1)
+        return read(mn_control[control], buf, len);
+    int fd = open("/proc/meminfo", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    int n = read(fd, buf, len);
+    close(fd);
+    return n;
+}
+
+static int mn_number(int fd, unsigned value) {
+    char text[24];
+    int n = snprintf(text, sizeof text, "%u\n", value);
+    return n > 0 && pwrite(fd, text, n, 0) == n && !ftruncate(fd, n);
+}
+
+int mn_publish(unsigned total, unsigned used) {
+    return mn_number(mn_limit[0], total) && mn_number(mn_used[0], used) &&
+           mn_number(mn_limit[1], total) && mn_number(mn_used[1], used);
+}
+
+int mn_register(int slot, int event, int sensor, unsigned threshold) {
+    if (slot != 0 && slot != 1)
+        return 0;
+    char path[64], target[64] = {0};
+    struct stat a, b;
+    int copy = fcntl(event, F_DUPFD_CLOEXEC, 3);
+    if (copy < 0)
+        return 0;
+    snprintf(path, sizeof path, "/proc/self/fd/%d", copy);
+    if (readlink(path, target, sizeof target - 1) < 0 || strcmp(target, "anon_inode:[eventfd]") ||
+        fstat(sensor, &a) || fstat(mn_used[slot], &b) || a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
+        close(copy);
+        return 0;
+    }
+    if (mn_event[slot] >= 0)
+        close(mn_event[slot]);
+    mn_event[slot] = copy;
+    int fd = open(slot ? SYSTEM_POOL "registered" : STANDBY "registered", O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd >= 0) {
+        mn_number(fd, threshold);
+        close(fd);
+    }
+    return 1;
+}
+
+void mn_notify(int slot) {
+    uint64_t edge = 1;
+    (void)write(mn_event[slot], &edge, sizeof edge);
+}
+
+static int mn_attach(void) {
+    pthread_t reader;
+    int flags = O_WRONLY | O_CLOEXEC | O_NOFOLLOW;
+    int fifo = O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW;
+    mn_control[0] = open(STANDBY "cgroup.event_control", fifo);
+    mn_control[1] = open(SYSTEM_POOL "cgroup.event_control", fifo);
+    mn_limit[0] = open(STANDBY "memory.limit_in_bytes", flags);
+    mn_limit[1] = open(SYSTEM_POOL "memory.memsw.limit_in_bytes", flags);
+    mn_used[0] = open(STANDBY "memory.memsw.usage_in_bytes", flags);
+    mn_used[1] = open(SYSTEM_POOL "memory.memsw.usage_in_bytes", flags);
+    return mn_control[0] >= 0 && mn_limit[0] >= 0 && mn_used[0] >= 0 &&
+           mn_control[1] >= 0 && mn_limit[1] >= 0 && mn_used[1] >= 0 &&
+           !setenv("MEMNOTIFY", "cgroups_mount_point=/syspart", 1) && mn_start() &&
+           !pthread_create(&reader, NULL, mn_worker, NULL) && !pthread_detach(reader);
+}
+#endif
+
 static creds_t session;
 static pid_t recipient;
 static int application;
+#ifdef PR13_SETUP
+/* The PR1.3 SDK sys/sysinfo.h includes an unavailable linux/kernel.h.
+ * The 32-bit ARM Linux ABI has 32-bit unsigned longs and eight pad bytes. */
+struct sysinfo {
+    int32_t uptime;
+    uint32_t loads[3], totalram, freeram, sharedram, bufferram, totalswap, freeswap;
+    uint16_t procs, pad;
+    uint32_t totalhigh, freehigh, mem_unit;
+    uint8_t reserved[8];
+};
+_Static_assert(sizeof(struct sysinfo) == 64, "ARM EABI sysinfo");
+extern unsigned mn_kib(unsigned, unsigned);
+
+/* Adapt only the 32-bit memory library inside the original Qt booster. */
+int sysinfo(struct sysinfo *info) {
+    int (*real)(struct sysinfo *) = dlsym(RTLD_NEXT, "sysinfo");
+    int rc = real(info);
+    Dl_info from;
+    if (!rc && application == APPLIFED && dladdr(__builtin_return_address(0), &from) &&
+        from.dli_fname && strstr(from.dli_fname, "/libmemnotifyqt.so.1")) {
+        info->totalram = mn_kib(info->totalram, info->mem_unit);
+        info->totalhigh = mn_kib(info->totalhigh, info->mem_unit);
+        info->totalswap = mn_kib(info->totalswap, info->mem_unit);
+        info->freeram = mn_kib(info->freeram, info->mem_unit);
+        info->freehigh = mn_kib(info->freehigh, info->mem_unit);
+        info->freeswap = mn_kib(info->freeswap, info->mem_unit);
+        info->sharedram = mn_kib(info->sharedram, info->mem_unit);
+        info->bufferram = mn_kib(info->bufferram, info->mem_unit);
+        info->mem_unit = 1;
+    }
+    return rc;
+}
+#endif
 #if defined(PR13_UPSTART) && defined(PROBE_MEDIA)
 #include <sys/wait.h>
 #include "gallery_trace.h"
@@ -240,6 +351,12 @@ long creds_confine2(const char *path, int flags, const creds_t grant) {
         errno = EAGAIN;
         return -1;
     }
+#ifdef PR13_SETUP
+    if (id == APPLIFED && !mn_attach()) {
+        errno = EIO;
+        return -1;
+    }
+#endif
     application = id;
     session = NULL;
     audit("app", id);

@@ -83,8 +83,12 @@ RESIDENT_LATE = {
 }
 
 
-def desktop_files(*, station_rom=False, upstart_feedback=False):
-    return DESKTOP_FILES | RESIDENT_LATE if station_rom or upstart_feedback else DESKTOP_FILES
+def desktop_files(*, station_rom=False, upstart_feedback=False, setup=None):
+    from core.pr13 import first_use
+    files = DESKTOP_FILES | RESIDENT_LATE if station_rom or upstart_feedback else DESKTOP_FILES
+    return files | first_use.LATE if setup else files
+
+
 APPLETS = {
     'displayapplet': ('brightness', 'display'),
     'batteryapplet': ('battery',),
@@ -343,7 +347,9 @@ def verify(tree, meta):
     require((b'/bin/screen-service' in init) == enabled and
             b'libfajita-profile.so' not in init and 'usr/lib/libfajita-profile.so' not in tree.rows and
             (b'/usr/bin/duicontrolpanel.launch' in adapter) == enabled and
-            (b'/usr/bin/conndlgs' in adapter) == bool((meta.get('hardware') or {}).get('wcn_settings')
+            (b'/usr/bin/applifed.x' in adapter) == bool(meta.get('pr13_setup')) and
+            (b'/syspart/cgroup.event_control' in adapter) == bool(meta.get('pr13_setup')) and
+            (b'/usr/bin/conndlgs' in adapter) == bool(meta.get('pr13_setup') or (meta.get('hardware') or {}).get('wcn_settings')
                                                      or (meta.get('hardware') or {}).get('wcn739') in ('mobile', 'daily')) and
             (b'/usr/lib/libfajita-dcp.so' in init) == enabled and
             (b'duicontrolpanel.launch' in bridge) == enabled, 'retail UI client mismatch')

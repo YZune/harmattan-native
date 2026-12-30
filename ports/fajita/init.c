@@ -72,7 +72,11 @@ static long ms(void) {
 static void say(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
+#ifdef PR13_SETUP
+    char tmp[4352]; /* Full initctl list plus its two boundary lines. */
+#else
     char tmp[2304];
+#endif
     vsnprintf(tmp, sizeof tmp, fmt, ap);
     va_end(ap);
     size_t n = strlen(tmp);
@@ -475,13 +479,38 @@ static int user_service(int argc, char **argv) {
         return 127;
     }
 #endif
+#ifdef PR13_SETUP
+    if (!strcmp(argv[1], "--checker") && !strcmp(job, "xsession/mstartup")) {
+        as_user();
+        base_environment();
+        session_environment();
+        if (setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1) ||
+            setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1))
+            return 125;
+        execl("/usr/bin/mstartup-checker", "mstartup-checker", (char *)NULL);
+        return 127;
+    }
+#endif
     if (!strcmp(argv[1], "--launch")) {
         const char *script = up_launch(job);
         if (!script)
             return 2;
+#ifdef PR13_SETUP
+        const char *param = getenv("PAR1");
+        const char *respawn = getenv("UPSTART_JOB_RESPAWNED");
+        extern const char *up_launch_arg(const char *, const char *, const char *);
+        const char *arg = up_launch_arg(job, param ? param : "", respawn ? respawn : "");
+        if (unshare(CLONE_NEWNET))
+            return 125;
+#endif
         as_user();
         base_environment();
         session_environment();
+#ifdef PR13_SETUP
+        if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1) ||
+            setenv("PAR1", arg, 1))
+            return 125;
+#endif
         if (setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
             return 125;
         execl("/bin/sh", "sh", script, (char *)NULL);
@@ -1129,6 +1158,10 @@ int main(void) {
                 if (!get("/run/network-owners", peers, sizeof peers))
                     say("%s\n", peers);
                 run("Networks final", (char *[]){"/bin/bus-check", "networks", "final", NULL}, "NETWORK phase=final ");
+#ifdef PR13_SETUP
+                up_setup_report();
+                run("First use", (char *[]){"/bin/bus-check", "first-use", NULL}, NULL);
+#endif
             }
 #endif
             if (up_pid > 1 && !up_shutdown(recovery))

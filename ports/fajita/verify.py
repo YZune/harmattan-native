@@ -317,7 +317,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         kernel_power=bool(meta.get('kernel_power')), nl80211=meta.get('probe') == 'wlancond')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone,
                            resources=resources, sources=meta['sources'], game=game,
-                           upstart_feedback=upstart.feedback_pack(meta),
+                           upstart_feedback=upstart.feedback_pack(meta), setup=meta.get("pr13_setup"),
                            board_check=board_check, archived_graphics=not llvm739.active(meta)) or {}
     if resources is not None:
         # Existing application checks inspect the filesystem seen by Home.
@@ -326,6 +326,11 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             tree.file(name, late[name])
         require(resources == hardware.desktop_resources(tree, meta['sources'], game=game),
                 'incomplete system resources')
+    if 'pr13_setup' in meta:
+        from core.pr13 import first_use
+        require(bt_stack and first_use.LATE.keys() <= late.keys(), 'missing first-use extension')
+        for name in first_use.LATE:
+            tree.file(name, late[name], 0o755)
     upstart.verify(tree, meta)
     for name in angrybirds.LATE | retail_ui.RESIDENT_LATE:
         if name in late:
@@ -387,7 +392,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
                 session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings') or extra.get('wcn739') in ('mobile', 'daily'),
                             game=game, terminal='meego_terminal' in meta, phone=extra.get('wcn739') in wcn739.HANDSET,
-                            cell=meta.get('upstart') in upstart.CELL_MODES) and
+                            cell=meta.get('upstart') in upstart.CELL_MODES, setup=meta.get('pr13_setup')) and
                 (tree.resolve(provider) if provider in tree.rows else None) ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
                                                         or hardware.connection_mode(extra)),
@@ -540,7 +545,7 @@ def compare_retail(meta, rootfs):
     if retail_ui.mode(meta):
         import upstart
         late = (retail_ui.desktop_files(station_rom=wcn739.resident(meta['hardware']),
-                                        upstart_feedback=upstart.feedback_pack(meta))
+                                        upstart_feedback=upstart.feedback_pack(meta), setup=meta.get('pr13_setup'))
                 if meta['hardware'].get('desktop') else retail_ui.LATE)
     entries = meta['entries'] | late | meta.get('system_files', {})
     requests = []
@@ -1403,7 +1408,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             text, dispatched=meta.get('mpi_stop_dispatch', False), supervised=meta.get('upstart') in upstart.SHELL_MODES)
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = retail_ui.feedback.enabled(meta)
-        result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics)
+        result['retail_ui']['buses'] = message_bus.check_runtime(text, haptics=haptics, fresh=meta.get('pr13_setup') == 'fresh')
         if upstart_info is not None:
             result['retail_ui']['upstart'] = upstart_info
         retail_ui.xsession.check_search_peer(text, query=meta.get('probe') == 'search')

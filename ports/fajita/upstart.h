@@ -87,6 +87,10 @@ static int up_child(void *unused) {
         !up_capacity_files(cpu) ||
 #endif
         mount(NULL, "/sys", NULL, MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC|MS_RDONLY, NULL) ||
+#if defined(PR13_SETUP) && !defined(PR13_FRESH)
+        !up_bind("/etc/board-browser.service", "/usr/share/dbus-1/services/com.nokia.browser.service") ||
+        !up_bind("/etc/board-prestart.conf", "/etc/prestart/nokia.conf") ||
+#endif
         !up_bind("/etc/board-jobs", "/etc/init") || !up_bind("/etc/board-init.conf", "/etc/init.conf"))
         return 71;
     int shm = open("/dev/shm", O_DIRECTORY|O_RDONLY|O_CLOEXEC);
@@ -410,6 +414,78 @@ int up_scan(struct up_snapshot *s) {
     return ok;
 }
 
+#ifdef PR13_SETUP
+static void up_setup_report(void) {
+    const char *files[] = {"suw-check", "start-suw", "MSTARTUP_DONE", "NETWORK_APPS_STARTED",
+        "nw-msyncd", "nw-conndlgs", "nw-mission-control", "nw-feedengine", "nw-active-syncd",
+        "nw-messageserver", "nw-applifed", "nw-ombengine", "qmf-gate",
+        "fajita-result-active-syncd", "fajita-result-messageserver", "fajita-result-applifed",
+        "fajita-result-ombengine", NULL};
+    for (int i = 0; files[i]; ++i) {
+        char path[96], stamp[192];
+        snprintf(path, sizeof path, "/run/%s", files[i]);
+        if (!get(path, stamp, sizeof stamp))
+            say("SETUP %s=%s\n", files[i], stamp);
+    }
+    char limit[32], used[32], watch[32], system[32];
+#define APP_MEMORY "/syspart/system/applications/standby/"
+    int ready = !get(APP_MEMORY "memory.limit_in_bytes", limit, sizeof limit) &&
+                !get(APP_MEMORY "memory.memsw.usage_in_bytes", used, sizeof used);
+    say("SETUP memory=%s used=%s watch=%s system=%s\n", ready ? limit : "-", ready ? used : "-",
+        get(APP_MEMORY "registered", watch, sizeof watch) ? "-" : watch,
+        get("/syspart/registered", system, sizeof system) ? "-" : system);
+#undef APP_MEMORY
+    say("SETUP marker=%d\n", !access("/var/run/suw-started", F_OK));
+    /* Observe the real process behind invoker and D-Bus activation as
+     * well as the job wrapper visible to initctl. */
+    static const struct { const char *exe, *role, *module; } apps[] = {
+        {"/usr/bin/mstartup", "Wizard", "libmeegotouchcore.so"},
+        {"/usr/bin/msyncd", "Sync", "libQtCore.so.4"},
+        {"/usr/bin/invoker", "Invoker", "libc.so.6"},
+        {"/usr/bin/conndlgs", "Dialogs", "libQtGui.so.4"},
+        {"/usr/bin/mission-control", "MissionLauncher", "libdbus-1.so"},
+        {"/usr/lib/telepathy/mission-control-5", "Mission", "libmissioncontrol-server"},
+        {"/usr/sbin/as-daemon", "ActiveSync", "libQtCore.so.4"},
+        {"/usr/bin/messageserver", "MessageServer", "libQtCore.so.4"},
+        {"/usr/bin/applifed.x", "ApplicationLife", "libQtCore.so.4"},
+        {"/usr/bin/ombengine", "Notifications", "libQtCore.so.4"},
+    };
+    DIR *dir = opendir("/proc");
+    if (!dir)
+        return;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        int pid = atoi(entry->d_name);
+        if (pid <= 1)
+            continue;
+        char path[64], exe[160] = {0};
+        snprintf(path, sizeof path, "/proc/%d/exe", pid);
+        if (readlink(path, exe, sizeof exe - 1) < 0)
+            continue;
+        if (!strcmp(exe, LAUNCHER)) {
+            snprintf(path, sizeof path, "/proc/%d/maps", pid);
+            FILE *maps = fopen(path, "r");
+            if (maps) {
+                char line[256];
+                while (fgets(line, sizeof line, maps)) {
+                    if (!strstr(line, " r-xp "))
+                        continue;
+                    if (strstr(line, " /usr/bin/conndlgs\n"))
+                        process_report(pid, "Dialogs", "/usr/bin/conndlgs");
+                    if (strstr(line, " /usr/bin/applifed.x\n"))
+                        process_report(pid, "ApplicationLife", "/usr/bin/applifed.x");
+                }
+                fclose(maps);
+            }
+        }
+        for (unsigned i = 0; i < sizeof apps / sizeof *apps; ++i)
+            if (!strcmp(exe, apps[i].exe))
+                process_report(pid, apps[i].role, apps[i].module);
+    }
+    closedir(dir);
+}
+#endif
+
 void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
     if (!strcmp(phase, "session")) {
         up_live = *s;
@@ -438,6 +514,13 @@ void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
     for (size_t i = 0; i < (final && s->rows[UP_BLUEZ].inner > 1 ? UP_COUNT : count); ++i) {
         if (i >= count && i < UP_BLUEZ)
             continue;
+#ifdef PR13_SETUP
+        if (i == UP_FIFO-1) {
+            if (!s->rows[i].inner)
+                continue;
+            process_report(s->rows[i].inner, "FeedEngine", "libFeedsCore.so.1");
+        }
+#endif
         up_owners[i] = s->rows[i].inner;
         say("UP owner=%s job=%s outer=%d inner=%d parent=%d\n", phase, up_names[i],
             s->rows[i].outer, s->rows[i].inner, up_pid);

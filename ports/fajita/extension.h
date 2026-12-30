@@ -70,7 +70,8 @@ static void read_hardware_events(void) {
 }
 
 #if defined(FAJITA_LINUX_739) && defined(WITH_USB) && !defined(WITH_RESIDENT) && \
-    !defined(WITH_EMBEDDED) && (defined(WCN739_DAILY) || (defined(UI_CHECK) && !defined(DESKTOP_CHECK)))
+    !defined(WITH_EMBEDDED) && (defined(WCN739_DAILY) || (defined(PR13_SETUP) && defined(WCN739_ONLINE)) || \
+                                (defined(UI_CHECK) && !defined(DESKTOP_CHECK)))
 /* Transfer during panel observation. Only the post-sample poll can start drivers. */
 #define EARLY_UI_PACK 1
 static void request_hardware(void) {

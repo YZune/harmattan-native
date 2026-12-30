@@ -161,6 +161,7 @@ mod arm {
             percent: i32,
             dbm: i32,
             changed: u32,
+            first: u32,
         ) -> c_int;
     }
 
@@ -203,6 +204,12 @@ mod arm {
         (&raw mut CALLBACKS).cast()
     }
 
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn csnet_attached() {
+        // SAFETY: CSD serializes client attachment and polling on its GLib loop.
+        unsafe { LAST = None };
+    }
+
     extern "C" fn poll(_: *mut c_void) -> c_int {
         // SAFETY: only on the CSD event loop. End the Rust borrow before
         // calling into the plugin, which in turn enters the SIM driver.
@@ -211,14 +218,20 @@ mod arm {
             let net = value.csnet();
             // PR1.3 derives its bars by rounding up in 20% steps.
             // Keep registration notifications independent of RSSI noise.
-            let changed = u32::from(LAST.map(|s| s.csnet()) != Some(net));
-            if LAST != Some(value)
+            // Initialize the local transport once per attached client.
+            // Without access defaults and CLIENT_READY, DataTechnology
+            // stays null or CellNameDisplayEnabled stays -1. Either makes
+            // CSD retry a GetAll call indefinitely.
+            let previous = LAST;
+            let changed = u32::from(previous.map(|s| s.csnet()) != Some(net));
+            if previous != Some(value)
                 && csnet_report(
                     net.0,
                     net.1,
                     i32::from(value.bars) * 20,
                     i32::from(value.rssi),
                     changed,
+                    u32::from(previous.is_none()),
                 ) != 0
             {
                 LAST = Some(value);
@@ -336,7 +349,18 @@ mod arm {
             1
         }
 
-        pub(super) unsafe fn csnet_report(_: u32, _: i32, _: i32, _: i32, _: u32) -> i32 {
+        static RESETS: AtomicU32 = AtomicU32::new(0);
+
+        pub(super) unsafe fn csnet_report(
+            _: u32,
+            _: i32,
+            _: i32,
+            _: i32,
+            changed: u32,
+            first: u32,
+        ) -> i32 {
+            assert!(first <= changed);
+            RESETS.fetch_add(first, Relaxed);
             1
         }
 
@@ -380,6 +404,12 @@ mod arm {
                 AVAILABLE.store(true, Relaxed);
                 poll(null_mut());
                 poll(null_mut());
+                assert_eq!(CHANGES.load(Relaxed), 1);
+                assert_eq!(RESETS.load(Relaxed), 1);
+                csnet_attached();
+                poll(null_mut());
+                poll(null_mut());
+                assert_eq!(RESETS.load(Relaxed), 2);
                 assert_eq!(CHANGES.load(Relaxed), 1);
                 assert_eq!(sim_get_status(client()), OK);
                 assert_eq!(sim_get_status(null_mut()), UNKNOWN);

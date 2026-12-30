@@ -113,6 +113,19 @@ class RetailUI(unittest.TestCase):
         self.assertEqual(launcher.check_runtime(startup+service, dict(replay, power_check=True))['requests'], 0)
         good = startup+service+request+dispatch+mapped
         self.assertEqual(launcher.check_runtime(good, replay)['launches'], ['usr/bin/calc'])
+        setup = dict(replay, probe='feedback', pr13_setup='configured')
+        workers = (startup+service+request+'BOOST app=35 pid=43\n'
+                   'BOOST invoker=246 pid=44\nBOOST app=36 pid=44\n'
+                   'SETUP nw-conndlgs=43.24 245 0\nSETUP nw-applifed=44.31 246 0\n'
+                   'OWNER Dialogs pid=43 uid=1000 gid=1000\n'
+                   'OWNER ApplicationLife pid=44 uid=1000 gid=1000\n')
+        self.assertEqual(launcher.check_runtime(workers, setup)['launches'],
+                         ['usr/bin/conndlgs', 'usr/bin/applifed.x'])
+        self.assertRaises(ValueError, launcher.check_runtime, workers, replay)
+        for part, wrong in (('invoker=245', 'invoker=249'), ('pid=44 uid', 'pid=43 uid'),
+                            ('246 0', '246 1'), ('app=36', 'app=35')):
+            with self.assertRaises(ValueError):
+                launcher.check_runtime(workers.replace(part, wrong), setup)
         book = good.replace('app=1', 'app=6').replace('MotionCalc /usr/bin/calc', 'MotionContacts /usr/bin/contacts')
         book += 'BOOST owner=1 pid=43\nBOOST tracker=1 pid=43\nBOOST tracker=2 pid=43\n'
         self.assertEqual(launcher.check_runtime(book, replay)['launches'], ['usr/bin/contacts'])

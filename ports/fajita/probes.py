@@ -651,6 +651,12 @@ def check_session(session, text, meta):
         import upstart
         activation = pr13_layer.gallery_dispatch(text, traced=meta.get('upstart') in upstart.FIFO_MODES)
     launches = launcher['launches']
+    if meta.get('pr13_setup'):
+        require(name == 'feedback' and meta['pr13_setup'] == 'configured', 'unexpected first-use replay')
+        # Two live services, then the original standby queue. Notes must
+        # still be the sole user launch, with its existing 3.9 s budget.
+        dispatch = ('conndlgs', 'applifed.x', 'call-history', 'fenix', 'contacts', 'organiser', 'grob', *dispatch)
+        require(launcher['requests'] == len(dispatch), 'wrong first-use invoker count')
     if name == 'wallpaper':
         # DCP may boost an additional settings page in a separate process.
         require(launches and set(launches) == {ui.DCP}, 'unexpected Settings dispatch')

@@ -24,14 +24,43 @@ const KEYS: i32 = 16;
 const KEYBOARD: i32 = 17;
 const HOME: i32 = 18;
 const FIFO: usize = 26;
+const FEED: usize = FIFO - 1;
 const DEVLOCK: usize = 27;
 const CELL: usize = 28;
 const PLAYER: i32 = 32;
 const NETWORKS: usize = PLAYER as usize + 1;
 const FEEDBACK: core::ops::RangeInclusive<i32> = CELL as i32 + 1..=PLAYER - 1;
 
+#[cfg(any(test, pr13_setup))]
+// Forward only the parameters used by the two retail jobs. A respawn
+// loses the wizard prestart flag and uses normal (non-boot) mail timing.
+fn launch_arg(job: &[u8], param: &[u8], again: bool) -> &'static core::ffi::CStr {
+    match (job, param, again) {
+        (b"xsession/mstartup", b"-prestart", false) => c"-prestart",
+        (b"xsession/messageserver", b"0", false) => c"0",
+        (b"xsession/messageserver", _, _) => c"1",
+        _ => c"",
+    }
+}
+
 fn launch_script(job: &[u8]) -> Option<&'static core::ffi::CStr> {
     match job {
+        b"xsession/mstartup" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/mstartup.sh"),
+        b"xsession/ui-startup/start-suw" if cfg!(pr13_setup) => {
+            Some(c"/etc/init/xsession/ui-startup/start-suw.sh")
+        }
+        b"fajita-update-vkb" if cfg!(pr13_setup) => Some(c"/etc/init/fajita-update-vkb.sh"),
+        b"xsession/msyncd" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/msyncd.sh"),
+        b"xsession/conndlgs" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/conndlgs.sh"),
+        b"xsession/mission-control" if cfg!(pr13_setup) => {
+            Some(c"/etc/init/xsession/mission-control.sh")
+        }
+        b"xsession/active-syncd" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/active-syncd.sh"),
+        b"xsession/messageserver" if cfg!(pr13_setup) => {
+            Some(c"/etc/init/xsession/messageserver.sh")
+        }
+        b"xsession/applifed" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/applifed.sh"),
+        b"xsession/ombengine" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/ombengine.sh"),
         b"xsession/ui-startup/start-celluid" => {
             Some(c"/etc/init/xsession/ui-startup/start-celluid.sh")
         }
@@ -297,7 +326,17 @@ impl Snapshot {
         self.matches(services, false)
     }
 
+    fn rebind_ready(&self, services: usize) -> bool {
+        // The initial snapshot precedes both late groups. A rebind may
+        // straddle MSTARTUP_DONE, but may never lose an existing owner.
+        self.ready(services) || (cfg!(pr13_setup) && self.matches_feed(services, false, true, true))
+    }
+
     fn matches(&self, services: usize, allow_player: bool) -> bool {
+        self.matches_feed(services, allow_player, cfg!(pr13_setup), cfg!(pr13_fresh))
+    }
+
+    fn matches_feed(&self, services: usize, allow_player: bool, setup: bool, fresh: bool) -> bool {
         // The network group starts after the session snapshot. Its two
         // children must appear together and be gone on core shutdown.
         let end = if allow_player {
@@ -311,7 +350,13 @@ impl Snapshot {
         services <= end
             && (absent || (services > CELL && !allow_player && present))
             && self.owners[INIT].inner == 1
-            && self.owners[..services].iter().all(|r| r.inner > 1)
+            && self.owners[..services].iter().enumerate().all(|(i, r)| {
+                if setup && i == FEED && (allow_player || fresh) {
+                    *r == Owner::default()
+                } else {
+                    r.inner > 1
+                }
+            })
             && self.owners[services..end].iter().all(|r| r.outer == 0)
     }
 }
@@ -358,7 +403,9 @@ fn replacement(before: &Snapshot, after: &Snapshot, wm: Option<i32>, ime: i32) -
             fresh(i, ime)
         } else if let Some(pid) = wm.filter(|_| i == COMPOSITOR as usize) {
             fresh(i, pid)
-        } else if (NETWORKS..INIT).contains(&i) && before.owners[i] == Owner::default() {
+        } else if ((NETWORKS..INIT).contains(&i) || (cfg!(pr13_setup) && i == FEED))
+            && before.owners[i] == Owner::default()
+        {
             // A first rebind after DEVICE_LOCK_DONE may see both late
             // owners for the first time. Later rebinds must preserve them.
             true
@@ -506,6 +553,24 @@ mod native {
         ptr,
     };
 
+    #[cfg(pr13_setup)]
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn up_launch_arg(
+        job: *const c_char,
+        param: *const c_char,
+        again: *const c_char,
+    ) -> *const c_char {
+        // SAFETY: init passes non-null, NUL-terminated environment strings.
+        unsafe {
+            launch_arg(
+                CStr::from_ptr(job).to_bytes(),
+                CStr::from_ptr(param).to_bytes(),
+                CStr::from_ptr(again).to_bytes() == b"1",
+            )
+            .as_ptr()
+        }
+    }
+
     #[unsafe(no_mangle)]
     unsafe extern "C" fn up_launch(job: *const c_char) -> *const c_char {
         // SAFETY: PID 1 has checked the presence of UPSTART_JOB.
@@ -631,7 +696,7 @@ mod native {
         for (slot, arg) in argv[1..].iter_mut().zip(args) {
             *slot = arg.as_ptr();
         }
-        let mut out = [0u8; 3072];
+        let mut out = [0u8; if cfg!(pr13_setup) { 4096 } else { 3072 }];
         // SAFETY: fixed NUL-terminated arguments and a live output buffer until waitpid.
         args.len() <= 5
             && unsafe {
@@ -867,7 +932,7 @@ mod native {
     // a replacement after the previous pidfd signals death.
     fn rebind(slot: i32, live: &mut Snapshot, test: bool) -> bool {
         let count = persistent();
-        if !live.ready(count) {
+        if !live.rebind_ready(count) {
             return false;
         }
         let wm = if slot == COMPOSITOR {
@@ -898,7 +963,7 @@ mod native {
         let Some(after) = sample(
             80,
             |s| unsafe { up_scan(s) == 1 },
-            |s| s.ready(count) && replacement(live, s, wm, ime),
+            |s| s.rebind_ready(count) && replacement(live, s, wm, ime),
             || unsafe { up_wait(25) },
         ) else {
             return false;
@@ -1382,6 +1447,55 @@ mod tests {
         assert!(!s.insert(0, 88, 34, GCONF));
         assert!(!s.insert(1, 89, 34, b"PPid: 34\nNSpid: 89 5"));
         assert!(!s.insert(1, 88, 34, b"PPid: 34\nNSpid: 88 6"));
+    }
+
+    #[test]
+    fn feed_follows_setup_and_cannot_appear_early() {
+        let mut s = Snapshot::default();
+        s.owners[INIT] = Owner { inner: 1, outer: 2 };
+        let count = CELL + 1;
+        for (i, entry) in s.owners[..count].iter_mut().enumerate() {
+            *entry = Owner {
+                inner: i as i32 + 2,
+                outer: i as i32 + 4,
+            };
+        }
+        let feed = s.owners[FEED];
+        assert!(!s.matches_feed(count, true, true, false));
+        assert!(s.rebind_ready(count));
+        assert!(s.matches_feed(count, true, false, false));
+        s.owners[FEED] = Owner::default();
+        assert!(s.matches_feed(count, true, true, true));
+        assert!(s.matches_feed(count, true, true, false));
+        assert!(!s.matches_feed(count, true, false, false));
+        s.owners[NETWORKS] = Owner {
+            inner: 66,
+            outer: 70,
+        };
+        s.owners[NETWORKS + 1] = Owner {
+            inner: 67,
+            outer: 71,
+        };
+        assert!(s.matches_feed(count, false, true, true));
+        assert!(!s.matches_feed(count, false, true, false));
+        s.owners[FEED] = feed;
+        assert!(!s.matches_feed(count, false, true, true));
+        assert!(s.matches_feed(count, false, true, false));
+        s.owners[CELL] = Owner::default();
+        assert!(!s.matches_feed(count, false, true, false));
+    }
+
+    #[test]
+    fn only_the_first_invocation_gets_retail_boot_arguments() {
+        assert_eq!(
+            launch_arg(b"xsession/mstartup", b"-prestart", false),
+            c"-prestart"
+        );
+        assert_eq!(launch_arg(b"xsession/mstartup", b"-prestart", true), c"");
+        assert_eq!(launch_arg(b"xsession/msyncd", b"-prestart", false), c"");
+        assert_eq!(launch_arg(b"xsession/messageserver", b"0", false), c"0");
+        assert_eq!(launch_arg(b"xsession/messageserver", b"0", true), c"1");
+        assert_eq!(launch_arg(b"xsession/messageserver", b"", false), c"1");
     }
 
     #[test]

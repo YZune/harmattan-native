@@ -23,7 +23,7 @@ def rustc():
     return compiler
 
 
-def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, networks=False, bluetooth=False, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False):
+def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, networks=False, bluetooth=False, setup=False, fresh=False, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False):
     """Build from scratch. The link cache hashes this archive like any other input."""
     if name in ('egl', 'gles'):
         return bridge.library(scratch, rustc(), name, target)
@@ -39,6 +39,8 @@ def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, networks=F
                     *(['--cfg', 'pr13_upstart'] if upstart else []),
                     *(['--cfg', 'pr13_networks'] if networks else []),
                     *(['--cfg', 'pr13_bluetooth'] if bluetooth else []),
+                    *(['--cfg', 'pr13_setup'] if setup else []),
+                    *(['--cfg', 'pr13_fresh'] if fresh else []),
                     *(['--cfg', 'activation'] if activation or online else []),
                     *(['--cfg', 'online'] if online else []),
                     *(['--cfg', 'voice'] if voice else []),
@@ -208,7 +210,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         trace = '-DPR13_UPSTART=1' in flags and '-DPROBE_MEDIA=1' in flags
         positioning = launcher.no_position_device(tree)
         objects = []
-        for name, selected in (('position', positioning), ('gallery', trace)):
+        for name, selected in (('position', positioning), ('gallery', trace), ('memnotify', '-DPR13_SETUP=1' in flags)):
             if not selected:
                 continue
             obj = scratch/(name+'.o')
@@ -221,6 +223,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
                     '-Wl,-soname,libfajita-session.so', *flags, SRC/'launcher-compat.c', *objects,
                     *(libraries('lib/librt.so.1') if trace else []),
+                    *(libraries('lib/libpthread.so.0') if '-DPR13_SETUP=1' in flags else []),
                     *libraries('lib/libcreds.so.2', 'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         require((launcher.POSITION_FACTORY in tree.resolve(launcher.ADAPTER)) == positioning,
                 'unexpected Qt default positioning adapter')
@@ -440,7 +443,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                    'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DPR13_UPSTART=1' in flags:
             bus_flags.append('-DPR13_UPSTART=1')
-            bus_flags.extend(f for f in flags if f in ('-DPR13_NETWORKS=1', '-DPR13_BLUETOOTH=1'))
+            bus_flags.extend(f for f in flags if f in ('-DPR13_NETWORKS=1', '-DPR13_BLUETOOTH=1', '-DPR13_SETUP=1', '-DPR13_FRESH=1'))
             if '-DWCN739_ONLINE=1' in flags:
                 bus_flags.append('-DWCN739_ONLINE=1')
         if trace:
@@ -505,6 +508,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         if dest == 'init' and '-DPR13_UPSTART=1' in flags:
             networks = '-DPR13_NETWORKS=1' in flags
             native_libs.append(rust_library(scratch, 'upstart', networks=networks,
+                                            setup='-DPR13_SETUP=1' in flags, fresh='-DPR13_FRESH=1' in flags,
                                             bluetooth='-DPR13_BLUETOOTH=1' in flags))
             import upstart
             if '-DPR13_MEDIA=1' in flags:
@@ -620,10 +624,14 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 if '-DWCN739_MOBILE=1' in flags:
                     from hardware import MOBILE_RAW
                     opts.append(f'-DMOBILE_RAW={MOBILE_RAW}')
-                paths = desktop_files(station_rom='-DWCN739_RESIDENT=1' in flags,
+                setup = '-DPR13_SETUP=1' in flags
+                if setup:
+                    from core.pr13 import first_use
+                    opts.append(f'-DSETUP_EXTRA={first_use.EXTRA_BYTES}')
+                paths = desktop_files(setup=setup, station_rom='-DWCN739_RESIDENT=1' in flags,
                                       upstart_feedback='-DPR13_UPSTART=1' in flags and
                                       ('-DWITH_FEEDBACK=1' in flags or '-DPR13_NETWORKS=1' in flags)) | DECODER
-                require(all(re.fullmatch(r'[a-zA-Z0-9_./-]+', n) for n in paths), 'unexpected pack path')
+                require(all(re.fullmatch(r'[a-zA-Z0-9_./+-]+', n) for n in paths), 'unexpected pack path')
                 opts.append('-DRETAIL_FILES='+','.join(f'"/{name}"' for name in paths))
             compile_one('bin/'+source, *arm64, *flags, *opts, '-Wl,-no-pie,--allow-shlib-undefined',
                         '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/(source+'.c'),
@@ -759,7 +767,9 @@ def check_elf(tree):
                 uim = defs['usr/lib/libfajita-uim.so']
                 net = {'isi_csnet_init', 'isi_csnet_cleanup'}
                 require(ssc[0] == uim[0] == arch == 1 and 'isi_poll' in defs['usr/sbin/sscd'][2] and
-                        'isi_poll' in ssc[3] and net <= set(defs[name][2]) and
+                        'isi_poll' in ssc[3] and
+                        net | {'isi_csnet_notify_ISI_CSNET_SIG_CLIENT_READY'} <= set(defs[name][2]) and
+                        {'radio_reset', 'network_start'} <= set(defs[name][3]) and
                         net | {'socket@GLIBC_2.4', 'bind@GLIBC_2.4'} <= set(uim[3]), 'wrong SSC or CSNet bindings')
             if name.endswith('/libcsd-sim1.so') and 'usr/lib/libfajita-uim.so' in defs:
                 uim = defs['usr/lib/libfajita-uim.so']

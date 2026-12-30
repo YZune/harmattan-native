@@ -58,6 +58,84 @@ static QByteArray antenna() {
     return tile ? QCryptographicHash::hash(rgb, QCryptographicHash::Sha1).toHex() : QByteArray("no-image");
 }
 
+#ifdef PR13_FRESH
+// MStartup covers the status area. Observe the actual X focus together
+// with Sysuid's shared pixmap. Do not activate a missing status service.
+extern "C" {
+unsigned long XInternAtom(void *, const char *, int);
+int XGetWindowProperty(void *, unsigned long, unsigned long, long, long, int, unsigned long,
+                       unsigned long *, int *, unsigned long *, unsigned long *, unsigned char **);
+int XGetGeometry(void *, unsigned long, unsigned long *, int *, int *, unsigned *, unsigned *, unsigned *, unsigned *);
+int XGetInputFocus(void *, unsigned long *, int *);
+int XFree(void *);
+}
+
+static unsigned long xvalue(void *d, unsigned long w, const char *key) {
+    unsigned long atom = XInternAtom(d, key, 1), type, n, after, result = 0;
+    unsigned char *value = NULL;
+    int format;
+    if (w && atom && !XGetWindowProperty(d, w, atom, 0, 1, 0, 0, &type, &format, &n, &after, &value)
+        && format == 32 && n == 1 && !after && value)
+        result = *(unsigned long *)value;
+    if (value)
+        XFree(value);
+    return result;
+}
+
+static QByteArray source_tile(void *d, unsigned long pixmap, int y0) {
+    void *tile = XGetImage(d, pixmap, 39, y0+5, 20, 20, ~0UL, 2);
+    if (!tile)
+        return "no-image";
+    QByteArray rgb;
+    for (int y=0; y<20; ++y)
+        for (int x=0; x<20; ++x) {
+            unsigned long pixel = XGetPixel(tile, x, y);
+            rgb.append(char(pixel >> 16));
+            rgb.append(char(pixel >> 8));
+            rgb.append(char(pixel));
+        }
+    XDestroyImage(tile);
+    return QCryptographicHash::hash(rgb, QCryptographicHash::Sha1).toHex();
+}
+
+static void wizard_surface(const char *phase) {
+    QDBusConnection session = QDBusConnection::sessionBus();
+    if (!session.interface())
+        return;
+    const QString service = QLatin1String("com.meego.core.MStatusBar");
+    QString peer = session.interface()->serviceOwner(service).value();
+    uint pixmap = 0;
+    if (!peer.isEmpty()) {
+        QDBusMessage call = QDBusMessage::createMethodCall(peer, QLatin1String("/statusbar"),
+                service, QLatin1String("sharedPixmapHandle"));
+        QDBusReply<uint> result = session.call(call, QDBus::Block, 1000);
+        if (result.isValid() && session.interface()->serviceOwner(service).value() == peer)
+            pixmap = result.value();
+    }
+    void *d = XOpenDisplay(":0");
+    if (!d)
+        return;
+    unsigned long root = XDefaultRootWindow(d), focus = 0, parent;
+    unsigned long active = xvalue(d, root, "_NET_ACTIVE_WINDOW");
+    int x, y, revert;
+    unsigned w=0, h=0, b, depth, pw=0, ph=0;
+    XGetInputFocus(d, &focus, &revert);
+    if (active)
+        XGetGeometry(d, active, &parent, &x, &y, &w, &h, &b, &depth);
+    unsigned long status = xvalue(d, root, "_MEEGOTOUCH_STATUSBAR_PROPERTY_WINDOW");
+    unsigned long property = xvalue(d, status, "_MEEGOTOUCH_STATUSBAR_PIXMAP");
+    if (pixmap && property == pixmap)
+        XGetGeometry(d, pixmap, &parent, &x, &y, &pw, &ph, &b, &depth);
+    const bool strips = pw == 854 && ph == 72;
+    printf("WIZARD phase=%s active=%lu focus=%lu size=%ux%u status=%u equal=%d pixmap=%ux%u a=%s b=%s\n",
+           phase, xvalue(d, active, "_NET_WM_PID"), focus > 1 ? xvalue(d, focus, "_NET_WM_PID") : 0,
+           w, h, peer.isEmpty() ? 0 : session.interface()->servicePid(peer).value(), pixmap && property == pixmap, pw, ph,
+           strips ? source_tile(d, pixmap, 0).constData() : "-",
+           strips ? source_tile(d, pixmap, 36).constData() : "-");
+    XCloseDisplay(d);
+}
+#endif
+
 static void observe_cell(const char *phase, QDBusConnectionInterface *info) {
     Cellular::NetworkRegistration network(0);
     ContextProperty reg("Cellular.RegistrationStatus"), service("Cellular.ServiceStatus"), bars("Cellular.SignalBars");
@@ -77,6 +155,10 @@ static void observe_cell(const char *phase, QDBusConnectionInterface *info) {
            phase, owner, key ? key : "invalid", qPrintable(reg.value().toString()),
            qPrintable(service.value().toString()), bars.value().isValid() ? bars.value().toInt() : -1,
            pixel ? antenna().constData() : "unused");
+#ifdef PR13_FRESH
+    if (pixel)
+        wizard_surface(phase);
+#endif
 }
 #endif
 
@@ -132,6 +214,25 @@ static int hal_services(const char *phase) {
             (i ? service : registration) = read.isValid() ? read.value().variant().toString() :
                 QLatin1String("unavailable");
         }
+#if defined(PR13_SETUP) && !defined(PR13_FRESH)
+        // Exercise both aggregate reads used by the network applications.
+        // Do not log the returned cell information.
+        for (int i=0; i<2; ++i) {
+            const char *field = i ? "CellNameDisplayEnabled" : "DataTechnology";
+            QDBusMessage all = QDBusMessage::createMethodCall(csnet, QLatin1String("/com/nokia/csd/csnet"),
+                QLatin1String("org.freedesktop.DBus.Properties"), QLatin1String("GetAll"));
+            all.setAutoStartService(false);
+            all << csnet+QLatin1String(i ? ".NetworkCell" : ".RadioAccess");
+            QDBusReply<QVariantMap> result = bus.call(all, QDBus::Block, 1500);
+            const QVariant value = result.value().value(QLatin1String(field));
+            if (!result.isValid() || result.value().size()!=(i ? 6 : 7) ||
+                (i ? value.type()!=QVariant::Bool : value.toString()!=QLatin1String("Unknown"))) {
+                printf("HAL property-error=%s phase=%s dbus=%d count=%d\n",
+                       field, phase, int(result.error().type()), result.value().size());
+                return 44+i;
+            }
+        }
+#endif
         if (info->serviceOwner(csnet).value()!=name.value())
             return 43;
     }
@@ -160,8 +261,22 @@ static int hal_services(const char *phase) {
     } else
 #endif
     if (reply.type() != QDBusMessage::ErrorMessage ||
-        reply.errorName() != QLatin1String("com.nokia.csd.SIM.Error.ModemNotReady"))
+        reply.errorName() != QLatin1String("com.nokia.csd.SIM.Error.ModemNotReady")) {
+#if defined(PR13_SETUP) && !defined(PR13_FRESH) && defined(WCN739_ONLINE)
+        // Keep the failed call. Record only protocol categories and the
+        // existing service PIDs. No reply bodies or subscriber details.
+        const char *category = "other";
+        const char *errors[] = {"ServiceBusy", "DataNotAvailable", "NotReady", "NotAllowed",
+                                "Restricted", "NoSIM", "ModemError", "Failed", NULL};
+        for (int i=0; errors[i]; ++i)
+            if (reply.errorName() == QLatin1String("com.nokia.csd.SIM.Error.") + QString::fromLatin1(errors[i]))
+                category = errors[i];
+        printf("HAL sim-error=%s phase=%s dbus=%d sim=%u csnet=%u properties=%d/%d\n", category, phase,
+               int(QDBusError(reply).type()), pids[0], owner, registration != QLatin1String("unavailable"),
+               service != QLatin1String("unavailable"));
+#endif
         return 38;
+    }
     QDBusMessage radio = QDBusMessage::createMethodCall(QLatin1String("com.nokia.mce"),
         QLatin1String("/com/nokia/mce/request"), QLatin1String("com.nokia.mce.request"),
         QLatin1String("get_radio_states"));
@@ -450,6 +565,32 @@ static int gallery_watch() {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
+#ifdef PR13_SETUP
+    if (argc == 2 && getuid() == 1000 && !strcmp(argv[1], "first-use")) {
+        QDBusConnection system = QDBusConnection::systemBus();
+        QDBusConnection session = QDBusConnection::sessionBus();
+        if (!system.interface() || !session.interface())
+            return 2;
+        const char *names[] = {"com.nokia.icd_ui", "com.nokia.mstartup", "com.meego.msyncd",
+            "com.nokia.conndlgs.launch", "org.freedesktop.Telepathy.MissionControl5",
+            "org.freedesktop.Telepathy.AccountManager", "com.ovi.mb.notifications",
+            "com.nokia.FeedEngine", "com.nokia.omb", "com.nokia.asdbus", NULL};
+        for (int i = 0; names[i]; ++i) {
+            QDBusConnectionInterface *bus = (i ? session : system).interface();
+            QDBusConnectionInterface *other = (i ? system : session).interface();
+            QDBusReply<QString> owner = bus->serviceOwner(names[i]);
+            QDBusReply<bool> shadow = other->isServiceRegistered(names[i]);
+            uint pid = owner.isValid() ? bus->servicePid(owner.value()).value() : 0;
+            printf("SETUP bus=%s pid=%u other=%d\n", names[i], pid, shadow.isValid() ? int(shadow.value()) : -1);
+        }
+#ifndef PR13_FRESH
+        const char *feed[] = {"com.nokia.FeedEngine", NULL};
+        if (!owners(session, system.interface(), "session", feed))
+            return 3;
+#endif
+        return 0;
+    }
+#endif
 #ifdef PR13_NETWORKS
     if (argc == 3 && getuid() == 1000 && !strcmp(argv[1], "networks") &&
         (!strcmp(argv[2], "started") || !strcmp(argv[2], "final"))) {
@@ -606,7 +747,11 @@ int main(int argc, char **argv) {
         "org.freedesktop.Tracker1.Miner.Files.Index", "org.freedesktop.Tracker1.Miner.Applications",
         "org.freedesktop.Tracker1.Miner.Userguides", "com.nokia.systemui.ScreenLock",
         "org.maemo.mcompositor.context", "org.freedesktop.ohm_session_agent", playback, contacts,
-        "com.nokia.CommHistory", observer, "com.nokia.FeedEngine", NULL
+        "com.nokia.CommHistory", observer,
+#ifndef PR13_SETUP
+        "com.nokia.FeedEngine",
+#endif
+        NULL
     };
     bool ok = owners(system, session.interface(), "system", services);
     bool ready = session_ready(session.interface());

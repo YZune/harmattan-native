@@ -89,7 +89,7 @@ def select(retail):
         retail.include(PIN[name][0], name)
 
 
-def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False):
+def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None):
     """Keep the original system transport, limits and default-deny policy.
     No Aegis, privileged service helper or unrelated system.d services here."""
     require(not settings or station, 'WLAN settings require a real station')
@@ -141,6 +141,9 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
         if bluetooth:
             ET.SubElement(policy, 'allow', send_type='method_call', send_destination='org.bluez',
                           send_interface='org.bluez.Adapter', send_member='GetProperties')
+    if setup:
+        require(networks, 'dialogs require the original network group')
+        ET.SubElement(policy, 'allow', own='com.nokia.icd_ui')
     if networks or probe in probe_groups.OFFLINE_ICD:
         connectivity.policy(policy, probe)
     device_mode.restrict_bus(policy)
@@ -198,9 +201,9 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
     return ET.tostring(bus) + b'\n'
 
 
-def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False):
+def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None):
     tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                 station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth))
+                                 station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=setup))
     tree.directory('var/run/dbus')
 
 
@@ -240,7 +243,7 @@ def verify(tree, meta):
         require(meta['sources'].get(name) == dict(source=path, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed PR1.3 bus input '+name)
     require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                               station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth) and
+                                               station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=meta.get("pr13_setup")) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
             {GCONF, desktop.INFO_SERVICE}, 'unexpected system bus or activation policy')
@@ -289,7 +292,7 @@ PROCESSES = {
 }
 
 
-def check_runtime(text, *, haptics=False):
+def check_runtime(text, *, haptics=False, fresh=False):
     """Also require negative lookups on the opposite bus. An aliased
     connection or service started on both sides cannot satisfy this."""
     for label in ('PR1.3 system bus', 'PR1.3 qdbus ListNames', 'PR1.3 services',
@@ -300,7 +303,13 @@ def check_runtime(text, *, haptics=False):
             not re.search(r'^EXIT (?:SystemBus|SessionBus|gconf|mapper|sensord|battery-hal|hald-addon-bme|tracker-store|tracker-miner-fs)=', text, re.M),
             'missing or stopped message bus service')
     expected_routes = ROUTES | {'system': ROUTES['system'] | feedback.ROUTES} if haptics else ROUTES
+    if fresh:
+        expected_routes = expected_routes | {'session': {n: r for n, r in ROUTES['session'].items()
+                                                        if r != 'FeedEngine'}}
+        require(not re.search(r'^(?:OWNER|PROCESS) FeedEngine ', text, re.M), 'premature FeedEngine')
     roles = set(PROCESSES).union(*(rows.values() for rows in expected_routes.values()))
+    if fresh:
+        roles.remove('FeedEngine')
     pids = {}
     for role in roles:
         owners = re.findall(r'^OWNER '+role+r' (.*)$', text, re.M)

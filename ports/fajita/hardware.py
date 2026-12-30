@@ -27,6 +27,13 @@ MAX_RAW = 160 * 1024**2
 # The bank and its 4 KiB header remain the limit for all resident packages.
 RAM_DESKTOP_WIRE = 144 << 20
 DESKTOP_RAW = 320 << 20
+
+
+def setup_bytes(setup):
+    from core.pr13 import first_use
+    return first_use.EXTRA_BYTES if setup else 0
+
+
 # Only the temporary combined driver image unpacks both the mobile TLS
 # stack and WCN3990. Wire and resident bank limits remain unchanged.
 MOBILE_RAW = DESKTOP_RAW + (4 << 20)
@@ -371,7 +378,7 @@ def desktop_gzip(raw, limit):
 def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=False,
          modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False,
          resident=False, mcompositor=False, cache=None, resources=None, wcn=None, nl80211=False, web=False,
-         interactive=False, upstart_feedback=False, bt_stack=False, bluetooth=False,
+         interactive=False, upstart_feedback=False, setup=None, bt_stack=False, bluetooth=False,
          write_product=image_store.write_product):
     require(bool(mcompositor) == bool(retail), 'invalid compositor pack')
     require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
@@ -406,7 +413,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
             selected.extend(bluetooth739.files(bluetooth))
         selected.extend(sensors.PACK)
         selected.extend(retail_ui.desktop_files(station_rom=resident and wcn == 'station',
-                                                upstart_feedback=upstart_feedback))
+                                                upstart_feedback=upstart_feedback, setup=setup))
         selected.extend(startup_audio.DECODER)
     if mcompositor:
         import compositor
@@ -416,7 +423,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     raw = b''.join(data for _, data in records)
     limit = rom.MAX_WIRE if resident else RAM_DESKTOP_WIRE if retail else MAX_WIRE
     raw_limit = MOBILE_RAW if wcn in wcn739.CELLULAR_WLAN else DESKTOP_RAW if retail else MAX_RAW
-    require(0 < len(raw) <= raw_limit, 'hardware pack too large')
+    require(0 < len(raw) <= raw_limit + setup_bytes(setup), 'hardware pack too large')
     if resident and wcn:
         wire = resident_xz.compress(raw, limit)
     elif retail:
@@ -583,7 +590,7 @@ def launch_mode(meta):
 
 
 def verify(tree, folder, info, pins, *, standalone=False, resources=None, sources=None,
-           board_check=None, game=False, archived_graphics=False, upstart_feedback=False):
+           board_check=None, game=False, archived_graphics=False, upstart_feedback=False, setup=None):
     if resources is not None:
         require(info and info.get('mcompositor') and sources, 'resources require the original desktop')
         check_resources(tree, resources, sources, game=game)
@@ -881,6 +888,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     if not embedded:
         wire = wire_bytes(folder, info)
         limit = MOBILE_RAW if stage in wcn739.CELLULAR_WLAN else DESKTOP_RAW if info.get('desktop') else MAX_RAW
+        limit += setup_bytes(setup)
         if wcn739.resident(info):
             raw = resident_xz.decompress(wire, limit)
         else:
@@ -953,7 +961,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
         if info.get('desktop'):
             # Earlier captures either omitted the game or carried its code
             # in the boot archive. Their pack order remains verifiable.
-            files = (retail_ui.desktop_files(station_rom=on_device, upstart_feedback=upstart_feedback)
+            files = (retail_ui.desktop_files(station_rom=on_device, upstart_feedback=upstart_feedback, setup=setup)
                      if game and angrybirds.BINARY not in tree.rows
                      else retail_ui.LEGACY_DESKTOP_FILES) | startup_audio.DECODER
         for name, pin in files.items():

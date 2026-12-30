@@ -48,7 +48,7 @@ def allowed(name):
         return False
     if name in ROOT_FILES or name in GITHUB_FILES or name in PAGES or name in LOCKS or name in PHOTOS or name in (
             'docs/mirrors.json',
-            'core/pr13/upstart.py', 'ports/fajita/upstart/lib.rs', 'ports/fajita/upstart/bluetooth.rs',
+            'core/pr13/upstart.py', 'core/pr13/first_use.py', 'ports/fajita/upstart/lib.rs', 'ports/fajita/upstart/bluetooth.rs',
             'ports/fajita/qmkeys/lib.rs',
             'core/pr13/media_actions.py', 'tools/host/retail_layer.py', 'ports/fajita/retail_layer/lib.rs',
             'core/pr13/retail.py', 'tools/host/checks.py', 'tools/host/elf.py',
@@ -87,7 +87,7 @@ def allowed(name):
             'ports/fajita/camera/main.rs', 'ports/fajita/camera/camss.rs', 'ports/fajita/camera/pixels.rs',
             'ports/fajita/camera/lib.rs', 'ports/fajita/camera/probe.rs',
             'ports/fajita/camera/flash.rs', 'ports/fajita/camera/source.rs',
-            'ports/fajita/position.rs', 'ports/fajita/gallery.rs', 'ports/fajita/uim/lib.rs',
+            'ports/fajita/position.rs', 'ports/fajita/gallery.rs', 'ports/fajita/memnotify.rs', 'ports/fajita/uim/lib.rs',
             'ports/fajita/cellular/lib.rs', 'ports/fajita/cellular/bus.rs', 'ports/fajita/cellular/replay.rs',
             'ports/fajita/baseband/lib.rs', 'ports/fajita/baseband/qrtr.rs', 'ports/fajita/baseband/qmi.rs',
             'ports/fajita/baseband/data.rs', 'ports/fajita/baseband/rmnet.rs', 'ports/fajita/baseband/daily.rs',

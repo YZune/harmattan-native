@@ -110,6 +110,8 @@ int main(void) {
 #endif
 #ifdef WCN739_MOBILE
     const unsigned max_raw = MOBILE_RAW;
+#elif defined(PR13_SETUP)
+    const unsigned max_raw = DESKTOP_RAW + SETUP_EXTRA;
 #else
     const unsigned max_raw = DESKTOP_RAW;
 #endif

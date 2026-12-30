@@ -101,19 +101,24 @@ int bind(int fd, const struct sockaddr *addr, socklen_t len) {
 static void *network_client;
 static void (*emit)(void *, unsigned, ...);
 static void (*service_changed)(int);
+static void (*radio_reset)(void);
+extern void csnet_attached(void);
 int isi_csnet_init(void **out, void *transport) {
     if (!network_plugin || !out)
         return 0;
     int (*init)(void **, void *) = dlsym(network_plugin, "isi_csnet_init");
     emit = dlsym(network_plugin, "signal_emit");
     service_changed = dlsym(network_plugin, "system_update_service_status");
-    if (!init || init == isi_csnet_init || !emit || !service_changed)
+    radio_reset = dlsym(network_plugin, "radio_reset");
+    if (!init || init == isi_csnet_init || !emit || !service_changed || !radio_reset)
         return 0;
     local_fd = -1;
     opening = 1;
     int ok = init(out, transport);
     opening = 0;
     network_client = ok ? *out : NULL;
+    if (network_client)
+        csnet_attached();
     return ok;
 }
 void isi_csnet_cleanup(void *client) {
@@ -123,9 +128,16 @@ void isi_csnet_cleanup(void *client) {
         cleanup(client);
 }
 
-int csnet_report(unsigned registration, int service, int percent, int dbm, unsigned changed) {
+int csnet_report(unsigned registration, int service, int percent, int dbm, unsigned changed, unsigned first) {
     if (!network_client)
         return 0;
+    /* The plugin has installed its callbacks by the first GLib tick.
+     * Initialize unknown access values locally before CLIENT_READY
+     * starts PR1.3 system, network and radio handling. No RF command. */
+    if (first) {
+        radio_reset();
+        emit(network_client, 19); /* ISI_CSNET_SIG_CLIENT_READY */
+    }
     /* libcsnet REG_STATUS uses a pointer to a synchronous indication.
      * Leave unmeasured fields and operator strings empty. */
     uint32_t status[16] = {registration};
