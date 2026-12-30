@@ -18,6 +18,24 @@ mod replay;
 
 type Text = &'static CStr;
 
+// Both the PR1.3 launcher and the daily phone client can request activation.
+// Let the session bus serialize them. Once acquired, never silently attach
+// to a replacement service or issue a second activation in this session.
+#[cfg(any(test, all(phone, daily)))]
+fn mission_owner(
+    current: i32,
+    start: impl FnOnce() -> Option<u32>,
+    lookup: impl FnOnce() -> Option<i32>,
+) -> Result<i32, i32> {
+    if current == 0 && !matches!(start(), Some(1 | 2)) {
+        return Err(36);
+    }
+    match lookup() {
+        Some(pid) if pid > 1 && (current == 0 || current == pid) => Ok(pid),
+        _ => Err(36),
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Card {
     Absent,
@@ -281,6 +299,24 @@ fn address(bytes: &[u8; 4]) -> [u8; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mission_control_joins_either_start_order_and_pins_the_owner() {
+        // DBUS_START_REPLY_SUCCESS and DBUS_START_REPLY_ALREADY_RUNNING.
+        for reply in [1, 2] {
+            let pid = mission_owner(0, || Some(reply), || Some(52)).unwrap();
+            assert_eq!(mission_owner(pid, || panic!(), || Some(52)), Ok(52));
+            for lost in [None, Some(53)] {
+                assert_eq!(mission_owner(pid, || panic!(), || lost), Err(36));
+            }
+        }
+        for bad in [None, Some(0), Some(3)] {
+            assert_eq!(mission_owner(0, || bad, || panic!()), Err(36));
+        }
+        for bad in [None, Some(0), Some(1)] {
+            assert_eq!(mission_owner(0, || Some(1), || bad), Err(36));
+        }
+    }
 
     #[test]
     fn cmnet_properties() {

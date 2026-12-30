@@ -498,7 +498,7 @@ class FirstUse(unittest.TestCase):
         import re
         from core.pr13.first_use import APPLICATIONS, FEED
 
-        def read(text, branch='configured'):
+        def read(text, branch='configured', acl_pid=None):
             def once(prefix, pattern):
                 lines = re.findall('^'+re.escape(prefix)+r'(.*)$', text, re.M)
                 match = len(lines) == 1 and re.fullmatch(pattern, lines[0])
@@ -507,9 +507,10 @@ class FirstUse(unittest.TestCase):
                 return match
 
             def process(name, *args):
-                return dict(Sync=80, Dialogs=120, Mission=130, Wizard=66, ApplicationLife=125,
+                return dict(Sync=80, Dialogs=120, Mission=130, MissionACL=acl_pid, Wizard=66, ApplicationLife=125,
                             MissionLauncher=82)[name]
-            return board.setup_receipt(text, branch, {FEED: (160, 83)}, process, once)
+            return board.setup_receipt(text, branch, {FEED: (160, 83)}, process, once,
+                                       mission_acl=acl_pid is not None)
 
         def sample(fresh):
             peers = {'com.nokia.icd_ui': 120, 'com.nokia.mstartup': 0, 'com.meego.msyncd': 80,
@@ -538,6 +539,11 @@ class FirstUse(unittest.TestCase):
 
         configured, fresh = sample(False), sample(True)
         self.assertTrue(read(configured)['completed'])
+        self.assertTrue(read(configured, acl_pid=130)['completed'])
+        with self.assertRaisesRegex(ValueError, 'adapter owner'):
+            read(configured, acl_pid=131)
+        with self.assertRaisesRegex(ValueError, 'network application owner'):
+            read(configured.replace('AccountManager pid=130', 'AccountManager pid=131'), acl_pid=130)
         self.assertFalse(read(fresh, 'fresh')['completed'])
         for before, after in (('44.12', '44.01'), ('46.40', '45.40'), ('pid=120', 'pid=45'),
                               ('OWNER Invoker pid=81', 'OWNER Invoker pid=82'), ('uid=1000', 'uid=0'),
@@ -760,6 +766,11 @@ class FirstUse(unittest.TestCase):
             retail.include(src, dest, executable=dest in fu.LATE)
         contents = {}
         retail.extract(contents)
+        service = contents[retail.index[fu.ACTIVATION][1]]
+        self.assertEqual(board.mission_activation(service), service.replace(
+            b'Exec=/usr/lib/telepathy/', b'Exec=/bin/busybox env LD_PRELOAD=/usr/lib/libfajita-call-mc.so /usr/lib/telepathy/'))
+        with self.assertRaises(ValueError):
+            board.mission_activation(service + b'Exec=/bin/sh\n')
         for name, (src, ino, size, executable) in retail.index.items():
             self.assertEqual(fu.INPUTS[name], (src, size, board.sha(contents[ino])))
             self.assertEqual(executable, name in fu.LATE)

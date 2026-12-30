@@ -188,7 +188,7 @@ Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。RAM 和常驻�
 | --- | --- |
 | `msyncd` | Upstart、原版可执行文件与会话总线的 PID 一致。 |
 | `conndlgs` | Upstart 跟踪等待退出的 M invoker。其 booster 映射原版客户端，同时持有系统和会话总线名称。 |
-| `mission-control` | Upstart 启动的原版入口通过原版 D-Bus 激活文件拉起 Mission Control 5。账户管理器和 Mission Control 归属同一进程。 |
+| `mission-control` | PR1.3 启动器与日常版电话适配器都向会话总线请求同一服务，由总线启动一份原版服务进程。日常版在独立挂载命名空间中只读覆盖激活文件，仅为该进程加载 Cellular 标签适配器。电话适配器持续核对服务进程号。最终报告须确认加载该模块的进程同时持有 Mission Control 和 AccountManager 两个总线名称。 |
 | `feedengine` | 会话检查点尚未出现。最终进程和会话总线名称均归属后启动的 Upstart 作业。 |
 | `active-syncd` | 原版 `-D --check` 在未发现 ActiveSync 账户的分支退出，返回码为 5。保留 Upstart 的 `failed 5`，无账户测试只接受这一特定结果。 |
 | `messageserver PAR1=0` | 原版 `qmftool -q` 判断无需启动。Upstart 按原作业定义把 255 视作正常退出。 |

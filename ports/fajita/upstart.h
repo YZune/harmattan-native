@@ -102,6 +102,9 @@ static int up_child(void *unused) {
 #if defined(PR13_SETUP) && !defined(PR13_FRESH) && !defined(PR13_PENDING)
         !up_bind("/etc/board-browser.service", "/usr/share/dbus-1/services/com.nokia.browser.service") ||
         !up_bind("/etc/board-prestart.conf", "/etc/prestart/nokia.conf") ||
+#ifdef WCN739_DAILY
+        !up_bind("/etc/board-mission.service", "/usr/share/dbus-1/services/org.freedesktop.Telepathy.MissionControl5.service") ||
+#endif
 #endif
         !up_bind("/etc/board-jobs", "/etc/init") || !up_bind("/etc/board-init.conf", "/etc/init.conf"))
         return 71;
@@ -477,6 +480,9 @@ static void up_setup_report(void) {
         {"/usr/bin/conndlgs", "Dialogs", "libQtGui.so.4"},
         {"/usr/bin/mission-control", "MissionLauncher", "libdbus-1.so"},
         {"/usr/lib/telepathy/mission-control-5", "Mission", "libmissioncontrol-server"},
+#ifdef WCN739_DAILY
+        {"/usr/lib/telepathy/mission-control-5", "MissionACL", "libfajita-call-mc.so"},
+#endif
         {"/usr/sbin/as-daemon", "ActiveSync", "libQtCore.so.4"},
         {"/usr/bin/messageserver", "MessageServer", "libQtCore.so.4"},
         {"/usr/bin/applifed.x", "ApplicationLife", "libQtCore.so.4"},

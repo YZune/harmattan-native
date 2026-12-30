@@ -408,6 +408,15 @@ PRESTART = 'etc/prestart/nokia.conf'
 PRESTART_RAM = 'etc/board-prestart.conf'
 BROWSER = 'usr/share/dbus-1/services/com.nokia.browser.service'
 BROWSER_RAM = 'etc/board-browser.service'
+MISSION_RAM = 'etc/board-mission.service'
+
+
+def mission_activation(source):
+    # Scope the existing Cellular label translation to the retail server
+    # regardless of which client first asks the session bus for it.
+    from core.pr13.first_use import ACTIVATION, INPUTS
+    require(sha(source) == INPUTS[ACTIVATION][2], 'unexpected Mission Control service')
+    return source.replace(b'Exec=', b'Exec=/bin/busybox env LD_PRELOAD=/usr/lib/libfajita-call-mc.so ')
 
 
 def browser_activation(source):
@@ -929,6 +938,9 @@ def install(tree, *, system=True, desktop=False, shell=False, haptics=False, pol
     if setup == 'configured':
         tree.file(PRESTART_RAM, standby_entries(tree.resolve(PRESTART)))
         tree.file(BROWSER_RAM, browser_activation(tree.resolve(BROWSER)))
+        if wireless and bluetooth:
+            from core.pr13.first_use import ACTIVATION
+            tree.file(MISSION_RAM, mission_activation(tree.resolve(ACTIVATION)))
     for alias in ('start', 'stop'):
         tree.link('sbin/'+alias, '/sbin/initctl', relative=True)
     for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, wireless=wireless, hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup).items():
@@ -1115,6 +1127,17 @@ def verify(tree, meta):
     wireless = live_icd(meta)
     daily = wireless and meta['hardware']['wcn739'] == 'daily'
     managed = original.WLAN_JOB in tree.rows
+    # Archived daily images directly forked a second server. Keep them
+    # readable, but never mix that client with the new activation path.
+    shared = MISSION_RAM in tree.rows
+    require(shared == (MISSION_RAM.encode() in tree.resolve('init')) ==
+            (daily and b'dbus_bus_start_service_by_name' in tree.resolve('bin/telephony')),
+            'inconsistent Mission Control activation')
+    if shared:
+        require(daily_desktop(meta) and tree.rows[MISSION_RAM].mode == 0o100644 and
+                tree.resolve(MISSION_RAM) == mission_activation(tree.resolve(first_use.ACTIVATION)) and
+                b'/usr/lib/telepathy/mission-control-5' not in tree.resolve('bin/telephony'),
+                'wrong daily Mission Control service')
     require((not managed or daily_desktop(meta)) and
             all((path in tree.rows) == managed for path in original.WLAN_INPUTS) and
             (b'fajita-wlan-ready' in tree.resolve('init')) == managed, 'wrong WLAN activation inputs')
@@ -1896,7 +1919,7 @@ def network_receipt(text, owners, process, once, *, cellular, bluetooth=False):
                 icd_active=0, context='disconnected')
 
 
-def setup_receipt(text, setup, owners, process, once):
+def setup_receipt(text, setup, owners, process, once, *, mission_acl=False):
     """Check both original branches independently of the completion event."""
     from core.pr13.first_use import APPLICATIONS, FEED
     fresh = setup == 'fresh'
@@ -1950,6 +1973,9 @@ def setup_receipt(text, setup, owners, process, once):
             peers.get('org.freedesktop.Telepathy.AccountManager') ==
             process('Mission', '/usr/lib/telepathy/mission-control-5', 1000),
             'wrong network application owner')
+    if mission_acl:
+        require(process('MissionACL', '/usr/lib/telepathy/mission-control-5', 1000, r'libfajita-call-mc\.so')
+                == peers['org.freedesktop.Telepathy.MissionControl5'], 'wrong Mission Control adapter owner')
     once('SETUP qmf-gate=', '0 skip')
     # Stock --check calls exit(5) on the no-account path. Keep the Upstart
     # failure receipt distinct from a successful stop or a missing binary.
@@ -2522,7 +2548,8 @@ def receipt(text, meta):
     if rejoin:
         result['graphics_recovery'] = list(replacements)
     if setup:
-        result['setup'] = setup_receipt(text, setup, owners, process, once)
+        result['setup'] = setup_receipt(text, setup, owners, process, once,
+                                        mission_acl=MISSION_RAM in meta.get('entries', {}))
         result['boot'] = boot_receipt(text, setup, owners, process, once)
     if haptics:
         result['feedback_owner'] = owners['xsession/immvibed']
