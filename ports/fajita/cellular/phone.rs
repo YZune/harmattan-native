@@ -50,6 +50,14 @@ unsafe extern "C" {
     fn send(fd: i32, buf: *const u8, len: usize, flags: i32) -> isize;
     fn __errno_location() -> *mut i32;
     fn dbus_bus_name_has_owner(bus: Ptr, name: Str, error: Ptr) -> i32;
+    #[cfg(daily)]
+    fn dbus_bus_start_service_by_name(
+        bus: Ptr,
+        name: Str,
+        flags: u32,
+        reply: *mut u32,
+        error: Ptr,
+    ) -> i32;
     fn dbus_connection_send_with_reply_and_block(bus: Ptr, m: Ptr, ms: i32, error: Ptr) -> Ptr;
     fn dbus_bus_add_match(bus: Ptr, rule: Str, error: Ptr);
     fn dbus_message_is_signal(m: Ptr, interface: Str, member: Str) -> i32;
@@ -102,6 +110,23 @@ fn request(bus: &Bus, msg: Message) -> Result<Message> {
 fn owner(bus: &Bus, name: Text) -> bool {
     unsafe { dbus_bus_name_has_owner(bus.0, name.as_ptr(), null_mut()) != 0 }
 }
+#[cfg(daily)]
+fn mission(session: &Bus, current: i32) -> Result<i32> {
+    let name = c"org.freedesktop.Telepathy.MissionControl5".as_ptr();
+    crate::mission_owner(
+        current,
+        || {
+            let mut reply = 0;
+            // libdbus returns STARTED or ALREADY_RUNNING after name acquisition.
+            let ok = unsafe {
+                dbus_bus_start_service_by_name(session.0, name, 0, &mut reply, null_mut())
+            };
+            (ok != 0).then_some(reply)
+        },
+        || pid(session, name).ok(),
+    )
+}
+
 fn pid(bus: &Bus, name: Str) -> Result<i32> {
     let dbus = c"org.freedesktop.DBus";
     let msg = method(
@@ -544,25 +569,49 @@ fn run() -> Result<()> {
             report(18)?;
             ui = -2;
         }
-        for (id, code) in [(ring, 35), (mc, 36)] {
+        // The daily session's Mission Control is a child of dbus-daemon.
+        #[cfg(daily)]
+        let children = [(ring, 35)];
+        #[cfg(not(daily))]
+        let children = [(ring, 35), (mc, 36)];
+        for (id, code) in children {
             let mut status = 0;
             if id > 0 && unsafe { waitpid(id, &mut status, 1) } == id {
                 return Err(code);
             }
         }
+        #[cfg(daily)]
+        if mc > 0 {
+            mission(&session, mc)?;
+        }
         if mc == 0
-            && owner(
+            && pid(
                 &session,
-                c"org.freedesktop.Telepathy.ConnectionManager.ring",
-            )
+                c"org.freedesktop.Telepathy.ConnectionManager.ring".as_ptr(),
+            ) == Ok(ring)
         {
             report(b'M')?;
-            mc = spawn(c"/usr/lib/telepathy/mission-control-5", true)?;
+            #[cfg(daily)]
+            {
+                mc = mission(&session, 0)?;
+            }
+            #[cfg(not(daily))]
+            {
+                mc = spawn(c"/usr/lib/telepathy/mission-control-5", true)?;
+            }
         } else if ui == 0
             && mc > 0
             && owner(&session, RING)
             && pid(&session, RING.as_ptr()) == Ok(ring)
         {
+            #[cfg(daily)]
+            if pid(
+                &session,
+                c"org.freedesktop.Telepathy.AccountManager".as_ptr(),
+            ) != Ok(mc)
+            {
+                return Err(36);
+            }
             report(b'T')?;
             ui = -1;
         } else if ui > 0 && path.is_none() && owner(&session, UI) && owner(&session, CLIENT) {

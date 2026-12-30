@@ -188,7 +188,7 @@ The file list and digests live in [first_use.py](../../core/pr13/first_use.py). 
 | --- | --- |
 | `msyncd` | The same PID in Upstart, the original executable and the session service. |
 | `conndlgs` | Upstart tracks the waiting M invoker. Its booster maps the original client and owns both the system and session names. |
-| `mission-control` | The Upstart launcher starts the real Mission Control 5 service through its retail D-Bus activation file. The account manager and Mission Control have the same owner. |
+| `mission-control` | The PR1.3 launcher and the daily phone adapter both request the same service from the session bus. The bus starts one retail server. A read-only activation override in the daily namespace loads the Cellular label adapter only into that server. The phone adapter checks the service PID throughout the session. The final report must match that server’s module mapping and both bus owners (Mission Control and AccountManager). |
 | `feedengine` | Absent at the session checkpoint. The final process and session name agree with the late Upstart owner. |
 | `active-syncd` | The original `-D --check` path returns 5 in the branch for missing ActiveSync accounts. Preserve Upstart's `failed 5` and accept only this specific result in the account-free fixture. |
 | `messageserver PAR1=0` | The original `qmftool -q` gate declines startup. Upstart treats exit 255 as normal. |
