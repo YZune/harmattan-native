@@ -117,14 +117,27 @@ class Baseband(unittest.TestCase):
             subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test', '--cfg', 'pr13_upstart',
                             SRC/'baseband/lib.rs', '-o', test], check=True)
             subprocess.run([test], check=True, capture_output=True)
-            output = subprocess.check_output([test, '--exact', '--nocapture',
-                'tests::daily_without_a_subscription_keeps_wlan_and_the_serving_feed'], text=True)
-        # The host observer has no DPM client. Add the daily endpoint and
-        # hardware envelope around the actual no-card Rust state transitions.
-        report = '\n'.join(s for s in output.splitlines() if s.startswith(('BASEBAND ', 'SERVING ')))
-        report = report.replace('online=1\n', 'online=1 data=1\n', 1).replace(
-            'BASEBAND dms_before=', 'BASEBAND endpoint=dpm versions=1/0\nBASEBAND dms_before=')
+            def actual(name):
+                output = subprocess.check_output([test, '--exact', '--nocapture', 'tests::'+name], text=True)
+                # Supply only the DPM endpoint and the hardware envelope.
+                report = '\n'.join(s for s in output.splitlines() if s.startswith(('BASEBAND ', 'SERVING ')))
+                report = report.replace('online=1\n', 'online=1 data=1\n', 1).replace(
+                    'BASEBAND dms_before=', 'BASEBAND endpoint=dpm versions=1/0\nBASEBAND dms_before=')
+                return report
+
+            report = actual('daily_without_a_subscription_keeps_wlan_and_the_serving_feed')
+            locked = actual('locked_card_is_observed_without_provisioning')
+            searching = actual('daily_registration_can_arrive_after_ninety_seconds_or_never')
         monitor = 'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 wlfw=1 ms='
+        for reason, events in [('unavailable', searching), ('locked', locked), ('absent', report)]:
+            current = '\n'+monitor+'0\nMOBILE wlan-ready\n'+events+'\n'+monitor+'276000\n'
+            receipt = baseband.check_daily(current)
+            self.assertEqual(receipt['baseband']['cellular'], reason)
+            self.assertEqual(receipt['mobile']['sim_present'], reason != 'absent')
+            self.assertFalse(receipt['ims']['registered'])
+            self.assertRaises(ValueError, baseband.check_daily, current+'MOBILE request\n')
+            if reason == 'locked':
+                self.assertRaises(ValueError, baseband.check_daily, current.replace('cards=pin', 'cards=ready'))
         text = '\n'+monitor+'0\nMOBILE wlan-started\n'+report+'\n'+monitor+'276000\n'
         result = baseband.check_daily(text)
         self.assertFalse(result['mobile']['sim_present'])
@@ -145,6 +158,16 @@ class Baseband(unittest.TestCase):
                  'Inactive power=PowerOn phonet=None radios=15 card=None net=PowerOff service=NoCoverage '
                  'registration=NoCoverage coverage=NoCoverage\n')
         self.assertFalse(upstart.daily_serving_receipt(text, 12, 13, 11, plugin, bluetooth=True)['registered'])
+        for events, label, detail in (
+                (searching, 'Ok', 'card=Ready net=Pending service=None registration=Searching coverage=NoCoverage'),
+                (locked, 'PINRequired', 'card=PinRequired net=None service=None registration=Unknown coverage=Unknown')):
+            current = text.replace(report, events).replace('MOBILE wlan-started', 'MOBILE wlan-ready')
+            current = current.partition('HAL phase=final ')[0] + 'HAL phase=final ' + prefix.partition('status=')[0]
+            current += 'status='+label+' modem=Normal power=PowerOn phonet=None radios=15 '+detail+'\n'
+            self.assertFalse(upstart.daily_serving_receipt(current, 12, 13, 11, plugin, bluetooth=True)['registered'])
+            self.assertRaises(ValueError, upstart.daily_serving_receipt,
+                              current.replace('status='+label, 'status=ModemNotReady'), 12, 13, 11, plugin,
+                              bluetooth=True)
         with self.assertRaises(ValueError):
             upstart.daily_serving_receipt(text.replace('ready=0', 'ready=1', 1), 12, 13, 11, plugin, bluetooth=True)
 
@@ -585,6 +608,28 @@ class Baseband(unittest.TestCase):
         text = text.replace('BASEBAND stable=1', 'MOBILE disconnected\nMOBILE deleted\n'
                             'IMSD pdn=stopped\nIMSD stopped=1\nBASEBAND stable=1')
         return text
+
+    def test_daily_waits_for_icd2_and_never_probes(self):
+        text = self.daily_report().replace('MOBILE wlan-started\nMOBILE wlan-owner', 'MOBILE wlan-ready')
+        text = text.replace('MOBILE dial', 'MOBILE create\nMOBILE apn\nMOBILE dial')
+        text = text.replace('MOBILE libconic\n', '').replace('BASEBAND data=traffic tx=1 rx=1',
+                                                            'BASEBAND data=traffic tx=0 rx=0')
+        for probe in ('https1', 'https2'):
+            text = text.replace('BASEBAND data='+probe+' status=0\n', '')
+        idle = '\n'.join(row for row in text.split('\n') if
+                         (not row.startswith('BASEBAND data=') or row == 'BASEBAND data=begin') and
+                         row not in ('MOBILE dial', 'MOBILE connected', 'MOBILE disconnected',
+                                     'MOBILE deleted', 'MOBILE create', 'MOBILE apn'))
+        for count, log in enumerate((idle, text)):
+            receipt = baseband.check_daily(log)
+            self.assertFalse(receipt['mobile']['libconic'])
+            self.assertEqual(receipt['baseband']['data'], dict(ipv4=bool(count), dns=bool(count),
+                             https=0, released=True, contexts=count))
+            for bad in ('MOBILE request', 'MOBILE restore-request', 'MOBILE scan', 'MOBILE libconic',
+                        'MOBILE browser-open', 'BASEBAND data=https1 status=0', 'MOBILE dial'):
+                self.assertRaises(ValueError, baseband.check_daily, log+'\n'+bad+'\n')
+        self.assertRaises(ValueError, baseband.check_daily, text.replace('MOBILE create\n', ''))
+        self.assertRaises(ValueError, baseband.check_daily, idle.replace('MOBILE profile\n', ''))
 
     def test_daily_serving_reads_must_follow_the_same_two_providers(self):
         import upstart

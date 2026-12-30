@@ -10,6 +10,10 @@ mod identity;
 
 const OK: u32 = 1; // libcsd-sim1 GetSIMStatus and base_init, not Qt's Status enum
 const UNKNOWN: u32 = 0;
+// SIM1's GetSIMStatus dispatch table maps 5/6 to PINRequired/PUKRequired.
+// SSC uses a separate table with PinRequired (4) and Blocked (2).
+const PIN_REQUIRED: u32 = 5;
+const PUK_REQUIRED: u32 = 6;
 
 fn binding(path: &[u8], mode: i32) -> i32 {
     const NOW: i32 = 2;
@@ -32,7 +36,7 @@ const INTERVAL_MS: u32 = 250;
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 struct Sample {
     mode: u8,
-    ready: bool,
+    sim: u32,
     registration: u8,
     bars: u8,
     rssi: i8,
@@ -47,7 +51,7 @@ fn decode(data: &[u8], now: i64) -> Option<Sample> {
         || now < time
         || now - time >= VALID_MS
         || mode > 2
-        || sim > 1
+        || sim > 3
         || registration > 5
         || bars > 5
         || (bars == 0 && rssi != 0)
@@ -58,7 +62,12 @@ fn decode(data: &[u8], now: i64) -> Option<Sample> {
     }
     Some(Sample {
         mode,
-        ready: sim == 1,
+        sim: match sim {
+            1 => OK,
+            2 => PIN_REQUIRED,
+            3 => PUK_REQUIRED,
+            _ => UNKNOWN,
+        },
         registration,
         bars,
         rssi: rssi as i8,
@@ -84,7 +93,12 @@ impl Sample {
                 1 => 12,
                 _ => 0,
             },
-            if self.ready { 7 } else { 0 },
+            match self.sim {
+                OK => 7,
+                PIN_REQUIRED => 4,
+                PUK_REQUIRED => 2,
+                _ => 0,
+            },
             network,
             service,
         ]
@@ -155,6 +169,8 @@ mod arm {
     static mut TIMER: u32 = 0;
     static mut SUBSCRIPTION: *mut c_void = core::ptr::null_mut();
     static mut STARTED: bool = false;
+    // A new CSNet subscriber resets LAST independently of the SIM1 route.
+    static mut LAST_SIM: u32 = UNKNOWN;
 
     #[cfg(not(test))]
     unsafe extern "C" {
@@ -247,15 +263,18 @@ mod arm {
             {
                 LAST = Some(value);
             }
-            if let Some(event) = (&mut *(&raw mut ROUTE)).change(value.ready) {
-                if let Some(link) = LINK {
-                    link(event, core::ptr::null_mut());
-                }
-                if event == 2 && STARTED {
-                    if let Some(notify) = CALLBACKS.status {
-                        notify(client(), OK);
-                    }
-                }
+            let route = (&mut *(&raw mut ROUTE)).change(value.sim != UNKNOWN);
+            if let (Some(event), Some(link)) = (route, LINK) {
+                link(event, core::ptr::null_mut());
+            }
+            let previous_sim = LAST_SIM;
+            LAST_SIM = value.sim;
+            if value.sim != UNKNOWN
+                && STARTED
+                && (route == Some(2) || previous_sim != value.sim)
+                && let Some(notify) = CALLBACKS.status
+            {
+                notify(client(), value.sim);
             }
         }
         1
@@ -283,6 +302,7 @@ mod arm {
                 LINK = None;
                 SUBSCRIPTION = core::ptr::null_mut();
                 LAST = None;
+                LAST_SIM = UNKNOWN;
                 ROUTE.up = false;
                 STARTED = false;
             }
@@ -328,8 +348,8 @@ mod arm {
 
     #[unsafe(no_mangle)]
     unsafe extern "C" fn sim_get_status(ctx: *mut c_void) -> u32 {
-        if ctx == client() && unsafe { STARTED && ROUTE.up } && sample().ready {
-            OK
+        if ctx == client() && unsafe { STARTED && ROUTE.up } {
+            sample().sim
         } else {
             UNKNOWN
         }
@@ -531,9 +551,24 @@ mod tests {
         }
         data[8..].copy_from_slice(&[1, 1, 0, 0, 0]);
         assert_eq!(decode(&data, t).unwrap().ssc(), [3, 12, 7, 1, 1]);
-        for bad in [[0, 1, 1], [2, 0, 1], [2, 1, 6], [3, 0, 0], [2, 2, 0]] {
+        for bad in [
+            [0, 1, 1],
+            [2, 0, 1],
+            [2, 1, 6],
+            [3, 0, 0],
+            [2, 4, 0],
+            [2, 2, 1],
+            [2, 3, 1],
+        ] {
             data[8..11].copy_from_slice(&bad);
             assert_eq!(decode(&data, t), None);
+        }
+        for (wire, sim, ssc) in [(2, PIN_REQUIRED, 4), (3, PUK_REQUIRED, 2)] {
+            data[8..].copy_from_slice(&[1, wire, 0, 0, 0]);
+            let value = decode(&data, t).unwrap();
+            assert_eq!(value.sim, sim);
+            assert_eq!(value.ssc(), [3, 12, ssc, 1, 1]);
+            assert_eq!(value.csnet(), (10, 2));
         }
         for (reg, net, csnet) in [
             (0, 0, 2),

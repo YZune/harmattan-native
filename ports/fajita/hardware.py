@@ -722,7 +722,12 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     if stage in wcn739.DATA:
         require(tree.resolve('etc/nsswitch.conf') == b'passwd: files\ngroup: files\nhosts: files dns\n',
                 'missing cellular DNS lookup policy')
-    if stage in wcn739.DATA and not on_device:
+    from core.pr13.upstart import WLAN_JOB
+    probes = stage in wcn739.DATA and not on_device and WLAN_JOB not in tree.rows
+    if WLAN_JOB in tree.rows:
+        require(stage == 'daily' and b'/bin/cmnet-web' not in service and
+                b'/run/icd-wlan-only' not in service, 'unexpected daily probe or SIM startup gate')
+    if probes:
         probe = tree.resolve('bin/cmnet-web')
         require(all(token in probe for token in (b'rmnet0', b'libcurl.so.4', b'/xl/lib/ca-certificates.crt',
                                                 b'https://www.apple.com/library/test/success.html',
@@ -740,7 +745,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             (b'WCN739 stage=daily\n' in init) == (stage == 'daily') and
             (b'WCN739 stage=data\n' in init) == (stage == 'data') and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1\n' in service) == (stage in wcn739.DATA) and
-            ('bin/cmnet-web' in tree.rows) == (stage in wcn739.DATA and not on_device) and
+            ('bin/cmnet-web' in tree.rows) == probes and
             (b'WCN739 stage=ims\n' in init) == (stage == 'ims') and
             (b'IMSD published=1\n' in service) == (stage in ('ims', 'voice', *wcn739.HANDSET)) and
             (b'WCN739 stage=voice\n' in init) == (stage == 'voice') and

@@ -255,8 +255,17 @@ def verify(tree, meta):
                 'changed connectivity input '+name)
     if mobile:
         client = tree.resolve('bin/mobile')
+        from core.pr13.upstart import WLAN_JOB
+        if WLAN_JOB in tree.rows:
+            require(b'com.nokia.icd2' in client and not any(token in client for token in (
+                b'libconic.so.0', b'con_ic_connection_connect_by_id', b'scan_req\0', b'disconnect_req\0',
+                b'req_radio_states_change', b'/usr/sbin/icd2', b'/usr/bin/conndlgs')), 'active daily IAP client')
+        else:
+            require(b'libconic.so.0' in client and
+                    (b'com.nokia.wlancond' if stage == 'daily' else b'/usr/sbin/icd2') in client,
+                    'wrong diagnostic client')
         require(client[:6] == b'\x7fELF\x01\x01' and all(token in client for token in
-                (b'libconic.so.0', b'com.nokia.wlancond' if stage == 'daily' else b'/usr/sbin/icd2', b'com.nokia.csd.GPRS.Context', b'conn_settings_set_string'))
+                (b'com.nokia.csd.GPRS.Context', b'conn_settings_set_string'))
                 and all(tree.target('etc/gprs/icd-gprs-'+action+'.sh') == 'bin/mobile' for action in ('up', 'down')),
                 'wrong mobile adapter')
     if networks:

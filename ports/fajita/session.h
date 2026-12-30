@@ -140,7 +140,11 @@ static void station_user(const char *exe) {
         caps = (1u << 12) | (1u << 13); /* HCI control and raw sockets */
 #endif
 #if !defined(PR13_NETWORKS) || defined(PR13_LIVE_ICD)
-    if (!strcmp(exe, "/usr/sbin/wlancond") || !strcmp(exe, "/usr/bin/eapd.real"))
+    if (!strcmp(exe, "/usr/sbin/wlancond")
+#ifndef WCN739_DAILY
+        || !strcmp(exe, "/usr/bin/eapd.real")
+#endif
+    )
         caps = (1u << 12) | (1u << 13); /* NET_ADMIN, NET_RAW */
     if (!strcmp(exe, "/usr/sbin/icd2"))
         caps = (1u << 10) | (1u << 12) | (1u << 13); /* also DHCP port 68 */
@@ -1212,11 +1216,8 @@ static void start_view(void) {
 #endif
         symlink("/xl/lib/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt") ||
 #ifdef WCN739_DAILY
-#ifdef WCN739_RESIDENT
-        /* A WLAN-only session has no cellular client to publish DNS.
-         * Hand this root-owned link to the daily resolver on first use. */
+        /* DNS must work before a GPRS adapter exists, including without coverage. */
         symlink("/var/run/resolv.conf.wlan0", "/etc/resolv.conf") ||
-#endif
         !prepare_pid("/var/run/wlancond.pid") || !prepare_pid("/var/run/eap.pid") ||
         !prepare_pid("/var/run/dhcp-params.conf") || !prepare_pid("/var/run/resolv.conf.wlan0")
 #else

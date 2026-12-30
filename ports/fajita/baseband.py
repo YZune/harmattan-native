@@ -84,6 +84,31 @@ def check_data(text, result):
     result['data'] = dict(ipv4=True, dns=True, https=2, released=True)
 
 
+def check_contexts(transfer):
+    require(transfer and transfer[0] == DATA[0], 'missing daily packet service')
+    if len(transfer) == 1:
+        return
+    cursor = 3 if tuple(transfer[1:3]) == DATA[1:3] else 1
+    while True:
+        require(tuple(transfer[cursor:cursor+4]) == DATA[3:7] and cursor+6 <= len(transfer) and
+                re.fullmatch(r'data=traffic tx=[01] rx=[01]', transfer[cursor+4]) and
+                transfer[cursor+5] == DATA[-1], 'incomplete ICD2 IPv4 transfer')
+        cursor += 6
+        if cursor == len(transfer):
+            return
+        require(transfer[cursor] == 'data=resume', 'unexpected packet activity')
+        cursor += 1
+
+
+def primary_polls(rows):
+    while sum(row.startswith('primary=') for row in rows) > 1:
+        i = next(i for i, row in enumerate(rows) if row.startswith('primary='))
+        require(re.fullmatch(r'primary=ok cards=initializing(?:,absent|,error-no-atr)? '
+                             r'gw_primary=(?:none|first) gw_secondary=none', rows[i]) and
+                rows[i+1].startswith('primary='), 'invalid primary USIM poll')
+        del rows[i]
+
+
 def observation(text, *, causes=False, gw=False, activation=False, rf=False, online=False, data=False, mobile=False, daily=False):
     """Only a stable and fully accounted-for snapshot may reach the report."""
     rows = re.findall(r'^BASEBAND ([^\n]+)$', text, re.M)
@@ -94,35 +119,37 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
     require(not rf or activation, 'RF samples outside activation')
     expected = 25 if online else 23 if rf else 17 if activation else 15
     retries = 0
-    absent = daily and 'cellular=absent' in rows
-    if absent:
-        # Only the early and late DMS/NAS reads remain, with an explicit
-        # no-subscription decision in place of the registration snapshot.
-        require(data and online and len(rows) == text.count('BASEBAND') == expected + 1 - 5,
-                'wrong daily no-card records')
+    managed = daily and '\nMOBILE wlan-ready\n' in text
+    passive = next((r[9:] for r in rows if r.startswith('cellular=')), '') if daily else ''
+    early_lock = False
+    if passive:
+        require(data and online and len(rows) == text.count('BASEBAND') and
+                (passive == 'absent' or managed and passive in ('locked', 'unready', 'unavailable')),
+                'wrong daily standby reason')
+        # Keep both DMS/NAS pairs. A lock can precede selection.
+        early_lock = passive == 'locked' and not any(r.startswith('primary=') for r in rows)
+        primary_polls(rows)
+        require(len(rows) == expected - 4 - int(early_lock), 'wrong daily standby records')
+        result['cellular'] = passive
     elif daily:
         require(data and online and len(rows) == text.count('BASEBAND'), 'wrong daily stream')
-        # IMS and CMNET share one negotiated data format. Validate only the
-        # events actually owned by the IPv4 client.
+        # IMS and CMNET share one negotiated data format. Older receipts
+        # still require both probes. New desktops may stay idle.
         transfer = [s for s in rows if s.startswith('data=')]
-        first = DATA if 'data=dpm' in transfer else (DATA[0], *DATA[3:])
-        require(tuple(transfer[:len(first)]) == first, 'incomplete daily IPv4 transfer')
-        # A user may return to cellular through Settings after a WLAN handoff.
-        # Each new context has its own WDS lifecycle, without repeating probes.
-        resume = ('data=resume', *DATA[3:7], *DATA[-2:])
-        extra = transfer[len(first):]
-        require(tuple(extra) == resume * extra.count('data=resume'), 'incomplete CMNET reconnection')
+        if managed:
+            check_contexts(transfer)
+        else:
+            first = DATA if 'data=dpm' in transfer else (DATA[0], *DATA[3:])
+            require(tuple(transfer[:len(first)]) == first, 'incomplete daily IPv4 transfer')
+            resume = ('data=resume', *DATA[3:7], *DATA[-2:])
+            extra = transfer[len(first):]
+            require(tuple(extra) == resume * extra.count('data=resume'), 'incomplete CMNET reconnection')
         require('online=accepted' in rows and 'stable=1' in rows and
                 rows.index('data=begin') > rows.index('online=accepted') and
                 rows.index('stable=1') > max(i for i, row in enumerate(rows) if row.startswith('data=')),
                 'data outside daily session')
         rows = [s for s in rows if not s.startswith('data=')]
-        while sum(row.startswith('primary=') for row in rows) > 1:
-            i = next(i for i, row in enumerate(rows) if row.startswith('primary='))
-            require(re.fullmatch(r'primary=ok cards=initializing(?:,absent|,error-no-atr)? '
-                                 r'gw_primary=(?:none|first) gw_secondary=none', rows[i]) and
-                    rows[i+1].startswith('primary='), 'invalid primary USIM poll')
-            del rows[i]
+        primary_polls(rows)
         while rows.count('snapshot=1') > 1:
             i = rows.index('snapshot=1')
             require([v.partition('=')[0] for v in rows[i+1:i+7]] ==
@@ -161,7 +188,7 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
         require(gw and before and rows[cursor+1] in ('activation=accepted', 'activation=skipped'),
                 'missing primary GW decision')
         cards = before[1].split(',')
-        require('error' not in cards and not LOCKED.intersection(cards), 'unsafe pre-activation status')
+        require('error' not in cards and (early_lock or not LOCKED.intersection(cards)), 'unsafe pre-activation status')
         result['before'] = dict(cards=cards, gw_primary=before[2], gw_secondary=before[3])
         result['activation'] = rows[cursor+1].split('=')[1]
         if result['activation'] == 'accepted':
@@ -170,18 +197,24 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
         cursor += 2
     if online:
         banner += ' online=1'
+        if early_lock:
+            require(rows[cursor] == 'online=skipped' and result['activation'] == 'skipped',
+                    'unexpected locked card activation')
+            result['online'] = 'skipped'
+            cursor += 1
+    if online and not early_lock:
         primary = re.fullmatch(rf'primary=ok {READS[0][2]} gw_primary=({GW}) gw_secondary=({GW})', rows[cursor])
         outcome = re.fullmatch(rf'online=(accepted|skipped|{GW_REJECTION})', rows[cursor+1])
         require(rf and primary and outcome and outcome[1] != 'pin-restricted', 'missing online decision')
         cards = primary[1].split(',')
-        require('error' not in cards and not LOCKED.intersection(cards), 'unsafe primary state')
+        require('error' not in cards and (passive == 'locked' or not LOCKED.intersection(cards)), 'unsafe primary state')
         result['primary'] = dict(cards=cards, gw_primary=primary[2], gw_secondary=primary[3])
         result['online'] = outcome[1]
         cursor += 2
     if data:
         banner += ' data=1'
     require(rows[0] == banner
-            and rows[cursor] == ('cellular=absent' if absent else 'snapshot=1') and rows[-1] == 'stable=1', 'incomplete baseband snapshot')
+            and rows[cursor] == ('cellular='+passive if passive else 'snapshot=1') and rows[-1] == 'stable=1', 'incomplete baseband snapshot')
     suffix = ' wlfw=1' if daily else ' wlfw=1 wlan_down=1' if mobile else ''
     first = f'\nMODEM monitor running=1 rmtfs=1 ipa=1 link_down=1{suffix} ms=0\n'
     require(first in text and text.index(first) < text.index('\nBASEBAND '+banner+'\n')
@@ -192,13 +225,25 @@ def observation(text, *, causes=False, gw=False, activation=False, rf=False, onl
     result['endpoints'] = endpoints
     count, locked = 0, False
     reads = RF_READS if rf else READS
-    if absent:
+    if passive == 'absent':
         require(result['activation'] == result['online'] == 'skipped' and all(
             set(result[key]['cards']) <= {'absent', 'error-no-atr'} and
             result[key]['gw_primary'] == result[key]['gw_secondary'] == 'none'
             for key in ('before', 'primary')), 'conflicting daily no-card decision')
+    elif passive == 'locked':
+        card = result.get('primary', result['before'])
+        require(result['online'] == 'skipped' and LOCKED.intersection(card['cards']),
+                'missing SIM lock evidence')
+    elif passive == 'unready':
+        require(result['online'] == 'skipped' and result['primary']['cards'][0] in ('initializing', 'unknown', 'present'),
+                'unsupported primary poll result')
+    elif passive == 'unavailable':
+        require(result['primary']['cards'][0] == 'ready', 'missing primary USIM')
+    if passive:
         reads = RF_READS[:2] + RF_READS[-2:]
     for row, (name, service, pattern) in zip(queries, reads, strict=True):
+        if passive == 'locked' and name == 'dms_late':
+            locked = True
         key, _, value = row.partition('=')
         require(key == name, 'wrong baseband query order')
         instances = endpoints[service]
@@ -266,9 +311,15 @@ def daily_startup_ms(report, times):
               'desktop': b'MODE desktop=ready', 'data': b'MOBILE libconic',
               'ims': b'IMSD registration=ok state=registered access=wwan',
               'incoming': b'PHONE stage=listen'}
-    if b'\nBASEBAND cellular=absent\n' in report:
+    passive = re.search(rb'^BASEBAND cellular=(absent|locked|unready|unavailable)$', report, re.M)
+    if passive:
         events = {k: events[k] for k in ('logo', 'present', 'desktop')}
-        events['no_sim'] = b'BASEBAND cellular=absent'
+        events['no_sim' if passive[1] == b'absent' else 'standby'] = passive[0]
+    elif b'\nMOBILE wlan-ready\n' in report:
+        del events['data']
+        events['gprs'] = b'MOBILE profile'
+        if b'\nMOBILE connected\n' in report:
+            events['data'] = b'MOBILE connected'
     result = {}
     for name, marker in events.items():
         match = re.search(b'\n'+marker+b'\n', report)
@@ -278,12 +329,17 @@ def daily_startup_ms(report, times):
     return result
 
 
-def daily_timeline(received, samples, *, absent=False):
+def daily_timeline(received, samples, *, report=b'', absent=False):
     """Compare real milestones without imposing the old diagnostic sleeps."""
     def ordered(*keys):
         times = [received(key) for key in keys]
         require(samples[0][0] <= times[0] and times == sorted(times) and times[-1] <= samples[-1][0],
                 'daily service events outside the live radio window')
+    standby = re.search(rb'^BASEBAND cellular=(locked|unready|unavailable)$', report, re.M)
+    if standby:
+        ordered(b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1',
+                standby[0], b'BASEBAND stable=1')
+        return
     if absent:
         ordered(b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1',
                 b'BASEBAND activation=skipped', b'BASEBAND online=skipped', b'BASEBAND cellular=absent',
@@ -292,6 +348,9 @@ def daily_timeline(received, samples, *, absent=False):
     ordered(b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1',
             b'BASEBAND online=accepted', b'IMSD pdn=up', b'IMSD registration=ok state=registered access=wwan',
             b'PHONE stage=listen', b'BASEBAND stable=1')
+    if b'\nMOBILE wlan-ready\n' in report:
+        ordered(b'BASEBAND online=accepted', b'BASEBAND data=begin', b'MOBILE profile', b'BASEBAND stable=1')
+        return
     ordered(b'BASEBAND online=accepted', b'BASEBAND data=begin', b'MOBILE request',
             b'BASEBAND data=https1 status=0', b'BASEBAND data=https2 status=0', b'BASEBAND stable=1')
 
@@ -334,14 +393,17 @@ def check_sms(text):
 def check_daily(text):
     result = observation(text, causes=True, gw=True, activation=True, rf=True,
                          online=True, data=True, mobile=True, daily=True)
-    if result['online'] == 'skipped':
-        require('\nBASEBAND cellular=absent\n' in text and
-                re.findall(r'^MOBILE .+$', text, re.M) == ['MOBILE wlan-started'] and
+    managed = '\nMOBILE wlan-ready\n' in text
+    wlan = ('MOBILE wlan-ready',) if managed else ('MOBILE wlan-started', 'MOBILE wlan-owner')
+    passive = result.get('cellular')
+    if passive:
+        require(re.findall(r'^MOBILE .+$', text, re.M) == [wlan[0]] and
                 not re.search(r'^(?:VOICE |PHONE |SMS |IMSD (?:pdn|registration|link)=|MODEM monitor .*link_down=0)',
-                              text, re.M) and
-                all(result[key].get('state') != 'registered' and result[key].get('ps') != 'attached'
-                    for key in ('nas_before', 'nas_late')), 'unexpected no-card mobile activity')
-        return dict(baseband=result, mobile=dict(wlan_loaded=True, sim_present=False, libconic=False),
+                              text, re.M), 'unexpected standby mobile activity')
+        if passive == 'absent':
+            require(all(result[key].get('state') != 'registered' and result[key].get('ps') != 'attached'
+                        for key in ('nas_before', 'nas_late')), 'unexpected no-card registration')
+        return dict(baseband=result, mobile=dict(wlan_loaded=True, sim_present=passive != 'absent', libconic=False),
                     ims=dict(registered=False), voice=dict(listening=False))
     check_home(result)
     require(result['endpoints']['voice'].count('2/0') == 1 and
@@ -349,29 +411,35 @@ def check_daily(text):
             'wrong daily data or voice services')
     require(not re.search(r'^(?:BASEBAND failed|MOBILE (?:fault|pid-file-error)|PHONE (?:error|meter|probe)|'
                           r'IMSD pdn=rejected|VOICE dial=)', text, re.M), 'daily service fault')
-    for event in ('MOBILE wlan-started', 'MOBILE wlan-owner', 'MOBILE profile', 'MOBILE icd2',
+    if managed:
+        require(not re.search(r'^MOBILE (?:request|restore-request|libconic|scan|iap|mce|browser|wlan-started|wlan-owner)',
+                              text, re.M), 'unexpected daily connection client')
+    for event in (*wlan, 'MOBILE profile', 'MOBILE icd2',
                   'IMSD link=up', 'IMSD pdn=up',
                   'IMSD registration=ok state=registered access=wwan',
                   'PHONE stage=listen', 'IMSD pdn=stopped', 'IMSD stopped=1'):
         require(text.count('\n'+event+'\n') == 1, 'missing or duplicated '+event)
     cycle = ['MOBILE dial', 'BASEBAND data=up dns=1 route=1', 'MOBILE connected',
              'BASEBAND data=stopped link_down=1', 'MOBILE disconnected', 'MOBILE deleted']
+    if managed:
+        cycle[:0] = ['MOBILE create', 'MOBILE apn']
     events = [line for line in text.splitlines() if line in cycle]
     contexts = events.count('MOBILE dial')
-    require(contexts > 0 and events == cycle * contexts and
-            contexts == 1 + text.count('\nBASEBAND data=resume\n'), 'incomplete ICD2 context')
+    require((managed or contexts > 0) and events == cycle * contexts and
+            contexts == text.count('\nBASEBAND data=mux\n') and
+            max(0, contexts-1) == text.count('\nBASEBAND data=resume\n'), 'incomplete ICD2 context')
     first = text.partition('\nMOBILE connected\n')[2].partition('BASEBAND data=stopped link_down=1\n')[0]
-    require('MOBILE libconic' in first.splitlines(), 'first CMNET connection not visible to libconic')
+    require(managed or 'MOBILE libconic' in first.splitlines(), 'first CMNET connection not visible to libconic')
     require(text.count('IMSD pdn=qmap4\n') + text.count('BASEBAND data=qmap4\n') == 1,
             'wrong owner of the shared data format')
     require('MODEM monitor running=1 rmtfs=1 ipa=1 link_down=0' in text and
             'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1' in text.partition('\nBASEBAND stable=1\n')[2],
             'missing daily shared IPA link transitions')
-    result['data'] = dict(ipv4=True, dns=True, https=2, released=True, contexts=contexts)
+    result['data'] = dict(ipv4=bool(contexts), dns=bool(contexts), https=0 if managed else 2, released=True, contexts=contexts)
     wlan_dns = '\nMOBILE resolver=wlan\n' in text
     require(not wlan_dns or '\nMOBILE wlan-carrier=1\n' in text.partition('\nMOBILE resolver=wlan\n')[0],
             'WLAN resolver without carrier')
-    return dict(baseband=result, mobile=dict(wlan_loaded=True, wlancond_owner=True, libconic=True,
+    return dict(baseband=result, mobile=dict(wlan_loaded=True, wlancond_owner=True, libconic=not managed,
                                              wlan_dns=wlan_dns),
                 ims=dict(registered=True, wwan=True), voice=dict(listening=True))
 

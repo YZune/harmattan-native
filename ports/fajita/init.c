@@ -508,7 +508,7 @@ static int user_service(int argc, char **argv) {
 #if defined(PR13_NETWORKS) || defined(PR13_LIVE_ICD)
     int observer = !strcmp(argv[1], "--networks") && !strcmp(job, "fajita-networks-started");
     if (observer
-#ifdef PR13_LIVE_ICD
+#if defined(PR13_LIVE_ICD) && !defined(WCN739_DAILY)
         || (!strcmp(argv[1], "--wait-icd") && !strcmp(job, up_names[UP_ICD]))
 #endif
     ) {

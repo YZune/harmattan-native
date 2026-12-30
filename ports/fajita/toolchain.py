@@ -360,7 +360,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         if cellular or '-DWCN739_STATION=1' in bus_flags:
             config = [rustc(), '--edition=2024', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s',
                       '-Clto=fat', '-Ccodegen-units=1', '--remap-path-prefix='+str(SRC)+'=ports/fajita']
-            if not resident and (cellular or '-DWCN739_WEB=1' in flags):
+            if not resident and not daily and (cellular or '-DWCN739_WEB=1' in flags):
                 web = scratch/'libwcn_web.a'
                 subprocess.run([*config, '--target', RUST_TARGET, '--crate-type=staticlib',
                                 SRC/'wcn739/web.rs', '-o', web], check=True)
@@ -441,8 +441,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             obj = qt_object(touch_sysroot, 'cellular', '-fno-pie', '-fno-use-cxa-atexit',
                             '-isystem', inc/'dbus-1.0', *(['-DWCN739_MOBILE=1'] if mobile else []))
             adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, upstart=daily, mobile=mobile, live_ms=live_ms, daily=daily, resident=resident)
-            libs = ('lib/libconic.so.0', 'lib/libconnsettings.so.0', 'lib/libdbus-glib-1.so.2',
-                    'lib/libglib-2.0.so.0', 'lib/libgobject-2.0.so.0') if mobile else ()
+            libs = ('lib/libconnsettings.so.0', 'lib/libglib-2.0.so.0', 'lib/libgobject-2.0.so.0') if mobile else ()
+            if mobile and not daily:
+                libs += ('lib/libconic.so.0', 'lib/libdbus-glib-1.so.2')
             compile_one('bin/mobile' if mobile else 'bin/cellular', *arm32, '-Wl,--gc-sections,-s', obj, adapter,
                         *libraries(*libs, 'lib/libcellular-qt.so.1', 'lib/libcontextprovider.so.0',
                                    'lib/libcontextsubscriber.so.0', 'lib/libdbus-1.so.3', 'lib/libQtDBus.so.4',
@@ -521,11 +522,13 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             networks = '-DPR13_NETWORKS=1' in flags
             native_libs.append(rust_library(scratch, 'upstart', networks=networks, wireless=wireless and not networks,
                                             setup='-DPR13_SETUP=1' in flags, fresh='-DPR13_FRESH=1' in flags,
-                                            bluetooth='-DPR13_BLUETOOTH=1' in flags, daily='-DWCN739_DAILY=1' in flags))
+                                            bluetooth='-DPR13_BLUETOOTH=1' in flags, daily=daily, resident=resident))
             import upstart
             if '-DPR13_MEDIA=1' in flags:
                 opts = (*opts, media_entries())
             slots = upstart.HAL_JOBS | upstart.FEEDBACK | upstart.ANIMATION | upstart.NETWORK_JOBS
+            if daily:
+                slots |= upstart.WLAN_JOBS
             enabled = [(n not in upstart.FEEDBACK or '-DWITH_FEEDBACK=1' in flags)
                        and (n not in upstart.NETWORK_JOBS or networks or wireless and n == upstart.ICD) for n in slots]
             opts = (*opts, '-DUPSTART_NAMES='+','.join(

@@ -50,7 +50,7 @@ fn only_explicit_worker_exits_request_power() {
     }
 }
 
-const SERVICES: usize = 35;
+const SERVICES: usize = 35 + cfg!(daily) as usize;
 const INIT: usize = SERVICES;
 const CLIPBOARD: usize = 23;
 const XORG: i32 = 3;
@@ -423,7 +423,8 @@ impl Snapshot {
         let present = if cfg!(pr13_wireless) {
             late[0] == Owner::default() && late[1].inner > 1
         } else {
-            late.iter().all(|r| r.inner > 1)
+            late[..2].iter().all(|r| r.inner > 1)
+                && (late.len() == 2 || cfg!(resident) || late[2].inner > 1)
         };
         services <= end
             && (absent || (services > CELL && !allow_player && present))
@@ -517,26 +518,32 @@ fn video_end(reader: i32, player: i32, receipt: &[u8]) -> bool {
         && lines.next().is_none()
 }
 
-// Observe the original providers after the data client connects and
+#[cfg(any(test, daily))]
+fn wlan_ready(log: &[u8]) -> bool {
+    log.split_inclusive(|b| *b == b'\n')
+        .any(|line| line == b"MODEM ready=1 ipa=1 link_down=1 wlfw=1\n")
+}
+
+// Observe the original providers once the packet service is published and
 // again once the hardware monitor confirms a stable session. Neither
 // observation starts a service or changes the radio state.
 fn daily_readback(previous: u32, log: &[u8]) -> u32 {
     if previous >= 2 {
         return 0;
     }
-    let mut connected = false;
+    let mut published = false;
     let mut listening = false;
     let mut stable = false;
     let mut monitored = false;
     for line in log.rsplit(|b| *b == b'\n') {
         match line {
-            b"MOBILE libconic" => connected = true,
+            b"MOBILE profile" => published = true,
             b"PHONE stage=listen" => listening = true,
             b"BASEBAND stable=1" => stable = true,
             s if s.starts_with(b"MODEM monitor running=1 ") => monitored = true,
             _ => continue,
         }
-        if previous == 0 && connected {
+        if previous == 0 && published {
             return 1;
         }
         if previous == 1 && listening && stable && monitored {
@@ -857,6 +864,27 @@ mod native {
 
     fn control(label: &CStr, args: &[&CStr]) -> bool {
         command(Some(label), args, &mut 0)
+    }
+
+    // A single hardware event, independent of UIM, GPRS and NAS. Upstart
+    // joins this with the request at the stock group-desktop position.
+    #[cfg(daily)]
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn up_wlan_ready(data: *const u8, len: usize) -> i32 {
+        use core::sync::atomic::{AtomicBool, Ordering};
+        static SENT: AtomicBool = AtomicBool::new(false);
+        // SAFETY: synchronous borrow from the guarded hardware monitor.
+        if SENT.load(Ordering::Relaxed)
+            || !wlan_ready(unsafe { core::slice::from_raw_parts(data, len) })
+        {
+            return 0;
+        }
+        SENT.store(true, Ordering::Relaxed);
+        if command(None, &[c"emit", c"--no-wait", c"fajita-wlan-ready"], &mut 0) {
+            1
+        } else {
+            -1
+        }
     }
 
     // The plugin requests emission independently of the desktop timeline.
@@ -1365,7 +1393,11 @@ mod tests {
 
     #[test]
     fn daily_observations_need_the_live_client_and_independent_refresh() {
-        let first = b"MOBILE libconic\n";
+        assert!(wlan_ready(b"MODEM ready=1 ipa=1 link_down=1 wlfw=1\n"));
+        assert!(!wlan_ready(b"MODEM ready=1 ipa=1 link_down=1 wlfw=1"));
+        assert!(!wlan_ready(b"MODEM ready=1 ipa=1 link_down=1 wlfw=0\n"));
+        assert!(!wlan_ready(b"MOBILE profile\n"));
+        let first = b"MOBILE profile\n";
         let phone = b"PHONE stage=listen\n";
         let stable = b"BASEBAND stable=1\n";
         let running = b"MODEM monitor running=1 rmtfs=1 ipa=1\n";
@@ -1662,6 +1694,14 @@ mod tests {
             inner: 67,
             outer: 71,
         };
+        #[cfg(daily)]
+        {
+            assert!(!s.matches_feed(count, false, true, true));
+            s.owners[NETWORKS + 2] = Owner {
+                inner: 68,
+                outer: 72,
+            };
+        }
         assert_eq!(
             s.matches_feed(count, false, true, true),
             !cfg!(pr13_wireless)
@@ -1777,6 +1817,14 @@ mod tests {
         };
         if !cfg!(pr13_fresh) {
             s.owners[FEED] = feed;
+        }
+        #[cfg(daily)]
+        {
+            assert!(!s.ready(count));
+            s.owners[NETWORKS + 2] = Owner {
+                inner: 94,
+                outer: 207,
+            };
         }
         assert_eq!(s.ready(count), !cfg!(pr13_wireless));
         s.owners[NETWORKS] = Owner::default();

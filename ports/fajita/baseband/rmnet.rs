@@ -3,12 +3,14 @@
 use crate::{Result, linux::sys_number};
 #[cfg(data)]
 use crate::{data::Lease, linux::Line};
+#[cfg(data)]
+use core::fmt::Write;
+#[cfg(all(data, not(daily)))]
+use core::ptr;
 use core::{
     ffi::{CStr, c_char},
     sync::atomic::{AtomicU8, Ordering},
 };
-#[cfg(data)]
-use core::{fmt::Write, ptr};
 
 // Bit per mux. The single hardware loop owns both children and the parent.
 static UP: AtomicU8 = AtomicU8::new(0);
@@ -42,6 +44,9 @@ unsafe extern "C" {
     fn write(fd: i32, buf: *const u8, n: usize) -> isize;
     fn fchmod(fd: i32, mode: u32) -> i32;
     fn unlink(path: *const c_char) -> i32;
+}
+#[cfg(all(data, not(daily)))]
+unsafe extern "C" {
     fn fork() -> i32;
     fn setgroups(n: usize, groups: *const u32) -> i32;
     fn setgid(id: u32) -> i32;
@@ -136,7 +141,7 @@ pub struct Link {
     child: u32,
     #[cfg(data)]
     resolver: bool,
-    #[cfg(data)]
+    #[cfg(all(data, not(daily)))]
     pid: i32,
     #[cfg(data)]
     pub since: i64,
@@ -146,14 +151,14 @@ impl Link {
     pub const fn data() -> Self {
         // The local desktop publishes the WLAN resolver before a possible
         // cellular request. Only this data link can replace it, never IMS.
-        #[cfg(resident)]
+        #[cfg(daily)]
         {
             Self {
                 wlan_dns: Some(true),
                 ..Self::new()
             }
         }
-        #[cfg(not(resident))]
+        #[cfg(not(daily))]
         Self::new()
     }
 
@@ -170,7 +175,7 @@ impl Link {
             child: 0,
             #[cfg(data)]
             resolver: false,
-            #[cfg(data)]
+            #[cfg(all(data, not(daily)))]
             pid: 0,
             #[cfg(data)]
             since: 0,
@@ -290,12 +295,8 @@ impl Link {
         self.next_dns = now + 500;
         unsafe extern "C" {
             fn read(fd: i32, b: *mut u8, n: usize) -> isize;
-            fn symlink(target: *const c_char, path: *const c_char) -> i32;
-            fn rename(a: *const c_char, b: *const c_char) -> i32;
         }
         let wifi = c"/var/run/resolv.conf.wlan0";
-        let name = c"/etc/resolv.conf";
-        let tmp = c"/etc/.fajita-resolv";
         let mut prefix = [0u8; 11];
         // SAFETY: fixed private RAM paths, bounded read, no user-selected filenames.
         let carrier = sys_number(c"/sys/class/net/wlan0/carrier") == Some(1);
@@ -310,36 +311,43 @@ impl Link {
                 && &prefix == b"nameserver "
                 && carrier
         };
-        if crate::data::left_wlan(self.wlan_dns, self.resolver, carrier) {
-            // Remove only our own published link. Consuming its state makes
-            // the WLAN loss a one-shot notification to the ICD2 client.
-            if unsafe { unlink(name.as_ptr()) } != 0 {
-                return Err("resolver-remove");
-            }
-            self.wlan_dns = None;
-            return Ok(Some(false));
-        }
-        if self.wlan_dns == Some(connected) || !self.resolver && !connected {
+        // /etc/resolv.conf starts as a root-owned link to the DHCP file.
+        // Never unlink it on a handoff or originate a connection on DNS loss.
+        let use_wifi = connected || !self.resolver;
+        if self.wlan_dns == Some(use_wifi) {
             return Ok(None);
         }
-        let target = if connected { wifi } else { DNS };
-        let first = self.wlan_dns.is_none();
-        // SAFETY: on first publication never overwrite an existing resolver.
-        // Afterwards atomically replace only the link this adapter created.
+        self.publish_dns(use_wifi)?;
+        Ok(Some(use_wifi))
+    }
+
+    #[cfg(daily)]
+    fn publish_dns(&mut self, wifi: bool) -> Result<()> {
+        unsafe extern "C" {
+            fn symlink(target: *const c_char, path: *const c_char) -> i32;
+            fn rename(a: *const c_char, b: *const c_char) -> i32;
+        }
+        let target = if wifi {
+            c"/var/run/resolv.conf.wlan0"
+        } else {
+            DNS
+        };
+        let tmp = c"/etc/.fajita-resolv";
+        // SAFETY: root-owned directory and fixed private links.
         unsafe {
-            if symlink(target.as_ptr(), if first { name } else { tmp }.as_ptr()) != 0 {
+            if symlink(target.as_ptr(), tmp.as_ptr()) != 0 {
                 return Err("resolver-link");
             }
-            if !first && rename(tmp.as_ptr(), name.as_ptr()) != 0 {
+            if rename(tmp.as_ptr(), c"/etc/resolv.conf".as_ptr()) != 0 {
                 unlink(tmp.as_ptr());
                 return Err("resolver-swap");
             }
         }
-        self.wlan_dns = Some(connected);
-        Ok(Some(connected))
+        self.wlan_dns = Some(wifi);
+        Ok(())
     }
 
-    #[cfg(data)]
+    #[cfg(all(data, not(daily)))]
     pub fn probe(&mut self, site: u8) -> Result<()> {
         let path = c"/bin/cmnet-web".as_ptr();
         let args = [
@@ -364,7 +372,7 @@ impl Link {
         }
         Ok(())
     }
-    #[cfg(data)]
+    #[cfg(all(data, not(daily)))]
     pub fn wait(&mut self) -> Result<Option<u8>> {
         if self.pid <= 0 {
             return Ok(None);
@@ -387,6 +395,7 @@ impl Link {
         #[cfg(data)]
         // SAFETY: positive unreaped child PID and exclusively created file.
         unsafe {
+            #[cfg(not(daily))]
             if self.pid > 0 {
                 kill(self.pid, 9);
                 waitpid(self.pid, ptr::null_mut(), 0);
@@ -394,8 +403,7 @@ impl Link {
             }
             #[cfg(daily)]
             if self.wlan_dns == Some(false) {
-                clean = unlink(c"/etc/resolv.conf".as_ptr()) == 0;
-                self.wlan_dns = None;
+                clean = self.publish_dns(true).is_ok();
             }
             if self.resolver {
                 self.resolver = unlink(DNS.as_ptr()) != 0;

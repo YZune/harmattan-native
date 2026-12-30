@@ -7,7 +7,7 @@
 ## 2026-12-30
 
 - 6T 普通离线和日常 RAM 桌面改由 [PR1.3 原版 Upstart](ports/fajita/upstart.zh-CN.md) 启动。原版网络组启动 BlueZ 和 ICD2。应用启动器等到 `BASE_BOOT_DONE` 后放行，随后运行第三方应用组，由原版任务发出 `EXT_APPS_STARTED` 和 `INIT_DONE`。
-- Linux 7.3.9 [日常镜像](ports/fajita/hardware.zh-CN.md#日常-ram-联网)统一包含 Wi-Fi、蓝牙和蜂窝数据。Rust 基带适配器向 SSC 和 CSNet 提供实时状态。确认无可用 SIM 卡时，ICD2 无需等待蜂窝账户。硬件包改用 Zstandard 压缩，大小和加载时间上限保持不变。
+- Linux 7.3.9 [日常镜像](ports/fajita/hardware.zh-CN.md#日常-ram-联网)统一包含 Wi-Fi、蓝牙和蜂窝数据。Rust 基带适配器向 SSC 和 CSNet 提供实时状态。ICD2 启动无需等待蜂窝注册。Upstart 管理 WLAN，系统总线按需激活 EAP。只有专用诊断会请求测试连接、访问测试页面。硬件包改用 Zstandard 压缩，大小和加载时间上限保持不变。
 - [有卡真机](STATUS.zh-CN.md#12-月-30-日统一日常版)在开机后 55.35 秒到达 `INIT_DONE`。无卡路径已做软件测试，人工交互和完整 L4 验收仍待进行。
 
 ## 2026-12-29

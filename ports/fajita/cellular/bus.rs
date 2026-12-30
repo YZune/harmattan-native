@@ -271,8 +271,8 @@ impl Message {
             &[Field::string(c"OperatorName", state.operator())]
         } else if !net && interface == GPRS {
             &[
-                Field::number(c"Attached", b'b', cfg!(mobile).into()),
-                Field::number(c"Available", b'b', cfg!(mobile).into()),
+                Field::number(c"Attached", b'b', (cfg!(mobile) && state.registered()).into()),
+                Field::number(c"Available", b'b', (cfg!(mobile) && state.registered()).into()),
             ]
         } else {
             return self.error(c"org.freedesktop.DBus.Error.UnknownInterface");
@@ -680,8 +680,8 @@ impl Bus {
         if !all((GPRS, GPRS_PATH), GPRS)?.fields(
             c"a{sv}",
             &[
-                Field::number(c"Attached", b'b', cfg!(mobile).into()),
-                Field::number(c"Available", b'b', cfg!(mobile).into()),
+                Field::number(c"Attached", b'b', (cfg!(mobile) && state.registered()).into()),
+                Field::number(c"Available", b'b', (cfg!(mobile) && state.registered()).into()),
             ],
         ) {
             return Err(40);

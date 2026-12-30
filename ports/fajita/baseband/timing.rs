@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! Keep the paired ARM client and hardware observer on the same timeline.
-//! The deployment changes only the connected window. Registration, IPC
-//! and WDS timeouts are unchanged.
+//! Bound the paired session separately from IPC and WDS transactions.
+//! The daily desktop never places a deadline on network registration.
 #[cfg(mobile_live)]
 pub const EXTRA_MS: i64 = match i64::from_str_radix(env!("FAJITA_MOBILE_EXTRA_MS"), 10) {
     Ok(ms) => ms,
@@ -22,7 +22,7 @@ pub const fn session_end(base: i64) -> i64 {
 }
 
 // Leave room to release the call and both PDNs before the paired RAM timer.
-#[cfg(daily)]
+#[cfg(any(daily, all(test, pr13_upstart)))]
 pub const LIVE_END: i64 = session_end(200_000);
 
 // Keep the measured browser open past a slow first HTTP response. Do

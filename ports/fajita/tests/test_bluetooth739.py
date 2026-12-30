@@ -90,6 +90,14 @@ class Bluetooth(unittest.TestCase):
                                 live.replace('wlancond=1', 'wlancond=0', 1),
                                 live.replace(drivers_once, drivers), live.replace(events, '')]:
                         self.assertRaises(ValueError, verify, bad, True, daily=True)
+                owners[upstart.WLAN] = (111, 22)
+                managed = wifi.replace('wlancond=1', 'wlancond=1 wlan_pid=22')+'MOBILE wlan-ready\n'
+                for events in ('', 'MOBILE profile\nMOBILE icd2\n'):
+                    log = managed + events
+                    self.assertEqual(verify(log, True, daily=True)['gprs'], bool(events))
+                    self.assertRaises(ValueError, verify, log.replace('wlan_pid=22', 'wlan_pid=23', 1),
+                                      True, daily=True)
+                del owners[upstart.WLAN]
             result = verify(valid, radio)
             self.assertEqual(result['delay_ms'], 1040)
             self.assertEqual(result['powered'], radio)

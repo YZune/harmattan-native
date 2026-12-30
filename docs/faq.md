@@ -33,7 +33,7 @@ Check the [local search order](guest-inputs.md#check-local-inputs) and look up t
 
 ## Do I need a different daily image without a SIM?
 
-Use the [same daily image](../ports/fajita/hardware.md#daily-ram-wi-fi). The modem adapter checks the card slots at startup. If it finds no usable card, the network group can continue with WLAN and EAP. This path has software tests only. If you want the radios off, use the [offline trial](start.md). Missing RMNET or Bluetooth modules are a build error. Check the [kernel exports](guest-inputs.md#check-local-inputs) beside `bundle/`.
+Use the [same daily image](../ports/fajita/hardware.md#daily-ram-wi-fi). ICD2 can start while the modem is still searching. An empty slot, locked SIM or unsupported network does not require a separate build. Only software tests cover these cases so far. If you want the radios off, use the [offline trial](start.md). Missing RMNET or Bluetooth modules are a build error. Check the [kernel exports](guest-inputs.md#check-local-inputs) beside `bundle/`.
 
 ## Does a verified build mean the phone works?
 

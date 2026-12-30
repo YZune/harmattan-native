@@ -7,7 +7,7 @@
 ## 选择 RAM 会话
 
 - **首次体验或回归测试。** 按[三分钟快速入门](../../docs/start.zh-CN.md)操作，或[构建离线版](#离线构建)。网络服务会启动，基带、WLAN 与蓝牙控制器保持关闭。
-- **配对真机的日常测试。** [日常 RAM 桌面](hardware.zh-CN.md#日常-ram-联网)在同一镜像中提供蓝牙、[Wi-Fi](services.zh-CN.md#原版-wlan-连接路径)和蜂窝网络，默认运行 600 秒。卡槽 1 有就绪的中国移动 USIM 时，`--wcn-daily-once` 会通过计费流量进行两次 HTTPS 检查。无卡启动仅做了软件测试。详见[已验证的配置](../../STATUS.zh-CN.md)。
+- **配对真机的日常测试。** [日常 RAM 桌面](hardware.zh-CN.md#日常-ram-联网)在同一镜像中提供蓝牙、[Wi-Fi](services.zh-CN.md#原版-wlan-连接路径)和蜂窝网络，默认运行 600 秒。ICD2 启动无需等待蜂窝账户。`--wcn-daily-once` 将网络选择交给原版连接设置。使用蜂窝数据可能产生费用。详见[已验证的配置](../../STATUS.zh-CN.md)。
 
 两种会话都由 [PR1.3 原版 Upstart](upstart.zh-CN.md) 管理两条总线、桌面、设备锁和网络组。Upstart 启动 `bluetoothd` 和 `icd2`，沿已完成首启设置的路径运行到 `INIT_DONE`。日常版向 SSC 和 CSNet 提供真实基带状态。[实体基带诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)另行验证掉网与重新注册。移植过程见 [PR1.3 差异审计](pr13-audit.zh-CN.md)、[只读文件系统实验](pr13-layer.zh-CN.md)和[移植方案](../../docs/pr13-port-plan.zh-CN.md)。
 

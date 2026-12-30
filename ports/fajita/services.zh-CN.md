@@ -64,6 +64,8 @@ N9 的 `csd` 插件依赖 Nokia ISI，6T 离线镜像没有这条传输链路。
 
 ## 通过 ICD2 使用蜂窝数据
 
+日常桌面提供接入点和 GPRS 上下文接口，仅接受原版 ICD2 属主的连接请求。以下扫描、libconic 请求、定时断开和浏览器检查均属于[独立诊断客户端](cellular/mobile_check.rs)。
+
 [真机蜂窝镜像](hardware.zh-CN.md#通过-icd2-使用蜂窝数据) 保留原版 ICD2、GPRS 网络插件、连接设置库、互联网设置、GPRS 接入点编辑器、libconic 和 Qt ICD 联网插件。N9 的 CSD 后端依赖原机基带。[ARM32 Rust 适配层](cellular/mobile.rs) 在系统总线上提供这些组件需要的 SIM 状态、CSNet 注册状态和单个 GPRS 数据上下文。原版 GPRS 插件通过比较 `sim_imsi` 和 SIM.Identity 来匹配接入点。两端使用相同的 RAM 临时标签，不向 SIM 卡查询 IMSI。原版状态目录没有 LTE 标签。
 
 原版 MCE 需要 RAM 文件系统中可写的 `/var/lib/mce` 目录才能报告请求的无线电状态。Rust 客户端请求 ICD2 搜索 GPRS 接入点，通过 libconic 请求 CMNET。临时配置将 `ask_password` 设为关闭。该请求仅在本次会话有效，接入点配置中的自动重连仍保持关闭。

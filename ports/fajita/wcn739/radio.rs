@@ -3,7 +3,7 @@
 //! can match the method, but only the receiver can validate its bit mask.
 #![cfg_attr(not(test), no_std)]
 
-#[cfg(any(test, mobile))]
+#[cfg(any(test, all(mobile, not(daily))))]
 fn mobile_request(states: u32, mask: u32) -> bool {
     // GPRS explicitly tests all three bits. On PR1.3 bit 4 also controls
     // Internet access. The mobile driver keeps wlan0 down independently.
@@ -152,7 +152,9 @@ mod input {
                 return CONTINUE;
             }
             let (mut states, mut mask) = (0u32, 0u32);
-            #[cfg(mobile)]
+            #[cfg(all(mobile, daily))]
+            let local = access(c"/run/host-power-once".as_ptr(), 0) == 0;
+            #[cfg(all(mobile, not(daily)))]
             let local = access(c"/run/mobile-online".as_ptr(), 0) == 0;
             #[cfg(not(mobile))]
             let local = access(c"/run/wcn-user".as_ptr(), 0) == 0;
@@ -175,26 +177,24 @@ mod input {
                 && {
                     #[cfg(all(daily, resident))]
                     {
-                        if super::mobile_request(states, mask) {
-                            // Only an already authorized mobile driver can refresh its state.
-                            access(c"/run/mobile-online".as_ptr(), 0) == 0
-                        } else {
-                            match super::local_change(
-                                states,
-                                mask,
-                                contact,
-                                access(c"/run/host-power-once".as_ptr(), 0) == 0,
-                            ) {
-                                super::Local::Forward => true,
-                                super::Local::Notify(change) => write(73, &change, 1) == 1,
-                                super::Local::Reject => false,
-                            }
+                        match super::local_change(
+                            states,
+                            mask,
+                            contact,
+                            access(c"/run/host-power-once".as_ptr(), 0) == 0,
+                        ) {
+                            super::Local::Forward => true,
+                            super::Local::Notify(change) => write(73, &change, 1) == 1,
+                            super::Local::Reject => false,
                         }
                     }
-                    #[cfg(all(mobile, not(resident)))]
+                    #[cfg(all(mobile, not(resident), daily))]
+                    {
+                        mask == 4 && states & !4 == 0
+                    }
+                    #[cfg(all(mobile, not(resident), not(daily)))]
                     {
                         super::mobile_request(states, mask)
-                            || (cfg!(daily) && mask == 4 && states & !4 == 0)
                     }
                     #[cfg(not(mobile))]
                     {

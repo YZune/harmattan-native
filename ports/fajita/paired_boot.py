@@ -853,7 +853,7 @@ def main(argv=None):
     host.add_argument('--wcn-activation-once', action='store_const', const='wcn-activation',
                       dest='host_mode', help='one MSS/IPA start with a single primary GW activation attempt')
     host.add_argument('--wcn-daily-once', action='store_const', const='wcn-daily',
-                      dest='host_mode', help='daily RAM with Bluetooth, WLAN and, with a ready China Mobile USIM, metered data and IMS')
+                      dest='host_mode', help='daily RAM with Bluetooth, WLAN and optional China Mobile data and IMS. Carrier charges may apply')
     host.add_argument('--wcn-mobile-once', action='store_const', const='wcn-mobile',
                       dest='host_mode', help='one RAM boot with PR1.3 ICD2 and China Mobile data')
     host.add_argument('--wcn-data-once', action='store_const', const='wcn-data',

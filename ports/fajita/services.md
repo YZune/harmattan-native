@@ -64,6 +64,8 @@ Two fresh 7.3.9 RAM runs on the paired 6T passed all 22 observations and eight f
 
 ## Mobile data through ICD2
 
+The daily desktop provides the APN and the GPRS context interface. Only the original ICD2 owner can request a connection. A separate [diagnostic client](cellular/mobile_check.rs) owns the scan, libconic request, timed disconnection and browser checks described below.
+
 The live [mobile image](hardware.md#mobile-data-through-icd2) retains the retail ICD2 daemon, GPRS network module, connection settings library, Internet applet, GPRS IAP editor, libconic and Qt ICD bearer. The N9 CSD backend depends on the N9 modem. The [ARM32 Rust adapter](cellular/mobile.rs) provides its required SIM status, CSNet registration and single GPRS context interfaces on the system bus. The GPRS plugin compares `sim_imsi` with SIM.Identity to find the matching IAP. Both sides use the same temporary RAM label. No IMSI is queried from the card. The original status catalog has no LTE label.
 
 PR1.3 MCE needs a writable `/var/lib/mce` on the RAM filesystem to report the requested radio state. The Rust client asks ICD2 to search for GPRS IAPs and requests the CMNET IAP through libconic with `ask_password` disabled in connection settings. The request lasts for this session only. It does not enable automatic reconnection in the profile.

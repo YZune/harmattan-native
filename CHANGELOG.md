@@ -7,7 +7,7 @@
 ## 2026-12-30
 
 - The 6T now uses [PR1.3 Upstart](ports/fajita/upstart.md) for ordinary offline and daily RAM boots. The original network group starts BlueZ and ICD2. The launcher waits for `BASE_BOOT_DONE`, then the third-party application group runs and the original jobs emit `EXT_APPS_STARTED` and `INIT_DONE`.
-- The [daily image](ports/fajita/hardware.md#daily-ram-wi-fi) combines Wi-Fi, Bluetooth and cellular data on Linux 7.3.9. The Rust modem adapter supplies live state to SSC and CSNet. With no usable SIM, ICD2 can start without a cellular account. The hardware pack now uses Zstandard within the existing size and time limits.
+- The [daily image](ports/fajita/hardware.md#daily-ram-wi-fi) combines Wi-Fi, Bluetooth and cellular data on Linux 7.3.9. The Rust modem adapter supplies live state to SSC and CSNet. ICD2 starts independently of registration. Upstart manages WLAN and the system bus activates EAP. Only dedicated diagnostics request a test connection or visit test pages. The hardware pack now uses Zstandard within the existing size and time limits.
 - A [paired boot with a SIM](STATUS.md#daily-ram-boot-on-30-december) reached `INIT_DONE` in 55.35 s. The no-SIM path has software coverage. Hands-on checks and full L4 acceptance are pending.
 
 ## 2026-12-29

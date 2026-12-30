@@ -49,6 +49,9 @@ pub(super) struct Feed {
     cycle: Cycle,
     mode: u8,
     ready: bool,
+    lock: u8,
+    pub packet: bool,
+    pub daily: bool,
     registration: u8,
     pub primary: bool,
     pub started: bool,
@@ -65,6 +68,9 @@ impl Feed {
             cycle: Cycle::Initial,
             mode: 0,
             ready: false,
+            lock: 0,
+            packet: false,
+            daily: cfg!(daily),
             registration: 0,
             primary: false,
             started: false,
@@ -140,15 +146,33 @@ impl Feed {
             }
             Request::Card => {
                 let (card, selected) = qmi::online::check(packet).ok_or("serving-card")?;
-                if card.locked() || card.voltage_mismatch() {
+                if card.voltage_mismatch() || card.locked() && !self.daily {
                     return Err("serving-card");
                 }
                 self.ready = selected && self.primary;
-                return self.request(io, inventory, Request::Network);
+                self.lock = match card {
+                    qmi::Status::Cards {
+                        states: ["pin", "" | "absent" | "error-no-atr"],
+                        ..
+                    } => 2,
+                    qmi::Status::Cards {
+                        states: ["puk", "" | "absent" | "error-no-atr"],
+                        ..
+                    } => 3,
+                    _ => 0,
+                };
+                if !card.locked() {
+                    return self.request(io, inventory, Request::Network);
+                }
+                // Report the real lock to SIM1 and SSC. No PIN operation,
+                // NAS request or inferred subscription on a locked card.
+                self.registration = 0;
+                self.packet = false;
             }
             Request::Network => {
                 let status = Read::Network.response(packet).ok_or("serving-nas")?;
                 self.registration = registration(&status, self.mode, self.ready);
+                self.packet = self.registration == 1 && qmi::eligible(&status) == 4;
                 detached = matches!(
                     status,
                     qmi::Status::Network {
@@ -193,7 +217,11 @@ impl Feed {
                 ));
             }
         }
-        let (mode, sim, state) = (self.mode, u8::from(self.ready), self.registration);
+        let (mode, sim, state) = (
+            self.mode,
+            self.lock.max(u8::from(self.ready)),
+            self.registration,
+        );
         let (bars, rssi) = signal;
         self.output.publish(now, [mode, sim, state, bars, rssi])?;
         io.report(format_args!(

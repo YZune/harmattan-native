@@ -33,7 +33,7 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
 
 ### Wi-Fi、中国移动蜂窝数据和 VoLTE
 
-[硬件缓存](#中国移动-ipv4)提供 TLS 依赖，也可提供锁定的 RMNET 模块。日常版沿用传输文件名 `hardware.gz`，内容改为单帧 Zstandard。启动镜像内的锁定解码器在写文件前检查摘要、帧长和解包长度。将新镜像和硬件包摘要与 `upstart="networks"`、`wcn739="daily"`、`wifi_calibration_readonly=true` 一并写入私有配对文件。第一卡槽有就绪的中国移动 USIM 时，会使用计费流量检查两个固定的 HTTPS 页面。无需单独启动预检镜像或按音量键。
+[硬件缓存](#中国移动-ipv4)可提供锁定的 RMNET 模块。日常版沿用传输文件名 `hardware.gz`，内容改为单帧 Zstandard。启动镜像内的锁定解码器在写文件前检查摘要、帧长和解包长度。将新镜像和硬件包摘要与 `upstart="networks"`、`wcn739="daily"`、`wifi_calibration_readonly=true` 一并写入私有配对文件。该请求允许蜂窝注册和 IMS。用户或 ICD2 选择蜂窝数据时可能产生费用。无需单独启动预检镜像或按音量键。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot --wcn-daily-once \
@@ -42,15 +42,15 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
   --check-shader --capture "$D/daily/status" --require-hardware
 ```
 
-[普通 RAM 启动](upstart.zh-CN.md#配对-6t-的默认-ram-桌面)由设备锁完成事件触发 `group-networks`，依次启动 BlueZ 和 ICD2。板级进程加载共用驱动，启动 WLAN 和 EAP 服务。Rust 适配层向 SIM1、SSC 和 CSNet 提供基带状态。
+[普通 RAM 启动](upstart.zh-CN.md#配对-6t-的默认-ram-桌面)由设备锁完成事件触发原版网络组，依次启动 BlueZ 和 ICD2，无需等待 SIM 就绪或蜂窝注册。板级进程报告驱动就绪，Upstart 管理原版 WLAN 守护进程，系统总线按需激活 EAP。
 
-**无卡时**，只有 UIM 确认卡槽为空或无复位应答，且两个 GW 会话均未选卡，ICD2 才只等待 WLAN、EAP 和 CSNet。此时跳过蜂窝数据、蜂窝 HTTPS 检查、IMS 和电话初始化。锁卡和初始化中的卡不会触发此路径。目前仅有[软件测试](../../STATUS.zh-CN.md#12-月-30-日统一日常版)。
+**蜂窝不可用时。** Rust 观察器区分空卡槽、锁卡和初始化中的卡。需要 PIN 或 PUK 时，将状态交给原版 SIM1 和 SSC，不读取或提交解锁码。搜网期间持续采样，不重试 SIM 激活或射频命令。若缺少 UIM 端点，或配置前的初次只读查询超时，单独停用蜂窝服务。驱动健康检查、电压或授权异常以及命令结果不明仍会终止会话。
 
 #### 卡槽 1 有就绪的中国移动 USIM 时
 
-桌面出现即可操作。[Rust 会话](baseband/daily.rs)在后台检查主用 USIM、请求一次射频在线并等待本地中国移动 LTE 注册。IMS 和 CMNET 通过不同的 QMAP 通道共用 IPA 父接口。原版 ICD2 发现 CMNET 接入点后再连接。在手机设置中选择 Wi-Fi 并输入密码。获取有效租约后优先使用 Wi-Fi。ICD2 释放蜂窝数据时 IMS 可以保持在线。Wi-Fi 断开后，libconic 会请求一次恢复原先的 CMNET 连接，可能重新产生计费流量。只有收到新的 ICD2 连接请求后才会重新建立数据通道。适配层不会重复开机的两次 HTTPS 检查，也不会在拨号遭拒后重试。
+[Rust 会话](baseband/daily.rs)确认本地中国移动 LTE 注册且分组域已附着后才发布 CMNET 接入点，失去服务或恢复时通知 ICD2。连接、切换和断开由原版 ICD2、连接界面和用户设置决定。有效的 Wi-Fi 租约优先提供 DNS，IMS 使用独立的 QMAP 通道。适配层不发起扫描、拨号、回切或测试页面请求。专用 `mobile` 和 `data` 诊断仍需单独授权。
 
-在原版 CallUi 接听 VoLTE 来电。此模式不会自动外呼或接听，外呼测试仍走专用的 `phone` 阶段。静音图标变化不能保证麦克风已静音。RAM 计时结束前，适配层会结束通话并释放两条数据连接。验收检查两次 HTTPS 请求以及 IMS 注册和释放。仅凭 wlancond 运行无法确认 Wi-Fi 已联网，需分别确认关联、租约、浏览器和通话声音。
+在原版 CallUi 接听 VoLTE 来电。此模式不会自动外呼或接听，外呼测试仍走专用的 `phone` 阶段。静音图标变化不能保证麦克风已静音。RAM 计时结束前，适配层会结束通话并释放活动承载。验收检查 IMS 注册和释放。CMNET 可以保持空闲，若 ICD2 请求连接，则检查每次连接的建立和释放。仅凭 wlancond 运行无法确认 Wi-Fi 已联网，需分别确认关联、租约、浏览器和通话声音。
 
 日常联网版还启用了试验性的[短信适配器](services.zh-CN.md#日常-ram-桌面短信)。镜像不会自动发送测试短信。通过「信息」发送短信可能产生运营商费用。基带已确认并转交的来信可能只保存在 RAM 中，请在会话结束前保存需要的内容。重要短信请勿依赖此镜像。仅 WLAN 版和离线版均不启用此适配器。
 

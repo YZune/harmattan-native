@@ -255,9 +255,18 @@ static int hal_services(const char *phase) {
 #if defined(WCN739_ONLINE) || defined(WCN739_DAILY)
     if (reply.type() == QDBusMessage::ReplyMessage) {
         QDBusReply<QString> state = reply;
-        if (!state.isValid() || state.value() != QLatin1String("Ok"))
+        if (!state.isValid())
             return 40;
-        status = "Ok";
+        if (state.value() == QLatin1String("Ok"))
+            status = "Ok";
+#ifdef WCN739_DAILY
+        else if (state.value() == QLatin1String("PINRequired"))
+            status = "PINRequired";
+        else if (state.value() == QLatin1String("PUKRequired"))
+            status = "PUKRequired";
+#endif
+        else
+            return 40;
     } else
 #endif
     if (reply.type() != QDBusMessage::ErrorMessage ||
@@ -417,6 +426,17 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
     if (!ok || !wlan.isValid() || !wlan.value() ||
         bus->serviceOwner(QLatin1String("com.nokia.icd2")).value() != target)
         return 7;
+#ifdef WCN739_DAILY
+    const QString name = QLatin1String("com.nokia.wlancond");
+    QDBusReply<QString> owner = bus->serviceOwner(name);
+    QDBusReply<bool> wlanShadow = other->isServiceRegistered(name);
+    if (!owner.isValid() || !owner.value().startsWith(QLatin1Char(':')) ||
+        !wlanShadow.isValid() || wlanShadow.value() || bus->serviceUid(owner.value()).value() != 1000)
+        return 7;
+    const uint wlanPid = bus->servicePid(owner.value()).value();
+    if (wlanPid <= 1 || bus->serviceOwner(name).value() != owner.value())
+        return 7;
+#endif
 #ifndef PR13_BLUETOOTH
     printf("NETWORK phase=%s icd=%u names=4 other=0 wlancond=1\n", stage, icd);
 #endif
@@ -473,11 +493,12 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
     }
 #endif
 #if defined(PR13_LIVE_ICD) && !defined(WCN739_RESIDENT)
-    printf("NETWORK phase=%s bluetooth=%u adapters=%d powered=%d icd=%u names=4 other=0 wlancond=1\n",
+    printf("NETWORK phase=%s bluetooth=%u adapters=%d powered=%d icd=%u names=4 other=0 wlancond=1 wlan_pid=%u\n",
+           stage, bus->servicePid(peer).value(), adapters.value().size(), int(powered), icd, wlanPid);
 #else
     printf("NETWORK phase=%s bluetooth=%u adapters=%d powered=%d icd=%u names=4 other=0 active=0 wlancond=0 context=disconnected\n",
-#endif
            stage, bus->servicePid(peer).value(), adapters.value().size(), int(powered), icd);
+#endif
 #elif !defined(PR13_UPSTART)
     printf("ICD %s active=%u wlancond=0 context=disconnected\n", stage, reply.value());
 #endif
@@ -655,7 +676,7 @@ int main(int argc, char **argv) {
         return 0;
     }
 #endif
-#ifdef PR13_LIVE_ICD
+#if defined(PR13_LIVE_ICD) && !defined(WCN739_DAILY)
     if (argc == 3 && getuid() == 1000 && !strcmp(argv[1], "networks") && !strcmp(argv[2], "wait")) {
         // This pre-start runs only for ICD2. The group is released by the
         // real device-lock event. No network activity is requested here.
@@ -664,29 +685,10 @@ int main(int argc, char **argv) {
         QDBusConnectionInterface *info = system.interface();
         if (!info)
             return 34;
-#ifdef WCN739_DAILY
-        QDBusMessage sim = QDBusMessage::createMethodCall(QLatin1String("com.nokia.csd.SIM"),
-            QLatin1String("/com/nokia/csd/sim"), QLatin1String("com.nokia.csd.SIM"), QLatin1String("GetSIMStatus"));
-        sim.setAutoStartService(false);
-#endif
         for (;;) {
-#ifdef WCN739_DAILY
-            if (info->isServiceRegistered(QLatin1String("com.nokia.wlancond")).value() &&
-                info->isServiceRegistered(QLatin1String("com.nokia.csd.CSNet")).value()) {
-                if (!access("/run/icd-wlan-only", F_OK) &&
-                    info->isServiceRegistered(QLatin1String("com.nokia.eap")).value())
-                    return 0;
-                if (info->isServiceRegistered(QLatin1String("com.nokia.csd.GPRS")).value()) {
-                    QDBusReply<QString> state = system.call(sim, QDBus::Block, 1500);
-                    if (state.isValid() && state.value() == QLatin1String("Ok"))
-                        return 0;
-                }
-            }
-#else
             if (info->isServiceRegistered(QLatin1String("com.nokia.wlancond")).value() &&
                 info->isServiceRegistered(QLatin1String("com.nokia.eap")).value())
                 return 0;
-#endif
             usleep(100000);
         }
     }
