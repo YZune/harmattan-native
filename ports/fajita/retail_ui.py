@@ -23,7 +23,7 @@ from image import require, sha
 
 CHECK_SECONDS = 150
 PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'appgl', 'terminal', 'angrybirds', 'camera', 'maps', 'drive', 'maps_clean', 'drive_clean', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
-PROBES += tuple(probe_groups.GROUPS) + probe_groups.OFFLINE_ICD
+PROBES += tuple(probe_groups.GROUPS) + probe_groups.OFFLINE_ICD + ('media',)
 # The same selectors drive the image builder and the paired 7.3.9 launcher.
 # Settings is the original UI check without an additional manifest selector.
 REPLAY_739 = {
@@ -75,16 +75,20 @@ LATE = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_
 LEGACY_DESKTOP_FILES = (LATE | desktop.LATE | sysuid.LATE | xserver.LATE | sensors.LATE |
                         pulse_service.LATE | xsession.LATE | startup_audio.LATE)
 DESKTOP_FILES = LEGACY_DESKTOP_FILES | angrybirds.LATE
-# The station ROM also carries liblzma in the boot archive. The photo
-# library is first needed after the authenticated pack has been installed.
+# The station ROM and the offline Upstart feedback replay both need the
+# boot space. Photo detection first runs after the authenticated pack loads.
 RESIDENT_LATE = {
     'lib/libnokia_facedetection.so.1': dict(size=1241792,
         sha256='e5ccdb37f1354e6a2294f7a0c077fb73e2bd84c302bd1a3f112024d41f6c2c9e'),
 }
 
 
-def desktop_files(*, station_rom=False):
-    return DESKTOP_FILES | RESIDENT_LATE if station_rom else DESKTOP_FILES
+def desktop_files(*, station_rom=False, upstart_feedback=False, setup=None):
+    from core.pr13 import first_use
+    files = DESKTOP_FILES | RESIDENT_LATE if station_rom or upstart_feedback else DESKTOP_FILES
+    return files | first_use.LATE if setup else files
+
+
 APPLETS = {
     'displayapplet': ('brightness', 'display'),
     'batteryapplet': ('battery',),
@@ -220,7 +224,7 @@ def mode(meta):
             'the offline desktop requires the original compositor and scanout pipeline')
     if wcn739.stage(info):
         require(linux739.kernel_identity(meta) == (linux739.RELEASE, wcn739.board_for(meta)['vmlinuz'],
-                wcn739.KERNEL['panel_dtb']) and (meta.get('mode') == 'panel' or wcn739.resident(info)),
+                wcn739.panel_for(meta)) and (meta.get('mode') == 'panel' or wcn739.resident(info)),
                 'wrong WCN739 desktop')
         fields.add('wcn739')
         fields.update({'wcn_target_check', 'wcn_web', 'wcn_interactive', 'wcn_settings',
@@ -343,7 +347,9 @@ def verify(tree, meta):
     require((b'/bin/screen-service' in init) == enabled and
             b'libfajita-profile.so' not in init and 'usr/lib/libfajita-profile.so' not in tree.rows and
             (b'/usr/bin/duicontrolpanel.launch' in adapter) == enabled and
-            (b'/usr/bin/conndlgs' in adapter) == bool((meta.get('hardware') or {}).get('wcn_settings')
+            (b'/usr/bin/applifed.x' in adapter) == bool(meta.get('pr13_setup')) and
+            (b'/syspart/cgroup.event_control' in adapter) == bool(meta.get('pr13_setup')) and
+            (b'/usr/bin/conndlgs' in adapter) == bool(meta.get('pr13_setup') or (meta.get('hardware') or {}).get('wcn_settings')
                                                      or (meta.get('hardware') or {}).get('wcn739') in ('mobile', 'daily')) and
             (b'/usr/lib/libfajita-dcp.so' in init) == enabled and
             (b'duicontrolpanel.launch' in bridge) == enabled, 'retail UI client mismatch')
@@ -580,11 +586,20 @@ def card_counts(meta, text):
         server = dict(delivered=int(row[1]), declined=int(row[2]))
     else:
         require(not filters, 'unexpected GPU card renderer')
-    if not meta.get('card_cache') or meta.get('mode') != 'ui-check':
+    # The online panel inspects Home as an Upstart job. Only a UI replay
+    # requests the cache counters from inside the ARM32 process.
+    import upstart
+    panel = meta.get('upstart') in upstart.MODEM_MODES
+    if panel:
+        require(meta.get('mode') == 'panel' and meta.get('card_cache') is True and
+                filtered is True and not lines, 'unexpected Upstart panel card metrics')
+    elif not meta.get('card_cache') or meta.get('mode') != 'ui-check':
         require(not lines and not re.search(r'^(PROCESS|OWNER) HomePaint ', text, re.M),
                 'unexpected card metrics')
         return server or None
     client_owners(text, {'HomePaint': ('usr/bin/meegotouchhome', 'libfajita-paint.so')})
+    if panel:
+        return server
     expected = meta.get('desktop_check') or meta.get('apps_check') or meta.get('motion_check')
     if not lines and not expected:
         return dict(cached=0, filtered=0, invalidated=0, **server)

@@ -99,6 +99,12 @@ static int kernel_events(void) {
 static int host_checks(const char *log) {
     static const char *const needs[] = {
         "\nPACK result=0\n", "\nMODEM deferred=1\n", "\nCONTROLS ready=1\n",
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+        /* This job runs with the other HAL services, before X or the
+         * startup movie. Verify those consumers later in the same run. */
+        "\nDSP running=1 card=1 control=1 pd=1 tftp=1\n",
+        "\nDRIVER reset=0 auth=0 timeouts=0 fatal=0 board=0 qmi=0\n",
+#else
 #if defined(WCN739_WLAN) || defined(WCN739_MODEM)
         "\nPANEL controls=ready\n", "\nOWNER Compositor pid=", "\nWM observer=1 composite=0.4\n",
 #else
@@ -123,6 +129,7 @@ static int host_checks(const char *log) {
         "\nREFRESH phase=first updates=", "\nREFRESH phase=settled updates=",
 #endif
         "\nDRIVER reset=0 auth=0 timeouts=0 fatal=0 board=0 qmi=0\n",
+#endif
 #endif
 #if defined(WCN739_DIRECT) || (!defined(WITH_WLAN_TRIAL) && !defined(WCN739_WLAN))
         "\nMODEM awaiting=host\n",

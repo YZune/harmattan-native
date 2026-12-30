@@ -141,6 +141,18 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
                     text.replace('libohm_vibra.so=1', 'libohm_vibra.so=0')):
             self.assertRaises(ValueError, feedback.check_runtime, bad, desktop=True)
 
+    def test_upstart_panel_uses_the_kernel_touchsense_pid(self):
+        text = re.sub(r'^.*(?:Keyboard|ngf-check|VIBRA (?:unlocked|notification|note|text)).*\n',
+                      '', capture(), flags=re.M)
+        inner = int(re.search(r'^OWNER TouchSense pid=(\d+) ', text, re.M)[1])
+        panel = re.sub(r'^(VIBRA \w+ pid=)\d+', r'\g<1>382', text, flags=re.M)
+        self.assertEqual(feedback.check_runtime(panel, desktop=True, upstart_owner=(382, inner)),
+                         feedback.check_runtime(text, desktop=True))
+        for owner in (None, (381, inner), (382, inner+1), (inner, 382)):
+            with self.subTest(owner=owner), self.assertRaises(ValueError):
+                feedback.check_runtime(panel, desktop=True, upstart_owner=owner)
+        self.assertRaises(ValueError, feedback.check_runtime, text, desktop=True, upstart_owner=(inner, inner))
+
     def test_manual_readbacks_are_not_a_notification_or_keyboard_replay(self):
         text = re.sub(r'^.*(?:Keyboard|ngf-check).*\n', '', capture(), flags=re.M)
         text = re.sub(r'VIBRA (unlocked|notification|note|text) ', 'VIBRA manual ', text)
@@ -266,6 +278,18 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
                        high.replace('play_clear=0', 'play_clear=1', 1),
                        high.replace('play_clear=0 ', '', 1)):
             self.assertRaises(ValueError, feedback.check_runtime, change)
+
+    def test_kernel_uses_only_the_verified_outer_touchsense_pid(self):
+        original = capture()
+        inner = int(re.search(r'^OWNER TouchSense pid=(\d+) ', original, re.M)[1])
+        text = re.sub(r'^(VIBRA \w+ pid=)\d+', r'\g<1>382', original, flags=re.M)
+        self.assertEqual(feedback.check_runtime(text, upstart_owner=(382, inner)),
+                         feedback.check_runtime(original))
+        for owner in (None, (381, inner), (382, inner+1), (inner, 382)):
+            with self.subTest(owner=owner), self.assertRaises(ValueError):
+                feedback.check_runtime(text, upstart_owner=owner)
+        self.assertRaises(ValueError, feedback.check_runtime, text.replace('pid=382', f'pid={inner}', 1),
+                          upstart_owner=(382, inner))
 
     def test_original_owners_and_two_disjoint_readbacks(self):
         text = capture()

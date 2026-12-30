@@ -3,6 +3,10 @@
 static void launch_check(void) {
     static long cursor;
     static const char *const events[] = {
+#if defined(PR13_UPSTART) && defined(PROBE_MEDIA)
+        "GALLERY invoke=# peer=# code=# ms=#", "GALLERY name=# peer=# code=# ms=#",
+        "GALLERY reap=# peer=# code=# ms=#", "GALLERY signal=# peer=# code=# ms=#",
+#endif
         "BOOST invoker=# pid=#", "BOOST app=# pid=#", "BOOST denied=# pid=#",
         "BOOST plugin-error=# pid=#", "BOOST credential-error=# pid=#",
         "BOOST peer-error=# pid=#", "BOOST unresolved=# pid=#",

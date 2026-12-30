@@ -426,6 +426,9 @@ def build(args):
     wcn = getattr(args, 'wcn_739', False)
     settings = getattr(args, 'wcn_settings', False)
     require(not getattr(args, 'rmnet', False) or wcn, '--rmnet needs --wcn-739')
+    require(not (getattr(args, 'bluetooth', False) and
+                 (settings or getattr(args, 'camera', False) or getattr(args, 'rmnet', False))),
+            'Bluetooth export requires the plain offline or WCN kernel')
     require(not settings or wcn, '--wcn-settings needs --wcn-739')
     if wcn:
         if settings:
@@ -458,6 +461,9 @@ def build(args):
         require(module.stat().st_size == wcn739.RMNET_SIZE and
                 file_sha(module) == wcn739.RMNET_SHA256, 'unexpected 7.3.9 rmnet module')
         (work/'rmnet.ko').write_bytes(module.read_bytes())
+    if getattr(args, 'bluetooth', False):
+        import bluetooth739
+        bluetooth739.export(obj, work/'bluetooth', radio=wcn)
     if getattr(args, 'camera', False):
         import camera739
         camera739.export(obj, work/'camera')
@@ -473,6 +479,8 @@ def main():
     parser.add_argument('--out', type=Path, required=True, help='new, private build directory')
     parser.add_argument('--keep-work', action='store_true', help='retain compiler work trees for inspection')
     parser.add_argument('--rmnet', action='store_true', help='also export rmnet.ko for --wcn-739 data')
+    parser.add_argument('--bluetooth', action='store_true',
+                        help='export pinned Bluetooth core modules and, with --wcn-739, the UART transport')
     parser.add_argument('--camera', action='store_true', help='also export the pinned offline camera modules')
     parser.add_argument('--wcn-739', action='store_true', help='build only the separate WCN RAM bundle')
     parser.add_argument('--wcn-settings', action='store_true', help='interactive WCN3990 disconnect support')

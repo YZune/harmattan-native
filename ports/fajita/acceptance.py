@@ -87,6 +87,10 @@ def image_output(args):
         getattr(args, 'standalone_a', None) is not None)
     names = ('boot.img', 'system_b.img' if rom else 'hardware.gz', 'manifest.json')
     space = 0.5
+    if getattr(args, 'pr13_layer', None):
+        import pr13_layer
+        names = ('boot.img', 'hardware.gz', 'retail.z', 'manifest.json')
+        space += pr13_layer.SPACE_GIB
     if ref:
         import verify
         host_work.durable(ref, out)

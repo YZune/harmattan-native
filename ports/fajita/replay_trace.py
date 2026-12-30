@@ -143,7 +143,7 @@ def check_timing(events, timing):
                 'per-frame scanout counters disagree with '+name)
 
 
-def validate(raw, events, text, version):
+def validate(raw, events, text, version, *, restart=None):
     require(version in (1, 2) and events and events[0]['seq'] == 1 and
             re.findall(r'^UI_TRACE .+$', text, re.M) ==
             [f'UI_TRACE v={version} count={len(events)} hash={checksum(raw)}'], 'incomplete UI trace receipt')
@@ -158,9 +158,21 @@ def validate(raw, events, text, version):
                           (not i or pages[i-1]['us'] <= e['us']) for i, e in enumerate(pages)),
             'invalid X read or page completion')
     swaps = [e for e in events if e['kind'] == 'swap']
-    require(all(e['us'] and e['serial'] and
-                (not i or (swaps[i-1]['us'] <= e['us'] and swaps[i-1]['serial'] < e['serial']))
-                for i, e in enumerate(swaps)), 'invalid compositor sequence')
+    require(all(e['us'] and e['serial'] for e in swaps) and
+            all(a['us'] <= b['us'] for a, b in pairwise(swaps)), 'invalid swap timestamp or serial')
+    if restart is None:
+        require(all(a['serial'] < b['serial'] for a, b in pairwise(swaps)), 'invalid compositor sequence')
+    else:
+        # egl-window.c owns a process-local serial. The new process must
+        # start at one, before the first replay step. Check both streams
+        # against their independent worker logs without renumbering the ring.
+        first = next(e['seq'] for e in events if e['kind'] == 'step')
+        resets = [i for i, e in enumerate(swaps) if i and e['serial'] == 1]
+        require(len(resets) == 1 and swaps[resets[0]]['seq'] < first and
+                swaps[resets[0]-1]['serial'] >= restart['before_restart']['swaps_at_least'] and
+                swaps[-1]['serial'] >= restart['swaps_at_least'] and
+                all(b['serial'] == a['serial']+1 or b is swaps[resets[0]] for a, b in pairwise(swaps)),
+                'invalid compositor restart sequence')
     require([(e['index'], e['hash']) for e in events if e['kind'] == 'image'] ==
             [(int(i), int(digest, 16)) for i, _, _, _, digest in SHOTS.findall(text)],
             'trace image mismatch')
@@ -172,10 +184,10 @@ def validate(raw, events, text, version):
     return dict(counts), summary
 
 
-def check(session, text, *, version=1, retain=None):
+def check(session, text, *, version=1, retain=None, restart=None):
     raw = read(session)
     events = decode(raw)
-    counts, _ = validate(raw, events, text, version)
+    counts, _ = validate(raw, events, text, version, restart=restart)
     if retain is not None:
         retain.extend(events)
     return counts
@@ -201,9 +213,17 @@ def index(session):
         events = info['events'] = decode(raw)
         info['counts'] = Counter(e['kind'] for e in events)
         last = {}
+        restart = None
+        if 'REJOIN ready=1' in text:
+            # Diagnostic indexing only. verify.py separately checks the paired
+            # manifest and the complete Upstart ownership changes.
+            import compositor
+            restart = compositor.check_runtime(text, True, recovery=True)
         for event in events:
             # Correlate matching samples without assuming a 1:1 swap-to-flip path.
             if event['kind'] == 'swap':
+                if restart and event['serial'] == 1:
+                    last.clear()
                 last[event['grid']] = event
             elif event['kind'] == 'page':
                 swap = last.get(event['grid']) if event['grid'] else None
@@ -216,7 +236,7 @@ def index(session):
                 if image['index'] == event['index']:
                     image.update(us=event['us'], update=event['update'])
         version = 2 if re.search(r'^UI_TRACE v=2 ', text, re.M) else 1
-        _, summary = validate(raw, events, text, version)
+        _, summary = validate(raw, events, text, version, restart=restart)
         if summary:
             info['scanout'] = summary
     except ValueError as error:

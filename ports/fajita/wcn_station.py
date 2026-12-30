@@ -78,6 +78,29 @@ def select(retail, *, web=False, settings=False):
         retail.include(source, ORIGINAL if name == RADIOS else name, executable=name != RADIOS)
 
 
+def select_offline_radios(retail):
+    for name in (MODULE, RADIOS):
+        retail.include(PINS[name][0], ORIGINAL if name == RADIOS else name, executable=name == MODULE)
+
+
+def modem_radios(data):
+    require(sha(data) == PINS[RADIOS][1] and data.count(b'RadioState=true') == 3 and
+            all(key+b'RadioState=true' in data for key in (b'Master', b'Cellular', b'WLAN')),
+            'wrong PR1.3 radio defaults')
+    return data.replace(b'WLANRadioState=true', b'WLANRadioState=false')
+
+
+def bluetooth_radios(data):
+    return modem_radios(data).replace(b'BluetoothRadioState=false', b'BluetoothRadioState=true')
+
+
+def offline_radios(data):
+    require(sha(data) == PINS[RADIOS][1], 'wrong MCE defaults')
+    disabled = data.replace(b'=true', b'=false')
+    require(disabled.count(b'RadioState=false') == 6, 'incomplete offline MCE radio settings')
+    return disabled
+
+
 def radio_config(data, *, resident=False):
     require(sha(data) == PINS[RADIOS][1] and data.count(b'CellularRadioState=true') == 1,
             'changed original MCE defaults')
@@ -102,11 +125,12 @@ def policy(rules):
                   send_member='req_radio_states_change')
 
 
-def verify(tree, meta, enabled):
+def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
     mobile = (meta.get('hardware') or {}).get('wcn739') in ('mobile', 'daily')
     daily = (meta.get('hardware') or {}).get('wcn739') == 'daily'
     for name, (source, digest) in PINS.items():
-        selected = enabled or daily or mobile and name in MOBILE
+        selected = (enabled or daily or (mobile and name in MOBILE) or (dbus_send and name == 'usr/bin/dbus-send')
+                    or (offline and name in (RADIOS, MODULE)))
         key = ORIGINAL if name == RADIOS and not mobile else name
         require((key in tree.rows) == selected, 'wrong station component '+name)
         if selected:
@@ -115,8 +139,14 @@ def verify(tree, meta, enabled):
                     tree.rows[key].mode == stat.S_IFREG | (0o755 if executable else 0o644) and
                     sha(tree.resolve(key)) == digest, 'changed PR1.3 station input '+name)
     resident = enabled and (meta.get('hardware') or {}).get('resident') is True
-    require((CLIENT in tree.rows) == (enabled and not resident) and (HOOK in tree.rows) == (enabled or daily) and (RADIOS in tree.rows) == (enabled or mobile),
+    require((CLIENT in tree.rows) == (enabled and not resident) and (HOOK in tree.rows) == (enabled or daily) and (RADIOS in tree.rows) == (enabled or mobile or offline),
             'wrong WLAN radio or lease setup')
+    if offline:
+        import upstart
+        defaults = (bluetooth_radios if meta.get('upstart') == upstart.BLUETOOTH_MODE else
+                    modem_radios if meta.get('upstart') in upstart.MODEM_MODES else offline_radios)
+        require(not (enabled or mobile or daily) and tree.resolve(RADIOS) == defaults(tree.resolve(ORIGINAL)),
+                'unexpected MCE radio state')
     info = meta.get('hardware') or {}
     settings = info.get('wcn_settings', False)
     context = settings or mobile

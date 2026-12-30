@@ -89,7 +89,7 @@ def select(retail):
         retail.include(PIN[name][0], name)
 
 
-def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False):
+def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None):
     """Keep the original system transport, limits and default-deny policy.
     No Aegis, privileged service helper or unrelated system.d services here."""
     require(not settings or station, 'WLAN settings require a real station')
@@ -111,6 +111,11 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
         ET.SubElement(policy, 'allow', own=name)
         if name != 'com.nokia.time':
             ET.SubElement(policy, 'allow', send_destination=name)
+    if cell:
+        require(not (phone or mobile or station or wcn_driver), 'Cell UI requires an offline system bus')
+        # Ownership only. No system method permissions, remote lock or wipe.
+        for name in ('com.nokia.cellui.pin', 'com.nokia.cellular_ui', 'com.nokia.oma_cp_ui', 'com.nokia.devicelock'):
+            ET.SubElement(policy, 'allow', own=name)
     # Directed callbacks address the client's unique connection name.
     for interface in ('org.gnome.GConf.Client', 'org.gnome.GConf.Server', 'org.gnome.GConf.Database',
                       'org.maemo.resource.client', 'org.maemo.contextkit.Property'):
@@ -128,9 +133,34 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
         ET.SubElement(policy, 'allow', own='com.nokia.wlancond')
         ET.SubElement(policy, 'deny', send_type='method_call', send_destination='com.nokia.wlancond')
         ET.SubElement(policy, 'deny', send_type='method_call', send_interface='com.nokia.wlancond.request')
-    if probe in probe_groups.OFFLINE_ICD:
+    if networks:
+        require(hal and probe not in probe_groups.OFFLINE_ICD, 'unexpected parallel network launch')
+        ET.SubElement(policy, 'allow', own='org.bluez')
+        ET.SubElement(policy, 'allow', send_type='method_call', send_path='/',
+                      send_interface='org.bluez.Manager', send_member='ListAdapters')
+        if bluetooth:
+            ET.SubElement(policy, 'allow', send_type='method_call', send_destination='org.bluez',
+                          send_interface='org.bluez.Adapter', send_member='GetProperties')
+    if setup:
+        require(networks, 'dialogs require the original network group')
+        ET.SubElement(policy, 'allow', own='com.nokia.icd_ui')
+    if networks or probe in probe_groups.OFFLINE_ICD:
         connectivity.policy(policy, probe)
     device_mode.restrict_bus(policy)
+    if hal:
+        require(cell, 'CSD requires offline Cell UI')
+        ET.SubElement(policy, 'deny', send_type='method_call', send_interface='com.nokia.mce.request',
+                      send_member='req_radio_states_change')
+        for name in ('com.nokia.csd', 'com.nokia.csd.SIM', 'com.nokia.csd.CSNet', 'com.nokia.csd.ContextProvider',
+                     'com.nokia.SSC.Modem', 'com.nokia.phone.SSC'):
+            ET.SubElement(policy, 'allow', own=name)
+        for name, path, interface, method in (
+                ('com.nokia.csd.SIM', '/com/nokia/csd/sim', 'com.nokia.csd.SIM', 'GetSIMStatus'),
+                ('com.nokia.csd.CSNet', '/com/nokia/csd/csnet', 'org.freedesktop.DBus.Properties', 'GetAll'),
+                ('com.nokia.csd.CSNet', '/com/nokia/csd/csnet', 'org.freedesktop.DBus.Properties', 'Get'),
+                ('com.nokia.SSC.Modem', '/com/nokia/ssc/modem', 'com.nokia.SSC.Modem', 'GetProperties')):
+            ET.SubElement(policy, 'allow', send_type='method_call', send_destination=name,
+                          send_path=path, send_interface=interface, send_member=method)
     if probe == 'cellular' or mobile or phone:
         connectivity.cellular_policy(policy)
     if phone:
@@ -167,17 +197,38 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
         ET.SubElement(policy, 'allow', send_type='method_call', send_destination='com.nokia.mce',
                       send_path='/com/nokia/mce/request', send_interface='com.nokia.mce.request',
                       send_member='req_radio_states_change')
+    if setup:
+        # Only the three original completion jobs publish from UID 0.
+        # Do not inherit the session services' name or method grants.
+        require(networks, 'startup signals require the network startup chain')
+        ET.SubElement(policy, 'allow', user='root')
+        startup = ET.SubElement(bus, 'policy', user='root')
+        ET.SubElement(startup, 'deny', own='*')
+        for kind in ('method_call', 'method_return', 'error', 'signal'):
+            ET.SubElement(startup, 'deny', send_type=kind)
+        ET.SubElement(startup, 'deny', receive_type='method_call')
+        ET.SubElement(startup, 'deny', receive_type='signal')
+        ET.SubElement(startup, 'allow', send_type='method_call', send_destination='org.freedesktop.DBus',
+                      send_interface='org.freedesktop.DBus', send_member='Hello')
+        for member in ('desktop_visible', 'base_boot_done', 'init_done'):
+            ET.SubElement(startup, 'allow', send_type='signal', send_path='/com/nokia/startup/signal',
+                          send_interface='com.nokia.startup.signal', send_member=member)
     ET.indent(bus, space='  ')
     return ET.tostring(bus) + b'\n'
 
 
-def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False):
+def install(tree, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None):
     tree.file(SYSTEM, system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                 station=station, settings=settings, mobile=mobile, phone=phone))
+                                 station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=setup))
     tree.directory('var/run/dbus')
 
 
 def verify(tree, meta):
+    import upstart
+    cell = meta.get('upstart') in upstart.CELL_MODES
+    hal = meta.get('upstart') in upstart.HAL_MODES
+    networks = meta.get('upstart') in upstart.NETWORK_MODES
+    bluetooth = meta.get('upstart') == upstart.BLUETOOTH_MODE
     haptics = feedback.enabled(meta)
     probe = meta.get('probe')
     wcn_driver = (meta.get('hardware') or {}).get('wcn739') in wcn739.DRIVERS
@@ -198,7 +249,7 @@ def verify(tree, meta):
             require(meta['sources'].get(path) == dict(source='/'+path, sha256=pin) and
                     sha(tree.resolve(path)) == pin, 'wrong original phone input '+path)
     connectivity.verify(tree, meta)
-    wcn_station.verify(tree, meta, station)
+    wcn_station.verify(tree, meta, station, dbus_send=cell, offline=hal)
     settings = (meta.get('hardware') or {}).get('wcn_settings', False)
     wcn_settings.verify(tree, meta, settings)
     if settings:
@@ -208,7 +259,7 @@ def verify(tree, meta):
         require(meta['sources'].get(name) == dict(source=path, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed PR1.3 bus input '+name)
     require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
-                                               station=station, settings=settings, mobile=mobile, phone=phone) and
+                                               station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=meta.get("pr13_setup")) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
             {GCONF, desktop.INFO_SERVICE}, 'unexpected system bus or activation policy')
@@ -257,7 +308,7 @@ PROCESSES = {
 }
 
 
-def check_runtime(text, *, haptics=False):
+def check_runtime(text, *, haptics=False, fresh=False):
     """Also require negative lookups on the opposite bus. An aliased
     connection or service started on both sides cannot satisfy this."""
     for label in ('PR1.3 system bus', 'PR1.3 qdbus ListNames', 'PR1.3 services',
@@ -268,7 +319,13 @@ def check_runtime(text, *, haptics=False):
             not re.search(r'^EXIT (?:SystemBus|SessionBus|gconf|mapper|sensord|battery-hal|hald-addon-bme|tracker-store|tracker-miner-fs)=', text, re.M),
             'missing or stopped message bus service')
     expected_routes = ROUTES | {'system': ROUTES['system'] | feedback.ROUTES} if haptics else ROUTES
+    if fresh:
+        expected_routes = expected_routes | {'session': {n: r for n, r in ROUTES['session'].items()
+                                                        if r != 'FeedEngine'}}
+        require(not re.search(r'^(?:OWNER|PROCESS) FeedEngine ', text, re.M), 'premature FeedEngine')
     roles = set(PROCESSES).union(*(rows.values() for rows in expected_routes.values()))
+    if fresh:
+        roles.remove('FeedEngine')
     pids = {}
     for role in roles:
         owners = re.findall(r'^OWNER '+role+r' (.*)$', text, re.M)

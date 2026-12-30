@@ -43,7 +43,7 @@ from core.pr13.retail import Retail
 from toolchain import build_tools, check_elf, SRC
 
 
-def session_bus(sound, retail=False, *, extended=False, settings=False, phone=False, game=True, terminal=True):
+def session_bus(sound, retail=False, *, extended=False, settings=False, phone=False, cell=False, game=True, terminal=True, setup=None):
     data = (SRC/'session.conf').read_bytes()
     if sound and not retail:
         anchor = b'    <allow own="org.harmattan.Fajita.Power"/>'
@@ -59,6 +59,12 @@ def session_bus(sound, retail=False, *, extended=False, settings=False, phone=Fa
             names += (angrybirds.BUS_NAME,)
         if extended and terminal:
             names += (terminal_app.BUS_NAME,)
+        if cell:
+            names += ('com.nokia.celluid', 'com.nokia.devicelockd')
+        if setup:
+            from core.pr13.first_use import SESSION_NAMES
+            require(extended and cell and not (phone or settings), 'unexpected first-use bus')
+            names += SESSION_NAMES
         if phone:
             names += message_bus.PHONE_NAMES
             if settings:
@@ -86,7 +92,7 @@ def context_provider(wifi, compositor=False):
     return data
 
 
-def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False, settings=False, phone=False):
+def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False, settings=False, phone=False, cell=False, setup=None):
     for name in ('dev', 'sys', 'proc', 'config', 'bin', 'lib', 'etc', 'home/user',
                  'home/user/.config', 'home/user/.cache', 'home/user/.gconf',
                  'home/user/.local/share/applications', 'var/lib/xkb', 'var/run',
@@ -113,7 +119,7 @@ def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False,
               b'<prefer><family>Nokia Pure Text</family>'+fallback+
               b'</prefer></alias></fontconfig>\n')
     tree.file(message_bus.SESSION if retail else 'etc/bus.conf',
-              session_bus(sound, retail, extended=retail, settings=settings, phone=phone))
+              session_bus(sound, retail, extended=retail, settings=settings, phone=phone, cell=cell, setup=setup))
     tree.link('bin/sh', '/bin/busybox')
     tree.link('etc/localtime', '/usr/share/zoneinfo/Asia/Shanghai')
 
@@ -262,6 +268,37 @@ def assemble(args, stack):
         require(retail_mode and args.panel_usb and args.chinese and not
                 (ui_check or probe or performance or resident_mode or args.storage_survey),
                 'use a separate paired offline desktop for manual feedback')
+    boot_jobs = getattr(args, 'pr13_upstart', False)
+    bt_modules = getattr(args, 'pr13_networks', None)
+    bluetooth = getattr(args, 'pr13_bluetooth', False)
+    setup = getattr(args, 'pr13_setup', None)
+    require(not setup or (bt_modules and (wcn == 'online' or (probe == 'feedback' and setup == 'configured'))),
+            '--pr13-setup needs a network panel or configured feedback replay')
+    require(not bt_modules or boot_jobs, '--pr13-networks requires --pr13-upstart')
+    require(not bluetooth or (bt_modules and wcn == 'online'),
+            '--pr13-bluetooth requires --pr13-networks and --wcn-739 online')
+    graphics_recovery = getattr(args, 'pr13_graphics_recovery', False)
+    policy_recovery = getattr(args, 'pr13_policy_recovery', False)
+    require(not (graphics_recovery or policy_recovery) or
+            (boot_jobs and probe == 'keyboard' and not (graphics_recovery and policy_recovery)),
+            'choose one recovery diagnostic with the isolated Upstart keyboard replay')
+    if boot_jobs:
+        import upstart
+        replay = args.offline and not wcn and probe in ('history', 'media', 'keyboard', 'feedback')
+        modem = wcn == 'online' and not args.offline and not probe and args.chinese and args.session_seconds == 300
+        require((replay or modem) and retail_mode and args.panel_usb and
+                not any((resident_mode, args.storage_survey, companion, performance, manual_feedback, ui_check,
+                         retina, getattr(args, 'camera', None), getattr(args, 'install_plan', None))),
+                '--pr13-upstart requires an isolated offline replay or a dedicated 300 s online panel')
+    layer = getattr(args, 'pr13_layer', None)
+    media = getattr(args, 'pr13_media', False) or probe == 'media'
+    require(not media or layer, 'media projection requires --pr13-layer')
+    if layer:
+        import pr13_layer
+        require(args.offline and retail_mode and args.panel_usb and not any((
+            resident_mode, args.storage_survey, companion, performance, manual_feedback, ui_check, retina,
+            probe not in (None, 'media'), wcn, getattr(args, 'camera', None), getattr(args, 'install_plan', None))),
+            '--pr13-layer needs an isolated offline RAM desktop')
     camera = getattr(args, 'camera', None)
     require(probe != 'camera' or camera, 'camera diagnostic requires --camera DIR')
     if camera:
@@ -418,6 +455,31 @@ def assemble(args, stack):
         require(getattr(args, 'boot_audit', False) and args.system_ui and args.panel_usb,
                 'rescue copy needs a dedicated paired boot audit')
         flags.append('-DWITH_RESCUE_COPY=1')
+    if boot_jobs:
+        flags.append('-DPR13_UPSTART=1')
+        if bt_modules:
+            import bluetooth739
+            flags.append('-DPR13_NETWORKS=1')
+            flags.append('-DBT_MODULES='+','.join(f'"/modules/{name}.ko"' for name in bluetooth739.names(bluetooth)))
+        if setup:
+            flags.append('-DPR13_SETUP=1')
+            if setup == 'fresh':
+                flags.append('-DPR13_FRESH=1')
+            elif setup in ('cherry', 'tutorial'):
+                flags.append('-DPR13_PENDING=1')
+            if wcn == 'online':
+                flags.append(f'-DPR13_SETUP_HANDOFF="{upstart.SETUP_HANDOFF[setup]}"')
+                flags.append(f'-DPR13_FIRST_BOOT_EXTRA_MS={upstart.boot.FIRST_BOOT_EXTRA_MS}')
+        if bluetooth:
+            flags.append('-DPR13_BLUETOOTH=1')
+        if graphics_recovery:
+            flags.append('-DPR13_GRAPHICS_RECOVERY=1')
+        if policy_recovery:
+            flags.append('-DPR13_POLICY_RECOVERY=1')
+    if layer:
+        flags.append(f'-DPR13_LAYER_SECONDS={pr13_layer.SECONDS}')
+        if media:
+            flags.append('-DPR13_MEDIA=1')
     if args.hardware:
         require(args.ams641rw and panel and args.system_ui and args.touch_context and args.power_context,
                 'hardware needs the paired AMS641RW build with touch, power and System UI')
@@ -504,7 +566,7 @@ def assemble(args, stack):
         storage = resident.mydocs_evidence(*data_source, companion_id,
                                            release=release, lock=lock, station=wcn == 'station')
     init_flags = mode_init_flags(release, bool(gles), data_check, storage)
-    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn in wcn739.DATA, settings=interactive or wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET)
+    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn in wcn739.DATA, settings=interactive or wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET, cell=boot_jobs, setup=setup)
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
     if rescue or install:
@@ -526,6 +588,11 @@ def assemble(args, stack):
             import ams641rw
             dtb = ams641rw.bind(dtb, lock)
             tree.file('fajita_ams641rw.ko', args.ams641rw.read_bytes(), 0o600)
+        if bt_modules:
+            tree.directory('var/lib/bluetooth', 0o700)
+            bluetooth739.install(tree, bt_modules, args.hardware, lock['hardware']['packages'], radio=bluetooth)
+            if bluetooth:
+                dtb = bluetooth739.uart(dtb)
         if args.hardware:
             hardware.prepare(tree, args.hardware, kernel_path, lock, scratch, False,
                              desktop=retail_mode, modem_check=wcn, web=web, interactive=interactive,
@@ -558,6 +625,10 @@ def assemble(args, stack):
             message_bus.select(retail)
             if wcn in wcn739.HANDSET:
                 message_bus.select_phone(retail, daily=wcn == 'daily')
+            if bt_modules:
+                connectivity.select_networks(retail, cellular=bool(wcn))
+            elif boot_jobs and wcn:
+                retail.include('/'+connectivity.CELL_PROVIDER)
             if probe in probe_groups.OFFLINE_ICD:
                 connectivity.select(retail, probe)
             if wcn in wcn739.CELLULAR_WLAN:
@@ -572,6 +643,9 @@ def assemble(args, stack):
             if probe == 'wlancond':
                 connectivity.install_control(tree, bundle.parent/'obj')
             xsession.select(retail)
+            if boot_jobs:
+                upstart.select(retail, networks=bool(bt_modules), setup=setup)
+                wcn_station.select_offline_radios(retail)
             checks = probe_groups.members(probe)
             if 'office' in checks:
                 for name, data in office.samples().items():
@@ -606,19 +680,26 @@ def assemble(args, stack):
             tree.file('var/run/applauncherd.lock', b'', 0o600)
             tree.directory('var/run/single-instance-locks', 0o700)
             compositor.install(tree, gles, scratch)
-        retail.install(tree, late=retail_ui.desktop_files(station_rom=resident_mode and wcn == 'station')
+        defer_photo = boot_jobs and (haptics or bool(bt_modules))
+        retail.install(tree, late=retail_ui.desktop_files(station_rom=resident_mode and wcn == 'station',
+                                                          upstart_feedback=defer_photo, setup=setup)
                        if retail_mode else (),
                        omit_aliases=(wcn_station.MCE_ORIGINAL,) if interactive or wcn in wcn739.CELLULAR_WLAN else ())
         if retail_mode:
             angrybirds.install(tree)
             sensors.install(tree)
             message_bus.install(tree, haptics=haptics, probe=probe, wcn_driver=wcn in wcn739.DRIVERS,
-                                station=wcn == 'station', settings=interactive, mobile=wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET)
+                                station=wcn == 'station', settings=interactive, mobile=wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET, cell=boot_jobs, hal=boot_jobs,
+                                networks=bool(bt_modules), bluetooth=bluetooth, setup=setup)
             pulse_service.install(tree)
             if haptics:
                 feedback.install(tree)
             retail_ui.sysuid.install(tree)
-            retail_ui.device_mode.install(tree, station=wcn in ('station', *wcn739.CELLULAR_WLAN))
+            if boot_jobs:
+                defaults = (wcn_station.bluetooth_radios if bluetooth else wcn_station.modem_radios if wcn
+                            else wcn_station.offline_radios)
+                tree.file(wcn_station.RADIOS, defaults(tree.resolve(wcn_station.ORIGINAL)))
+            retail_ui.device_mode.install(tree, station=boot_jobs or wcn in ('station', *wcn739.CELLULAR_WLAN))
             if wcn in wcn739.CELLULAR_WLAN:
                 tree.directory('etc/ssl/certs')
                 for action in ('up', 'down'):
@@ -626,6 +707,11 @@ def assemble(args, stack):
             if wcn == 'station':
                 wcn_station.install(tree, web=network, resident=resident_mode)
             desktop.install(tree, music=apps_check)
+            if boot_jobs:
+                upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True, fifo=True, cell=True, hal=True,
+                                modem=wcn == 'online', networks=bool(bt_modules), bluetooth=bluetooth, setup=setup)
+            if probe == 'media':
+                tree.file('etc/MediaTest.m3u', desktop.MEDIA_LIST)
             if resident_mode:
                 resident.install(tree, args.chinese)
         if comparison:
@@ -638,15 +724,19 @@ def assemble(args, stack):
         if comparison:
             import appgles
             reference = appgles.stage_reference(tree, comparison, args.rootfs)
+        if layer:
+            layer_info = pr13_layer.stage(layer, out, tree)
+            if media:
+                layer_info['media'] = pr13_layer.bindings(tree, retail, probe == 'media')
         symbols = check_elf(tree)
         kernel_image = gzip.decompress(kernel)
         board_check = dict(
             release=linux739.RELEASE,
             dtb=dtb, image=kernel_image, ams=True,
             panel_state=True, haptics=bool(haptics), nl80211=probe == 'wlancond',
-            kernel_power=False)
+            kernel_power=False, bt_stack=bool(bt_modules), bluetooth=bluetooth)
         if args.hardware:
-            resources = hardware.desktop_resources(tree, retail.origins) if retail_mode else None
+            resources = hardware.desktop_resources(tree, retail.origins, setup=setup) if retail_mode else None
             staged = scratch/'image'
             staged.mkdir(mode=0o700)
             extra = hardware.pack(tree, staged, False, args.session_seconds,
@@ -654,6 +744,7 @@ def assemble(args, stack):
                                   resident=resident_mode, wcn=wcn, web=web, interactive=interactive,
                                   nl80211=probe == 'wlancond',
                                   mcompositor=bool(gles), cache=cache, resources=resources,
+                                  upstart_feedback=defer_photo, setup=setup, bt_stack=bool(bt_modules), bluetooth=bluetooth,
                                   write_product=write_product)
             if interactive:
                 extra['wcn_settings'] = True
@@ -671,14 +762,14 @@ def assemble(args, stack):
                     extra['userdata_check'] = True
             hardware.verify(tree, staged, extra, lock['hardware'], standalone=standalone,
                             resources=resources, sources=retail.origins, game=retail_mode,
-                            board_check=board_check)
+                            board_check=board_check, upstart_feedback=defer_photo, setup=setup)
         else:
             import board
             board.verify(tree=tree, records=(), info=None, **board_check)
         packages.verify_payload(tree, lock, kernel, dtb, False, True, True,
                                 bool(args.hardware),
                                 resident=resident_mode, desktop=retail_mode, haptics=haptics,
-                                nl80211=probe == 'wlancond')
+                                bt_stack=bool(bt_modules), bluetooth=bluetooth, nl80211=probe == 'wlancond')
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check,
                     companion_id=companion_id, web=web, settings_check=settings_check)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
@@ -773,6 +864,17 @@ def assemble(args, stack):
             report['threads'] = True
         if desktop_check or apps_check:
             report['workload'] = True
+    if setup:
+        report['pr13_setup'] = setup
+    if boot_jobs:
+        if wcn:
+            report['upstart'] = (upstart.BLUETOOTH_MODE if bluetooth else
+                                 upstart.NETWORK_MODEM if bt_modules else upstart.CELLULAR)
+        else:
+            family = 'networks' if bt_modules else 'hal'
+            report['upstart'] = family+('-graphics' if graphics_recovery else '-recovery' if policy_recovery else '')
+    if layer:
+        report['pr13_layer'] = layer_info
     report['kernel_release'] = release
     if getattr(args, 'linux_739_source', None):
         report['kernel_source'] = args.linux_739_source
@@ -798,6 +900,22 @@ def main(argv=None):
                         help='use the host xz command for a faster, slightly larger XZ image')
     parser.add_argument('--xorg-inputs', type=Path, metavar='DIR',
                         help='verified display driver sources and headers (default PACKAGES/xorg)')
+    parser.add_argument('--pr13-policy-recovery', action='store_true',
+                        help='test timed, policy-cfd, qmkeyd and OHM respawn and original key client delivery')
+    parser.add_argument('--pr13-graphics-recovery', action='store_true',
+                        help='exercise supervised compositor and keyboard restart before the keyboard replay')
+    from upstart import SETUP_MODES
+    parser.add_argument('--pr13-setup', choices=SETUP_MODES,
+                        help='resume PR1.3 UI startup at a selected first-use step in temporary RAM')
+    parser.add_argument('--pr13-networks', type=Path, metavar='DIR',
+                        help='add group-networks with Bluetooth core modules exported by build_linux739.py')
+    parser.add_argument('--pr13-bluetooth', action='store_true',
+                        help='also enable the WCN3990 controller in the 300 s online RAM session')
+    parser.add_argument('--pr13-upstart', action='store_true', help='run retail Upstart jobs. '
+                        'With --wcn-739 online, test one RF loss and re-registration cycle')
+    parser.add_argument('--pr13-media', action='store_true', help='bind original PR1.3 media actions from the RAM layer')
+    parser.add_argument('--pr13-layer', type=Path, metavar='FILE',
+                        help='mount a private, byte-exact retail image in offline RAM only')
     parser.add_argument('--camera', type=Path, metavar='DIR', help='pinned IMX519 modules for offline RAM')
     parser.add_argument('--offline', action='store_true',
                         help='omit WLAN for isolated debug sessions and resident builds')

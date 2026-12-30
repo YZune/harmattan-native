@@ -102,6 +102,9 @@ static inline const char *event_byte(struct event_reader *input, unsigned char c
     }
 #endif
     static const char *const prefixes[] = {
+#ifdef PR13_LAYER_SECONDS
+        "PR13 request=", "PR13 ext4=", "PR13 failure=", "PR13 mounted=", "PR13 loader_kib=",
+#endif
         "PACK received_mib=", "DRIVER ", "DSP ", "CONTROLS ready=", "AUDIO ",
         "CONTROLS volume_keys=", "CONTROLS volume_steps=",
 #ifdef WITH_ROM
@@ -118,6 +121,9 @@ static inline const char *event_byte(struct event_reader *input, unsigned char c
 #endif
 #ifdef WCN739_BASEBAND
         "BASEBAND ",
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+        "SERVING ", "TRANSITION ",
+#endif
 #if defined(WCN739_IMS) || defined(WCN739_VOICE)
         "IMSD ",
 #endif

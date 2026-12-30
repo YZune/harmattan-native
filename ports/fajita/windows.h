@@ -452,7 +452,19 @@ read_children:
         Window swipe_origin = swipe_take_origin(&forwarding);
         if (swipe_origin && swipe_origin == old[front] && front >= CALC && top == DESKTOP) {
 #ifdef UI_CHECK
+#if defined(PR13_UPSTART) && defined(PROBE_HISTORY)
+            /* The batched child attributes predate the front transition.
+             * Sample the actual swipe origin once at handoff, including
+             * when it disappeared from the visible list. Never infer an
+             * unmap from a failed X request or a destroyed window. */
+            XWindowAttributes origin;
+            int state = XGetWindowAttributes(d, swipe_origin, &origin) ? origin.map_state : -1;
+            printf("WM sample=%s id=%lx listed=%d state=%d\n", name_of[front], swipe_origin, !!win[front], state);
+            printf("WM leave=%s id=%lx mapped=%d\n", name_of[front], swipe_origin,
+                   state == IsViewable ? 1 : state == IsUnmapped ? 0 : -1);
+#else
             printf("WM leave=%s id=%lx mapped=%d\n", name_of[front], swipe_origin, !!win[front]);
+#endif
 #endif
             ++returning;
         }

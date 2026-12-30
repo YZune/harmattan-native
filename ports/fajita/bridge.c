@@ -76,6 +76,9 @@ static int stride, fb, vt, updates, real_events;
 static unsigned last_hash;
 #endif
 static long ready;
+#if defined(PR13_SETUP) && defined(UI_CHECK)
+static long home_presented;
+#endif
 static int panel_started;
 static struct touch finger;
 static struct contacts panel;
@@ -426,7 +429,12 @@ static int driver_content(void) {
 #ifdef WITH_MCOMPOSITOR
 #include "startup_sample.h"
 static int startup_active(void) {
+#ifdef PR13_GRAPHICS_RECOVERY
+    /* Only the diagnostic delays UI input until both new bus owners exist. */
+    return !ready && access("/tmp/graphics-ready", F_OK);
+#else
     return !ready && access("/tmp/mpi-done", F_OK);
+#endif
 }
 
 static void startup_scan(const XImage *im) {
@@ -514,6 +522,10 @@ static void pace_ime(int may_wait) {
 
 /* A negative result defers this same dirty read until the input loop
  * runs. No X image, GPU slot or acknowledgement belongs to it yet. */
+#if defined(PR13_SETUP) && defined(UI_CHECK)
+static unsigned long flight_dialog(void);
+#endif
+
 static int render_frame(const char *refresh, int snapshot, int input) {
     (void)input;
 #ifdef WITH_HARDWARE
@@ -739,7 +751,26 @@ static int render_frame(const char *refresh, int snapshot, int input) {
         unsigned hash = rgbhash(im, &distinct);
         int changed = refresh || hash != last_hash;
 #endif
-        if ((ready || ((startup || win[DESKTOP]) && distinct > 3)) && changed) {
+        int surface = startup || win[DESKTOP];
+#if defined(PR13_SETUP) && defined(UI_CHECK)
+        /* PR1.3 leaves Home in -prestart until after Cell UI. Let the
+         * real Cell UI window reach the existing pixel and PID checks. */
+        if (!ready && !surface && distinct > 3 && changed)
+            surface = flight_dialog() > 1;
+#elif defined(PR13_FRESH) || defined(PR13_PENDING)
+        /* A setup application may have focus for the whole session
+         * without Home ever leaving -prestart. */
+        if (!ready && !surface && distinct > 3 && changed) {
+            Window focused;
+            XWindowAttributes a;
+            int revert;
+            surface = XGetInputFocus(d, &focused, &revert) && focused > 1 &&
+                      XGetWindowAttributes(d, focused, &a) && a.map_state == IsViewable &&
+                      a.class == InputOutput && a.width == HEIGHT && a.height == WIDTH &&
+                      owner_pid(focused) > 1;
+        }
+#endif
+        if ((ready || (surface && distinct > 3)) && changed) {
 #ifdef MOTION_CHECK
             observe_direct(source);
             if (motion.name && !strcmp(motion.name, "home"))
@@ -778,6 +809,12 @@ static int render_frame(const char *refresh, int snapshot, int input) {
                 panel_started = 1;
                 if (!ready && !startup)
                     ready = msec();
+#if defined(PR13_SETUP) && defined(UI_CHECK)
+                /* The pre-Home flight dialog starts its own input replay.
+                 * Anchor the two desktop repaints to a submitted Home frame. */
+                if (!home_presented && ready && front == DESKTOP && win[DESKTOP])
+                    home_presented = msec();
+#endif
 #ifdef LIVE_MODULES
                 if (refresh && strcmp(refresh, "live"))
 #else
@@ -1062,6 +1099,14 @@ int main(int argc, char **argv) {
         return 12;
     close(marker);
     long start = msec(), next = 0, inspect_at = 0;
+    long home_start = start;
+#ifdef PR13_FIRST_BOOT_EXTRA_MS
+    /* Only the online panel waits for Home or the setup window. Charge
+     * the extra first-boot sleep to group-desktop, before init-done clears
+     * the marker. Keep the normal watchdog and session clocks unchanged. */
+    if (!access("/var/run/first-boot", F_OK))
+        home_start += PR13_FIRST_BOOT_EXTRA_MS;
+#endif
     int status = 0, pending_read = 0;
 #ifdef WITH_HARDWARE
     printf("GPU damage=%d\n", start_damage());
@@ -1349,7 +1394,12 @@ int main(int argc, char **argv) {
         activity |= lit;
 #endif
 #endif
-        refresh = refresh_display(&wake, fb, now, ready, idle, start + limit - now);
+#if defined(PR13_SETUP) && defined(UI_CHECK)
+        long first = home_presented;
+#else
+        long first = ready;
+#endif
+        refresh = refresh_display(&wake, fb, now, first, idle, start + limit - now);
 #ifdef WITH_HARDWARE
         if (wake.stage == 2 && !wake.followup)
             adjust_light(&light, now, start + limit - now, activity, refresh != NULL);
@@ -1415,7 +1465,7 @@ int main(int argc, char **argv) {
 #else
         const int home_timeout = 12500;
 #endif
-        if (!ready && now - start > home_timeout) {
+        if (!ready && now - home_start > home_timeout) {
             printf("Home timeout\n");
             status = 7;
             break;

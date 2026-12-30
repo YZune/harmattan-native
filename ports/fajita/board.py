@@ -6,6 +6,7 @@ import stat
 import zlib
 
 from shared import fdt
+import bluetooth739
 import camera739
 from image import sha
 import hardware
@@ -117,6 +118,12 @@ MODULE_CONFIG = {
     'qcom_q6v5_mss': 'QCOM_Q6V5_MSS',
     'ipa': 'QCOM_IPA', 'rmnet': 'RMNET',
     'rfkill': 'RFKILL',
+    'ecc': 'CRYPTO_ECC',
+    'ecdh_generic': 'CRYPTO_ECDH',
+    'bluetooth': 'BT',
+    'btbcm': 'BT_BCM',
+    'btqca': 'BT_QCA',
+    'hci_uart': 'BT_HCIUART',
     'cfg80211': 'CFG80211',
     'libarc4': 'CRYPTO_LIB_ARC4',
     'mac80211': 'MAC80211',
@@ -148,6 +155,7 @@ OF_BINDINGS = (
     ('qcom_q6v5_mss', '/soc@0/remoteproc@4080000', 'qcom,sdm845-mss-pil'),
     ('ipa', '/soc@0/ipa@1e40000', 'qcom,sdm845-ipa'),
     ('pwrseq-qcom-wcn', '/wcn3990-pmu', 'qcom,wcn3990-pmu'),
+    ('hci_uart', bluetooth739.UART+'/bluetooth', 'qcom,wcn3990-bt'),
     ('ath10k_snoc', '/soc@0/wifi@18800000', 'qcom,wcn3990-wifi'),
     ('reset-qcom-pdc', '/soc@0/reset-controller@b2e0000', 'qcom,sdm845-pdc-global'),
     ('fajita_vibra', '/soc@0/spmi@c440000/pmic@3/haptics@c000', 'qcom,spmi-haptics'),
@@ -168,6 +176,8 @@ class Mode:
     kernel_power: bool
     nl80211: bool = False
     storage_board: bool = False
+    bt_stack: bool = False
+    bluetooth: bool = False
 
     @property
     def wcn_board(self):
@@ -566,6 +576,9 @@ def _check_dtb_nodes(tree, mode):
                 continue
             node = _node(tree, path)
             _require_compatible(node, compatible_name)
+            if mode.bluetooth and path in (bluetooth739.UART, bluetooth739.UART+'/bluetooth'):
+                _require_enabled(node, 'WCN3990 Bluetooth')
+                continue
             if node.enabled:
                 _fail(f'DTB node {path}: 7.3.9 offline RAM must leave it disabled')
         refgen = _node(tree, '/soc@0/regulator@ff1000')
@@ -724,6 +737,9 @@ def load_plan(mode, groups=None):
                 add('group:' + group, 'modules/' + module + '.ko', module)
     if mode.desktop:
         add('ui', 'uinput.ko', 'uinput')
+    if mode.bt_stack:
+        for name in bluetooth739.names(mode.bluetooth):
+            add('bluetooth', 'modules/'+name+'.ko', name)
     if mode.nl80211:
         for name in ('rfkill', 'cfg80211'):
             add('control', name+'.ko', name)
@@ -805,10 +821,18 @@ def verify_modules(mode, tree, values, files, groups=None):
 
 
 def verify(*, release, dtb, image=None, config=None, tree, records=(),
-           info=None, ams=False, panel_state=False, haptics=False, kernel_power=False, nl80211=False):
+           info=None, ams=False, panel_state=False, haptics=False, kernel_power=False, nl80211=False,
+           bt_stack=False, bluetooth=False):
     """Run the shared L1 board check on verified image inputs."""
     mode = mode_for(release, info, ams=ams, panel_state=panel_state,
                     haptics=haptics, kernel_power=kernel_power, nl80211=nl80211)
+    if bt_stack or bluetooth:
+        if not (bt_stack and release == linux739.RELEASE and mode.desktop and not (mode.resident or nl80211)
+                and (not mode.wcn or mode.wcn == 'online') and (not bluetooth or mode.wcn == 'online')):
+            _fail('Bluetooth requires the isolated RAM network group')
+        if bluetooth:
+            bluetooth739.uart(dtb, undo=True)
+        mode = replace(mode, bt_stack=True, bluetooth=bluetooth)
     if (release == linux739.RELEASE and not mode.wcn and dtb is not None and
             sha(dtb) == wcn739.KERNEL['panel_dtb']):
         if mode.desktop and not (info.get('storage_survey') and info.get('boot_audit')):
@@ -826,6 +850,12 @@ def verify(*, release, dtb, image=None, config=None, tree, records=(),
     tree_nodes = fdt.parse(dtb)
     _check_dtb_nodes(tree_nodes, mode)
     files = _available(tree, records)
+    if mode.bluetooth and any(values.get(k) != 'y' for k in
+                              ('SERIAL_QCOM_GENI', 'BT_HCIUART_SERDEV', 'BT_HCIUART_QCA')):
+        _fail('missing QCA UART configuration')
+    for name, _, digest in bluetooth739.FIRMWARE.values():
+        if (name in files) != mode.bluetooth or (mode.bluetooth and sha(files[name]) != digest):
+            _fail('unexpected Bluetooth firmware '+name)
     _check_firmware(mode, files)
     groups = expected_groups(mode)
     _check_group_files(mode, tree, groups)

@@ -9,7 +9,7 @@ import subprocess
 from shared import cross
 from adapters.graphics import bridge
 from adapters.graphics.bridge import EGL_TARGET, RUST_TARGET, gles_env
-from image import require
+from image import require, sha
 from tools.host.elf import elf_reports
 
 SRC = Path(__file__).resolve().parent
@@ -23,7 +23,7 @@ def rustc():
     return compiler
 
 
-def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False):
+def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, networks=False, bluetooth=False, setup=False, fresh=False, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False):
     """Build from scratch. The link cache hashes this archive like any other input."""
     if name in ('egl', 'gles'):
         return bridge.library(scratch, rustc(), name, target)
@@ -36,6 +36,11 @@ def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=
                     '-Dwarnings', '-Cpanic=abort', '-Copt-level=2', '-Ccodegen-units=1', '-Clto=fat',
                     '--remap-path-prefix='+str(SRC)+'=ports/fajita',
                     *(['--target', target] if target else []),
+                    *(['--cfg', 'pr13_upstart'] if upstart else []),
+                    *(['--cfg', 'pr13_networks'] if networks else []),
+                    *(['--cfg', 'pr13_bluetooth'] if bluetooth else []),
+                    *(['--cfg', 'pr13_setup'] if setup else []),
+                    *(['--cfg', 'pr13_fresh'] if fresh else []),
                     *(['--cfg', 'activation'] if activation or online else []),
                     *(['--cfg', 'online'] if online else []),
                     *(['--cfg', 'voice'] if voice else []),
@@ -46,7 +51,7 @@ def rust_library(scratch, name, *, target=RUST_TARGET, activation=False, online=
                     *(['--cfg', 'mobile'] if mobile else []),
                     *(['--cfg', 'daily'] if daily else []),
                     *(['--cfg', 'mobile_live'] if live_ms or (daily and mobile) else []),
-                    *(['-Crelocation-model=pic'] if name == 'camera' else []),
+                    *(['-Crelocation-model=pic'] if name in ('camera', 'qmkeys', 'uim') else []),
                     SRC/name/'lib.rs', '-o', output], check=True,
                    env=env)
     return output
@@ -202,19 +207,25 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         import launcher
         # The booster loads Qt before dispatch. Select the default device
         # query once from the whole image, independently of its clients.
-        position = []
-        if launcher.no_position_device(tree):
-            obj = scratch/'position.o'
+        trace = '-DPR13_UPSTART=1' in flags and '-DPROBE_MEDIA=1' in flags
+        positioning = launcher.no_position_device(tree)
+        objects = []
+        for name, selected in (('position', positioning), ('gallery', trace), ('memnotify', '-DPR13_SETUP=1' in flags)):
+            if not selected:
+                continue
+            obj = scratch/(name+'.o')
             subprocess.run([rustc(), '--edition=2024', '--target', EGL_TARGET, '--crate-type=lib',
                             '--emit=obj', '-Dwarnings', '-Cpanic=abort', '-Copt-level=s', '-Crelocation-model=pic',
                             '--remap-path-prefix='+str(SRC)+'=ports/fajita',
-                            SRC/'position.rs', '-o', obj], check=True)
-            position.append(obj)
+                            SRC/(name+'.rs'), '-o', obj], check=True)
+            objects.append(obj)
         compile_one(launcher.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
-                    '-Wl,-soname,libfajita-session.so', *flags, SRC/'launcher-compat.c', *position,
+                    '-Wl,-soname,libfajita-session.so', *flags, SRC/'launcher-compat.c', *objects,
+                    *(libraries('lib/librt.so.1') if trace else []),
+                    *(libraries('lib/libpthread.so.0') if '-DPR13_SETUP=1' in flags else []),
                     *libraries('lib/libcreds.so.2', 'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
-        require((launcher.POSITION_FACTORY in tree.resolve(launcher.ADAPTER)) == bool(position),
+        require((launcher.POSITION_FACTORY in tree.resolve(launcher.ADAPTER)) == positioning,
                 'unexpected Qt default positioning adapter')
         import xsession
         compile_one(xsession.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
@@ -280,6 +291,44 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                         'lib/libgconf-2.so.4', 'lib/libgobject-2.0.so.0',
                                         'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libdl.so.2',
                                         'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        if '-DPR13_UPSTART=1' in flags:
+            compile_one('usr/lib/libfajita-ohm-event.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                        '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
+                        '-Wl,-soname,libfajita-ohm-event.so', SRC/'ohm-event.c',
+                        *libraries('lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+            compile_one('usr/lib/libfajita-lock-orientation.so', *arm32[:4], '-fPIC', '-shared',
+                        '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,-s',
+                        '-Wl,-soname,libfajita-lock-orientation.so', SRC/'lock-orientation.c',
+                        *libraries('lib/libmeegotouchcore.so.0'))
+            if '-DWCN739_ONLINE=1' in flags:
+                uim = rust_library(scratch, 'uim', target=EGL_TARGET)
+                # Linker arguments enter the compiler cache key verbatim.
+                script = (b'GLIBC_2.4 { global: dlopen; socket; bind; };\n'
+                          b'UIM_1 { global: pn_route_subscribe; pn_route_unsubscribe; '
+                          b'isi_sim_*; sim_get_status; isi_csnet_init; isi_csnet_cleanup; local: *; };\n')
+                exports = scratch/('uim-'+sha(script)+'.exports')
+                exports.write_bytes(script)
+                compile_one('usr/lib/libfajita-uim.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                            '-ftls-model=initial-exec',
+                            '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,--gc-sections,-s',
+                            '-Wl,-soname,libfajita-uim.so,--version-script='+str(exports), SRC/'uim.c', uim,
+                            *libraries('lib/libglib-2.0.so.0', 'lib/libdl.so.2', 'lib/librt.so.1',
+                                       'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+                script = b'SSC_1 { global: isi_poll; local: *; };\n'
+                exports = scratch/('ssc-'+sha(script)+'.exports')
+                exports.write_bytes(script)
+                compile_one('usr/lib/libfajita-ssc.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
+                            '-DFAJITA_SSC', '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,--gc-sections,-s',
+                            '-Wl,-soname,libfajita-ssc.so,--version-script='+str(exports), SRC/'uim.c', uim,
+                            *libraries('lib/libdl.so.2', 'lib/librt.so.1', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+            client = rust_library(scratch, 'qmkeys', target=EGL_TARGET)
+            obj = qt_object(touch_sysroot, 'qmkeys', '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE',
+                            *[f for f in flags if f == '-DPR13_POLICY_RECOVERY=1'])
+            compile_one('usr/lib/libfajita-qmkeys.so', *arm32[:4], '-shared',
+                        '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,--gc-sections,-s',
+                        '-Wl,-soname,libfajita-qmkeys.so,--exclude-libs,ALL', obj, client,
+                        *libraries('lib/libQtNetwork.so.4', 'lib/libQtCore.so.4', 'lib/libstdc++.so.6',
+                                   'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         obj = qt_object(touch_sysroot, 'video-query', '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE')
         compile_one('usr/lib/libfajita-query.so', *arm32[:4], '-shared',
                     '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,-soname,libfajita-query.so',
@@ -392,12 +441,22 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         *libraries(*libs, 'lib/libcellular-qt.so.1', 'lib/libcontextprovider.so.0',
                                    'lib/libcontextsubscriber.so.0', 'lib/libdbus-1.so.3', 'lib/libQtDBus.so.4',
                                    'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        if '-DPR13_UPSTART=1' in flags:
+            bus_flags.append('-DPR13_UPSTART=1')
+            bus_flags.extend(f for f in flags if f in ('-DPR13_NETWORKS=1', '-DPR13_BLUETOOTH=1', '-DPR13_SETUP=1', '-DPR13_FRESH=1'))
+            if '-DWCN739_ONLINE=1' in flags:
+                bus_flags.append('-DWCN739_ONLINE=1')
+        if trace:
+            bus_flags.append('-DGALLERY_TRACE=1')
         obj = qt_object(touch_sysroot, 'bus-check', '-fno-pie', '-fno-use-cxa-atexit',
                         '-isystem', inc/'dbus-1.0', *bus_flags)
         compile_one('bin/bus-check', *arm32, obj,
+                    *(libraries('lib/libX11.so.6', 'lib/libcellular-qt.so.1')
+                      if '-DWCN739_ONLINE=1' in bus_flags else []),
+                    *(libraries('lib/librt.so.1') if trace else []),
                     *(libraries('lib/libnl.so.1', 'lib/libcontextsubscriber.so.0')
                       if '-DPROBE_CONNECTIVITY=1' in bus_flags else
-                      libraries('lib/libcontextsubscriber.so.0') if '-DWCN739_SETTINGS_CHECK=1' in bus_flags else []),
+                      libraries('lib/libcontextsubscriber.so.0') if '-DWCN739_SETTINGS_CHECK=1' in bus_flags or '-DPR13_UPSTART=1' in bus_flags else []),
                     *libraries('lib/libdbus-1.so.3', 'lib/libQtDBus.so.4', 'lib/libQtCore.so.4',
                                'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DDESKTOP_CHECK=1' in flags:
@@ -437,11 +496,32 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                'lib/libgobject-2.0.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
     # PID 1 uses the same process placement and weights as the display governor.
     # Its static link discards unrelated sections, including the display ABI.
-    scanout = rust_library(scratch, 'scanout')
+    scanout = rust_library(scratch, 'scanout', upstart='-DPR13_UPSTART=1' in flags)
+
+    def media_entries():
+        from core.pr13.media_actions import mounts
+        return '-DPR13_ENTRIES='+','.join(f'"/{path}"' for path in mounts('-DPROBE_MEDIA=1' in flags))
+
     for source, dest in native:
         opts = init_flags if dest == 'init' else ()
+        native_libs = [scanout] if dest == 'init' else []
+        if dest == 'init' and '-DPR13_UPSTART=1' in flags:
+            networks = '-DPR13_NETWORKS=1' in flags
+            native_libs.append(rust_library(scratch, 'upstart', networks=networks,
+                                            setup='-DPR13_SETUP=1' in flags, fresh='-DPR13_FRESH=1' in flags,
+                                            bluetooth='-DPR13_BLUETOOTH=1' in flags))
+            import upstart
+            if '-DPR13_MEDIA=1' in flags:
+                opts = (*opts, media_entries())
+            slots = upstart.HAL_JOBS | upstart.FEEDBACK | upstart.ANIMATION | upstart.NETWORK_JOBS
+            enabled = [(n not in upstart.FEEDBACK or '-DWITH_FEEDBACK=1' in flags)
+                       and (n not in upstart.NETWORK_JOBS or networks) for n in slots]
+            opts = (*opts, '-DUPSTART_NAMES='+','.join(
+                f'"{n}"' if on else '""' for n, on in zip(slots, enabled, strict=True)),
+                '-DUPSTART_PROGRAMS='+','.join(
+                f'"{p}"' if on else '""' for (_, p), on in zip(slots.values(), enabled, strict=True)))
         compile_one(dest, *arm64, *flags, *opts, '-static', '-Wl,--gc-sections,-s', start, init,
-                    SRC/source, *([scanout] if dest == 'init' else []), musl/'lib'/'libc.a', builtins, fini)
+                    SRC/source, *native_libs, musl/'lib'/'libc.a', builtins, fini)
     if '-DWITH_HARDWARE=1' in flags:
         kernels = ['scale']
         if '-DWITH_RETAIL_UI=1' in flags:
@@ -529,18 +609,29 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 online = cellular or voice or ims or '-DWCN739_ONLINE=1' in flags
                 if activation or online or '-DWCN739_BASEBAND=1' in flags:
                     adapter = [rust_library(scratch, 'baseband', activation=activation, online=online, data=cellular,
+                                            upstart='-DPR13_UPSTART=1' in flags,
                                             voice=voice, ims=ims or voice, phone=phone, inbound=inbound,
                                             mobile='-DWCN739_MOBILE=1' in flags, live_ms=live_ms, daily=daily)]
                 elif any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
                     adapter = [rust_library(scratch, 'wcn739')]
             if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:
+                if any(f.startswith('-DPR13_LAYER_SECONDS=') for f in flags):
+                    adapter = [rust_library(scratch, 'retail_layer')]
+                    if '-DPR13_MEDIA=1' in flags:
+                        opts.append(media_entries())
                 from retail_ui import desktop_files
                 from startup_audio import DECODER
                 if '-DWCN739_MOBILE=1' in flags:
                     from hardware import MOBILE_RAW
                     opts.append(f'-DMOBILE_RAW={MOBILE_RAW}')
-                paths = desktop_files(station_rom='-DWCN739_RESIDENT=1' in flags) | DECODER
-                require(all(re.fullmatch(r'[a-zA-Z0-9_./-]+', n) for n in paths), 'unexpected pack path')
+                setup = '-DPR13_SETUP=1' in flags
+                if setup:
+                    from core.pr13 import first_use
+                    opts.append(f'-DSETUP_EXTRA={first_use.EXTRA_BYTES}')
+                paths = desktop_files(setup=setup, station_rom='-DWCN739_RESIDENT=1' in flags,
+                                      upstart_feedback='-DPR13_UPSTART=1' in flags and
+                                      ('-DWITH_FEEDBACK=1' in flags or '-DPR13_NETWORKS=1' in flags)) | DECODER
+                require(all(re.fullmatch(r'[a-zA-Z0-9_./+-]+', n) for n in paths), 'unexpected pack path')
                 opts.append('-DRETAIL_FILES='+','.join(f'"/{name}"' for name in paths))
             compile_one('bin/'+source, *arm64, *flags, *opts, '-Wl,-no-pie,--allow-shlib-undefined',
                         '-Wl,--dynamic-linker=/lib/ld-musl-aarch64.so.1', start, init, SRC/(source+'.c'),
@@ -659,6 +750,34 @@ def check_elf(tree):
             todo.append('sbin/mce')
         if name.startswith('lib/dsme/'):
             todo.extend(('sbin/dsme-server', 'lib/dsme/dbusproxy.so'))
+        if name == 'usr/lib/devicelock/liblockui.so':
+            # Only devicelockd has this additional object in its loader scope.
+            adapter = 'usr/lib/libfajita-lock-orientation.so'
+            slot = '_ZN10LockWindow19setOrientationAngleEN1M16OrientationAngleE'
+            base = '_ZN7MWindow19setOrientationAngleEN1M16OrientationAngleE'
+            require(adapter in defs and defs[adapter][0] == arch == 1 and
+                    slot in defs[name][2] and slot in defs[adapter][3] and base in defs[adapter][2] and
+                    b'/usr/lib/libfajita-lock-orientation.so' in tree.resolve('init'),
+                    'missing device lock orientation binding')
+            todo.append(adapter)
+        if name in ('usr/lib/csd/plugins/libcsd-csnet.so', 'usr/lib/csd/plugins/libcsd-sim1.so'):
+            todo.append('usr/sbin/csd')
+            if name.endswith('/libcsd-csnet.so') and 'usr/lib/libfajita-ssc.so' in defs:
+                ssc = defs['usr/lib/libfajita-ssc.so']
+                uim = defs['usr/lib/libfajita-uim.so']
+                net = {'isi_csnet_init', 'isi_csnet_cleanup'}
+                require(ssc[0] == uim[0] == arch == 1 and 'isi_poll' in defs['usr/sbin/sscd'][2] and
+                        'isi_poll' in ssc[3] and
+                        net | {'isi_csnet_notify_ISI_CSNET_SIG_CLIENT_READY'} <= set(defs[name][2]) and
+                        {'radio_reset', 'network_start'} <= set(defs[name][3]) and
+                        net | {'socket@GLIBC_2.4', 'bind@GLIBC_2.4'} <= set(uim[3]), 'wrong SSC or CSNet bindings')
+            if name.endswith('/libcsd-sim1.so') and 'usr/lib/libfajita-uim.so' in defs:
+                uim = defs['usr/lib/libfajita-uim.so']
+                hooks = {'pn_route_subscribe', 'pn_route_unsubscribe', 'isi_sim_init', 'isi_sim_get_callbacks',
+                         'isi_sim_start', 'isi_sim_stop', 'isi_sim_cleanup', 'sim_get_status'}
+                require(uim[0] == arch == 1 and hooks <= set(defs[name][2]) and hooks <= set(uim[3]) and
+                        'cmt_route_status' in defs[name][3] and 'dlopen@GLIBC_2.4' in uim[3] and
+                        'dlopen@GLIBC_2.4' in defs['usr/sbin/csd'][2], 'wrong UIM driver bindings')
         # The policy daemon exports the OHM API to its modules.
         if name.startswith('usr/lib/ohm/') or name == 'usr/lib/prolog/extensions/fact.so':
             todo.append('usr/sbin/ohmd')

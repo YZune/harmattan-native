@@ -9,6 +9,7 @@ import frame_time
 import image_store
 import layout
 import linux739
+import bluetooth739
 import camera739
 import moduleinfo
 import retail_ui
@@ -26,6 +27,13 @@ MAX_RAW = 160 * 1024**2
 # The bank and its 4 KiB header remain the limit for all resident packages.
 RAM_DESKTOP_WIRE = 144 << 20
 DESKTOP_RAW = 320 << 20
+
+
+def setup_bytes(setup):
+    from core.pr13 import first_use
+    return first_use.EXTRA_BYTES if setup else 0
+
+
 # Only the temporary combined driver image unpacks both the mobile TLS
 # stack and WCN3990. Wire and resident bank limits remain unchanged.
 MOBILE_RAW = DESKTOP_RAW + (4 << 20)
@@ -312,10 +320,15 @@ def descriptor(wire, records):
     return data.encode('ascii')
 
 
-def desktop_resources(tree, sources, *, game=True):
+def desktop_resource_dirs(game, setup):
+    dirs = GAME_RESOURCE_DIRS if game else RESOURCE_DIRS
+    return dirs + ('usr/share/swipe-tutorial/images/',) if setup else dirs
+
+
+def desktop_resources(tree, sources, *, game=True, setup=None):
     """Move only original regular data files. Keep the pre-loader MPI logo local."""
     result = {}
-    dirs = GAME_RESOURCE_DIRS if game else RESOURCE_DIRS
+    dirs = desktop_resource_dirs(game, setup)
     for name in sorted(sources):
         if name.startswith(dirs) and name not in retail_ui.DESKTOP_FILES:
             item = tree.rows[name]
@@ -326,10 +339,10 @@ def desktop_resources(tree, sources, *, game=True):
     return result
 
 
-def check_resources(tree, resources, sources, *, game=False):
+def check_resources(tree, resources, sources, *, game=False, setup=None):
     """Only the initramfs supplies paths. The payload is a flat stream of file contents."""
     require(isinstance(resources, dict) and resources, 'empty resource list')
-    dirs = GAME_RESOURCE_DIRS if game else RESOURCE_DIRS
+    dirs = desktop_resource_dirs(game, setup)
     for name, pin in resources.items():
         parent = name.rpartition('/')[0]
         require(name.startswith(dirs) and valid_name(name) and len(name) <= 254 and
@@ -370,7 +383,8 @@ def desktop_gzip(raw, limit):
 def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=False,
          modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False,
          resident=False, mcompositor=False, cache=None, resources=None, wcn=None, nl80211=False, web=False,
-         interactive=False, write_product=image_store.write_product):
+         interactive=False, upstart_feedback=False, setup=None, bt_stack=False, bluetooth=False,
+         write_product=image_store.write_product):
     require(bool(mcompositor) == bool(retail), 'invalid compositor pack')
     require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
     if retail:
@@ -400,8 +414,11 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     if retail:
         if 'etc/modules.camera' in tree.rows:
             selected.extend(camera739.paths(True))
+        if bt_stack:
+            selected.extend(bluetooth739.files(bluetooth))
         selected.extend(sensors.PACK)
-        selected.extend(retail_ui.desktop_files(station_rom=resident and wcn == 'station'))
+        selected.extend(retail_ui.desktop_files(station_rom=resident and wcn == 'station',
+                                                upstart_feedback=upstart_feedback, setup=setup))
         selected.extend(startup_audio.DECODER)
     if mcompositor:
         import compositor
@@ -411,7 +428,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     raw = b''.join(data for _, data in records)
     limit = rom.MAX_WIRE if resident else RAM_DESKTOP_WIRE if retail else MAX_WIRE
     raw_limit = MOBILE_RAW if wcn in wcn739.CELLULAR_WLAN else DESKTOP_RAW if retail else MAX_RAW
-    require(0 < len(raw) <= raw_limit, 'hardware pack too large')
+    require(0 < len(raw) <= raw_limit + setup_bytes(setup), 'hardware pack too large')
     if resident and wcn:
         wire = resident_xz.compress(raw, limit)
     elif retail:
@@ -554,7 +571,7 @@ def launch_mode(meta):
     stage = wcn739.paired_stage(info)
     if stage:
         require(linux739.kernel_identity(meta) == (linux739.RELEASE, wcn739.board_for(meta)['vmlinuz'],
-                wcn739.KERNEL['panel_dtb']) and meta.get('mode') == 'panel', 'wrong WCN739 launch')
+                wcn739.panel_for(meta)) and meta.get('mode') == 'panel', 'wrong WCN739 launch')
         return 'wcn-'+stage
     if meta.get('rescue_copy'):
         require(info.get('boot_audit') is True and info.get('storage_survey') is True and
@@ -578,10 +595,10 @@ def launch_mode(meta):
 
 
 def verify(tree, folder, info, pins, *, standalone=False, resources=None, sources=None,
-           board_check=None, game=False, archived_graphics=False):
+           board_check=None, game=False, archived_graphics=False, upstart_feedback=False, setup=None):
     if resources is not None:
         require(info and info.get('mcompositor') and sources, 'resources require the original desktop')
-        check_resources(tree, resources, sources, game=game)
+        check_resources(tree, resources, sources, game=game, setup=setup)
     init = tree.resolve('init')
     if info is None:
         require(BOOT not in tree.rows and b'/bin/load-pack' not in init and
@@ -876,6 +893,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     if not embedded:
         wire = wire_bytes(folder, info)
         limit = MOBILE_RAW if stage in wcn739.CELLULAR_WLAN else DESKTOP_RAW if info.get('desktop') else MAX_RAW
+        limit += setup_bytes(setup)
         if wcn739.resident(info):
             raw = resident_xz.decompress(wire, limit)
         else:
@@ -920,6 +938,14 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             require(path not in tree.rows, 'duplicate camera driver')
             records.append((path, camera739.checked(name, raw[offset:offset+length])))
             offset += length
+    if board_check and board_check.get('bt_stack'):
+        require(info.get('desktop') and not embedded, 'invalid Bluetooth extension')
+        for name, (size, digest) in bluetooth739.files(board_check.get('bluetooth')).items():
+            data = raw[offset:offset+size]
+            require(name not in tree.rows and len(data) == size and sha(data) == digest,
+                    'wrong Bluetooth input '+name)
+            records.append((name, data))
+            offset += size
     if info.get('desktop'):
         require(not embedded and sensors.registry(tree) == pins['registry'] and
                 tree.resolve('etc/modules.sensors') == sensors.MODULES and
@@ -940,7 +966,8 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
         if info.get('desktop'):
             # Earlier captures either omitted the game or carried its code
             # in the boot archive. Their pack order remains verifiable.
-            files = (retail_ui.desktop_files(station_rom=on_device) if game and angrybirds.BINARY not in tree.rows
+            files = (retail_ui.desktop_files(station_rom=on_device, upstart_feedback=upstart_feedback, setup=setup)
+                     if game and angrybirds.BINARY not in tree.rows
                      else retail_ui.LEGACY_DESKTOP_FILES) | startup_audio.DECODER
         for name, pin in files.items():
             data = raw[offset:offset+pin['size']]
@@ -1019,7 +1046,7 @@ def verify_station_preview(text):
             'unexpected radio activity in ROM rehearsal')
 
 
-def observations(text, info, updates, *, expired_scan=False):
+def observations(text, info, updates, *, expired_scan=False, early_cell=False):
     """Return separate evidence levels. A successful write cannot tell us what a person heard."""
     header = f'HARDWARE session={info["seconds"]} wifi={int(info["wifi"])}'
     require(text.splitlines().count(header) == 1 and text.count('\nPACK ready\n') == 1 and
@@ -1188,7 +1215,7 @@ def observations(text, info, updates, *, expired_scan=False):
                         'insufficient time online during public checks')
                 result.update(wcn_station.web_results(text, info['seconds']))
     elif check:
-        result.update(check_modem_report(text, check, info['seconds'], measured=info.get('host_recheck'),
+        result.update(check_modem_report(text, check, info['seconds'], early_cell=early_cell, measured=info.get('host_recheck'),
                                          causes=info.get('baseband_causes', False), gw=info.get('baseband_gw', False),
                                          rf=info.get('baseband_rf', False)))
     elif driver:
@@ -1314,7 +1341,7 @@ def check_kernel_log(text, mode):
             raise ModemCheckError('unexpected kernel event in '+mode+' test: '+row[1])
 
 
-def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False, gw=False, rf=False):
+def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False, gw=False, rf=False, early_cell=False):
     if seconds is None:
         seconds = MODEM_SECONDS.get(mode)
     local = mode == 'services'
@@ -1333,12 +1360,21 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
                 'missing or mixed WCN739 service banner')
         require(mode in wcn739.CELLULAR_WLAN or not re.search(r'^WLAN', text, re.M), 'unexpected WLAN activity')
         before = text.partition('\nMODEM host_check=1\n')[0]
-        require(all(s in before for s in ('\nEXIT music-check=0\n', '\nCONTROLS ready=1\n',
+        # The dedicated Upstart image starts during HAL initialization.
+        # Keep every desktop and audio check, now after the radio handshake.
+        desktop = before
+        if early_cell:
+            require(mode == 'online' and '\nUP end=session\n' not in before and
+                    all(tag in before for tag in ('\nCONTROLS ready=1\n', '\nPACK result=0\n',
+                        '\nDSP running=1 card=1 control=1 pd=1 tftp=1\n')) and
+                    '\nTRANSITION ' in text, 'wrong early modem startup')
+            desktop = text
+        require(all(s in desktop for s in ('\nEXIT music-check=0\n', '\nCONTROLS ready=1\n',
                 '\nDSP running=1 card=1 control=1 pd=1 tftp=1\n', '\nWM observer=1 composite=0.4\n',
                 '\nGPU device=630 backend=turnip compare=exact\n', '\nAUDIO pcm=2 rate=48000 ')),
                 'incomplete WCN739 startup')
-        require((mode == 'daily' or '\nGLES swaps=10 ' in before and '\nWCN739 settings=1\n' in before) and
-                '\nOWNER Swipe pid=' in before and (mode not in wcn739.MODEM_ONLY or live or mode == 'incoming' or '\nCONTACT ' not in text),
+        require((mode == 'daily' or '\nGLES swaps=10 ' in desktop and '\nWCN739 settings=1\n' in desktop) and
+                '\nOWNER Swipe pid=' in desktop and (mode not in wcn739.MODEM_ONLY or live or mode == 'incoming' or '\nCONTACT ' not in text),
                 'wrong 7.3.9 desktop startup')
     else:
         require(modem_duration(mode, seconds) and re.findall(r'^MODEM_TEST (.*)$', text, re.M) == ['mode='+mode]
@@ -1382,13 +1418,18 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
         minimum = 120000 if local else (seconds-60)*1000 if mode in HOST_CHECKS or dedicated else 30000
     require(events[:len(expected)] == expected and
             re.search(r'^AUDIO pcm=2 rate=48000 frames=[1-9]\d* drained=[1-9]\d*$',
-                      text.partition('\n'+modem)[0], re.M), 'incomplete modem check or missing audio drain')
+                      text if early_cell else text.partition('\n'+modem)[0], re.M),
+            'incomplete modem check or missing audio drain')
     times = []
     for line in events[len(expected):]:
         match = re.fullmatch(sample, line)
         require(match, 'unexpected modem state or WLAN activity')
         times.append(int(match[1]))
-    check_monitor(times, minimum, seconds)
+    origin = 0
+    if early_cell:
+        import baseband
+        origin = baseband.desktop_origin(text.encode())
+    check_monitor(times, minimum, seconds, origin=origin)
     result = dict(modem_check=mode, modem_powered=dedicated or mode in POWER_CHECKS, modem_observed_ms=times[-1])
     if mode in wcn739.OBSERVERS:
         import baseband
@@ -1419,8 +1460,8 @@ def check_modem_report(text, mode, seconds=None, *, measured=False, causes=False
     return result
 
 
-def check_monitor(times, minimum, seconds):
-    require(times and times[0] == 0 and minimum <= times[-1] <= seconds*1000 and
+def check_monitor(times, minimum, seconds, *, origin=0):
+    require(times and times[0] == 0 and minimum <= times[-1]-origin <= seconds*1000 and
             all(10000 <= b-a <= 15000 for a, b in zip(times, times[1:])), 'incomplete radio monitoring')
 
 

@@ -70,8 +70,11 @@ impl Write for Line {
     }
 }
 
-const CHANNELS: usize =
-    2 + 2 * cfg!(daily) as usize + cfg!(mobile) as usize + 3 * cfg!(ims) as usize;
+const CHANNELS: usize = 2
+    + cfg!(pr13_upstart) as usize
+    + 2 * cfg!(daily) as usize
+    + cfg!(mobile) as usize
+    + 3 * cfg!(ims) as usize;
 struct Sockets([i32; CHANNELS]);
 
 impl Io for Sockets {
@@ -165,6 +168,70 @@ pub unsafe extern "C" fn baseband_tick(now: i64, local: u32, permit: i32) -> i32
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     // SAFETY: abort this process. PID 1 treats any exit as a radio fault.
     unsafe { abort() }
+}
+
+// Atomically replace one read-only sample in the root-owned RAM directory.
+#[cfg(pr13_upstart)]
+pub struct Uim {
+    published: bool,
+}
+
+#[cfg(pr13_upstart)]
+impl Uim {
+    const PATH: &'static core::ffi::CStr = c"/run/csd-uim";
+
+    pub const fn new() -> Self {
+        Self { published: false }
+    }
+
+    pub fn requested(&self) -> bool {
+        unsafe extern "C" {
+            fn access(path: *const core::ffi::c_char, mode: i32) -> i32;
+        }
+        // SAFETY: fixed path in the private RAM root, created only by PID 1.
+        unsafe { access(c"/run/registration-check".as_ptr(), 0) == 0 }
+    }
+
+    pub fn publish(&mut self, time: i64, state: [u8; 5]) -> Result<()> {
+        unsafe extern "C" {
+            fn open(path: *const core::ffi::c_char, flags: i32, ...) -> i32;
+            fn rename(src: *const core::ffi::c_char, dest: *const core::ffi::c_char) -> i32;
+            fn fchmod(fd: i32, mode: u32) -> i32;
+        }
+        // SAFETY: fixed O_CLOEXEC | O_EXCL | O_CREAT | O_WRONLY file.
+        // Keep it private until the complete timestamp has been written.
+        let temp = c"/run/.csd-uim";
+        let fd = unsafe { open(temp.as_ptr(), 0x800c1, 0o600u32) };
+        if fd < 0 {
+            return Err("uim-open");
+        }
+        let mut data = [0; 13];
+        data[..8].copy_from_slice(&time.to_le_bytes());
+        data[8..].copy_from_slice(&state);
+        let sent = unsafe {
+            write(fd, data.as_ptr(), data.len()) == data.len() as isize && fchmod(fd, 0o444) == 0
+        };
+        if unsafe { close(fd) } != 0
+            || !sent
+            || unsafe { rename(temp.as_ptr(), Self::PATH.as_ptr()) } != 0
+        {
+            return Err("uim-publish");
+        }
+        self.published = true;
+        Ok(())
+    }
+
+    pub fn withdraw(&mut self) -> Result<()> {
+        unsafe extern "C" {
+            fn unlink(path: *const core::ffi::c_char) -> i32;
+        }
+        // SAFETY: only the fixed file created above, never a caller path.
+        if self.published && unsafe { unlink(Self::PATH.as_ptr()) } != 0 {
+            return Err("uim-withdraw");
+        }
+        self.published = false;
+        Ok(())
+    }
 }
 
 #[cfg(any(ims, data))]

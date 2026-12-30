@@ -1,7 +1,12 @@
 /* Expose only the volume keypad under the device name used by PR1.3.
  * The kernel handles ARM32 evdev record sizes and repeat timing. Give no
  * client write access or access to touch, power or the original nodes. */
+#ifdef PR13_UPSTART
+/* Create the replay FIFO in the guest's private /dev, never on a physical keypad. */
+#define GPIO_KEYS "/proc/1/root/dev/input/gpio-keys"
+#else
 #define GPIO_KEYS "/dev/input/gpio-keys"
+#endif
 static pid_t key_pid, policy_pid, context_pid;
 
 static int volume_input(void) {
@@ -54,11 +59,14 @@ static int key_reader_ready(void) {
 }
 
 static void poll_policy(void) {
+#ifndef PR13_UPSTART
     child_status(&key_pid, "qmkeyd2");
     child_status(&policy_pid, "ohmd");
     child_status(&context_pid, "pcfd");
+#endif
 }
 
+#ifndef PR13_UPSTART
 static void start_policy(void) {
     if (volume_input())
         key_pid = launch("/tmp/qmkey.log", (char *[]){"/usr/sbin/qmkeyd2", NULL});
@@ -66,11 +74,16 @@ static void start_policy(void) {
     usleep(150000);
     context_pid = launch("/tmp/pcfd.log", (char *[]){"/usr/sbin/pcfd", NULL});
 }
+#endif
 
 static void sysuid_check(void) {
     process_report(system_ui, "BatteryPlugin", "battery-1.so");
     process_report(system_ui, "BatteryIPC", "libbmeipc.so.0");
     process_report(system_ui, "ScreenLock", "libsysuid-screenlock-nokia.so");
+#ifdef PR13_UPSTART
+    process_report(system_ui, "KeyTransport", "libfajita-qmkeys.so");
+    process_report(system_ui, "KeyClient", "libqmsystem2.so.1");
+#endif
     process_report(system_ui, "VolumeBar", "libsysuid-volume-nokia.so");
     process_report(key_pid, "KeyService", "libQtNetwork.so.4");
     process_report(policy_pid, "Policy", "libohm_resource.so");

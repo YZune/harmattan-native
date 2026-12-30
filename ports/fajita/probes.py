@@ -25,6 +25,8 @@ from image import require, sha
 
 # Final readback time, subsequent shots, expected swipe returns, boosted apps.
 CASES = {
+    'media': (92500, 'photo photo_home next_photo next_home audio audio_home list_first list_second '
+              'list_home audio_again final_home', 5, ('gallery', 'music-suite')),
     'camera': (44700, 'camera_prompt viewfinder viewfinder_again shutter final_home', 1, ('camera-ui',)),
     'video': (54000, 'videos playing_a playing_b final_home', 1, ('video-suite',)),
     'mail': (47000, 'mail mail_accounts final_home', 1, ('fenix', 'accounts-ui')),
@@ -584,6 +586,12 @@ def check_session(session, text, meta):
             pages, modules = CLIENTS[case]
             roles.update(pages)
             clients.update(modules)
+    elif name == 'media':
+        roles.update(photo='gallery', next_photo='gallery', audio='music-suite', audio_again='music-suite',
+                     list_first='music-suite', list_second='music-suite')
+        clients.update(Gallery=desk.CLIENTS['Gallery'], Music=apps.CLIENTS['Music'],
+                       MediaPlayer=('usr/bin/qmafw-dbus-wrapper', 'libqmafw-gst-renderer-plugin.so'),
+                       Parser=('usr/bin/qmafw-dbus-wrapper', 'libtotem-plparser.so.17'))
     elif name == 'camera':
         roles.update(dict.fromkeys(extra.split()[:-1], 'camera-ui'))
         clients.update(Camera=apps.CLIENTS['Camera'],
@@ -638,7 +646,17 @@ def check_session(session, text, meta):
                 'Office'+title.removesuffix('Viewer'): ('usr/bin/office-tools', library),
             }))
     launcher = ui.launcher.check_runtime(text, meta)
+    if name == 'media':
+        import pr13_layer
+        import upstart
+        activation = pr13_layer.gallery_dispatch(text, traced=meta.get('upstart') in upstart.FIFO_MODES)
     launches = launcher['launches']
+    if meta.get('pr13_setup'):
+        require(name == 'feedback' and meta['pr13_setup'] == 'configured', 'unexpected first-use replay')
+        # Two live services, then the original standby queue. Notes must
+        # still be the sole user launch, with its existing 3.9 s budget.
+        dispatch = ('conndlgs', 'applifed.x', 'call-history', 'fenix', 'contacts', 'organiser', 'grob', *dispatch)
+        require(launcher['requests'] == len(dispatch), 'wrong first-use invoker count')
     if name == 'wallpaper':
         # DCP may boost an additional settings page in a separate process.
         require(launches and set(launches) == {ui.DCP}, 'unexpected Settings dispatch')
@@ -756,6 +774,9 @@ def check_session(session, text, meta):
                 control = desk.crop(rgb, 221, 778, 267, 815)
                 expected = '526500851c102063e492a84cee5d5fd70f08d26147596106d94b661895d23f59'
             require(sha(bytes(g > 160 for g in control[1::3])) == expected, 'wrong Camera control '+key)
+        elif name == 'media' and key not in home:
+            import pr13_layer
+            pr13_layer.check_frame(key, rgb)
         elif name == 'history' and key not in home:
             check_history_frame(key, rgb)
         elif roles[key] == 'clock':
@@ -779,6 +800,10 @@ def check_session(session, text, meta):
         require(frames['viewfinder']['background'] != frames['viewfinder_again']['background'],
                 'frozen Camera preview')
         result['capture'] = capture
+    if name == 'media':
+        result['media'] = pr13_layer.check_actions(text)
+        if activation:
+            result['media']['gallery'] = activation
     if name in probe_groups.OFFLINE_ICD:
         result['connectivity'] = connectivity.check_runtime(text, name)
     if name == 'raster':

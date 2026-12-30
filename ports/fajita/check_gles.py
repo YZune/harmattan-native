@@ -140,7 +140,7 @@ def replay_cases(through='full'):
             cases.append(name)
     for name in REPLAY_739:
         # Camera needs its separate hardware pack. Keep targeted replays out of the default matrix.
-        if name in probe_groups.OFFLINE_ICD or name in ('angrybirds', 'terminal', 'camera'):
+        if name in probe_groups.OFFLINE_ICD or name in ('angrybirds', 'terminal', 'camera', 'media'):
             continue
         if name not in covered and name not in probe_groups.GROUPS:
             cases.extend([name] * (4 if name == 'desktop' else 1))

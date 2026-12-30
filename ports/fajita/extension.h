@@ -18,7 +18,11 @@ static pid_t start_hardware_child(const char *path, int input) {
         if (!strcmp(path, "/bin/load-pack"))
             alarm(100);
 #else
+#ifdef PR13_LAYER_SECONDS
+        alarm(input >= 0 ? 100 + PR13_LAYER_SECONDS : LIFETIME);
+#else
         alarm(input >= 0 ? 100 : LIFETIME);
+#endif
 #endif
         execl(path, path, (char *)NULL);
         _exit(127);
@@ -45,12 +49,29 @@ static void start_loaded_hardware(pid_t *service) {
     int fd = open("/run/loaded", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
     if (fd >= 0) {
         close(fd);
+#if defined(PR13_NETWORKS) && !defined(PR13_BLUETOOTH)
+        bluetooth_modules();
+#endif
         *service = start_hardware_child("/bin/hardware", -1);
     }
 }
 
+static void read_hardware_events(void) {
+    if (events[0] > 0) {
+        static struct event_reader input;
+        unsigned char data[1024];
+        ssize_t n = read(events[0], data, sizeof data);
+        for (ssize_t i = 0; i < n; ++i) {
+            const char *line = event_byte(&input, data[i]);
+            if (line)
+                say("%s\n", line);
+        }
+    }
+}
+
 #if defined(FAJITA_LINUX_739) && defined(WITH_USB) && !defined(WITH_RESIDENT) && \
-    !defined(WITH_EMBEDDED) && (defined(WCN739_DAILY) || (defined(UI_CHECK) && !defined(DESKTOP_CHECK)))
+    !defined(WITH_EMBEDDED) && (defined(WCN739_DAILY) || (defined(PR13_SETUP) && defined(WCN739_ONLINE)) || \
+                                (defined(UI_CHECK) && !defined(DESKTOP_CHECK)))
 /* Transfer during panel observation. Only the post-sample poll can start drivers. */
 #define EARLY_UI_PACK 1
 static void request_hardware(void) {
@@ -170,6 +191,9 @@ static void monitor_hardware(void) {
 #endif
 #endif
             pack_deadline = ms() + 100000;
+#ifdef PR13_LAYER_SECONDS
+            pack_deadline += PR13_LAYER_SECONDS * 1000;
+#endif
         }
     }
 #ifdef EARLY_UI_PACK
@@ -197,16 +221,7 @@ static void monitor_hardware(void) {
         }
     }
 #endif
-    if (events[0] > 0) {
-        static struct event_reader input;
-        unsigned char data[1024];
-        ssize_t n = read(events[0], data, sizeof data);
-        for (ssize_t i = 0; i < n; ++i) {
-            const char *line = event_byte(&input, data[i]);
-            if (line)
-                say("%s\n", line);
-        }
-    }
+    read_hardware_events();
     static pid_t music_check;
 #ifndef WITH_RETAIL_UI
     static pid_t check;
@@ -235,6 +250,11 @@ static void monitor_hardware(void) {
      * desktop. This cannot confirm, start or configure any radio. */
     static int panel_check;
     if (!panel_check &&
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+        /* Opening Settings drives the compositor past the tenth swap.
+         * Leave Home visible for the three reception observations. */
+        !access("/run/registration-done", F_OK) &&
+#endif
 #ifdef WCN739_RESIDENT
         !access("/run/wcn-request", F_OK) &&
 #endif

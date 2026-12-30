@@ -2,11 +2,11 @@
 //! NAS Get Signal Info (libqmi 1.36). Only publish a measured serving
 //! LTE RSRP. Other radios and sentinels must not become full bars.
 use crate::qmi;
-#[cfg(any(test, mobile))]
-const REQUEST: [u8; 7] = [0, 12, 0, 0x4f, 0, 0, 0];
+#[cfg(any(test, mobile, pr13_upstart))]
+pub(super) const REQUEST: [u8; 7] = [0, 12, 0, 0x4f, 0, 0, 0];
 
-#[cfg(any(test, mobile))]
-fn bars(reply: &[u8]) -> Option<u8> {
+#[cfg(any(test, mobile, pr13_upstart))]
+pub(super) fn bars(reply: &[u8]) -> Option<u8> {
     let (0, fields) = qmi::decode(reply, &REQUEST)? else {
         return None;
     };
@@ -27,10 +27,12 @@ fn bars(reply: &[u8]) -> Option<u8> {
 
 // Both the measured desktop and IMS diagnostic can use NAS to
 // read the LTE voice domain even if IMSA rejects both status reads.
+#[cfg(any(test, mobile, ims))]
 pub(super) const SYSTEM: [u8; 7] = [0, 14, 0, 0x4d, 0, 0, 0];
 #[cfg(any(test, mobile))]
 const PREFERENCE: [u8; 7] = [0, 15, 0, 0x34, 0, 0, 0];
 
+#[cfg(any(test, mobile, ims))]
 fn numeric(value: Option<&[u8]>) -> Option<u32> {
     Some(u32::from_le_bytes(value?.try_into().ok()?))
 }
@@ -49,6 +51,7 @@ fn preference(reply: &[u8]) -> Option<&'static str> {
     })
 }
 
+#[cfg(any(test, mobile, ims))]
 pub(super) fn voice_info(reply: &[u8]) -> Option<[&'static str; 4]> {
     let (0, f) = qmi::decode(reply, &SYSTEM)? else {
         return None;

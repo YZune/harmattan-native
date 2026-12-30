@@ -168,14 +168,39 @@ def check_log(text, replay):
             require(retired and int(retired[1]) <= 0xffffffff, 'invalid closed X11 window')
 
 
-def check_runtime(text, replay):
+def check_runtime(text, replay, *, recovery=False):
     import retail_ui
     lines = text.splitlines()
-    check_log(text, replay)
     retail_ui.xserver.check_runtime(text)
+    require(lines.count('WM observer=1 composite=0.4') == 1, 'missing desktop observer')
+    retail_ui.client_owners(text, {
+        'Compositor': (PROGRAM, 'libmcompositor.so.1'), 'Swipe': (PROGRAM, Path(SWIPE).name),
+        'Graphics': (PROGRAM, Path(ADAPTER).name), 'Freedreno': (WORKER, 'libgallium-25.2.7.so'),
+        'AppGLHub': (HUB, 'ld-musl-aarch64.so.1'),
+    })
+    started = re.findall(r'^WM start=(\d+) renderer=(\d+) hub=(\d+)$', text, re.M)
+    require(len(started) == text.count('WM start=') == 1 + recovery and
+            all(f'OWNER {name} pid={pid} uid=1000 gid=1000' in lines
+                for name, pid in zip(('Compositor', 'Freedreno', 'AppGLHub'), started[0], strict=True)) and
+            int(started[0][2]) > 1 and len(set(started[0])) == 3,
+            'unmatched compositor processes')
+    result = {}
+    if recovery:
+        # The first renderer must already have presented the live desktop
+        # before the fault. The replacement alone must pass the full replay.
+        epochs = re.split(r'^REJOIN retired=\d+ idle=1$', text, flags=re.M)
+        require(replay and len(epochs) == 2 and all(part.count('WM start=') == 1 for part in epochs),
+                'missing renderer retirement')
+        initial, text = epochs
+        result['before_restart'] = check_epoch(initial, True, initial=True)
+    return result | check_epoch(text, replay)
+
+
+def check_epoch(text, replay, *, initial=False):
+    lines = text.splitlines()
+    check_log(text, replay)
     surfaces = [line for line in lines if line.startswith('EGL surface=')]
     require(lines.count('GLES renderer=FD630 size=854x480 pixel=ok') == 1 and
-            lines.count('WM observer=1 composite=0.4') == 1 and
             lines.count('GLES linear=1 bgra=1') == lines.count('GLES texture_image=1') == 1 and
             'EGL shadow_rows=' not in text and
             'EGL swipe_core=' not in text and 'EGL concurrent_scanout=' not in text and
@@ -196,17 +221,6 @@ def check_runtime(text, replay):
                 lines.count('EGL backed_window=1') == 1 and
                 lines.count('EGL bar_width=854') == 1,
                 'missing live presentation or incomplete portrait textures')
-    retail_ui.client_owners(text, {
-        'Compositor': (PROGRAM, 'libmcompositor.so.1'), 'Swipe': (PROGRAM, Path(SWIPE).name),
-        'Graphics': (PROGRAM, Path(ADAPTER).name), 'Freedreno': (WORKER, 'libgallium-25.2.7.so'),
-        'AppGLHub': (HUB, 'ld-musl-aarch64.so.1'),
-    })
-    started = re.findall(r'^WM start=(\d+) renderer=(\d+) hub=(\d+)$', text, re.M)
-    require(len(started) == 1 and text.count('WM start=') == 1 and
-            all(f'OWNER {name} pid={pid} uid=1000 gid=1000' in lines
-                for name, pid in zip(('Compositor', 'Freedreno', 'AppGLHub'), started[0], strict=True)) and
-            int(started[0][2]) > 1 and len(set(started[0])) == 3,
-            'unmatched compositor processes')
     last = (0, 0, 0, 0)
     for line in lines:
         if not line.startswith('GLES swaps='):
@@ -217,7 +231,7 @@ def check_runtime(text, replay):
         require(values[0] > last[0] and all(x >= y for x, y in zip(values, last, strict=True)),
                 'inconsistent compositor counters')
         last = values
-    require(all(last) and last[0] >= (100 if replay else 10), 'no original GLES composition')
+    require(all(last) and last[0] >= (3 if initial else 100 if replay else 10), 'no original GLES composition')
     return dict(renderer='FD630', pixmap_depths=sorted(int(line.split('=')[1]) for line in transfers),
                 swaps_at_least=last[0], draws_at_least=last[1],
                 uploads_at_least=last[2], programs=last[3])

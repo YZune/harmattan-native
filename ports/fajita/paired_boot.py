@@ -21,6 +21,7 @@ import layout
 import linux739
 import wcn739
 import receiver
+import upstart
 import retail_ui
 import probe_groups
 import sensors
@@ -150,6 +151,11 @@ class PairedPhone:
         scan_receipt = check_driver(self.profile, meta, driver, expired_scan=expired_scan, preflight=preflight)
         connection_receipt = check_connection_source(self.profile, meta, scan, preflight=preflight,
                                                      station_stop=station_stop, connection=connection)
+        if 'pr13_layer' in meta:
+            require(panel_out == build/'status' and host_mode in (None, 'ui-check') and not companion,
+                    'dedicated PR1.3 RAM session required')
+            receipt = build/('ui-check-requested' if host_mode else 'pr13-requested')
+            require(not receipt.exists(), 'this PR1.3 RAM session has already been requested')
         if meta.get('feedback_test'):
             receipt = build/'feedback-requested'
             require(not receipt.exists(), 'this manual haptics test has already been requested')
@@ -207,9 +213,14 @@ class PairedPhone:
                     return self._transfer(build, meta, accepted, panel_out, progress, host_mode, station=frame)
                 finally:
                     frame.close()
+            if 'pr13_layer' in meta:
+                import pr13_layer
+                with (build/pr13_layer.NAME).open('rb') as stream:
+                    layer = pr13_layer.Sender(stream, meta)
+                    return self._transfer(build, meta, accepted, panel_out, progress, host_mode, layer=layer)
             return self._transfer(build, meta, accepted, panel_out, progress, host_mode, companion=companion)
 
-    def _transfer(self, build, meta, accepted, panel_out, progress, host_mode, *, service=None, companion=None, station=None, target=None):
+    def _transfer(self, build, meta, accepted, panel_out, progress, host_mode, *, service=None, companion=None, station=None, target=None, layer=None):
         extra = meta.get('hardware')
         copying = host_mode == 'rescue-copy'
         require(('maintenance' in meta) == (service is not None), 'wrong maintenance transport')
@@ -244,6 +255,10 @@ class PairedPhone:
             require(host_mode == 'ui-check' and wire is not None, 'unpaired RAM clock trials')
             options['trials'] = hot_time.payload(build, meta)
         duration = 360 if service else 1800 if copying else extra['seconds'] if extra else 120
+        if layer is not None:
+            import pr13_layer
+            options['layer'] = layer
+            duration += pr13_layer.SECONDS
         serial, before = self.check()
         print('Matched A/B state, mV', before['battery-voltage'], flush=True)
         with host_work.session(build) as tmp:
@@ -579,6 +594,16 @@ def check_expired_scan(profile, meta, folder, preflight):
 
 def check_target(profile, meta, *, panel=False):
     validate_profile(profile)
+    require(('upstart' in profile) == ('upstart' in meta) and
+            ('upstart' not in meta or (panel and (
+                profile['upstart'] is True and meta['upstart'] is True or
+                profile['upstart'] == meta['upstart'] in upstart.GENERATIONS))),
+            'unpaired Upstart experiment')
+    require(('pr13_sha256' in profile) == ('pr13_layer' in meta), 'unpaired PR1.3 layer')
+    if 'pr13_layer' in meta:
+        import pr13_layer
+        require(panel and pr13_layer.check_mode(meta)['sha256'] == profile['pr13_sha256'],
+                'wrong paired PR1.3 layer')
     desktop = retail_ui.mode(meta)
     require(('companion' in profile) == ('companion' in meta) and
             ('companion' not in meta or (desktop and panel and meta['mode'] == 'panel' and
@@ -842,7 +867,9 @@ def main(argv=None):
     host.add_argument('--wcn-voice-once', action='store_const', const='wcn-voice',
                       dest='host_mode', help='one RAM test call to China Mobile 10086')
     host.add_argument('--wcn-online-once', action='store_const', const='wcn-online',
-                      dest='host_mode', help='one direct RAM boot with primary USIM and one RF online request')
+                      dest='host_mode', help='one direct RAM boot with primary USIM and RF online. '
+                      'The hal-cellular, networks-cellular and networks-bluetooth profiles also request one '
+                      'low power and online cycle to test recovery')
     host.add_argument('--wcn-services-once', action='store_const', const='wcn-services',
                       dest='host_mode', help='one locally confirmed 7.3.9 firmware observation')
     host.add_argument('--wcn-preflight-once', action='store_const', const='wcn-preflight',

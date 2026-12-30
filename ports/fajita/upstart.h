@@ -1,0 +1,743 @@
+/* Paired RAM only. The board PID 1 keeps return and deadline authority.
+ * All D-Bus peers share the original init's PID namespace. Only the board
+ * session worker retains the hardware mounts and the outer proc descriptor. */
+#ifdef PR13_UPSTART
+#if !defined(FAJITA_LINUX_739) || defined(WITH_RESIDENT) || defined(WITH_WIFI)
+#error Upstart requires a dedicated 7.3.9 RAM session
+#elif defined(WITH_RADIO_GUARD)
+#if !defined(WCN739_ONLINE) || defined(WCN739_RMNET) || defined(WCN739_WLAN) || defined(UI_CHECK)
+#error Only the online status panel can pair Upstart with a powered modem
+#endif
+#elif !defined(UI_CHECK) || (!defined(PROBE_HISTORY) && !defined(PROBE_MEDIA) && !defined(PROBE_KEYBOARD) && !defined(PROBE_FEEDBACK))
+#error Upstart requires a dedicated offline replay
+#endif
+#include <sys/un.h>
+static pid_t up_pid;
+static int up_proc = -1;
+static unsigned char up_stack[65536] __attribute__((aligned(16)));
+static const char *const up_programs[] = {UPSTART_PROGRAMS};
+static const char *const up_names[] = {UPSTART_NAMES};
+enum { UP_COUNT = sizeof up_programs / sizeof *up_programs };
+
+static int up_bind(const char *src, const char *dst) {
+    return !mount(src, dst, NULL, MS_BIND, NULL) &&
+           !mount(NULL, dst, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL);
+}
+
+/* One-way propagation for the accelerometer interval and, for media
+ * only, the original read-only entry points. */
+static int up_share_tree(const char *dir) {
+    return !mount(dir, dir, NULL, MS_BIND, NULL) && !mount(NULL, dir, NULL, MS_SHARED, NULL);
+}
+
+#ifdef PR13_MEDIA
+#include <sys/statvfs.h>
+static int up_media(void) {
+    const char *paths[] = {PR13_ENTRIES};
+    size_t count = sizeof paths / sizeof *paths;
+    for (size_t i = 0; i < count; ++i) {
+        char path[256];
+        struct stat a, b;
+        struct statvfs fs;
+        int n = snprintf(path, sizeof path, "/proc/1/root%s", paths[i]);
+        if (n <= 0 || n >= (int)sizeof path || stat(paths[i], &a) || stat(path, &b) ||
+            !S_ISREG(b.st_mode) || !b.st_size || a.st_ino != b.st_ino || a.st_dev != b.st_dev ||
+            statvfs(path, &fs) || !(fs.f_flag & ST_RDONLY))
+            return 0;
+    }
+    say("UP media=%zu ro=1\n", count);
+    return 1;
+}
+#endif
+
+#ifdef PROBE_HISTORY
+/* launcher-compat reads the kernel capacity of each allowed CPU before
+ * confining Phone to a single core. Bind those read-only files only.
+ * The real sysfs directory is closed before starting retail init. */
+static int up_capacity_files(int cpu) {
+    if (cpu < 0 || mkdir("/sys/devices", 0755) || mkdir("/sys/devices/system", 0755) ||
+        mkdir("/sys/devices/system/cpu", 0755))
+        return 0;
+    for (int i = 0; i < 8; ++i) {
+        char from[80], to[80];
+        snprintf(from, sizeof from, "/proc/self/fd/%d/cpu%d/cpu_capacity", cpu, i);
+        snprintf(to, sizeof to, "/sys/devices/system/cpu/cpu%d", i);
+        if (mkdir(to, 0755))
+            return 0;
+        snprintf(to, sizeof to, "/sys/devices/system/cpu/cpu%d/cpu_capacity", i);
+        if (mknod(to, S_IFREG | 0444, 0) || mount(from, to, NULL, MS_BIND, NULL) ||
+            mount(NULL, to, NULL, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOEXEC | MS_NOSUID | MS_NODEV, NULL))
+            return 0;
+    }
+    return !close(cpu);
+}
+#endif
+
+static int up_child(void *unused) {
+    (void)unused;
+#ifdef PROBE_HISTORY
+    int cpu = open("/sys/devices/system/cpu", O_PATH | O_CLOEXEC | O_DIRECTORY);
+#endif
+    if (getpid() != 1 || mount(NULL, "/", NULL, MS_SLAVE|MS_REC, NULL) ||
+        mount("proc", "/proc", "proc", MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL) ||
+        mount("tmpfs", "/sys", "tmpfs", MS_NOSUID|MS_NODEV|MS_NOEXEC, "size=4k") ||
+        mkdir("/sys/class", 0755) || mkdir("/sys/class/backlight", 0755) ||
+        symlink("/run/up-input", "/sys/class/input") ||
+#ifdef PROBE_HISTORY
+        !up_capacity_files(cpu) ||
+#endif
+        mount(NULL, "/sys", NULL, MS_REMOUNT|MS_NOSUID|MS_NODEV|MS_NOEXEC|MS_RDONLY, NULL) ||
+#if defined(PR13_SETUP) && !defined(PR13_FRESH) && !defined(PR13_PENDING)
+        !up_bind("/etc/board-browser.service", "/usr/share/dbus-1/services/com.nokia.browser.service") ||
+        !up_bind("/etc/board-prestart.conf", "/etc/prestart/nokia.conf") ||
+#endif
+        !up_bind("/etc/board-jobs", "/etc/init") || !up_bind("/etc/board-init.conf", "/etc/init.conf"))
+        return 71;
+    int shm = open("/dev/shm", O_DIRECTORY|O_RDONLY|O_CLOEXEC);
+    char shared[64];
+    snprintf(shared, sizeof shared, "/proc/self/fd/%d", shm);
+    if (shm < 0 || mount("tmpfs", "/dev", "tmpfs", MS_NOSUID|MS_NOEXEC, "mode=0755,size=2m") ||
+        mknod("/dev/null", S_IFCHR|0666, makedev(1,3)) || mknod("/dev/zero", S_IFCHR|0666, makedev(1,5)) ||
+        mknod("/dev/random", S_IFCHR|0666, makedev(1,8)) || mknod("/dev/urandom", S_IFCHR|0666, makedev(1,9)) ||
+        chmod("/dev/null", 0666) || chmod("/dev/zero", 0666) || mkdir("/dev/shm", 01777) ||
+        mkdir("/dev/input", 0755) || mknod("/dev/fb0", S_IFREG|0600, 0) ||
+        mount(shared, "/dev/shm", NULL, MS_BIND, NULL))
+        return 72;
+    close(shm);
+    /* Neither the kernel console nor the device log is exposed to the guest. */
+    int dev = open("/dev", O_DIRECTORY|O_RDONLY|O_CLOEXEC);
+    int f = openat(dev, "upstart-log", O_CREAT|O_EXCL|O_WRONLY, 0600);
+    if (f < 0 || dup2(f, 1) < 0 || dup2(f, 2) < 0 ||
+        symlinkat("upstart-log", dev, "console") || symlinkat("upstart-log", dev, "kmsg"))
+        return 73;
+    close(f);
+    close(dev);
+    /* Do not let the desktop inherit a supervisor or transport descriptor. */
+    if (syscall(SYS_close_range, 3u, ~0u, 0))
+        return 73;
+    clearenv();
+    setenv("PATH", "/sbin:/usr/sbin:/usr/bin:/bin", 1);
+    setenv("LANG", "C", 1);
+    execl("/sbin/init", "/sbin/init", "--verbose", (char *)NULL);
+    return 74;
+}
+
+/* Use the original control client and its abstract socket in the same PID view. */
+int up_ctl(const char *what, char *const argv[], char *buf, size_t size, int *child) {
+    int out = open("/run/bootctl", O_RDWR|O_CREAT|O_EXCL|O_CLOEXEC|O_NOFOLLOW, 0600);
+    if (out < 0 || size < 2)
+        return -1;
+    unlink("/run/bootctl");
+    pid_t p = fork();
+    if (!p) {
+        alarm(6);
+        if (dup2(out, 1) < 0 || dup2(out, 2) < 0 || syscall(SYS_close_range, 3u, ~0u, 0))
+            _exit(80);
+        clearenv();
+        setenv("PATH", "/sbin:/usr/sbin:/usr/bin:/bin", 1);
+        setenv("LANG", "C", 1);
+#ifdef PR13_POLICY_RECOVERY
+        if (!strcmp(argv[0], "/usr/bin/qdbus")) {
+            as_user();
+            if (setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
+                _exit(81);
+        }
+#endif
+        execv(argv[0], argv);
+        _exit(84);
+    }
+    int status;
+    int code = p > 1 && waitpid(p, &status, 0) == p && WIFEXITED(status) ? WEXITSTATUS(status) : 86;
+    ssize_t n = pread(out, buf, size - 1, 0);
+    close(out);
+    buf[n > 0 ? n : 0] = 0;
+    if (child)
+        *child = p;
+    if (what)
+        say("UP control=%s rc=%d\n%sUP end=%s\n", what, code, buf, what);
+    return code == 0 && n >= 0 && n < (ssize_t)size - 1 ? (int)n : -1;
+}
+
+/* /proc enumeration and the synchronous Rust observer share this ABI. */
+struct up_owner { int outer, inner; };
+struct up_snapshot { struct up_owner rows[UP_COUNT+1]; };
+_Static_assert(UP_COUNT == 35 && UP_ICD+1 == UP_COUNT, "Upstart PID table size");
+static pid_t up_owners[UP_COUNT];
+static struct up_snapshot up_live;
+extern int up_boot(void), up_desktop(void), up_mode(void), up_sensors(void), up_session(void), up_shutdown(int);
+extern int up_fifo_reader(const void *, size_t);
+extern int up_bus_slot(const void *, size_t);
+extern int up_session_info(int, const char *, const char *, const char *);
+extern int up_record(struct up_snapshot *, size_t, int, int, const void *, size_t, int);
+
+/* An offline recovery diagnostic. Pin the task before checking its executable.
+ * Never fall back to sending a signal by a potentially recycled process ID. */
+int up_fault(int slot, int pid) {
+    const char *program = "/usr/bin/clipboard";
+    if (slot != -1) {
+#ifdef PR13_POLICY_RECOVERY
+        if (slot != UP_TIMED && slot != UP_CONTEXT && slot != UP_KEYS && slot != UP_OHM)
+            return 0;
+        program = up_programs[slot];
+#else
+        return 0;
+#endif
+    }
+    if (pid <= 1)
+        return 0;
+    int fd = syscall(SYS_pidfd_open, pid, 0);
+    if (fd < 0)
+        return 0;
+    char path[64], exe[128] = {0};
+    snprintf(path, sizeof path, "/proc/%d/exe", pid);
+    int ok = readlink(path, exe, sizeof exe-1) > 0 && !strcmp(exe, program) &&
+             !syscall(SYS_pidfd_send_signal, fd, SIGKILL, NULL, 0);
+    close(fd);
+    return ok;
+}
+
+extern int up_peer(int, int, unsigned, unsigned);
+
+/* Exercise only the private ARM32 replay FIFO. No diagnostic client ever
+ * connects to qmkeyd2, including while waiting for the new reader. */
+int up_key_ready(void) {
+    return key_reader_ready();
+}
+
+int up_key_write(int up, int down) {
+#ifdef PR13_POLICY_RECOVERY
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC, &t))
+        return 0;
+    struct arm_key { int sec, usec; unsigned short type, code; int value; };
+    struct arm_key events[] = {
+        {t.tv_sec, t.tv_nsec / 1000, EV_KEY, up ? KEY_VOLUMEUP : KEY_VOLUMEDOWN, down},
+        {t.tv_sec, t.tv_nsec / 1000, EV_SYN, SYN_REPORT, 0}
+    };
+    int fd = open(GPIO_KEYS, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    struct stat st;
+    int ok = !fstat(fd, &st) && S_ISFIFO(st.st_mode) && st.st_uid == 0 && st.st_gid == 1000 &&
+             (st.st_mode & 0777) == 0640 && write(fd, events, sizeof events) == sizeof events;
+    return !close(fd) && ok;
+#else
+    (void)up;
+    (void)down;
+    return 0;
+#endif
+}
+
+int up_key_receipt(int after) {
+#ifdef PR13_POLICY_RECOVERY
+    FILE *log = fopen("/tmp/sysuid.log", "re");
+    if (!log)
+        return 0;
+    static long cursor;
+    char line[256], kind[16];
+    int client, token, peer;
+    if (fseek(log, cursor, SEEK_SET))
+        return fclose(log), 0;
+    say("KEYS sample=%d client=%d peer=%d input=%d\n", after, system_ui, key_pid, key_reader_ready());
+    while (fgets(line, sizeof line, log)) {
+        if (sscanf(line, "KEYLINK %15[a-z] client=%d token=%d peer=%d", kind, &client, &token, &peer) == 4)
+            say("KEYS %s client=%d token=%d peer=%d\n", kind, client, token, peer);
+    }
+    cursor = ftell(log);
+    return !fclose(log) && cursor >= 0;
+#else
+    (void)after;
+    return 0;
+#endif
+}
+
+/* NameHasOwner is passive. Leave the NewSession exchange entirely to the
+ * original session agent, then independently verify the actual PID. */
+int up_playback_present(int poll) {
+#ifdef PR13_POLICY_RECOVERY
+    char answer[96];
+    int len = up_ctl(NULL, (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                     "org.freedesktop.DBus.NameHasOwner", "org.maemo.Playback.Manager", NULL},
+                     answer, sizeof answer, NULL);
+    if (len == 5 && !strcmp(answer, "true\n")) {
+        say("OHM playback=1 polls=%d\n", poll);
+        return 1;
+    }
+    return len == 6 && !strcmp(answer, "false\n") ? 0 : -1;
+#else
+    (void)poll;
+    return -1;
+#endif
+}
+
+int up_policy_return(int slot, const struct up_owner *row) {
+#ifdef PR13_POLICY_RECOVERY
+#ifndef PROBE_KEYBOARD
+#error Service fault injection requires a dedicated offline keyboard replay
+#endif
+    int pid = row->inner;
+    say("POLICY restarted=%s old=%d outer=%d inner=%d parent=%d\n", up_names[slot], up_owners[slot],
+        row->outer, pid, up_pid);
+    if (slot == UP_KEYS) {
+        key_pid = pid;
+        process_report(pid, "RenewedKeys", "libQtNetwork.so.4");
+        return 1;
+    }
+    if (slot == UP_OHM) {
+        policy_pid = pid;
+        process_report(pid, "RenewedOHM", "libohm_resource.so");
+        process_report(pid, "RenewedStartup", "libohm_upstart.so");
+        process_report(pid, "RenewedMedia", "libohm_media.so");
+        return run("Renewed OHM owner",
+                   (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                              "org.freedesktop.DBus.GetConnectionUnixProcessID", "org.freedesktop.ohm", NULL}, NULL)
+            && run("Renewed resource owner",
+                   (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                              "org.freedesktop.DBus.GetConnectionUnixProcessID", "org.maemo.resource.manager", NULL}, NULL)
+            && run("Renewed playback owner",
+                   (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                              "org.freedesktop.DBus.GetConnectionUnixProcessID", "org.maemo.Playback.Manager", NULL}, NULL);
+    }
+    if (slot == UP_TIMED) {
+        timed_pid = pid;
+        process_report(pid, "RenewedTime", "libtimed.so.0");
+        process_report(pid, "RenewedClock", "libfajita-time-device.so");
+    } else {
+        context_pid = pid;
+        process_report(pid, "RenewedContext", "libcontextprovider.so.0");
+    }
+    return run(slot == UP_TIMED ? "Renewed time owner" : "Renewed context owner",
+               (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                          "org.freedesktop.DBus.GetConnectionUnixProcessID",
+                          slot == UP_TIMED ? "com.nokia.time" : "com.nokia.policy.pcfd", NULL}, NULL);
+#else
+    (void)slot;
+    (void)row;
+    return 0;
+#endif
+}
+
+/* Observe the retail event source. Only libohm_upstart emits ohm-running. */
+int up_ohm_owner(void) {
+    char expected[32];
+    process_report(up_owners[UP_OHM], "OHMStartup", "libohm_upstart.so");
+    process_report(up_owners[UP_OHM], "OHMTransport", "libfajita-ohm-event.so");
+    snprintf(expected, sizeof expected, "%d\n", up_owners[UP_OHM]);
+    return run("OHM owner", (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus",
+               "/org/freedesktop/DBus", "org.freedesktop.DBus.GetConnectionUnixProcessID",
+               "org.freedesktop.ohm", NULL}, expected);
+}
+
+size_t up_count(void) {
+#ifdef WITH_FEEDBACK
+    return UP_PLAYER;
+#else
+    return UP_IMM;
+#endif
+}
+
+void up_player(const struct up_snapshot *s) {
+    /* Observe the actual children at Home prestart. No one-shot board
+     * connection is needed to launch or restart these three jobs. */
+    timed_pid = s->rows[UP_TIMED].inner;
+    context_pid = s->rows[UP_CONTEXT].inner;
+    key_pid = s->rows[UP_KEYS].inner;
+    int reader = s->rows[UP_FIFO].inner;
+    char input[64];
+    struct stat pipe, actual;
+    snprintf(input, sizeof input, "/proc/%d/fd/0", reader);
+    if (!lstat("/var/run/upstart.fifo", &pipe) && S_ISFIFO(pipe.st_mode) && !pipe.st_uid &&
+        pipe.st_gid == 1000 && (pipe.st_mode & 07777) == 0620 && !stat(input, &actual) &&
+        pipe.st_dev == actual.st_dev && pipe.st_ino == actual.st_ino)
+        mpi_reader = reader;
+    say("FIFO reader=%d pipe=%d\n", reader, mpi_reader == reader);
+    process_report(reader, "StartupFifo", "libc.so.6");
+    const struct up_owner *p = &s->rows[UP_PLAYER];
+    say("DESK player outer=%d inner=%d parent=%d\n", p->outer, p->inner, up_pid);
+}
+
+void up_probe(size_t slot, const struct up_owner *owner) {
+    say("UP clipboard=%zu outer=%d inner=%d\n", slot, owner->outer, owner->inner);
+}
+
+int up_scan(struct up_snapshot *s) {
+    int base = openat(up_proc, ".", O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    DIR *dir = base < 0 ? NULL : fdopendir(base);
+    if (!dir) {
+        if (base >= 0)
+            close(base);
+        return 0;
+    }
+    struct dirent *entry;
+    int ok = 1;
+    while (ok && (entry = readdir(dir))) {
+        int pid = atoi(entry->d_name);
+        if (pid < 2)
+            continue;
+        char path[64], exe[160];
+        snprintf(path, sizeof path, "%d/exe", pid);
+        ssize_t n = readlinkat(base, path, exe, sizeof exe - 1);
+        if (n <= 0)
+            continue;
+        exe[n] = 0;
+        for (int i = 0; i <= UP_COUNT; ++i) {
+            if (strcmp(exe, i == UP_COUNT ? "/sbin/init" : up_programs[i]))
+                continue;
+            if (i == UP_FIFO || !strcmp(exe, "/bin/dbus-daemon")) {
+                char cmd[256];
+                snprintf(path, sizeof path, "%d/cmdline", pid);
+                int fd = openat(base, path, O_RDONLY|O_CLOEXEC);
+                n = fd < 0 ? -1 : read(fd, cmd, sizeof cmd);
+                if (fd >= 0)
+                    close(fd);
+                if (i == UP_FIFO) {
+                    if (n <= 0 || !up_fifo_reader(cmd, n))
+                        break;
+                } else {
+                    i = n > 0 ? up_bus_slot(cmd, n) : -1;
+                    if (i < 0)
+                        return closedir(dir), 0;
+                }
+            }
+            snprintf(path, sizeof path, "%d/status", pid);
+            int fd = openat(base, path, O_RDONLY|O_CLOEXEC);
+            if (fd < 0)
+                continue;
+            char data[4096];
+            n = read(fd, data, sizeof data);
+            close(fd);
+            ok = n > 0 && up_record(s, i, pid, up_pid, data, n, launcher_pid);
+            break;
+        }
+    }
+    closedir(dir);
+    return ok;
+}
+
+#ifdef PR13_SETUP
+static void up_setup_report(void) {
+    const char *files[] = {"suw-check", "start-suw", "MSTARTUP_DONE", "NETWORK_APPS_STARTED",
+        "nw-msyncd", "nw-conndlgs", "nw-mission-control", "nw-feedengine", "nw-active-syncd",
+        "nw-messageserver", "nw-applifed", "nw-ombengine", "qmf-gate",
+        "fajita-result-active-syncd", "fajita-result-messageserver", "fajita-result-applifed",
+        "fajita-result-swipe-tutorial",
+        "fajita-result-ombengine", "cherry-check", "start-cherry", "start-desktop",
+        "LOAD_LAUNCHER_DONE", "OPERATOR_STARTUP_DONE", "CONNDLGS_READY", "CHERRYUI_DONE",
+        "SWIPE_TUTORIAL_DONE", "DESKTOP_VISIBLE", "BASE_BOOT_DONE", "launcher-normal",
+        "fajita-result-group-ext-apps", "EXT_APPS_STARTED", "INIT_DONE", "init-signal", NULL};
+    for (int i = 0; files[i]; ++i) {
+        char path[96], stamp[192];
+        snprintf(path, sizeof path, "/run/%s", files[i]);
+        if (!get(path, stamp, sizeof stamp))
+            say("SETUP %s=%s\n", files[i], stamp);
+    }
+    char limit[32], used[32], watch[32], system[32];
+#define APP_MEMORY "/syspart/system/applications/standby/"
+    int ready = !get(APP_MEMORY "memory.limit_in_bytes", limit, sizeof limit) &&
+                !get(APP_MEMORY "memory.memsw.usage_in_bytes", used, sizeof used);
+    say("SETUP memory=%s used=%s watch=%s system=%s\n", ready ? limit : "-", ready ? used : "-",
+        get(APP_MEMORY "registered", watch, sizeof watch) ? "-" : watch,
+        get("/syspart/registered", system, sizeof system) ? "-" : system);
+#undef APP_MEMORY
+    say("SETUP marker=%d\n", !access("/var/run/suw-started", F_OK));
+    extern int up_boot_state(const char *, const char *, int);
+    char count[96] = {0}, id[64] = {0};
+    get("/var/local/bootcount", count, sizeof count);
+    get("/var/local/uniq_id", id, sizeof id);
+    say("SETUP boot-complete=%d\n", up_boot_state(count, id, !access("/var/run/first-boot", F_OK)));
+    char signal[32];
+    say("SETUP boot desktop=%d tutorial=%d cherry=%d operator=%d launcher=%s\n",
+        !access("/var/run/boot-desktop-visible", F_OK), !access("/var/mstartup/swipe-tutorial-done", F_OK),
+        !access("/var/run/cherry-started", F_OK), !access("/usr/bin/operator-startup", X_OK),
+        get("/run/up-signal-10", signal, sizeof signal) ? "-" : signal);
+    /* Observe the real process behind invoker and D-Bus activation as
+     * well as the job wrapper visible to initctl. */
+    static const struct { const char *exe, *role, *module; } apps[] = {
+        {"/usr/bin/mstartup", "Wizard", "libmeegotouchcore.so"},
+        {"/usr/bin/ovi-startup", "Cherry", "libphoneactivation.so"},
+        {"/usr/bin/swipe-tutorial", "Tutorial", "libQtDeclarative.so"},
+        {"/usr/bin/msyncd", "Sync", "libQtCore.so.4"},
+        {"/usr/bin/invoker", "Invoker", "libc.so.6"},
+        {"/usr/bin/conndlgs", "Dialogs", "libQtGui.so.4"},
+        {"/usr/bin/mission-control", "MissionLauncher", "libdbus-1.so"},
+        {"/usr/lib/telepathy/mission-control-5", "Mission", "libmissioncontrol-server"},
+        {"/usr/sbin/as-daemon", "ActiveSync", "libQtCore.so.4"},
+        {"/usr/bin/messageserver", "MessageServer", "libQtCore.so.4"},
+        {"/usr/bin/applifed.x", "ApplicationLife", "libQtCore.so.4"},
+        {"/usr/bin/ombengine", "Notifications", "libQtCore.so.4"},
+    };
+    DIR *dir = opendir("/proc");
+    if (!dir)
+        return;
+    struct dirent *entry;
+    while ((entry = readdir(dir))) {
+        int pid = atoi(entry->d_name);
+        if (pid <= 1)
+            continue;
+        char path[64], exe[160] = {0};
+        snprintf(path, sizeof path, "/proc/%d/exe", pid);
+        if (readlink(path, exe, sizeof exe - 1) < 0)
+            continue;
+        if (!strcmp(exe, LAUNCHER)) {
+            snprintf(path, sizeof path, "/proc/%d/maps", pid);
+            FILE *maps = fopen(path, "r");
+            if (maps) {
+                char line[256];
+                while (fgets(line, sizeof line, maps)) {
+                    if (!strstr(line, " r-xp "))
+                        continue;
+                    if (strstr(line, " /usr/bin/conndlgs\n"))
+                        process_report(pid, "Dialogs", "/usr/bin/conndlgs");
+                    if (strstr(line, " /usr/bin/applifed.x\n"))
+                        process_report(pid, "ApplicationLife", "/usr/bin/applifed.x");
+                }
+                fclose(maps);
+            }
+        }
+        for (unsigned i = 0; i < sizeof apps / sizeof *apps; ++i)
+            if (!strcmp(exe, apps[i].exe))
+                process_report(pid, apps[i].role, apps[i].module);
+    }
+    closedir(dir);
+}
+#endif
+
+void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
+    if (!strcmp(phase, "session")) {
+        up_live = *s;
+        /* The one-shot player has left by the time a desktop can reattach. */
+        up_live.rows[UP_PLAYER] = (struct up_owner){0};
+    }
+    int final = !strcmp(phase, "final");
+    if (final) {
+        char cell[48], lock[48], done[24];
+        if (!get("/run/start-celluid", cell, sizeof cell) &&
+            !get("/run/start-devlock", lock, sizeof lock) &&
+            !get("/run/device-lock-done", done, sizeof done))
+            say("CELL cell=%s lock=%s done=%s\n", cell, lock, done);
+    }
+    if (final && s->rows[UP_BLUEZ].inner > 1) {
+        int bluez = s->rows[UP_BLUEZ].inner, icd = s->rows[UP_ICD].inner;
+        process_report(bluez, "BlueZ", "libbluetooth.so.3");
+        process_report(icd, "Internet", "libconnsettings.so.0");
+        process_report(icd, "InternetPolicy", "libicd_policy_one.so");
+        process_report(icd, "InternetNetwork", "libicd_network_wlan.so");
+#ifdef WCN739_ONLINE
+        process_report(icd, "InternetGPRS", "libicd_network_gprs.so");
+#endif
+    }
+    say("UP init=%s outer=%d inner=%d parent=1\n", phase, s->rows[UP_COUNT].outer, s->rows[UP_COUNT].inner);
+    for (size_t i = 0; i < (final && s->rows[UP_BLUEZ].inner > 1 ? UP_COUNT : count); ++i) {
+        if (i >= count && i < UP_BLUEZ)
+            continue;
+#ifdef PR13_SETUP
+        if (i == UP_FIFO-1) {
+            if (!s->rows[i].inner)
+                continue;
+            process_report(s->rows[i].inner, "FeedEngine", "libFeedsCore.so.1");
+        }
+#endif
+        up_owners[i] = s->rows[i].inner;
+        say("UP owner=%s job=%s outer=%d inner=%d parent=%d\n", phase, up_names[i],
+            s->rows[i].outer, s->rows[i].inner, up_pid);
+    }
+}
+
+/* The board supervisor also owns long job waits and USB transfers.
+ * Keep servicing the same DSME socket while its main loop is occupied. */
+static void up_heartbeat_poll(void) {
+    if (!exited && heartbeat > 0 && pulse_start && !pulse_step(&pulses, pulse_pair[0], ms(), 0))
+        heartbeat = 0;
+}
+
+void up_wait(unsigned delay) {
+#ifdef WCN739_ONLINE
+    cellular_progress();
+#endif
+    up_heartbeat_poll();
+    poll_indicator();
+    usleep(delay * 1000);
+}
+
+/* Bind only the two real board devices, after their first samples. */
+static int up_sample_device(const char *path, const char *node) {
+    struct stat info;
+    return !stat(path, &info) && S_ISCHR(info.st_mode) &&
+           !mknod(node, S_IFCHR|0400, info.st_rdev) && !chown(node, 0, 1000) && !chmod(node, 0440);
+}
+
+extern int up_input(const void *, size_t);
+static int up_sample_devices(void) {
+    char link[64], node[80], dir[80], src[96], dst[96], guest[112];
+    ssize_t n = readlink(ACCEL_DEVICE, link, sizeof link);
+    int index = n > 0 ? up_input(link, n) : -1;
+    if (index < 0)
+        return 0;
+    snprintf(node, sizeof node, "/proc/1/root/dev/input/event%d", index);
+    snprintf(dir, sizeof dir, "/run/up-input/input%d", index);
+    snprintf(src, sizeof src, "/sys/class/input/input%d/poll", index);
+    snprintf(dst, sizeof dst, "%s/poll", dir);
+    snprintf(guest, sizeof guest, "/proc/1/root%s", dst);
+    struct stat a, b;
+    if (!up_sample_device(APDS_NODE, "/proc/1/root" APDS_NODE) ||
+        !up_sample_device(ACCEL_DEVICE, node) || mkdir(dir, 0755) ||
+        mknod(dst, S_IFREG|0600, 0) || mount(src, dst, NULL, MS_BIND, NULL) ||
+        stat(src, &a) || stat(guest, &b) || a.st_dev != b.st_dev || a.st_ino != b.st_ino)
+        return 0;
+    say("SENSOR input=%d poll=1\n", index);
+    return 1;
+}
+
+static const struct sockaddr_un pulse_address = {.sun_family = AF_UNIX, .sun_path = "/run/up-pulse"};
+
+static int up_connect(void) {
+    int fd = socket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0);
+    return fd > 1 && !connect(fd, (const struct sockaddr *)&pulse_address, sizeof pulse_address) &&
+           dup2(fd, 0) == 0 && dup2(fd, 1) == 1 && !close(fd);
+}
+
+/* Accept once from the exact unprivileged child observed in this group.
+ * These are separate, fixed endpoints. Neither takes a command string. */
+static int up_group_listen(const struct sockaddr_un *address, int (*start)(void)) {
+    int fd = socket(AF_UNIX, SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return -1;
+    if (!bind(fd, (const struct sockaddr *)address, sizeof *address) &&
+        !chown(address->sun_path, 0, 1000) && !chmod(address->sun_path, 0620) &&
+        !listen(fd, 1) && start())
+        return fd;
+    close(fd);
+    unlink(address->sun_path);
+    return -1;
+}
+
+static int up_group_peer(int fd, const struct sockaddr_un *address, int slot, const char *label) {
+    int client = accept4(fd, NULL, NULL, SOCK_CLOEXEC|SOCK_NONBLOCK);
+    close(fd);
+    unlink(address->sun_path);
+    if (client < 0)
+        return -1;
+    struct ucred peer;
+    socklen_t len = sizeof peer;
+    if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &peer, &len) ||
+        len != sizeof peer || !up_peer(up_owners[slot], peer.pid, peer.uid, peer.gid)) {
+        close(client);
+        return -1;
+    }
+    say("%s peer=%d uid=%u gid=%u\n", label, peer.pid, peer.uid, peer.gid);
+    return client;
+}
+
+static int up_heartbeat(void) {
+    int fd = up_group_listen(&pulse_address, up_mode);
+    if (fd < 0)
+        return 0;
+    struct pollfd event = {.fd = fd, .events = POLLIN};
+    if (poll(&event, 1, 500) != 1) {
+        close(fd);
+        unlink(pulse_address.sun_path);
+        return 0;
+    }
+    pulse_pair[0] = up_group_peer(fd, &pulse_address, 4, "DSME");
+    if (pulse_pair[0] < 0)
+        return 0;
+    heartbeat = up_owners[4];
+    return 1;
+}
+
+static const struct sockaddr_un ohm_address = {.sun_family = AF_UNIX, .sun_path = "/run/up-ohm"};
+static int ohm_listener = -1;
+
+static int up_start_policy(void) {
+    ohm_listener = up_group_listen(&ohm_address, up_sensors);
+    return ohm_listener >= 0;
+}
+
+/* Signaling can complete after the desktop starts. Consume the request
+ * while polling the player, without stalling group-mce or launching twice. */
+int up_ohm_take(int wait) {
+    if (ohm_listener < 0)
+        return ohm_listener;
+    struct pollfd event = {.fd = ohm_listener, .events = POLLIN};
+    if (poll(&event, 1, wait) == 0)
+        return 0;
+    int client = up_group_peer(ohm_listener, &ohm_address, UP_OHM, "OHM");
+    ohm_listener = -1;
+    return client;
+}
+
+int up_ohm_reply(int client, int pid) {
+    int ok = pid > 1 && send(client, &pid, sizeof pid, MSG_NOSIGNAL) == sizeof pid;
+    int error = ok ? 0 : (pid > 1 ? errno : -1);
+    int delivered = !close(client) && ok;
+    say("OHM forwarded=%d\n", delivered);
+    if (!delivered)
+        say("OHM request error=%d\n", error);
+    return delivered;
+}
+
+static int up_output(const char *path, int target) {
+    int fd = open(path, O_WRONLY|O_CREAT|O_TRUNC|O_NOFOLLOW|O_CLOEXEC, 0644);
+    if (fd < 0 || dup2(fd, target) != target || fcntl(target, F_SETFD, 0))
+        return 0;
+    if (fd != target)
+        close(fd);
+    return 1;
+}
+
+static int up_published(pid_t pid) {
+    char number[32], address[128], published[192];
+    if (get("/tmp/dbus-info-pid", number, sizeof number) ||
+        get("/tmp/dbus-info-address", address, sizeof address) ||
+        get("/tmp/session_bus_address.user", published, sizeof published) ||
+        !up_session_info(pid, number, address, published) ||
+        setenv("DBUS_SESSION_BUS_ADDRESS", address, 1) || setenv("DBUS_SESSION_BUS_PID", number, 1))
+        return 0;
+    say("SESSION published=%d address=1\n", pid);
+    return 1;
+}
+
+#include "desktop_jobs.h"
+#include "desktop_recovery.h"
+
+static int up_spawn(void) {
+    if (mkdir("/run/up-input", 0755) || !up_share_tree("/run/up-input") ||
+        (mkdir("/dev/shm", 01777) && errno != EEXIST) || chmod("/dev/shm", 01777))
+        return 0;
+#ifdef PR13_MEDIA
+    if (!up_share_tree("/usr") || !up_share_tree("/etc"))
+        return 0;
+#endif
+    up_pid = clone(up_child, up_stack+sizeof up_stack,
+                   CLONE_NEWPID|CLONE_NEWNS|CLONE_NEWUTS|SIGCHLD, NULL);
+    if (up_pid <= 1) {
+        say("UP clone=failed errno=%d\n", errno);
+        return 0;
+    }
+    usleep(350000);
+    child_status(&up_pid, "Upstart");
+    if (up_pid <= 1)
+        return 0;
+    process_report(up_pid, "Upstart", "libnih.so.1");
+    process_report(up_pid, "UpstartBus", "libnih-dbus.so.1");
+
+    /* setns affects future children only. A peer outside the bus namespace
+     * would be reported as PID zero by SO_PEERCRED. Keep both proc views. */
+    char path[64];
+    snprintf(path, sizeof path, "/proc/%d/ns/pid", up_pid);
+    up_proc = open("/proc", O_RDONLY|O_DIRECTORY|O_CLOEXEC);
+    int ns = open(path, O_RDONLY|O_CLOEXEC);
+    if (up_proc < 0 || ns < 0 || setns(ns, CLONE_NEWPID))
+        reboot_loader();
+    close(ns);
+    pid_t worker = fork();
+    if (worker) {
+        if (worker > 1)
+            while (waitpid(worker, NULL, 0) < 0 && errno == EINTR) {}
+        reboot_loader();
+    }
+    up_worker = 1;
+    return jobs_listen() && !unshare(CLONE_NEWNS) &&
+           !mount("proc", "/proc", "proc", MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL);
+}
+#endif

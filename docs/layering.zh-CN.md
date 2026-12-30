@@ -90,6 +90,8 @@ python3.12 -B -m unittest discover -s tools/tests -v
 
 ## 第三阶段　共用系统会话
 
+结合 [6T 差异审计](../ports/fajita/pr13-audit.zh-CN.md)与 [PR1.3 移植方案](pr13-port-plan.zh-CN.md)，分清原版共用的触发条件、各机型的就绪条件及明确的例外。
+
 沿[原版服务调用链](../ports/fajita/services.zh-CN.md)逐项迁移启动依赖、进程归属和功能检查。用下列可组合配置区分系统内容与硬件进度。它们是计划中的文件和任务清单，尚无同名命令行选项。
 
 | 配置 | 增量内容 | 启用证据 |

@@ -241,9 +241,13 @@ def verify(tree, meta, enabled):
     enabled = enabled or mobile
     sources = meta.get('sources') or {}
     rows = tree.rows
+    dialogs = set()
+    if meta.get('pr13_setup'):
+        from core.pr13.first_use import LATE
+        dialogs = (set(_NEW) | set(_NEW_LIBS)) & LATE.keys()
     forbidden_dirs = {
         'usr/lib/conniaptype': {'usr/lib/conniaptype/libwlaniaptype.so'} if enabled else set(),
-        'usr/lib/conndlgs': set(_ALLOWED_DIALOGS) if enabled else set(),
+        'usr/lib/conndlgs': set(_ALLOWED_DIALOGS) if enabled or dialogs else set(),
     }
     if mobile:
         _check_file(tree, meta, GPRS_IAP, '/'+GPRS_IAP, 40796,
@@ -258,7 +262,7 @@ def verify(tree, meta, enabled):
             'unexpected cellular, Bluetooth, NFC or USB UI')
     if not enabled:
         require(all(name not in rows and name not in sources
-                    for name in (*_NEW, *_NEW_LIBS)),
+                    for name in (*_NEW, *_NEW_LIBS) if name not in dialogs),
                 'WLAN settings files without wcn_settings')
         return
     for name, (size, digest) in _NEW.items():

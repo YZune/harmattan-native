@@ -40,7 +40,8 @@ def digest(path, *, sealed=True):
 
 
 def validate(store, files):
-    require(isinstance(files, dict) and set(files) in (BASIC | {'hardware.gz'}, BASIC | {'system_b.img'}),
+    require(isinstance(files, dict) and set(files) in (BASIC | {'hardware.gz'}, BASIC | {'system_b.img'},
+                                                       BASIC | {'hardware.gz', 'retail.z'}),
             'unexpected image files')
     for code in files.values():
         require(isinstance(code, str) and re.fullmatch('[0-9a-f]{64}', code)
@@ -48,6 +49,10 @@ def validate(store, files):
     meta = json.loads((store/files['manifest.json']).read_bytes())
     hw = meta['hardware']
     require(meta['sha256'] == files['boot.img'], 'boot image differs from manifest')
+    require(('retail.z' in files) == ('pr13_layer' in meta), 'missing or unexpected retail filesystem')
+    if 'retail.z' in files:
+        import pr13_layer
+        require(pr13_layer.check_mode(meta)['sha256'] == files['retail.z'], 'changed retail filesystem')
     if 'system_b.img' in files:
         # Only generated envelopes belong here, never a raw partition backup.
         desc = hw['rom']
@@ -143,7 +148,7 @@ def write_product(path, data, *, store=None, reference=None):
 
 def publish(staged, run, store, names, *, temporary=False):
     """Only publish a new build. Never scan, relink or delete an older run."""
-    require(set(names) <= {*PRODUCTS, 'manifest.json'}, 'unexpected image files')
+    require(set(names) <= {*PRODUCTS, 'manifest.json', 'retail.z'}, 'unexpected image files')
     if not temporary:
         host_work.durable(store, run)
         store.mkdir(mode=0o700, parents=True, exist_ok=True)

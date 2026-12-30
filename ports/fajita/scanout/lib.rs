@@ -14,6 +14,8 @@ mod geometry;
 mod governor;
 mod imports;
 mod input;
+#[cfg(any(test, pr13_upstart))]
+mod offline;
 mod pages;
 mod queue;
 mod rotation;

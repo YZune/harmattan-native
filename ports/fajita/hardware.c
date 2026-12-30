@@ -279,8 +279,14 @@ int main(int argc, char **argv) {
             audio_tick(now, card);
         }
 #if defined(WITH_WIFI) || defined(WITH_MODEM_PREFLIGHT) || defined(WITH_RADIO_TEST)
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+        /* Start in the idle interval before the player opens PCM. */
+        int quiet = !state.track && sink > 0 && meter && !meter->playing &&
+                    !meter->active && !meter->error;
+#else
         int quiet = startup_tone && now - sound_since >= 8000 && !state.track && sink > 0 &&
                     meter && meter->drained && !meter->active && !meter->error;
+#endif
 #ifdef WITH_MODEM_PREFLIGHT
         modem_preflight(now_ms(), begin, quiet, pd, tftp);
 #else

@@ -115,7 +115,7 @@ def verify(tree, meta):
             'incomplete PR1.3 feedback path')
 
 
-def check_runtime(text, *, manual=False, desktop=False):
+def check_runtime(text, *, manual=False, desktop=False, upstart_owner=None):
     from retail_ui import client_owners, KEYBOARD_CLIENTS
     import sysuid
 
@@ -132,6 +132,13 @@ def check_runtime(text, *, manual=False, desktop=False):
             re.findall(r'^EXIT ngf-check=(.*)$', text, re.M) == (['0'] if replay else []),
             'missing feedback driver, daemon, endpoint or NGF acknowledgement')
     pid = re.search(r'^OWNER TouchSense pid=(\d+) ', text, re.M)[1]
+    if upstart_owner is not None:
+        # The driver exports current->tgid in the initial namespace. Both
+        # snapshots and initctl have already authenticated this same job.
+        outer, inner = upstart_owner
+        require((replay or desktop) and outer > 1 and outer != inner and inner == int(pid),
+                'wrong TouchSense PID namespace')
+        pid = str(outer)
     rows = re.findall(r'^VIBRA (.*)$', text, re.M)
     require(rows[:3] == ['preparing', 'evdev=1', 'device=1'] and
             text.index('VIBRA preparing') < text.index('module /fajita_vibra.ko loaded') <

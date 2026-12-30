@@ -346,7 +346,16 @@ def check_daily(text):
                 ims=dict(registered=True, wwan=True), voice=dict(listening=True))
 
 
-def check_live(data, received, samples, *, activation=False, rf=False, online=False, cellular=False, extra_ms=0):
+def desktop_origin(data):
+    """The early modem clock includes startup. Count from the last poll before the session snapshot."""
+    before, marker, _ = data.partition(b'\nUP end=session\n')
+    stamps = re.findall(rb'^MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 ms=(\d+)$', before, re.M)
+    require(marker and stamps and stamps[0] == b'0', 'missing early modem clock')
+    return int(stamps[-1])
+
+
+def check_live(data, received, samples, *, early_cell=False, activation=False, rf=False, online=False,
+               cellular=False, extra_ms=0):
     """Reuse the validated USB journal clock, independent of the device loop."""
     lines = re.findall(rb'^BASEBAND [^\n]+$', data, re.M)
     if cellular:
@@ -360,6 +369,14 @@ def check_live(data, received, samples, *, activation=False, rf=False, online=Fa
         del lines[22:22+len(DATA)], lines[9]
     require(len(lines) == (25 if online else 23 if rf else 17 if activation else 15) and samples, 'missing baseband timeline')
     times = [received(line) - samples[0][0] for line in lines]
+    if early_cell:
+        require(online and activation and rf and not cellular and 0 <= times[0] <= 3000 and
+                times == sorted(times) and times[14] <= 15000 and
+                115000 <= times[15] <= 125000 and times[20] <= 150000 and
+                195000 <= times[21] <= times[23] <= 215000 and
+                215000 <= times[24] <= 225000 and times[24] < samples[-1][0] - samples[0][0],
+                'wrong early Cell UI modem coverage')
+        return
     if online:
         require(rf and max(times[12], 55000) <= times[13] <= times[14] <= times[15]
                 and times[14] - times[13] <= 35000, 'wrong live online window')

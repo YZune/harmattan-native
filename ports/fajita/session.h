@@ -84,7 +84,7 @@ static pid_t cellular_pid;
 #endif
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_CAMERA) || defined(PROBE_TERMINAL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_MEDIA) || defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_CAMERA) || defined(PROBE_TERMINAL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -130,16 +130,20 @@ static int menu_input = -1;
 /* Only the MCE input adapter gets the write end. No terminal or USB input. */
 static int wlan_request[2] = {-1, -1};
 #endif
-#if defined(WCN739_STATION) || defined(WCN739_DAILY)
+#if defined(WCN739_STATION) || defined(WCN739_DAILY) || defined(PR13_NETWORKS)
 #include <sys/prctl.h>
-/* Only the three pinned wireless processes need kernel networking privileges.
- * Their API clients, MCE, the GUI and the bus still run without capabilities. */
+/* Only pinned radio daemons get capabilities, never MCE, GUI or bus clients. */
 static void station_user(const char *exe) {
     unsigned caps = 0;
+#ifdef PR13_NETWORKS
+    if (!strcmp(exe, "/usr/sbin/bluetoothd"))
+        caps = (1u << 12) | (1u << 13); /* HCI control and raw sockets */
+#else
     if (!strcmp(exe, "/usr/sbin/wlancond") || !strcmp(exe, "/usr/bin/eapd.real"))
         caps = (1u << 12) | (1u << 13); /* NET_ADMIN, NET_RAW */
     if (!strcmp(exe, "/usr/sbin/icd2"))
         caps = (1u << 10) | (1u << 12) | (1u << 13); /* also DHCP port 68 */
+#endif
     if (caps && prctl(PR_SET_KEEPCAPS, 1L, 0L, 0L, 0L))
         _exit(119);
     as_user();
@@ -187,6 +191,44 @@ static void report_boost_cgroups(void) {
         count_cgroup_pids("ui"), count_cgroup_pids("apps"));
 }
 #endif
+#ifdef WITH_RETAIL_UI
+static void session_client(const char *path) {
+    if (!strcmp(path, "/usr/bin/smartsearch")) {
+        /* load-launcher spaces out the stock jobs. Wait in this
+         * child for the original miner's first pass on a fresh home. */
+        for (int i = 0; i < 250; ++i) {
+            if (!access("/home/user/.cache/tracker/first-index.txt", R_OK) &&
+                !access("/home/user/.cache/tracker/miner-applications-locale.txt", R_OK))
+                break;
+            usleep(20000);
+        }
+    }
+    if ((!strcmp(path, "/usr/bin/contactsd")
+#ifdef PROBE_HISTORY
+         || !strcmp(path, "/bin/history-check")
+#endif
+        ) &&
+        (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-contactsd.so", 1)))
+        _exit(125);
+#ifdef PROBE_OFFICE
+    if (!strcmp(path, "/usr/lib/tracker/tracker-miner-fs") && !seed_documents())
+        _exit(124);
+#endif
+#ifdef PROBE_MEDIA
+    if (!strcmp(path, "/usr/lib/tracker/tracker-miner-fs") && !seed_playlist())
+        _exit(124);
+#endif
+#ifdef PROBE_VIDEO
+    if (!strcmp(path, "/usr/lib/tracker/tracker-miner-fs") && !seed_videos())
+        _exit(124);
+#endif
+#if defined(DESKTOP_CHECK) || defined(PROBE_SHARE) || defined(PROBE_MEDIA)
+    if (!strcmp(path, "/usr/lib/tracker/tracker-miner-fs") && !seed_pictures())
+        _exit(124);
+#endif
+}
+#endif
+
 static pid_t launch(const char *name, char *const args[]) {
     int f = open(name, O_WRONLY | O_CLOEXEC | O_TRUNC | O_CREAT, 0600);
     if (f < 0)
@@ -311,35 +353,7 @@ static pid_t launch(const char *name, char *const args[]) {
              !strcmp(args[0], "/usr/bin/smartsearch") || !strcmp(args[0], "/usr/bin/feedengine") ||
              !strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs")) && setpriority(PRIO_PROCESS, 0, 5))
             _exit(125);
-        if (!strcmp(args[0], "/usr/bin/smartsearch")) {
-            /* load-launcher spaces out the stock jobs. Wait in this
-             * child for the original miner's first pass on a fresh home. */
-            for (int i = 0; i < 250; ++i) {
-                if (!access("/home/user/.cache/tracker/first-index.txt", R_OK) &&
-                    !access("/home/user/.cache/tracker/miner-applications-locale.txt", R_OK))
-                    break;
-                usleep(20000);
-            }
-        }
-        if ((!strcmp(args[0], "/usr/bin/contactsd")
-#ifdef PROBE_HISTORY
-             || !strcmp(args[0], "/bin/history-check")
-#endif
-            ) &&
-            (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-contactsd.so", 1)))
-            _exit(125);
-#ifdef PROBE_OFFICE
-        if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_documents())
-            _exit(124);
-#endif
-#ifdef PROBE_VIDEO
-        if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_videos())
-            _exit(124);
-#endif
-#if defined(DESKTOP_CHECK) || defined(PROBE_SHARE)
-        if (!strcmp(args[0], "/usr/lib/tracker/tracker-miner-fs") && !seed_pictures())
-            _exit(124);
-#endif
+        session_client(args[0]);
         if (!strcmp(args[0], "/usr/bin/meegotouchhome")) {
             if (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-paint.so" RASTER_EXTRA
                                            " /usr/lib/fajita-app-gl/libGLESv2.so", 1) ||
@@ -367,6 +381,13 @@ static pid_t launch(const char *name, char *const args[]) {
     close(f);
     return pid;
 }
+#ifdef WITH_RETAIL_UI
+static void start_sensor_check(void) {
+    sensor_observer = launch(SENSOR_LOG, (char *[]){"/bin/sensor-check", SENSOR_WINDOW, NULL});
+    if (sensor_observer > 0)
+        sensor_output = fopen(SENSOR_LOG, "re");
+}
+#endif
 #if defined(UI_CHECK) || defined(WITH_RETAIL_UI)
 #if defined(PROBE_DRIVE_CLEAN) || defined(PROBE_TERMINAL)
 static int process_gone(int pid) {
@@ -486,6 +507,7 @@ static void report_history_clients(void) {
 #endif
 #ifdef WITH_RETAIL_UI
 #include "sysuid.h"
+#include "upstart.h"
 #include "xsession.h"
 #include "search_peer.h"
 #if defined(PROBE_CONNECTIVITY) || defined(WCN739_DRIVER) || defined(WCN739_MOBILE)
@@ -545,20 +567,39 @@ static void report_sound(void) {
 static int start_buses(void) {
     if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1))
         return 0;
+#ifdef PR13_UPSTART
+    if (!up_spawn() || !up_boot())
+        return 0;
+    system_bus_pid = up_owners[0];
+    config_pid = up_owners[1];
+#else
     system_bus_pid = launch("/tmp/system-bus.log", (char *[]){"/bin/dbus-daemon", "--system", "--nofork", NULL});
+#endif
     if (!bus_ready(&system_bus_pid, "SystemBus", "/var/run/dbus/system_bus_socket") ||
         !run("PR1.3 system bus", (char *[]){"/usr/bin/qdbus", "--system", "org.freedesktop.DBus",
              "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames", NULL}, "org.freedesktop.DBus"))
         return 0;
+#ifndef PR13_UPSTART
     config_pid = launch("/tmp/gconf.log", (char *[]){"/usr/lib/gconf2/gconfd-2", NULL});
+#endif
     if (config_pid <= 1 || setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
         return 0;
+#ifdef PR13_UPSTART
+    if (!up_desktop())
+        return 0;
+    session_bus_pid = up_owners[2];
+#else
     session_bus_pid = launch("/tmp/session-bus.log", (char *[]){"/bin/dbus-daemon", "--session", "--nofork", NULL});
     char pid[24];
     snprintf(pid, sizeof pid, "%d", session_bus_pid);
+#endif
     return bus_ready(&session_bus_pid, "SessionBus", "/tmp/bus") &&
+#ifdef PR13_UPSTART
+        up_published(session_bus_pid) &&
+#else
         !setenv("DBUS_SESSION_BUS_PID", pid, 1) &&
         mode_property("/tmp/session_bus_address.user", "export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\n", 0) &&
+#endif
         run("PR1.3 qdbus ListNames", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus",
             "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames", NULL}, "org.freedesktop.DBus");
 }
@@ -653,7 +694,9 @@ static void start_view(void) {
     }
 #endif
 #ifdef WITH_RETAIL_UI
+#ifndef PR13_UPSTART
     child_status(&config_pid, "gconf");
+#endif
     process_report(config_pid, "GConf", "libgconf-2.so");
 #else
     pid_t config = launch("/tmp/gconf.log", (char *[]){"/usr/lib/gconf2/gconfd-2", 0});
@@ -745,9 +788,15 @@ static void start_view(void) {
 #ifdef SHARED_SCREEN
     prepare_screen_fds();
 #endif
+#ifdef PR13_UPSTART
+    if (raster_fd < 0 || !jobs_touch())
+        return;
+    xpid = up_graphics(UP_X);
+#else
     xpid = launch("/tmp/xserver.log",
                   (char *[]){"/usr/bin/Xorg", ":0", "-dpi", "254", "+bs",
                              "-noreset", "-nocursor", "-fp", "built-ins", 0});
+#endif
 #ifdef SHARED_SCREEN
     if (raster_fd >= 0) {
         close(render_pair[0]);
@@ -763,32 +812,42 @@ static void start_view(void) {
     for (int i = 0; i < 55; i++) {
         if (!access("/tmp/.X11-unix/X0", F_OK))
             break;
+#ifndef PR13_UPSTART
         child_status(&xpid, "server");
+#endif
         if (xpid <= 0)
             return;
         usleep(50000);
     }
     usleep(250000);
+#ifndef PR13_UPSTART
     child_status(&xpid, "server");
+#endif
     if (xpid <= 0)
         return;
 #ifdef SYSTEM_UI
 #ifdef WITH_RETAIL_UI
-    if (!mode_devices() ||
-        socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pulse_pair))
+    if (!mode_devices())
+        return;
+#ifdef PR13_UPSTART
+    if (!up_heartbeat())
         return;
     pulse_start = pulses.last = ms();
-    heartbeat = launch("/tmp/dsme.log", (char *[]){DSME_PROGRAM, "-l", "stderr", "-v", "3",
-        "-p", "/lib/dsme/heartbeat.so",
-        "-p", "/lib/dsme/dbusproxy.so", "-p", "/lib/dsme/state.so",
-        "-p", "/lib/dsme/iphb.so", "-p", "/lib/dsme/dbusautoconnector.so", NULL});
+#else
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pulse_pair))
+        return;
+    pulse_start = pulses.last = ms();
+    heartbeat = launch("/tmp/dsme.log", (char *[]){DSME_PROGRAM, DSME_ARGUMENTS, NULL});
     close(pulse_pair[1]);
+#endif
 #else
     heartbeat = launch("/tmp/heartbeat.log", (char *[]){"/bin/heartbeat", 0});
 #endif
     for (int i = 0; i < 25 && access("/dev/shm/iphb", F_OK); i++)
         usleep(20000);
+#ifndef PR13_UPSTART
     child_status(&heartbeat, "Heartbeat");
+#endif
     if (heartbeat <= 0 || access("/dev/shm/iphb", F_OK))
         return;
     say("Heartbeat pid=%d\n", heartbeat);
@@ -801,14 +860,26 @@ static void start_view(void) {
 #ifdef WITH_FEEDBACK
     prepare_feedback();
 #endif
+#ifdef PR13_UPSTART
+    if (!volume_input())
+        return;
+#else
     start_policy();
     timed_pid = launch("/tmp/timed.log", (char *[]){"/usr/bin/timed", NULL});
     if (timed_pid <= 0)
         return;
+#endif
 #ifdef WCN739_RESIDENT
     if (pipe2(wlan_request, O_CLOEXEC | O_NONBLOCK))
         return;
 #endif
+#ifdef PR13_UPSTART
+    if (!up_sample_devices() || !up_start_policy())
+        return;
+    mce_pid = up_owners[UP_MCE];
+    policy_pid = up_owners[UP_OHM];
+    sensor_pid = up_owners[UP_SENSOR];
+#else
     mce_pid = launch("/tmp/mce.log", (char *[]){MCE_PROGRAM, "--force-stderr", "--quiet", NULL});
 #ifdef WCN739_RESIDENT
     close(wlan_request[1]);
@@ -819,6 +890,7 @@ static void start_view(void) {
     sensor_pid = launch("/tmp/sensord.log", (char *[]){"/usr/sbin/sensord", NULL});
     if (sensor_pid <= 0)
         return;
+#endif
     screen_service = launch("/tmp/lock-peer.log", (char *[]){"/bin/screen-service", 0});
     close(mode_status[1]);
     mode_status[1] = -1;
@@ -835,12 +907,21 @@ static void start_view(void) {
      * prewarming. Limit write access to this RAM directory to startup. */
     if (chown("/var/run", 0, 1000) || chmod("/var/run", 01770))
         return;
+#ifdef PR13_UPSTART
+    start_indicator();
+    if (mpi_pid <= 1)
+        return;
+    theme_pid = up_graphics(UP_THEME);
+#else
     theme_pid = launch("/tmp/theme.log", (char *[]){"/usr/bin/mthemedaemon", NULL});
+#endif
     struct stat service;
     int ready = 0;
     for (int i = 0; i < 60 && theme_pid > 0; ++i) {
         usleep(50000);
+#ifndef PR13_UPSTART
         child_status(&theme_pid, "mthemedaemon");
+#endif
         if (!lstat("/var/run/m.mthemedaemon", &service) && S_ISSOCK(service.st_mode) &&
             service.st_uid == 1000) {
             ready = 1;
@@ -856,12 +937,25 @@ static void start_view(void) {
 #endif
         return;
     }
+#ifdef PR13_UPSTART
+    /* In --boot-mode the retail daemon defers its booster caches. */
+    launcher_pid = up_graphics(UP_LAUNCHER);
+    if (launcher_pid <= 1)
+        return;
+#else
     start_indicator();
+#endif
     if (!start_renderer(0))
         return;
+#ifdef PR13_UPSTART
+    usleep(1000000); /* group-desktop waits one second before sysuid. */
+#else
     usleep(500000);
+#endif
     poll_compositor(0);
+#ifndef PR13_UPSTART
     child_status(&compositor_pid, "mcompositor");
+#endif
     child_status(&gles_pid, "gles-worker");
     child_status(&app_hub_pid, "app-gles-hub");
     if (compositor_pid <= 0 || gles_pid <= 0 || app_hub_pid <= 0)
@@ -870,6 +964,9 @@ static void start_view(void) {
 #endif
     setenv("QT_IM_MODULE", "MInputContext", 1);
 #endif
+#ifdef PR13_UPSTART
+    system_ui = up_graphics(UP_SYSUI);
+#else
     system_ui =
         launch("/tmp/sysuid.log", (char *[]){"/usr/bin/sysuid",
 #ifndef WITH_RETAIL_UI
@@ -883,12 +980,15 @@ static void start_view(void) {
                                              "Default",
 #endif
                                              0});
+#endif
     say("System UI pid=%d\n", system_ui);
 #ifdef WITH_RETAIL_UI
     unsetenv("QT_IM_MODULE");
 #endif
     usleep(800000);
+#ifndef PR13_UPSTART
     child_status(&system_ui, "System UI");
+#endif
 #ifdef WITH_RETAIL_UI
     if (system_ui <= 0)
         return;
@@ -938,6 +1038,11 @@ static void start_view(void) {
 #endif
 #ifdef WITH_IME
     setenv("QT_IM_MODULE", "MInputContext", 1);
+#ifdef PR13_UPSTART
+    pid_t ime = up_graphics(UP_IME);
+    if (ime <= 1)
+        return;
+#else
     pid_t ime =
         launch("/tmp/ime.log", (char *[]){"/usr/bin/meego-im-uiserver", "-software",
                                           "-graphicssystem", "raster", "-target", QT_TARGET,
@@ -945,7 +1050,12 @@ static void start_view(void) {
                                           "-fixed-orientation", QT_ROTATION,
 #endif
                                           0});
+#endif
     unsetenv("QT_IM_MODULE");
+#ifdef PR13_UPSTART
+    if (!jobs_keyboard_id(ime))
+        return;
+#else
     if (ime > 0) {
         char pid[40];
         snprintf(pid, sizeof pid, "%d", ime);
@@ -955,8 +1065,11 @@ static void start_view(void) {
             close(f);
         }
     }
+#endif
     usleep(700000);
+#ifndef PR13_UPSTART
     child_status(&ime, "Maliit");
+#endif
 #endif
 #ifdef WITH_RETAIL_UI
     setenv("QT_IM_MODULE", "MInputContext", 1);
@@ -964,15 +1077,19 @@ static void start_view(void) {
     setenv("QT_IM_MODULE", "FajitaTouch", 1);
 #endif
 #ifdef WITH_MCOMPOSITOR
+#ifndef PR13_UPSTART
     /* The M booster prewarms Qt before accepting any invoker request.
      * The input server and Nokia mtev driver must already be available. */
     /* The original shell script reserves 50 bytes in argv for the
      * application name. Supply that padding directly in this initramfs. */
     launcher_pid = launch("/tmp/launcher.log", (char *[]){LAUNCHER,
                           "                                                  ", NULL});
+#endif
     for (int i = 0; i < 60 && launcher_pid > 0 && access("/tmp/boostm", F_OK); ++i) {
         usleep(50000);
+#ifndef PR13_UPSTART
         child_status(&launcher_pid, "applauncherd");
+#endif
     }
     say("LAUNCHER pid=%d ready=%d\n", launcher_pid, !access("/tmp/boostm", F_OK));
     if (launcher_pid <= 0 || access("/tmp/boostm", F_OK)) {
@@ -988,6 +1105,9 @@ static void start_view(void) {
     if (access("/usr/share/applications/calendar.desktop", R_OK))
         return;
 #endif
+#ifdef PR13_UPSTART
+    cpid = up_graphics(UP_HOME);
+#else
     cpid = launch("/tmp/home.log",
                   (char *[]){"/usr/bin/meegotouchhome", "-graphicssystem", "raster",
                              "-target", QT_TARGET, "-fullscreen",
@@ -995,11 +1115,17 @@ static void start_view(void) {
                              "-fixed-orientation", QT_ROTATION,
 #endif
                              0});
+#endif
 #ifdef WITH_RETAIL_UI
     if (cpid <= 1)
         return;
 #ifdef WITH_MCOMPOSITOR
     mpi_home = ms();
+#if defined(PR13_UPSTART) && !defined(PR13_SETUP)
+    if (!run("Desktop Home launch", (char *[]){"/usr/bin/qdbus", "com.nokia.meegotouchhome",
+             "/org/maemo/m", "com.nokia.MApplicationIf.launch", NULL}, NULL))
+        return;
+#endif
 #endif
 #ifdef WITH_FEEDBACK
     start_feedback();
@@ -1012,7 +1138,9 @@ static void start_view(void) {
         return;
     }
 #endif
+#ifndef PR13_UPSTART
     start_session_jobs();
+#endif
 #endif
 #ifdef WITH_MCOMPOSITOR
     process_report(xpid, "XServer", "dummy_drv.so");
@@ -1036,9 +1164,11 @@ static void start_view(void) {
         close(card_pair[0]);
     /* qmkeyd2 opens the keypad on demand when the original volume
      * extension subscribes. Inspect it only once sysuid is running. */
+#ifndef PR13_UPSTART
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
     child_status(&timed_pid, "timed");
+#endif
     process_report(timed_pid, "TimeService", "libtimed.so.0");
     process_report(timed_pid, "TimeDevice", "libfajita-time-device.so");
     run("PR1.3 timed owner",
@@ -1067,11 +1197,13 @@ static void start_view(void) {
     process_report(mce_pid, "Inactivity", "/usr/lib/mce/modules/libinactivity.so");
     process_report(mce_pid, "Ambient", "/usr/lib/mce/modules/libfilter-brightness-als.so");
     process_report(mce_pid, "Proximity", "/usr/lib/mce/modules/libproximity.so");
+#ifndef PR13_UPSTART
     child_status(&sensor_pid, "sensord");
+#endif
     process_report(sensor_pid, "SensorService", "libsensorfw.so.1");
-    sensor_observer = launch(SENSOR_LOG, (char *[]){"/bin/sensor-check", SENSOR_WINDOW, NULL});
-    if (sensor_observer > 0)
-        sensor_output = fopen(SENSOR_LOG, "re");
+#if !defined(PR13_SETUP) || !defined(UI_CHECK)
+    start_sensor_check();
+#endif
     process_report(store, "TrackerStore", "libtracker-data.so");
 #ifdef WCN739_MOBILE
     if (
@@ -1086,6 +1218,9 @@ static void start_view(void) {
         !prepare_pid("/var/run/icd2.pid"))
         say("MOBILE pid-file-error\n");
 #endif
+#ifdef PR13_UPSTART
+    start_session_jobs();
+#endif
     run("PR1.3 bus owners", (char *[]){"/bin/bus-check", NULL}, "BUSES distinct=1");
 #ifdef PROBE_CELLULAR
     run("PR1.3 cellular before", (char *[]){"/bin/cellular", "before", NULL}, "CELL before ");
@@ -1093,8 +1228,13 @@ static void start_view(void) {
 #ifdef PROBE_CONNECTIVITY
     run("PR1.3 ICD before", (char *[]){"/bin/bus-check", "before", NULL}, "ICD before active=0");
 #endif
-    for (int i = 0; i < 250 && smartsearch > 1 && !search_index_ready(); ++i)
+    for (int i = 0; i < 250 && smartsearch > 1 && !search_index_ready(); ++i) {
+#ifdef PR13_UPSTART
+        up_wait(20);
+#else
         usleep(20000);
+#endif
+    }
     report_session_jobs();
     report_search_peer(smartsearch, "startup");
     poll_policy();
@@ -1133,21 +1273,38 @@ static void inspect_video(void) {
 }
 #endif
 
+#ifdef PROBE_MEDIA
+#include "media_probe.h"
+#endif
 static void check_view(void) {
     poll_display_exit();
+#ifdef PROBE_MEDIA
+    poll_media();
+#endif
 #ifdef UI_CHECK
     launch_check();
 #endif
     if (exited)
         return;
     pump_log();
+#ifndef PR13_UPSTART
     child_status(&xpid, "server");
     child_status(&cpid, "Home");
+#endif
 #ifdef WITH_MCOMPOSITOR
     poll_compositor(0);
     poll_indicator();
+#ifdef PR13_UPSTART
+    if (!jobs_monitor()) {
+        say("Early return: graphics reattachment failed\n");
+        exited = 1;
+        return;
+    }
+#endif
     child_status(&mpi_worker, "startup-renderer");
+#ifndef PR13_UPSTART
     child_status(&compositor_pid, "mcompositor");
+#endif
     child_status(&gles_pid, "gles-worker");
     child_status(&app_hub_pid, "app-gles-hub");
 #endif
@@ -1155,12 +1312,22 @@ static void check_view(void) {
     child_status(&power_provider, "Power context");
     child_status(&battery_hal, "battery-hal");
     child_status(&battery_addon, "hald-addon-bme");
+#ifndef PR13_UPSTART
     child_status(&system_bus_pid, "SystemBus");
     child_status(&session_bus_pid, "SessionBus");
+#endif
 #ifdef WITH_FEEDBACK
     poll_feedback();
 #endif
+#ifndef PR13_UPSTART
     child_status(&sensor_pid, "sensord");
+#endif
+#if defined(PR13_SETUP) && defined(UI_CHECK)
+    /* The short observer compares both orientation angles. Its five
+     * seconds start when the compositor has a desktop to measure. */
+    if (!sensor_observer && !access("/var/run/boot-desktop-visible", F_OK))
+        start_sensor_check();
+#endif
     pid_t observing = sensor_observer;
     child_status(&sensor_observer, "sensor-check");
     if (sensor_output) {
@@ -1223,7 +1390,9 @@ static void check_view(void) {
         process_report(sensor_pid, "SensorPose", "/usr/lib/sensord/liborientationsensor.so");
         process_report(sensor_pid, "SensorContext", "/usr/lib/sensord/libcontextsensor.so");
     }
+#ifndef PR13_UPSTART
     child_status(&config_pid, "gconf");
+#endif
     child_status(&mapper, "mapper");
 #ifdef PROBE_CONNECTIVITY
     child_status(&icd_pid, "icd2");
@@ -1231,9 +1400,11 @@ static void check_view(void) {
 #ifdef PROBE_CELLULAR
     child_status(&cellular_pid, "cellular");
 #endif
+#ifndef PR13_UPSTART
     child_status(&heartbeat, "Heartbeat");
     child_status(&mce_pid, "mce");
     child_status(&timed_pid, "timed");
+#endif
 #if defined(HOT_KERNEL) || defined(HOT_DISPLAY)
     if (bridge > 0 && !module_trials()) {
         say("Early return: RAM module trial failed\n");
@@ -1256,7 +1427,9 @@ static void check_view(void) {
     }
 #endif
     poll_policy();
+#ifndef PR13_UPSTART
     child_status(&system_ui, "System UI");
+#endif
     child_status(&store, "tracker-store");
     poll_session_jobs();
     if (!renderer && !access("/run/loaded", R_OK)) {
@@ -1688,7 +1861,7 @@ static void check_view(void) {
             "nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date } ORDER BY DESC(?date) DESC(?name)",
             NULL}, NULL);
 #endif
-#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || defined(PROBE_TERMINAL)
+#if defined(APPS_CHECK) || defined(DESKTOP_CHECK) || defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || defined(PROBE_TERMINAL) || defined(PR13_UPSTART)
         char ime_id[40];
         int ime_task;
         if (!get("/tmp/ime.pid", ime_id, sizeof ime_id) && number(ime_id, &ime_task) && ime_task > 1) {
@@ -1835,8 +2008,10 @@ static void check_view(void) {
     }
     int stopped = xpid <= 0 || cpid <= 0 || bridge <= 0;
 #ifdef WITH_MCOMPOSITOR
+#ifndef PR13_UPSTART
     child_status(&launcher_pid, "applauncherd");
     child_status(&theme_pid, "mthemedaemon");
+#endif
     stopped |= theme_pid <= 0 || compositor_pid <= 0 || gles_pid <= 0 || app_hub_pid <= 0 || launcher_pid <= 0;
 #endif
 #ifdef WITH_RETAIL_UI

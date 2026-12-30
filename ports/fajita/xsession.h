@@ -11,7 +11,61 @@ static pid_t clipboard_put, clipboard_get, birthday_check;
 static pid_t music_index;
 #endif
 
+#ifdef PR13_UPSTART
+#ifdef PR13_SETUP
+int up_welcomed(void) { return mpi_welcome != 0; }
+#endif
+
+void up_session_checks(void) {
+#ifdef WCN739_ONLINE
+    run("Modem session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
+#else
+    run("Offline session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
+#endif
+    run("Lock plugin", (char *[]){"/bin/bus-check", "lock-plugin", NULL}, NULL);
+}
+#endif
+
 static void start_session_jobs(void) {
+#ifdef PR13_UPSTART
+#ifdef PR13_MEDIA
+    if (!up_media()) {
+        say("UP media=failed\n");
+        return;
+    }
+#endif
+    if (!up_session()) {
+        say("UP session=failed\n");
+        return;
+    }
+    process_report(up_owners[UP_CSD], "Cellular", "libcsd-sim1.so");
+    process_report(up_owners[UP_CSD], "CellularNetwork", "libcsd-csnet.so");
+    process_report(up_owners[UP_SSC], "ModemState", "libisi.so.1");
+    process_report(up_owners[UP_MCE], "OfflineRadio", "libradiostates.so");
+    process_report(up_owners[UP_DEVLOCK], "LockAngle", "libfajita-lock-orientation.so");
+#ifdef WCN739_ONLINE
+    process_report(up_owners[UP_SSC], "SSCDriver", "libfajita-ssc.so");
+    process_report(up_owners[UP_CSD], "UIM", "libfajita-uim.so");
+#endif
+#ifndef PR13_SETUP
+    up_session_checks();
+#endif
+    process_report(up_owners[UP_CELL], "CellUI", "libcellular-qt.so.1");
+    process_report(up_owners[UP_DEVLOCK], "DeviceLock", "libMssfCryptoQt.so.0");
+    for (int slot = UP_DEVLOCK; slot <= UP_CELL; ++slot) {
+        char expected[32];
+        snprintf(expected, sizeof expected, "%d\n", up_owners[slot]);
+        run(slot == UP_CELL ? "CellUI owner" : "DeviceLock owner",
+            (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                       "org.freedesktop.DBus.GetConnectionUnixProcessID",
+                       slot == UP_CELL ? "com.nokia.celluid" : "com.nokia.devicelockd", NULL}, expected);
+    }
+    pid_t *targets[] = {&miner, &session_agent, &contactsd, &history,
+                        &clipboard, &smartsearch, &feedengine};
+    _Static_assert(sizeof targets / sizeof *targets == UP_FIFO-UP_HOME-1, "Upstart service observers");
+    for (int i = 0; i < UP_FIFO-UP_HOME-1; ++i)
+        *targets[i] = up_owners[UP_HOME+1+i];
+#else
     /* The original miner owns the Files service on the session bus.
      * MyDocs is ready before discovery. Only Gallery and Office replays seed it. */
     miner = launch("/tmp/miner.log", (char *[]){"/usr/lib/tracker/tracker-miner-fs", NULL});
@@ -26,9 +80,17 @@ static void start_session_jobs(void) {
     smartsearch = launch("/tmp/smartsearch.log", (char *[]){"/usr/bin/smartsearch", NULL});
     /* Offline member of group-nw-apps. Do not start the radio jobs. */
     feedengine = launch("/tmp/feedengine.log", (char *[]){"/usr/bin/feedengine", NULL});
+#endif
 }
 
 static void report_session_jobs(void) {
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+    /* The panel has no /run/ui-inspect replay trigger. Read the same
+     * module mappings directly from the jobs in the session snapshot. */
+    process_report(up_owners[UP_IME], "Keyboard", "libmeego-keyboard.so");
+    process_report(up_owners[UP_IME], "KeyboardRaster", "libfajita-raster.so");
+    process_report(up_owners[UP_HOME], "HomePaint", "libfajita-paint.so");
+#endif
     process_report(miner, "FileMiner", "libtracker-miner-0.10.so");
     process_report(session_agent, "SessionAgent", "libdbus-1.so.3");
     process_report(policy_pid, "PlaybackPolicy", "libohm_media.so");
@@ -51,6 +113,7 @@ static void report_session_jobs(void) {
 }
 
 static void poll_session_jobs(void) {
+#ifndef PR13_UPSTART
     child_status(&miner, "tracker-miner-fs");
     child_status(&session_agent, "ohm-session-agent");
     child_status(&contactsd, "contactsd");
@@ -58,6 +121,7 @@ static void poll_session_jobs(void) {
     child_status(&clipboard, "clipboard");
     child_status(&smartsearch, "smartsearch");
     child_status(&feedengine, "feedengine");
+#endif
 #ifdef PROBE_HISTORY
     child_status(&history_check, "history-check");
 #endif

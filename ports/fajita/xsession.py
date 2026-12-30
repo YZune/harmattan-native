@@ -136,6 +136,10 @@ def verify(tree, meta, late):
                    'usr/lib/contactsd-1.0/', 'usr/share/telepathy/clients/',
                    'usr/share/dbus-1/services/org.freedesktop.Telepathy.'):
         expected = {n for n in PINS if n.startswith(prefix)}
+        if meta.get('pr13_setup'):
+            from core.pr13 import first_use
+            if first_use.ACTIVATION.startswith(prefix):
+                expected.add(first_use.ACTIVATION)
         if (meta.get('hardware') or {}).get('wcn739') in ('phone', 'incoming', 'daily') and prefix == 'usr/share/telepathy/clients/':
             expected.add(prefix+'CallUi.client')
         if (meta.get('hardware') or {}).get('wcn739') == 'daily':

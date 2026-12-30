@@ -24,7 +24,7 @@ ALLOWED_META = frozenset((
     'kernel_sha256', 'dtb_sha256', 'retail_sha256', 'sources', 'checked', 'entries',
     'hardware', 'frame_slots', 'system_files', 'page_flip', 'scanout_targets', 'card_cache', 'card_filter',
     'card_worker', 'screen_dma', 'maintenance', 'mydocs', 'rescue_copy', 'parallel_xz',
-    'panel_driver', 'panel_cycle', 'live_session', 'driver_cycle', 'companion',
+    'panel_driver', 'panel_cycle', 'live_session', 'driver_cycle', 'companion', 'pr13_layer', 'upstart', 'pr13_setup',
     'companion_touch', 'companion_id', 'module_trials', 'trace_version', 'feedback_test',
     'feedback', 'retina', 'bilinear', 'probe', 'gles_reference', 'appgl_pixels', 'appgl_images',
     'appgl_uniforms', 'appgl_bindings', 'appgl_protocol', 'appgl_ownership',
@@ -343,6 +343,13 @@ def check_mode(meta, pins):
         return
     require('hot_time' not in meta, HOT_TIME_HINT)
     require(set(meta) <= ALLOWED_META, 'unexpected 7.3.9 manifest fields')
+    require('pr13_setup' not in meta or 'upstart' in meta, 'first use without Upstart')
+    if 'upstart' in meta:
+        import upstart
+        upstart.check_mode(meta)
+    if 'pr13_layer' in meta:
+        import pr13_layer
+        pr13_layer.check_mode(meta)
     info = meta.get('hardware')
     require(isinstance(info, dict), '7.3.9 requires the paired hardware pack')
     stage = wcn739.stage(info)
@@ -365,7 +372,8 @@ def check_mode(meta, pins):
                 'WCN739 requires a dedicated paired RAM panel')
         pins = wcn739.pins(pins, settings=stage == 'daily' or info.get('wcn_settings', False))
     require(meta.get('kernel_release') == RELEASE and meta.get('kernel_sha256') == pins['vmlinuz']
-            and meta.get('dtb_sha256') == pins['panel_dtb'] and meta.get('panel_state') is True
+            and meta.get('dtb_sha256') == (wcn739.panel_for(meta) if stage else pins['panel_dtb'])
+            and meta.get('panel_state') is True
             and meta.get('ams641rw') is True, 'wrong 7.3.9 kernel or board inputs')
     for key in ('desktop_check', 'apps_check', 'motion_check', 'power_check', 'retina',
                 'performance', 'threads', 'workload', 'feedback', 'feedback_test'):

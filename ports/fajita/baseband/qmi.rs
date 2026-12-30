@@ -355,7 +355,7 @@ pub enum Status {
     },
 }
 
-#[cfg(any(test, data, voice, ims))]
+#[cfg(any(test, data, voice, ims, pr13_upstart))]
 pub(super) fn eligible(s: &Status) -> u8 {
     match s {
         Status::Mode {

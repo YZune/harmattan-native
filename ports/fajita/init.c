@@ -38,10 +38,12 @@ static int cellular_pair[2] = {-1, -1};
 static int vt = -1;
 /* Offline motion logs include the per-swap paths and page readbacks.
  * Workload logs include every observed task. Keep the ordinary bound. */
-#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE_LIVE) || (defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP))
+#if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE_LIVE) || \
+    (defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP)) || defined(PR13_NETWORKS) || \
+    (defined(PR13_UPSTART) && defined(WCN739_ONLINE))
 /* The extended session preserves every USB prefix and ten-second lease. */
 static char report[131072];
-#elif defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK)
+#elif defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(PR13_UPSTART)
 static char report[65536];
 #else
 static char report[49152];
@@ -70,7 +72,11 @@ static long ms(void) {
 static void say(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
+#ifdef PR13_SETUP
+    char tmp[4352]; /* Full initctl list plus its two boundary lines. */
+#else
     char tmp[2304];
+#endif
     vsnprintf(tmp, sizeof tmp, fmt, ap);
     va_end(ap);
     size_t n = strlen(tmp);
@@ -111,7 +117,14 @@ static void flush_storage(void) {
     sync();
 }
 #endif
+#ifdef PR13_UPSTART
+static int up_worker;
+#endif
 static void reboot_loader(void) {
+#ifdef PR13_UPSTART
+    if (up_worker)
+        _exit(0); /* Only the board PID 1 or its independent timer reboots. */
+#endif
 #ifdef INSTALLED_DESKTOP
     flush_storage();
 #endif
@@ -128,6 +141,35 @@ static int module(const char *path) {
         close(fd);
     return rc;
 }
+#ifdef PR13_BLUETOOTH
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+/* Linux HCIGETDEVINFO. Keep address, class and feature data out of reports. */
+static void bluetooth_status(const char *phase) {
+    struct {
+        unsigned short index;
+        char name[8];
+        unsigned char address[6];
+        unsigned flags;
+        unsigned char bus, rest[71];
+    } info = {0};
+    _Static_assert(sizeof info == 92, "HCI device information");
+    int fd = socket(AF_BLUETOOTH, SOCK_RAW | SOCK_CLOEXEC, 1);
+    int error = (fd < 0 || ioctl(fd, _IOR('H', 211, int), &info)) ? errno : 0;
+    if (fd >= 0)
+        close(fd);
+    say("HCI phase=%s error=%d bus=%u up=%u running=%u raw=%u\n", phase, error, info.bus,
+        info.flags & 1u, (info.flags >> 2) & 1u, (info.flags >> 8) & 1u);
+}
+#endif
+#ifdef PR13_NETWORKS
+static void bluetooth_modules(void) {
+    static const char *const modules[] = {BT_MODULES, NULL};
+    for (int i = 0; modules[i]; i++)
+        if (module(modules[i]))
+            break;
+}
+#endif
 #ifdef USB_GADGET
 #define G "/config/usb_gadget/h"
 #ifdef INSTALLED_DESKTOP
@@ -211,6 +253,12 @@ static void as_user(void) {
     if (setgroups(0, NULL) || setgid(1000) || setuid(1000) || getuid() != 1000)
         _exit(126);
 }
+#ifdef PR13_UPSTART
+static void poll_indicator(void);
+#ifdef WCN739_ONLINE
+static void cellular_progress(void);
+#endif
+#endif
 static int run(const char *tag, char *const argv[], const char *expected) {
     int f = open("/tmp/out", O_CREAT | O_TRUNC | O_RDWR | O_CLOEXEC, 0600);
     if (f < 0)
@@ -242,6 +290,12 @@ static int run(const char *tag, char *const argv[], const char *expected) {
     }
     long end = ms() + 9000;
     while (1) {
+#ifdef PR13_UPSTART
+        poll_indicator();
+#ifdef WCN739_ONLINE
+        cellular_progress();
+#endif
+#endif
         int r = waitpid(p, &status, WNOHANG);
         if (r == p)
             break;
@@ -307,6 +361,46 @@ static int cgroup_ready;
 #endif
 #ifdef WITH_HARDWARE
 #include "extension.h"
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+static int starting_desktop;
+static void observe_reception(void) {
+    static struct reception { int64_t since; unsigned phase; } state;
+    extern unsigned up_reception(struct reception *, int64_t, int, const void *, size_t);
+    /* Observe registration only after the selected original UI has its
+     * turn. DEVICE_LOCK_DONE alone predates the visible desktop. */
+#ifndef PR13_SETUP
+    int placed = !access("/run/device-lock-done", F_OK);
+#else
+    struct stat marker;
+    int placed = !stat(PR13_SETUP_HANDOFF, &marker) && marker.st_size > 0;
+#endif
+    unsigned step = up_reception(&state, ms(), placed, report, used);
+    if (!step)
+        return;
+    char *labels[] = {NULL, "home", "lost", "back"};
+    if (!run("Reception", (char *[]){"/bin/bus-check", "hal", labels[step], NULL}, "CELLULAR phase="))
+        return;
+    if (step != 2) {
+        const char *file = step == 1 ? "/run/registration-check" : "/run/registration-done";
+        int fd = open(file, O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_EXCL | O_CREAT, 0600);
+        if (fd < 0 || close(fd))
+            say("Reception marker failed\n");
+    }
+}
+
+static void cellular_progress(void) {
+    /* The session worker can spend several seconds waiting for retail
+     * jobs. Drain its nonblocking event pipe without starting other work. */
+    static long next;
+    if (starting_desktop && ms() >= next) {
+        next = ms() + 200;
+        size_t before = used;
+        read_hardware_events();
+        if (used > before && port >= 0)
+            send_frame();
+    }
+}
+#endif
 #endif
 #if defined(WITH_RESCUE_COPY) || defined(INSTALL_STAGE)
 #include "rescue.h"
@@ -332,9 +426,227 @@ static int cgroup_ready;
 #else
 #define MAX_IDLE_SECONDS 0
 #endif
+static void base_environment(void) {
+    clearenv();
+    setenv("USER", "user", 1);
+    setenv("LOGNAME", "user", 1);
+    setenv("HOME", "/home/user", 1);
+#ifdef WITH_HARDWARE
+    setenv("PULSE_RUNTIME_PATH", "/run/pulse", 1);
+    setenv("PULSE_STATE_PATH", "/run/pulse", 1);
+    setenv("PULSE_COOKIE", "/run/pulse/cookie", 1);
+    setenv("PULSE_SERVER", "unix:/run/pulse/native", 1);
+#ifdef WITH_RETAIL_UI
+    /* Repeated external scanner launches can stall a boosted applet.
+     * Let GStreamer register the pinned plugins in process. */
+    setenv("GST_REGISTRY_FORK", "no", 1);
+    setenv("GST_REGISTRY", "/home/user/.cache/registry.arm.bin", 1);
+    setenv("GST_PLUGIN_SCANNER", "/usr/lib/gstreamer-0.10/gst-plugin-scanner", 1);
+#endif
+#endif
+    setenv("TMPDIR", "/tmp", 1);
+    setenv("PATH", "/bin", 1);
+    setenv("LC_ALL", "C", 1);
+#ifndef WITH_RETAIL_UI
+    setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
+    setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/tmp/unused-system", 1);
+#endif
+}
+
+#ifdef PR13_UPSTART
+extern const char *up_launch(const char *);
+static int user_service(int argc, char **argv) {
+    const char *job = getenv("UPSTART_JOB");
+    if (getuid() || getppid() != 1 || !job)
+        return 2;
+    if (argc == 3 && !strcmp(argv[1], "--signal"))
+        return jobs_signal(job, argv[2]);
+    if (argc != 2)
+        return 2;
+#ifdef PR13_BLUETOOTH
+    if (!strcmp(argv[1], "--configure-bt") && !strcmp(job, up_names[UP_BLUEZ])) {
+        extern int up_bluetooth(void);
+        int result = up_bluetooth();
+        int fd = open("/run/hci-setup", O_CREAT | O_CLOEXEC | O_TRUNC | O_WRONLY, 0600);
+        if (fd < 0)
+            return 125;
+        dprintf(fd, "%d", result);
+        close(fd);
+        return result < 0 ? 125 : 0;
+    }
+#endif
+#ifdef PR13_NETWORKS
+    if (!strcmp(argv[1], "--networks") && !strcmp(job, "fajita-networks-started")) {
+        as_user();
+        base_environment();
+        session_environment();
+        if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1) ||
+            setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
+            return 125;
+        execl("/bin/bus-check", "bus-check", "networks", "started", (char *)NULL);
+        return 127;
+    }
+#endif
+#ifdef PR13_SETUP
+    if (!strcmp(argv[1], "--checker") &&
+        (!strcmp(job, "xsession/mstartup") || !strcmp(job, "xsession/cherryui"))) {
+        int cherry = !strcmp(job, "xsession/cherryui");
+        if (cherry && unshare(CLONE_NEWNET))
+            return 125;
+        as_user();
+        base_environment();
+        session_environment();
+        if (setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1) ||
+            setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1))
+            return 125;
+        if (cherry)
+            execl("/usr/bin/cherry-checker", "cherry-checker", (char *)NULL);
+        else
+            execl("/usr/bin/mstartup-checker", "mstartup-checker", (char *)NULL);
+        return 127;
+    }
+#endif
+    if (!strcmp(argv[1], "--launch")) {
+        const char *script = up_launch(job);
+        if (!script)
+            return 2;
+#ifdef PR13_SETUP
+        const char *param = getenv("PAR1");
+        const char *respawn = getenv("UPSTART_JOB_RESPAWNED");
+        extern const char *up_launch_arg(const char *, const char *, const char *);
+        const char *arg = up_launch_arg(job, param ? param : "", respawn ? respawn : "");
+        if (unshare(CLONE_NEWNET))
+            return 125;
+#endif
+        as_user();
+        base_environment();
+        session_environment();
+#ifdef PR13_SETUP
+        if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1) ||
+            setenv("PAR1", arg, 1))
+            return 125;
+#endif
+        if (setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
+            return 125;
+        execl("/bin/sh", "sh", script, (char *)NULL);
+        return 127;
+    }
+    for (int i = 0; i < UP_COUNT; ++i) {
+        if (strcmp(up_names[i], job) || strcmp(up_programs[i], argv[1]))
+            continue;
+        if (up_channels(i) > 0) {
+            const char *param = getenv("PAR1");
+            int prestart = param && !strcmp(param, "-prestart");
+            int boot_mode = param && !strcmp(param, "--boot-mode");
+            base_environment();
+            session_environment();
+            if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1) ||
+                setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
+                return 125;
+            return jobs_exec(i, argv[1], prestart, boot_mode);
+        }
+        if (!strcmp(job, "xsession/dbus") &&
+            (!up_output("/tmp/dbus-info-address", 5) || !up_output("/tmp/dbus-info-pid", 6)))
+            return 125;
+        if (!strcmp(job, "mce") && !mode_namespace())
+            return 125;
+        /* libohm_upstart distinguishes first start from respawn. Preserve the
+         * retail flag across base_environment(), which clears the environment. */
+        /* AF_BLUETOOTH is restricted to init_net. Keep the data clients isolated. */
+        if ((i == UP_CSD || i == UP_SSC || i == UP_ICD) && unshare(CLONE_NEWNET))
+            return 125;
+        const char *respawn = getenv("UPSTART_JOB_RESPAWNED");
+        int again = respawn && !strcmp(respawn, "1");
+        const char *param = getenv("PAR1");
+        const char *prestart = !again && param && !strcmp(param, "-prestart") ? "-prestart" : NULL;
+#ifdef PR13_NETWORKS
+        station_user(argv[1]);
+#else
+        as_user();
+#endif
+        base_environment();
+        session_environment();
+        setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1);
+        if (!strcmp(job, "dbus")) {
+            execl(argv[1], argv[1], "--system", "--nofork", (char *)NULL);
+            return 127;
+        }
+        if (strcmp(job, "gconfd"))
+            setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
+        if (!strcmp(job, "xsession/dbus")) {
+            execl(argv[1], argv[1], "--session", "--nofork", "--print-address=5", "--print-pid=6", (char *)NULL);
+            return 127;
+        }
+        if (!strcmp(job, "dsme")) {
+            if (!up_connect() || setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-peer.so", 1) ||
+                setenv("BOOTSTATE", "USER", 1) || setenv("DSME_INIT", "1", 1))
+                return 125;
+            execl(argv[1], argv[1], DSME_ARGUMENTS, (char *)NULL);
+            return 127;
+        }
+        if (!strcmp(job, "mce")) {
+            if (setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-input.so", 1))
+                return 125;
+            execl(argv[1], argv[1], "--force-stderr", "--quiet", (char *)NULL);
+            return 127;
+        }
+        /* No descriptors for the clock, context or key reader. The same
+         * path works on every retail respawn, with console output in RAM. */
+        if (i == UP_OHM) {
+            if ((!again && setenv("LD_PRELOAD", "/usr/lib/libfajita-ohm-event.so", 1)) ||
+                setenv("TZ", "twilightzone", 1) || setenv("UPSTART_JOB", "ohmd", 1) ||
+                setenv("UPSTART_INSTANCE", "", 1) || setenv("UPSTART_JOB_RESPAWNED", again ? "1" : "0", 1))
+                return 125;
+            execl(argv[1], argv[1], "--no-daemon", (char *)NULL);
+            return 127;
+        }
+        if (i == UP_TIMED && setenv("LD_PRELOAD", "/usr/lib/libfajita-time-device.so", 1))
+            return 125;
+        if (i == UP_CSD) {
+            execl("/bin/sh", "sh", "-e", "/etc/init/csd.sh", "start", (char *)NULL);
+            return 127;
+        }
+        if (i == UP_SSC) {
+#ifdef WCN739_ONLINE
+            if (setenv("LD_PRELOAD", "/usr/lib/libfajita-ssc.so", 1))
+                return 125;
+#endif
+            execl(argv[1], argv[1], "--no-info", "-f", (char *)NULL);
+            return 127;
+        }
+        if (i == UP_DEVLOCK &&
+            (setenv("LD_PRELOAD", "/usr/lib/libfajita-lock-orientation.so", 1) ||
+             setenv("LD_BIND_NOW", "1", 1)))
+            return 125;
+        if (i == UP_CELL || i == UP_DEVLOCK) {
+            if (i == UP_DEVLOCK)
+                execl(argv[1], argv[1], "-remote-theme", prestart, (char *)NULL);
+            else
+                execl(argv[1], argv[1], prestart, (char *)NULL);
+            return 127;
+        }
+        if (i == UP_BLUEZ || i == UP_ICD) {
+            execl(argv[1], argv[1], i == UP_BLUEZ ? "-n" : "-l2", (char *)NULL);
+            return 127;
+        }
+        if (i == UP_CONTEXT) {
+            execl(argv[1], argv[1], "-c", "/etc/pcfd.conf", (char *)NULL);
+            return 127;
+        }
+        session_client(argv[1]);
+        execl(argv[1], argv[1], (char *)NULL);
+        return 127;
+    }
+    return 2;
+}
+int main(int argc, char **argv) {
+    if (getpid() != 1)
+        return user_service(argc, argv);
+#else
 int main(void) {
     if (getpid() != 1)
         return 2;
+#endif
     long start = ms();
 #ifdef INSTALLED_DESKTOP
     /* The installed system has no session deadline. Require independent
@@ -460,6 +772,9 @@ int main(void) {
                           "/etc/osso-af-init/gconf-dir/meegotouch/theme",
                           "/etc/osso-af-init/gconf-dir/meegotouch/%gconf.xml",
                           "/etc/osso-af-init/gconf-dir/meegotouch/theme/%gconf.xml",
+#ifdef PR13_NETWORKS
+                          "/var/lib/bluetooth",
+#endif
                           "/var/lib/xkb",
                           "/var/cache/meegotouch",
                           "/var/cache/meegotouch/css",
@@ -507,30 +822,7 @@ int main(void) {
     /* Keep the text report in RAM and on the paired USB link. */
     say("BOOT_LOGO graphics=%d\n", startup_graphics());
 #endif
-    clearenv();
-    setenv("USER", "user", 1);
-    setenv("LOGNAME", "user", 1);
-    setenv("HOME", "/home/user", 1);
-#ifdef WITH_HARDWARE
-    setenv("PULSE_RUNTIME_PATH", "/run/pulse", 1);
-    setenv("PULSE_STATE_PATH", "/run/pulse", 1);
-    setenv("PULSE_COOKIE", "/run/pulse/cookie", 1);
-    setenv("PULSE_SERVER", "unix:/run/pulse/native", 1);
-#ifdef WITH_RETAIL_UI
-    /* Repeated external scanner launches can stall a boosted applet.
-     * Let GStreamer register the pinned plugins in process. */
-    setenv("GST_REGISTRY_FORK", "no", 1);
-    setenv("GST_REGISTRY", "/home/user/.cache/registry.arm.bin", 1);
-    setenv("GST_PLUGIN_SCANNER", "/usr/lib/gstreamer-0.10/gst-plugin-scanner", 1);
-#endif
-#endif
-    setenv("TMPDIR", "/tmp", 1);
-    setenv("PATH", "/bin", 1);
-    setenv("LC_ALL", "C", 1);
-#ifndef WITH_RETAIL_UI
-    setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
-    setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/tmp/unused-system", 1);
-#endif
+    base_environment();
 #ifdef USB_GADGET
     if (gadget())
         say("configfs error %s\n", strerror(errno));
@@ -745,6 +1037,13 @@ int main(void) {
         if (sampled && !finish_at && !started) {
             if (hardware_service > 0) {
                 int complete = sensors_ready();
+#ifdef PR13_UPSTART
+                if (complete < 0) {
+                    say("Early return: missing initial sensor data\n");
+                    finish_at = ms() + 2700;
+                    continue;
+                }
+#endif
 #ifdef WCN739_DAILY
                 extern unsigned char fajita_startup_step(unsigned char *, _Bool, _Bool);
                 static unsigned char startup_state;
@@ -756,9 +1055,16 @@ int main(void) {
 #else
                 started = complete;
 #endif
-                if (started)
+                if (started) {
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+                    starting_desktop = 1;
+#endif
                     start_view();
-            } else if (loader < 0 || ms() - start > 15000) {
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+                    starting_desktop = 0;
+#endif
+                }
+            } else if (loader < 0 || ms() - start > 15000 + 1000 * LAYER_WAIT) {
                 say("Early return: compositor extension unavailable\n");
                 finish_at = ms() + 2600;
             }
@@ -830,6 +1136,56 @@ int main(void) {
 #ifdef WITH_PERFORMANCE
             performance_end();
 #endif
+#ifdef PR13_UPSTART
+#if defined(PROBE_HISTORY) || defined(PR13_POLICY_RECOVERY)
+            /* The screen service can exit first. Require the real bridge
+             * status before allowing either post-replay fault sequence. */
+            for (int i = 0; i < 20 && bridge > 1; ++i) {
+                usleep(10000);
+                poll_display_exit();
+            }
+#endif
+#ifdef PROBE_HISTORY
+            int recovery = strstr(report, "\nEXIT bridge=0\n") && strstr(report, "\nEXIT history-check=0\n") &&
+                           strstr(report, "label=final_home front=home ");
+#elif defined(PR13_POLICY_RECOVERY)
+            int recovery = strstr(report, "\nEXIT bridge=0\n") ? 2 : -1;
+#else
+            int recovery = 0;
+#endif
+            if (up_pid > 1)
+#ifdef WCN739_ONLINE
+                run("Modem final", (char *[]){"/bin/bus-check", "hal", "final", NULL}, NULL);
+#else
+                run("Offline final", (char *[]){"/bin/bus-check", "hal", "final", NULL}, NULL);
+#endif
+#ifdef PR13_NETWORKS
+            if (up_pid > 1) {
+#ifdef PR13_BLUETOOTH
+                char setup[12];
+                if (!get("/run/hci-setup", setup, sizeof setup))
+                    say("HCI setup=%s\n", setup);
+                bluetooth_status("final");
+#endif
+                char stamp[64], peers[192];
+                if (!get("/run/networks-started", stamp, sizeof stamp))
+                    say("NETWORK event=%s\n", stamp);
+                if (!get("/run/network-owners", peers, sizeof peers))
+                    say("%s\n", peers);
+                run("Networks final", (char *[]){"/bin/bus-check", "networks", "final", NULL}, "NETWORK phase=final ");
+#ifdef PR13_SETUP
+                up_setup_report();
+                run("First use", (char *[]){"/bin/bus-check", "first-use", NULL}, NULL);
+#endif
+            }
+#endif
+            if (up_pid > 1 && !up_shutdown(recovery))
+                say("UP shutdown=failed\n");
+            else if (up_pid > 1)
+                say("SESSION cleared=%d\n", access("/tmp/session_bus_address.user", F_OK) && errno == ENOENT &&
+                    access("/tmp/dbus-info-address", F_OK) && errno == ENOENT &&
+                    access("/tmp/dbus-info-pid", F_OK) && errno == ENOENT);
+#endif
             say("VIEWER_EXIT=finished\n");
 #ifdef WITH_USB
             finish_at = ms() + 2700;
@@ -841,6 +1197,39 @@ int main(void) {
 #ifdef WITH_HARDWARE
         if (sampled && !finish_at) {
             monitor_hardware();
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+            /* Observe the same read-only services on both diagnostic
+             * samples. Neither check initiates a QMI transaction. */
+            static int observed;
+            if (host_granted && !host_fault() && host_connected()) {
+#ifdef PR13_BLUETOOTH
+                static int uart_started;
+                if (!uart_started) {
+                    uart_started = 1;
+                    bluetooth_modules();
+                }
+#endif
+                if (started && mpi_end) {
+#ifdef PR13_BLUETOOTH
+                    static int sampled_hci;
+                    if (!sampled_hci && !access("/run/network-owners", F_OK)) {
+                        sampled_hci = 1;
+                        bluetooth_status("started");
+                    }
+#endif
+                    observe_reception();
+                }
+                if (!observed && strstr(report, "\nBASEBAND uim=") &&
+                    strstr(report, "\nWCN739 settings=1\n") && strstr(report, "\nGLES swaps=10 ")) {
+                    observed = 1;
+                    run("Modem refresh", (char *[]){"/bin/bus-check", "hal", "refresh", NULL}, NULL);
+                }
+                if (observed == 1 && strstr(report, "\nBASEBAND complete=1 ")) {
+                    observed = 2;
+                    run("Modem snapshot", (char *[]){"/bin/bus-check", "hal", "snapshot", NULL}, NULL);
+                }
+            }
+#endif
 #ifdef WITH_PERFORMANCE
             if (hardware_service > 0 && bridge > 0)
                 performance_poll(port, cpid, xpid, bridge, system_ui);

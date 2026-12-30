@@ -51,6 +51,18 @@
 #elif defined(PROBE_SHARE)
     {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, share),
     LEAVE(35000), SNAP(39000, final_home),
+#elif defined(PROBE_MEDIA)
+    {13200, MAPS, NULL, 0, 0, 0, 0},
+    {18800, MEDIA, "/run/action-photo", 0, 0, GALLERY_APP, 0}, SNAP(28300, photo),
+    LEAVE(29900), SNAP(33000, photo_home),
+    {34200, MEDIA, "/run/action-next", 0, 0, GALLERY_APP, 0}, SNAP(39300, next_photo),
+    LEAVE(40600), SNAP(43500, next_home),
+    {44600, MEDIA, "/run/action-song", 0, 0, MUSIC_APP, 0}, SNAP(53800, audio),
+    LEAVE(55200), SNAP(58100, audio_home),
+    {59400, MEDIA, "/run/action-list", 0, 0, MUSIC_APP, 0}, SNAP(63700, list_first),
+    SNAP(75400, list_second), LEAVE(77100), SNAP(80200, list_home),
+    {81500, MEDIA, "/run/action-again", 0, 0, MUSIC_APP, 0}, SNAP(86300, audio_again),
+    LEAVE(88600), SNAP(92500, final_home),
 #elif defined(PROBE_TRANSFER)
     {13200, MAPS, NULL, 0, 0, 0, 0}, SNAP(30000, transfer),
     LEAVE(35000), SNAP(39000, final_home),

@@ -45,7 +45,7 @@ extern lzma_ret lzma_stream_buffer_decode(uint64_t *memlimit, uint32_t flags,
 #include "rom.h"
 #endif
 
-static int receive(int source, unsigned char *wire, unsigned length) {
+static int receive_data(int source, unsigned char *wire, unsigned length, int progress) {
     size_t received = 0;
     unsigned reported = 0;
     while (received < length) {
@@ -59,7 +59,7 @@ static int receive(int source, unsigned char *wire, unsigned length) {
             return 0;
         received += n;
         unsigned blocks = received >> 22;
-        if (blocks > reported) {
+        if (progress && blocks > reported) {
             reported = blocks;
             dprintf(1, "PACK received_mib=%u\n", blocks * 4);
         }
@@ -67,7 +67,14 @@ static int receive(int source, unsigned char *wire, unsigned length) {
     return 1;
 }
 
+static int receive(int source, unsigned char *wire, unsigned length) {
+    return receive_data(source, wire, length, 1);
+}
+
 #include "ram_digest.h"
+#ifdef PR13_LAYER_SECONDS
+#include "retail_layer.h"
+#endif
 
 #ifdef WITH_RETAIL_UI
 static int retail_file(const char *path) {
@@ -81,6 +88,9 @@ static int retail_file(const char *path) {
 static int resource_file(const char *path) {
     static const char *const dirs[] = {"/usr/share/fonts/", "/usr/share/l10n/", "/usr/share/mlocale/",
                                        "/usr/share/themes/", "/usr/share/userguide/",
+#ifdef PR13_SETUP
+                                       "/usr/share/swipe-tutorial/images/",
+#endif
                                        "/opt/rovio/angrybirdsfreemagic/data/"};
     for (unsigned i = 0; i < sizeof dirs / sizeof dirs[0]; ++i)
         if (!strncmp(path, dirs[i], strlen(dirs[i])))
@@ -103,6 +113,8 @@ int main(void) {
 #endif
 #ifdef WCN739_MOBILE
     const unsigned max_raw = MOBILE_RAW;
+#elif defined(PR13_SETUP)
+    const unsigned max_raw = DESKTOP_RAW + SETUP_EXTRA;
 #else
     const unsigned max_raw = DESKTOP_RAW;
 #endif
@@ -134,7 +146,9 @@ int main(void) {
     if (!receive(source, header, pad) || memcmp(header, (unsigned char[ROM_PAGE]){0}, pad))
         return 11;
 #endif
+#ifndef PR13_LAYER_SECONDS
     close(source);
+#endif
     if (!authenticated(wire, compressed, digest))
         return 5;
 #ifdef WCN739_RESIDENT
@@ -172,5 +186,13 @@ int main(void) {
     }
     if (offset != total || !feof(plan) || ferror(plan))
         return 9;
+#ifdef PR13_LAYER_SECONDS
+    free(raw);
+    int layer = load_layer();
+    if (layer)
+        dprintf(1, "PR13 failure=%d errno=%d\n", layer, errno);
+    return layer;
+#else
     return 0;
+#endif
 }

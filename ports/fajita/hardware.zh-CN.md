@@ -235,11 +235,19 @@ python3.12 -B scripts/scratch.py check
 
 仅用于已获准开启射频并尝试注册运营商网络的测试。按上表构建 `--wcn-739 online --session-seconds 300`，在独立的配对文件中指定 `wcn739="online"` 和 `wifi_calibration_readonly=true`。用 `--wcn-online-once` 启动，不传 `--preflight` 或 `preflight_sha256`。本镜像只消耗自己的一次性启动回执，不复用其他镜像的上电回执。配对、电压、双槽、USB、供电和运行监测不变。其他阶段继续使用各自的授权与前置检查。
 
-`online`、`ims`、`voice`、`data` 和 `mobile` 镜像会编入这条 [Rust 请求](baseband/qmi.rs)将 [DMS 工作模式](https://freedesktop.org/software/libqmi/libqmi-glib/latest/enum.DmsOperatingMode.html)设为 `online`。沿用主用 GW 激活流程和三组 DMS/NAS 读数。约第 60 秒重新读取 UIM，确认第一项逻辑卡上唯一的 USIM 已就绪，并已选为主用 GW。若已在线、状态不明、明确报告硬件限制或离线故障，则跳过切换。这些镜像均不强制选网或复位基带。`online` 单独测试时保持数据接口关闭。一次切换最多等待 30 秒，不重试。
+`online`、`ims`、`voice`、`data` 和 `mobile` 镜像会编入这条 [Rust 请求](baseband/qmi.rs)将 [DMS 工作模式](https://freedesktop.org/software/libqmi/libqmi-glib/latest/enum.DmsOperatingMode.html)设为 `online`。沿用主用 GW 激活流程和三组 DMS/NAS 读数。除下述 Upstart 组合外，约第 60 秒重新读取 UIM，确认第一项逻辑卡上唯一的 USIM 已就绪，并已选为主用 GW。若已在线、状态不明、明确报告硬件限制或离线故障，则跳过切换。这些镜像均不强制选网或复位基带。`online` 单独测试时保持数据接口关闭。一次切换最多等待 30 秒，不重试。
 
 `online=accepted` 只表示该请求获接受。分别查看第 120、200 秒的 `dms` / `dms_late` 和 `nas` / `nas_late`。用注册状态、服务网络匹配、制式、漫游和两域附着判断结果。移动数据、短信、通话与 VoLTE 仍需独立验证。
 
 **中国移动 LTE 注册成功。** 在一次直接 RAM 启动中，第 30 秒仍为 `shutting-down` 和 `searching`。主用 GW 激活后，第 60 秒确认 USIM 就绪，基带接受一次在线请求。第 120 和 200 秒均为 `online`、`registered`、`cmcc=matched`、LTE、非漫游，电路域和分组域均已附着。上轮只激活 USIM 时，两个对应时间点均未注册。两次注册读数无法说明期间是否有过中断。数据接口保持关闭。两项 IMSA 请求仍返回 `invalid-operation`，IMS 注册状态未知。
+
+[原版 Upstart 组合验证](upstart.zh-CN.md#实体基带与原版-sim1-插件)在此直接在线路径增加 `--pr13-upstart`，并在独立配对文件中指定 `upstart="hal-cellular"`。此模式在桌面启动期间选择主卡并请求在线，让原版 Cell UI 及时取得网络状态。**此项真机诊断会主动掉网一次。** 桌面已显示注册后，单独的 QRTR 客户端请求一次 DMS 低功耗，至少 6 秒后请求一次在线。核对 NAS、SIM1、SSC、CSNet、ContextKit 及原版状态栏，MCE 数值仅代表策略。数据接口始终关闭。普通 `online` 和旧的 `hal-network` 镜像均无此掉网操作。
+
+### 原版网络组与实体蓝牙
+
+在上述直接在线命令中使用 [网络组参数](upstart.zh-CN.md#从-device_lock_done-到-networks_started)和对应配对版本。仅添加 `--pr13-networks DIR` 时，蓝牙只有协议栈。再指定 `--pr13-bluetooth` 才会启用 6T 的 UART6 和 WCN3990。两种在线组合都沿用 `--wcn-online-once` 与一次受控掉网测试。普通在线和离线启动都不打开实体蓝牙。
+
+扩展包沿用锁定的一加固件归档。按设备树的路径交付 `crbtfw21.tlv` 和 `crnv21.bin`。板级授权生效后才加载蓝牙模块。内核若仅缺少控制器地址，[Rust 适配器](upstart/bluetooth.rs)通过 Linux 蓝牙管理接口为本次会话分配随机的本地单播地址，等内核发布已配置的控制器并确认 Set Powered 成功后，再由原版 BlueZ 枚举。已有地址保持不变。不读蓝牙校准分区，不输出地址或保存配对信息。MCE 的 11 表示总开关、蜂窝及蓝牙策略开启。内核须通过 UART 返回 HCI_UP、HCI_RUNNING 且无 HCI_RAW，同时原版 BlueZ 须报告一个已上电的适配器。扫描、配对、音频和跨重启标识均需单独验收。
 
 ### IMS 数据请求观察
 

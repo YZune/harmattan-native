@@ -209,7 +209,9 @@ static void request_host_power(long now, long begin, int quiet) {
     }
 #else
     static long awaiting;
-#if defined(WCN739_DAILY)
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+    const long settle = 0, limit = 8000;
+#elif defined(WCN739_DAILY)
     const long settle = 0, limit = 38000;
 #elif defined(WCN739_MODEM) || defined(WCN739_DIRECT)
     /* Wait for original Settings, compositor, PCM drain and quiet desktop.
@@ -231,6 +233,13 @@ static void request_host_power(long now, long begin, int quiet) {
         if (!permit)
             return;
         if (permit == 1) {
+#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+            /* X has no deadline file yet. Bound this earlier request by
+             * the hardware session clock and the same compiled duration. */
+            {
+                const long until = begin + UI_SECONDS * 1000L;
+                const char *end = "";
+#else
             char text[32], *end;
             if (!get("/run/ui-until", text, sizeof text)) {
                 long until = strtol(text, &end, 10);
@@ -239,6 +248,7 @@ static void request_host_power(long now, long begin, int quiet) {
                  * deadline. Bound driver bring-up using the same clock. */
                 if (!*end && until == 0)
                     until = now + UI_SECONDS * 1000L;
+#endif
 #endif
                 if (!*end && until >= now + 60000 && until <= now + UI_SECONDS * 1000L &&
                     radio_request(&radio_state, now, (unsigned)((until-now) / 1000))) {

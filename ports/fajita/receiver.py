@@ -112,18 +112,37 @@ class CaptureError(ValueError):
                          f'buffered={len(reader.buf)}')
 
 
-def report_limit(workload, *, motion=False, ui=False, web=False, interactive=False):
-    if web or interactive:
+def report_limit(workload, *, motion=False, ui=False, web=False, interactive=False, modem_jobs=False):
+    if web or interactive or modem_jobs:
         return 131072
-    # Match init.c. The isolated Settings replay carries the sheet trace.
+    # Match init.c. Settings carries the sheet trace, Upstart its job snapshots.
     return 65536 if workload or motion or ui else 49152
 
 
+def modem_report(manifest):
+    if 'upstart' not in manifest:
+        return False
+    import upstart
+    # Late network jobs add two owners and four jobs to every initctl
+    # snapshot. Keep the original 64 KiB bound for earlier offline images.
+    return manifest['upstart'] in (*upstart.MODEM_MODES, *upstart.NETWORK_MODES)
+
+
 def wide_ui_report(manifest):
-    return (manifest.get('mode') == 'ui-check' and
-            manifest.get('probe') in (None, 'wallpaper') and
-            not any(manifest.get(key) for key in
-                    ('desktop_check', 'motion_check', 'apps_check', 'power_check')))
+    if manifest.get('mode') != 'ui-check' or any(manifest.get(key) for key in
+            ('desktop_check', 'motion_check', 'apps_check', 'power_check')):
+        return False
+    probe = manifest.get('probe')
+    if 'upstart' not in manifest:
+        return probe in (None, 'wallpaper')
+    # The eight-service build used 48 KiB. Later PR13_UPSTART images use 64 KiB.
+    generation = manifest['upstart']
+    if generation in ('recovery', 'policy-recovery', 'ohm-graphics', 'ohm-recovery', 'fifo-graphics', 'fifo-recovery', 'cell-graphics', 'cell-recovery', 'hal-graphics', 'hal-recovery'):
+        return probe == 'keyboard'
+    if generation in ('shell', 'policy', 'ohm', 'fifo', 'cell', 'hal'):
+        return probe in ('history', 'media', 'keyboard', 'feedback')
+    return (generation in ('system', 'desktop') and
+            (probe in ('history', 'media') or (generation == 'desktop' and probe == 'keyboard')))
 
 
 def check_ui_report_space(report, limit):
@@ -138,7 +157,7 @@ def check_ui_report_space(report, limit):
 class Capture:
     def __init__(self, run_id, out, panel=False, expected_utc=None, progress=None, journal=None,
                  performance_log=None, seconds=None, threads=False, workload=False, motion=False, trace=False, ui=False,
-                 web=False, interactive=False, settings_check=False, bilinear=False, mobile=False):
+                 web=False, interactive=False, settings_check=False, bilinear=False, mobile=False, modem_jobs=False):
         require(re.fullmatch('HT6[0-9A-F]{10}', run_id), 'bad report ID')
         self.out = out
         require(not workload or (not panel and performance_log is not None), 'unexpected workload stream')
@@ -156,7 +175,8 @@ class Capture:
                 'mobile browser requires a dedicated panel')
         self.mobile = mobile
         self.web = web
-        self.report_limit = report_limit(workload, motion=motion, ui=ui, web=web, interactive=interactive)
+        self.report_limit = report_limit(workload, motion=motion, ui=ui, web=web, interactive=interactive,
+                                         modem_jobs=modem_jobs)
         self.frame_limit = 2 if mobile else 4 if web else MOTION_FRAME_LIMIT if motion else FRAME_COUNT_LIMIT
         if settings_check:
             import wcn_ui
@@ -475,7 +495,12 @@ def hardware_ending(report, *, info=None):
 
 
 def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire=None, host_mode=None,
-           trials=None, live_key=None, companion=None, station=None, target=None):
+           trials=None, live_key=None, companion=None, station=None, target=None, layer=None):
+    require(('pr13_layer' in manifest) == (layer is not None) and
+            (layer is None or (wire is not None and expected_utc and
+                               host_mode in (None, 'ui-check') and
+                               not any((trials, live_key, companion, station, target)))),
+            'unexpected retail layer transfer')
     host_work.durable(out)
     require((target is not None) == (host_mode == 'wcn-phone') and
             (target is None or (wire is not None and wcn739.paired_stage(manifest.get('hardware') or {}) == 'phone'
@@ -518,7 +543,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                          trace='trace_version' in manifest,
                          workload=manifest.get('workload'), motion=manifest.get('motion_check'),
                          ui=wide_ui_report(manifest), web=(manifest.get('hardware') or {}).get('wcn_web'),
-                         interactive=waiting_for_touch,
+                         interactive=waiting_for_touch, modem_jobs=modem_report(manifest),
                          mobile=hw.get('wcn739') == 'mobile' and not mobile_live,
                          settings_check=(manifest.get('hardware') or {}).get('wcn_settings_check'),
                          seconds=(manifest.get('hardware') or {}).get('seconds'), threads=manifest.get('threads'))
@@ -554,6 +579,8 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                     continue
             try:
                 transfer = hot if trials is not None and sender.sent == len(wire) else sender
+                if layer is not None and sender.sent == len(wire):
+                    transfer = layer
                 if station is not None and sender.sent == len(wire):
                     transfer = station
                 if target and sender.sent == len(wire):
@@ -603,6 +630,10 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
             if 'trace_version' in manifest:
                 replay_trace.save(out)
     require(reader.report, 'no report with matching ID')
+    if layer is not None:
+        import pr13_layer
+        require(layer.sent == layer.length, 'incomplete retail layer transfer')
+        pr13_layer.receipt(reader.report.decode(errors='replace'), manifest)
     if wire is not None:
         require(sender.sent == len(wire) and b'\nPACK result=0\n' in reader.report,
                 'no verified RAM extension receipt')

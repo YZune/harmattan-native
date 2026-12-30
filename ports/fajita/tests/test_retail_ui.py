@@ -113,6 +113,19 @@ class RetailUI(unittest.TestCase):
         self.assertEqual(launcher.check_runtime(startup+service, dict(replay, power_check=True))['requests'], 0)
         good = startup+service+request+dispatch+mapped
         self.assertEqual(launcher.check_runtime(good, replay)['launches'], ['usr/bin/calc'])
+        setup = dict(replay, probe='feedback', pr13_setup='configured')
+        workers = (startup+service+request+'BOOST app=35 pid=43\n'
+                   'BOOST invoker=246 pid=44\nBOOST app=36 pid=44\n'
+                   'SETUP nw-conndlgs=43.24 245 0\nSETUP nw-applifed=44.31 246 0\n'
+                   'OWNER Dialogs pid=43 uid=1000 gid=1000\n'
+                   'OWNER ApplicationLife pid=44 uid=1000 gid=1000\n')
+        self.assertEqual(launcher.check_runtime(workers, setup)['launches'],
+                         ['usr/bin/conndlgs', 'usr/bin/applifed.x'])
+        self.assertRaises(ValueError, launcher.check_runtime, workers, replay)
+        for part, wrong in (('invoker=245', 'invoker=249'), ('pid=44 uid', 'pid=43 uid'),
+                            ('246 0', '246 1'), ('app=36', 'app=35')):
+            with self.assertRaises(ValueError):
+                launcher.check_runtime(workers.replace(part, wrong), setup)
         book = good.replace('app=1', 'app=6').replace('MotionCalc /usr/bin/calc', 'MotionContacts /usr/bin/contacts')
         book += 'BOOST owner=1 pid=43\nBOOST tracker=1 pid=43\nBOOST tracker=2 pid=43\n'
         self.assertEqual(launcher.check_runtime(book, replay)['launches'], ['usr/bin/contacts'])
@@ -185,6 +198,19 @@ class RetailUI(unittest.TestCase):
                      ('mismatch=0', 'mismatch=5'), (server, server*2)):
             with self.assertRaises(ValueError):
                 ui.card_counts(meta, data.replace(a, b))
+
+    def test_online_panel_inspects_home_without_ui_replay_metrics(self):
+        import upstart
+        meta = dict(mode='panel', card_cache=True, card_filter=True, upstart=upstart.ONLINE)
+        owner = ('PROCESS HomePaint /usr/bin/meegotouchhome pid=23 QtGui=1 libfajita-paint.so=1 emulation=0\n'
+                 'OWNER HomePaint pid=23 uid=1000 gid=1000\n')
+        gpu = 'GPU cards=0 declined=0\n'
+        self.assertEqual(ui.card_counts(meta, owner+gpu), dict(delivered=0, declined=0))
+        for report in (owner, gpu, owner*2+gpu, owner+gpu*2, owner.replace('uid=1000', 'uid=0')+gpu,
+                       owner.replace('so=1', 'so=0')+gpu, owner+gpu+'CARDS cached=0 filtered=0 invalidated=0\n'):
+            self.assertRaises(ValueError, ui.card_counts, meta, report)
+        for change in (dict(upstart='hal'), dict(upstart=None), dict(card_cache=False), dict(mode='ui-check')):
+            self.assertRaises(ValueError, ui.card_counts, meta | change, owner+gpu)
 
     def test_card_checks_are_not_presented_textures(self):
         meta = dict(mode='ui-check', card_cache=True, card_filter=True, card_worker=True, desktop_check=True)

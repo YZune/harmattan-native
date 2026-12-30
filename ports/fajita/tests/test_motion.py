@@ -1060,6 +1060,21 @@ class Motion(unittest.TestCase):
         runtime = compositor.check_runtime(report, True)
         self.assertEqual(runtime['renderer'], 'FD630')
         self.assertEqual(runtime['pixmap_depths'], [24, 32])
+        # The first worker's counters cannot satisfy the replacement's replay.
+        initial = report.replace('swaps=100', 'swaps=3')
+        following = logged(''.join(row+'\n' for row in report.splitlines()
+                                   if row.startswith(('EGL ', 'GLES ', 'WM start='))))
+        following = following.replace('WM start=30 renderer=29', 'WM start=34 renderer=33')
+        both = initial+'REJOIN retired=29 idle=1\n'+following
+        restarted = compositor.check_runtime(both, True, recovery=True)
+        self.assertEqual(restarted['swaps_at_least'], 100)
+        self.assertEqual(restarted['before_restart']['swaps_at_least'], 3)
+        self.assertRaises(ValueError, compositor.check_runtime, both, True)
+        for invalid in (both.replace('idle=1', 'idle=0'), both.replace('swaps=100', 'swaps=99'),
+                        both.replace('swaps=3', 'swaps=1'), both.replace('complete=1', 'complete=0', 1),
+                        both.replace('EGL transfer=24', 'EGL transfer=32', 1), both+following):
+            with self.assertRaises(ValueError):
+                compositor.check_runtime(invalid, True, recovery=True)
         self.assertEqual(compositor.check_runtime(panel, False)['pixmap_depths'], [32])
         closed = logged(report+'EGL retired=unmapped window=1234\nEGL retired=absent window=1234\n')
         self.assertEqual(compositor.check_runtime(closed, True), runtime)

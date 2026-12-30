@@ -17,13 +17,15 @@ mod mobile;
 #[cfg(inbound)]
 mod pickup;
 mod qmi;
-#[cfg(any(test, daily))]
-mod sms;
 mod qrtr;
 #[cfg(any(data, ims))]
 mod rmnet;
-#[cfg(any(test, mobile, ims))]
+#[cfg(pr13_upstart)]
+mod serving;
+#[cfg(any(test, mobile, ims, pr13_upstart))]
 mod signal;
+#[cfg(any(test, daily))]
+mod sms;
 #[cfg(any(test, voice))]
 mod voice;
 #[cfg(any(test, voice))]
@@ -49,6 +51,8 @@ const TIMEOUT_MS: i64 = 5_000;
 enum Channel {
     Registry,
     Status,
+    #[cfg(pr13_upstart)]
+    Serving,
     #[cfg(daily)]
     Voice,
     #[cfg(any(test, daily))]
@@ -116,6 +120,10 @@ enum Phase {
 }
 
 struct Observer {
+    #[cfg(pr13_upstart)]
+    feed: serving::Feed,
+    #[cfg(pr13_upstart)]
+    waiting_imsa: bool,
     inventory: Inventory,
     #[cfg(ims)]
     ims: ims::Observer,
@@ -124,6 +132,8 @@ struct Observer {
     last: i64,
     deadline: i64,
     sent: usize,
+    #[cfg(test)]
+    accelerated: bool,
     #[cfg(test)]
     activate: bool,
     #[cfg(test)]
@@ -141,6 +151,10 @@ struct Observer {
 impl Observer {
     const fn new() -> Self {
         Self {
+            #[cfg(pr13_upstart)]
+            feed: serving::Feed::new(),
+            #[cfg(pr13_upstart)]
+            waiting_imsa: false,
             inventory: Inventory::new(),
             #[cfg(ims)]
             ims: ims::Observer::new(),
@@ -149,6 +163,8 @@ impl Observer {
             last: 0,
             deadline: 0,
             sent: 0,
+            #[cfg(test)]
+            accelerated: false,
             #[cfg(test)]
             activate: false,
             #[cfg(test)]
@@ -162,6 +178,13 @@ impl Observer {
             #[cfg(all(voice, not(daily)))]
             session: voice::Session::new(),
         }
+    }
+
+    fn immediate(&self) -> bool {
+        #[cfg(test)]
+        return self.accelerated;
+        #[cfg(not(test))]
+        return cfg!(any(daily, pr13_upstart));
     }
 
     fn activation(&self) -> bool {
@@ -187,6 +210,11 @@ impl Observer {
             self.session.abort(io, &self.inventory);
             #[cfg(ims)]
             self.ims.abort(io, &self.inventory);
+            #[cfg(pr13_upstart)]
+            {
+                io.close(Channel::Serving);
+                let _ = self.feed.output.withdraw();
+            }
             self.phase = Phase::Stopped;
             io.close(Channel::Status);
             io.close(Channel::Registry);
@@ -214,7 +242,7 @@ impl Observer {
             &LOOKUPS[..LOOKUPS.len() - 1]
         };
         if self.phase == Phase::Wait {
-            if cfg!(daily) || elapsed >= LIST_MS {
+            if self.immediate() || elapsed >= LIST_MS {
                 if cfg!(data) {
                     io.report(format_args!(
                         "BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1\n"
@@ -259,6 +287,8 @@ impl Observer {
                 self.session.sync(&mut self.ims, elapsed);
                 #[cfg(ims)]
                 self.ims.poll(io, local, &self.inventory, elapsed)?;
+                #[cfg(pr13_upstart)]
+                self.feed.step(io, &self.inventory, now, elapsed)?;
                 match self.phase {
                     Phase::Listing(i) if pending.is_none() => {
                         if i + 1 < lookups.len() {
@@ -283,11 +313,11 @@ impl Observer {
                             };
                         }
                     }
-                    Phase::Early if cfg!(daily) || elapsed >= 30_000 => {
+                    Phase::Early if self.immediate() || elapsed >= 30_000 => {
                         self.query(io, Batch::Before, 0, elapsed, false)?
                     }
                     #[cfg(any(test, activation))]
-                    Phase::Prepare if cfg!(daily) || elapsed >= 40_000 => {
+                    Phase::Prepare if self.immediate() || elapsed >= 40_000 => {
                         let peer = self.inventory.target(qrtr::UIM)?;
                         self.phase = Phase::Inspect(peer);
                         self.deadline = elapsed + TIMEOUT_MS;
@@ -342,11 +372,32 @@ impl Observer {
                 return Ok(());
             };
             let bytes = ctrl.get(..size).ok_or("size")?;
-            if self
+            let end = self
                 .inventory
                 .notice(local, pending, from, bytes)
-                .ok_or("registry")?
-            {
+                .ok_or("registry")?;
+            // Cold MSS can announce IMSA after its empty filtered listing.
+            // Keep only that lookup open until its original deadline. No
+            // command has run yet. Reject any changed or duplicate endpoint.
+            #[cfg(pr13_upstart)]
+            if self.immediate() && pending.is_some_and(|i| lookups[i].1 == qrtr::IMSA) {
+                let target = self.inventory.target(qrtr::IMSA);
+                if self.waiting_imsa {
+                    if end {
+                        return Err("registry");
+                    }
+                    if target.is_ok() {
+                        self.waiting_imsa = false;
+                        pending = None;
+                    }
+                    continue;
+                }
+                if end && target == Err("missing") {
+                    self.waiting_imsa = true;
+                    continue;
+                }
+            }
+            if end {
                 pending = None;
             }
         }
@@ -454,7 +505,11 @@ impl Observer {
             self.phase = Phase::WaitOnline;
             // Activate returns before the UIM has finished selecting the app.
             // The first immediate read can still report personalization.
-            self.deadline = if cfg!(daily) { elapsed + 1500 } else { 60_000 };
+            self.deadline = if self.immediate() {
+                elapsed + 1500
+            } else {
+                60_000
+            };
         }
         Ok(())
     }
@@ -482,6 +537,10 @@ impl Observer {
                 self.phase = Phase::WaitOnline;
                 return Ok(());
             }
+            #[cfg(pr13_upstart)]
+            {
+                self.feed.primary = ready;
+            }
             if ready && self.mode_allows_online {
                 let dms = self.inventory.target(qrtr::DMS)?;
                 self.phase = Phase::RequestOnline(dms);
@@ -504,6 +563,10 @@ impl Observer {
             if result == "pin-restricted" {
                 return Err("card");
             }
+        }
+        #[cfg(pr13_upstart)]
+        {
+            self.feed.started = true;
         }
         self.deadline = elapsed;
         self.phase = Phase::Settle;
@@ -575,3 +638,7 @@ impl<const N: usize> Drop for Buffer<N> {
         }
     }
 }
+
+// In host tests the QRTR state machine never writes to the host /run.
+#[cfg(all(test, pr13_upstart))]
+use tests::uim_io as linux;

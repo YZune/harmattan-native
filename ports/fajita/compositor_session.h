@@ -87,8 +87,15 @@ static void prepare_screen_fds(void) {
 }
 
 static void pass_screen_fds(const char *program) {
+#ifdef PR13_UPSTART
+    /* X startup requires the shared endpoints. The bridge has taken the
+     * raster buffer by the time a replacement renderer uses its socket. */
+    if (raster_fd < 0 && !screen_renderer)
+        return;
+#else
     if (raster_fd < 0)
         return;
+#endif
     if (!strcmp(program, "/usr/bin/Xorg")) {
         pass_gles_fd(render_pair[0], SCREEN_RENDER_FD);
         pass_gles_fd(scan_pair[0], SCREEN_SCAN_FD);
@@ -140,6 +147,12 @@ static void bind_gles(const char *program) {
 }
 
 static pid_t launch(const char *, char *const []);
+#ifdef PR13_UPSTART
+extern int up_graphics(int);
+enum { UP_X = 3, UP_MCE = 5, UP_OHM, UP_SENSOR, UP_CSD, UP_SSC, UP_TIMED, UP_THEME, UP_CONTEXT, UP_LAUNCHER, UP_WM, UP_SYSUI, UP_KEYS,
+       UP_IME, UP_HOME, UP_FIFO = 26, UP_DEVLOCK, UP_CELL, UP_IMM, UP_NGF, UP_MFD, UP_PLAYER, UP_BLUEZ, UP_ICD };
+extern int up_welcome(void);
+#endif
 
 static int start_renderer(int startup) {
     gl_ram = memfd_create("fajita-gles", MFD_CLOEXEC | MFD_ALLOW_SEALING);
@@ -160,17 +173,27 @@ static int start_renderer(int startup) {
                           (char *[]){"/bin/gles-worker", NULL});
 #ifdef SHARED_SCREEN
     screen_renderer = 0;
+#ifndef PR13_UPSTART
     if (!startup && raster_fd >= 0)
         close(render_pair[1]);
+#endif
 #endif
     if (startup) {
         mpi_worker = worker;
         if (worker > 0)
+#ifdef PR13_UPSTART
+            mpi_pid = up_graphics(UP_PLAYER);
+#else
             mpi_pid = launch("/tmp/mpi.log", (char *[]){MPI_PROGRAM, NULL});
+#endif
     } else {
         gles_pid = worker;
         if (worker > 0)
+#ifdef PR13_UPSTART
+            compositor_pid = up_graphics(UP_WM);
+#else
             compositor_pid = launch("/tmp/wm.log", (char *[]){"/usr/bin/mcompositor", "-nohung", NULL});
+#endif
     }
     close(channel_pair[0]);
     close(channel_pair[1]);
@@ -339,4 +362,8 @@ static void poll_compositor(int final) {
     if (final)
         say("WM gl_log lines=%u skipped=%u complete=%d\n", gl_report.lines, gl_report.skipped,
             !gl_report.incomplete);
+#ifdef PR13_UPSTART
+    if (final)
+        wm = gl = (struct gl_input){0};
+#endif
 }

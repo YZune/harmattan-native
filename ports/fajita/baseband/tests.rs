@@ -71,6 +71,12 @@ type Packet = (Address, Vec<u8>);
 #[derive(Default)]
 struct Mock {
     listing: VecDeque<Packet>,
+    #[cfg(pr13_upstart)]
+    serving: VecDeque<Packet>,
+    #[cfg(pr13_upstart)]
+    low: bool,
+    #[cfg(pr13_upstart)]
+    cycle: Vec<Vec<u8>>,
     replies: VecDeque<Packet>,
     sent: Vec<Packet>,
     events: String,
@@ -88,8 +94,35 @@ impl Io for Mock {
         if self.fail_send {
             return Err("send");
         }
+        #[cfg(pr13_upstart)]
+        if channel == Channel::Serving {
+            let reply = match data[1] {
+                9 => response(9, 0x2d, &[OK, (1, &[self.low as u8]), (0x11, &[0])]),
+                12 if data[3] == 0x4f => {
+                    response(12, 0x4f, &[OK, (0x14, &[180, 245, 161, 255, 30, 0])])
+                }
+                21 | 22 => {
+                    assert_eq!(self.cycle.len(), (data[1] - 21) as usize);
+                    self.low = data[1] == 21;
+                    self.cycle.push(data.to_vec());
+                    response(data[1], 0x2e, &[OK])
+                }
+                2 if self.low => response(2, 0x24, &[OK, (1, &[0, 2, 2, 0, 0])]),
+                12 => {
+                    let mut after = card(7, 3);
+                    after[..2].fill(0);
+                    response(12, 0x2f, &[OK, (0x10, &after)])
+                }
+                2 => normal(2),
+                _ => panic!("unexpected serving request"),
+            };
+            self.serving.push_back((to, reply));
+            return Ok(());
+        }
         self.sent.push((to, data.to_vec()));
         match channel {
+            #[cfg(pr13_upstart)]
+            Channel::Serving => unreachable!(),
             Channel::Wms => panic!("WMS outside daily"),
             Channel::Registry => {
                 assert_eq!(data.len(), 20);
@@ -191,6 +224,8 @@ impl Io for Mock {
             Channel::Wms => panic!("WMS outside daily"),
             Channel::Registry => &mut self.listing,
             Channel::Status => &mut self.replies,
+            #[cfg(pr13_upstart)]
+            Channel::Serving => &mut self.serving,
         };
         Ok(queue.pop_front().map(|(peer, packet)| {
             let size = packet.len().min(buf.len());
@@ -963,6 +998,173 @@ fn primary_then_online() {
     assert!(io.events.contains("BASEBAND online=accepted\n"));
     assert!(!io.events.contains("SECRET"));
     print!("{}", io.events);
+}
+
+#[cfg(pr13_upstart)]
+pub(super) mod uim_io {
+    use super::Result;
+
+    pub struct Uim {
+        pub state: Option<[u8; 5]>,
+        pub trigger: bool,
+        pub writes: usize,
+    }
+
+    impl Uim {
+        pub const fn new() -> Self {
+            Self {
+                state: None,
+                trigger: false,
+                writes: 0,
+            }
+        }
+
+        pub fn requested(&self) -> bool {
+            self.trigger
+        }
+
+        pub fn publish(&mut self, _: i64, state: [u8; 5]) -> Result<()> {
+            self.writes += 1;
+            self.state = Some(state);
+            Ok(())
+        }
+
+        pub fn withdraw(&mut self) -> Result<()> {
+            self.state = None;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(pr13_upstart)]
+#[test]
+fn cold_imsa_before_commands() {
+    for extra in [false, true] {
+        let mut io = Mock {
+            allow_online: true,
+            omit: Some(qrtr::IMSA),
+            ..Mock::default()
+        };
+        let mut obs = Observer::new();
+        obs.accelerated = true;
+        obs.activate = true;
+        obs.enable_online = true;
+        assert!(obs.tick(&mut io, 1000, LOCAL, 1));
+        advance(&mut obs, &mut io, 3000);
+        assert!(obs.waiting_imsa && !io.activated);
+        io.listing
+            .push_back((NS, notice(qrtr::IMSA, 1, REMOTE, 1033)));
+        if extra {
+            io.listing
+                .push_back((NS, notice(qrtr::IMSA, 1, REMOTE, 1033)));
+            terminal(&mut obs, &mut io, 3100);
+        } else {
+            advance(&mut obs, &mut io, 7500);
+            assert!(io.activated && io.switched);
+            assert!(!obs.waiting_imsa);
+        }
+    }
+}
+
+#[cfg(pr13_upstart)]
+#[test]
+fn early_primary_then_loss_and_recovery_are_observed_once() {
+    let mut io = Mock {
+        allow_online: true,
+        ..Mock::default()
+    };
+    let mut obs = Observer::new();
+    obs.accelerated = true;
+    obs.activate = true;
+    obs.enable_online = true;
+    assert!(obs.tick(&mut io, 1000, LOCAL, 1));
+    advance(&mut obs, &mut io, 6500);
+    assert_eq!(obs.feed.output.state, Some([2, 1, 1, 4, 180]));
+    assert!(io.cycle.is_empty());
+    obs.feed.output.trigger = true;
+    advance(&mut obs, &mut io, 10000);
+    assert_eq!(obs.feed.output.state, Some([1, 1, 0, 0, 0]));
+    assert!(io.events.contains("bars=0 detached=1"));
+    advance(&mut obs, &mut io, 280000);
+    assert_eq!(obs.feed.output.state, Some([2, 1, 1, 4, 180]));
+    assert_eq!(
+        io.cycle,
+        [
+            vec![0, 21, 0, 0x2e, 0, 4, 0, 1, 1, 0, 1],
+            vec![0, 22, 0, 0x2e, 0, 4, 0, 1, 1, 0, 0]
+        ]
+    );
+}
+
+#[cfg(pr13_upstart)]
+#[test]
+fn uim_requires_both_card_reads_and_withdraws_on_loss() {
+    for (first, second, interrupted) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let mut io = Mock {
+            allow_online: true,
+            ..Mock::default()
+        };
+        let mut obs = start_online(&mut io);
+        if !first {
+            io.replies[0].1 = response(12, 0x2f, &[OK, (0x10, &card(7, 3))]);
+        }
+        advance(&mut obs, &mut io, 61_400);
+        assert_eq!(obs.feed.output.writes, 0);
+        if !second {
+            assert_eq!(io.serving[0].1[1], 12);
+            io.serving[0].1 = response(12, 0x2f, &[OK, (0x10, &card(7, 3))]);
+        }
+        advance(&mut obs, &mut io, 62_000);
+        let expected = if first && second {
+            [2, 1, 1, 4, 180]
+        } else {
+            [2, 0, 0, 0, 0]
+        };
+        assert_eq!(obs.feed.output.state, Some(expected));
+        advance(&mut obs, &mut io, 262_000);
+        assert_eq!(obs.phase, Phase::Stable);
+        assert_eq!(obs.feed.output.writes, 21);
+        assert_eq!(
+            obs.feed.output.state,
+            Some(if first {
+                [2, 1, 1, 4, 180]
+            } else {
+                [2, 0, 0, 0, 0]
+            })
+        );
+        if interrupted {
+            assert!(!obs.tick(&mut io, 262_100, LOCAL, 0));
+            assert_eq!(obs.feed.output.state, None);
+        }
+    }
+}
+
+#[cfg(pr13_upstart)]
+#[test]
+fn serving_reset_on_missing_or_wrong_peer() {
+    for late in [false, true] {
+        let mut io = Mock {
+            allow_online: true,
+            ..Mock::default()
+        };
+        let mut obs = start_online(&mut io);
+        advance(&mut obs, &mut io, 71_300);
+        assert_eq!(obs.feed.output.state, Some([2, 1, 1, 4, 180]));
+        if late {
+            io.serving.clear();
+            advance(&mut obs, &mut io, 76_200);
+        } else {
+            io.serving[0].0.node = LOCAL;
+        }
+        let next = obs.last + 100;
+        terminal(&mut obs, &mut io, next);
+        assert_eq!(obs.feed.output.state, None);
+    }
 }
 
 #[test]

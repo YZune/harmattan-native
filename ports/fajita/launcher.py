@@ -248,6 +248,7 @@ def check_runtime(text, meta):
                 'unexpected launcher diagnostics')
         return dict(service=DAEMON)
     raises = office.warm_raises(text) if 'office' in probe_groups.members(meta.get('probe')) else set()
+    entries = ALL_APPS + (('usr/bin/conndlgs', 'usr/bin/applifed.x') if meta.get('pr13_setup') else ())
     invokers, recipients = set(), set()
     peers, apps, metadata = {}, {}, {}
     for line in re.findall(r'^BOOST (.*)$', text, re.M):
@@ -266,11 +267,18 @@ def check_runtime(text, meta):
             if code not in raises:
                 peers[pid] = code
         else:
-            require(pid in peers and pid not in apps and code <= len(ALL_APPS), 'unverified booster peer')
-            apps[pid] = ALL_APPS[code-1]
+            require(pid in peers and pid not in apps and code <= len(entries), 'unverified booster peer')
+            apps[pid] = entries[code-1]
     require(peers.keys() == apps.keys() and raises <= invokers and
             recipients.isdisjoint(map(str, invokers)),
             'incomplete or conflicting booster dispatch')
+    if meta.get('pr13_setup'):
+        for path, name, role in (('conndlgs', 'conndlgs', 'Dialogs'), ('applifed.x', 'applifed', 'ApplicationLife')):
+            workers = [pid for pid, entry in apps.items() if entry == 'usr/bin/'+path]
+            require(len(workers) == 1 and
+                    re.search(r'^SETUP nw-'+name+r'=\d+\.\d+ '+str(peers[workers[0]])+' 0$', text, re.M) and
+                    f'OWNER {role} pid={workers[0]} uid=1000 gid=1000' in text.splitlines(),
+                    'wrong waiting invoker or booster '+role)
     if meta.get('motion_check'):
         require(tuple(apps.values()) == (APPS[0], APPS[2], APPS[5]),
                 'wrong cold launches or second launch on warm raise')

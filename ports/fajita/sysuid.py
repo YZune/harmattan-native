@@ -5,6 +5,7 @@ import re
 import stat
 
 import feedback
+import upstart
 from image import require, sha
 from retail_pixels import decode
 
@@ -105,6 +106,8 @@ def verify(tree, meta):
             'unexpected battery provider keys')
     configs = {p for p in PIN if p.startswith('etc/ohm/')} | {'etc/ohm/dres.original'}
     modules = MODULES
+    if meta.get('upstart') in upstart.OHM_MODES:
+        modules += ('upstart',)
     if feedback.enabled(meta):
         configs.update(p for p in feedback.PINS if p.startswith('etc/ohm/'))
         modules += ('notification', 'vibra')

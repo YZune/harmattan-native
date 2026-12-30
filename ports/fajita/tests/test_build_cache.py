@@ -99,6 +99,23 @@ class TestCache(unittest.TestCase):
             build_cache.Cache(self.root/'private', limit=1)
         self.assertTrue(entry.exists())
 
+    def test_eviction_during_recency_update_keeps_the_verified_read(self):
+        self.cache.get('compiler', 1, 32, lambda: b'original')
+        entry, = self.cache.root.iterdir()
+
+        def evict(fd):
+            self.assertTrue(os.path.samestat(os.fstat(fd), entry.stat()))
+            entry.unlink()
+            raise FileNotFoundError
+
+        # A linked entry must still report metadata errors.
+        with patch.object(os, 'utime', side_effect=FileNotFoundError), self.assertRaises(FileNotFoundError):
+            self.cache.get('compiler', 1, 32, self.fail)
+        with patch.object(os, 'utime', side_effect=evict):
+            self.assertEqual(self.cache.get('compiler', 1, 32, self.fail), b'original')
+        self.assertFalse(entry.exists())
+        self.assertEqual(self.cache.get('compiler', 1, 32, lambda: b'rebuilt'), b'rebuilt')
+
     def test_concurrent_writers_respect_limit_and_keep_unrelated_files(self):
         base = self.root/'shared'
         caches = [build_cache.Cache(base, limit=128) for _ in range(3)]
