@@ -34,6 +34,9 @@ static int client, lost_event, adsp_down;
 #ifdef WITH_RADIO_GUARD
 static int revoked, lose_at_open;
 #endif
+#ifdef WCN739_RESIDENT
+static int requested, cancel_on_read;
+#endif
 static int fail_read, reads, wlan_index, inject_at, injection, module_open;
 static const char *group;
 static long clock_ms;
@@ -138,6 +141,14 @@ static int device_stat(const char *path, struct stat *st) {
 static int present(const char *path, int mode) {
     assert(mode == F_OK);
     errno = ENOENT;
+#ifdef WCN739_RESIDENT
+    if (!strcmp(path, "/run/wcn-request")) {
+        int seen = requested;
+        if (cancel_on_read)
+            requested = 0;
+        return seen ? 0 : -1;
+    }
+#endif
     if (!strcmp(path, "/sys/class/net/rmnet_ipa0"))
         return netdev ? 0 : -1;
 #ifdef WITH_WLAN_TRIAL
@@ -222,8 +233,11 @@ static int get(const char *, char *, size_t);
 #include "../module_loader.h"
 #undef syscall
 #undef fopen
-#ifdef WITH_WLAN_TRIAL
+#if defined(WITH_WLAN_TRIAL) || defined(WCN739_MOBILE)
 #define usleep(t) ((void)0)
+#endif
+#ifdef WCN739_RMNET
+int baseband_link_up(void) { return 0; }
 #endif
 #ifdef WCN739_BASEBAND
 static const uint32_t local_node = 8;
@@ -335,6 +349,33 @@ static void started(void) {
 int main(void) {
 #ifdef WITH_RADIO_GUARD
     const char *token = getenv("HOST_TEST");
+#ifdef WCN739_RESIDENT
+    if (token && !strcmp(token, "cancel-wait")) {
+        rmt = qrtr_fd = -1;
+        requested = 1;
+        revoked = 1; /* PID 1 has not issued a permit. */
+        request_host_power(30000, 0, 1);
+        assert(!strcmp(events, "MODEM awaiting=settings\n"));
+        /* Cancel between observing the request and looking for the grant. */
+        cancel_on_read = 1;
+        request_host_power(30100, 0, 1);
+        cancel_on_read = 0;
+        request_host_power(40000, 0, 1);
+        assert(!requested && radio_state.stage == RADIO_IDLE && !strstr(events, "MODEM failed="));
+        assert(!copies && !starts && !loads);
+        requested = 1;
+        request_host_power(50000, 0, 1);
+        revoked = 0;
+        clock_ms = 50100;
+        request_host_power(clock_ms, 0, 1);
+        assert(radio_state.stage == WAIT_FOR_SOUND && host_start_allowed());
+        requested = 0;
+        assert(!host_start_allowed()); /* loss after the grant is still a fault */
+        fail(50600);
+        assert(!copies && !starts && !loads && strstr(events, "reason=host\n"));
+        return 0;
+    }
+#endif
     if (token) {
         if (!strcmp(token, "late")) {
             bad_path = "/run/ui-until";

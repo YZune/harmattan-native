@@ -245,13 +245,15 @@ int main(int argc, char **argv) {
         first = first == 0x22 ? 0x88 : 0x22;
         normal = 1;
     }
-    if (!strcmp(argv[1], "inflight") || !strcmp(argv[1], "handover"))
+    int cancel_after_grant = !strcmp(argv[1], "inflight") || !strcmp(argv[1], "master-off") ||
+                             !strcmp(argv[1], "ready-off") || !strcmp(argv[1], "cancel-fault");
+    if (cancel_after_grant || !strcmp(argv[1], "handover"))
         normal = 1;
 #endif
     say("MODEM awaiting=settings\n");
     if (!strcmp(argv[1], "cancel")) {
         monitor_host_power();
-        assert(!grant);
+        assert(!grant && !request && !host_stop_deadline(1, strlen(report)));
         return 0;
     }
 #elif defined(WCN739_LOCAL)
@@ -314,12 +316,23 @@ int main(int argc, char **argv) {
     if (normal) {
 #ifdef WCN739_DAILY
         assert(!wlan && !cellular && !bluetooth);
-        if (!strcmp(argv[1], "inflight")) {
+        size_t before_ready = strlen(report);
+        if (cancel_after_grant) {
+            if (!strcmp(argv[1], "ready-off"))
+                say("MODEM ready=1 ipa=1 link_down=1 wlfw=1\n");
             contact = 1;
-            pending = SWITCH_OFF;
+            pending = !strcmp(argv[1], "master-off") ? 0x10 : SWITCH_OFF;
             monitor_host_power();
-            assert(revoked && !request && !host_granted && !wlan && !cellular && !bluetooth);
-            return 0;
+            assert(!host_stop_deadline(1, strlen(report)));
+            assert(!local && request && host_granted && !revoked && !wlan && !cellular && !bluetooth);
+            if (!strcmp(argv[1], "cancel-fault")) {
+                say("MODEM failed=6 services=63 ipa_link=0 reason=ipa\n");
+                monitor_host_power();
+                assert(host_stop_deadline(1, strlen(report)) == current + 2600);
+                revoke_host_power();
+                assert(revoked && !host_granted && !wlan && !cellular && !bluetooth);
+                return 0;
+            }
         }
         if (!strcmp(argv[1], "handover")) {
             int other = first == 0x88 ? 0x44 : 0x88;
@@ -332,9 +345,22 @@ int main(int argc, char **argv) {
             assert(!local && request && host_granted && !revoked && !wlan && !cellular && !bluetooth);
             first = other;
         }
-        size_t before_ready = strlen(report);
-        say("MODEM ready=1 ipa=1 link_down=1 wlfw=1\n");
+        if (strcmp(argv[1], "ready-off"))
+            say("MODEM ready=1 ipa=1 link_down=1 wlfw=1\n");
         monitor_host_power();
+        if (cancel_after_grant) {
+            assert(!host_stop_deadline(1, strlen(report)));
+            assert(daily_driver_ready && !wlan && !cellular && !bluetooth);
+            current += 3000; /* beyond PID 1's early return deadline */
+            pending = SWITCH_ON;
+            monitor_host_power();
+            assert(!host_stop_deadline(1, strlen(report)));
+            assert(!wlan && !cellular && !bluetooth && !revoked);
+            contact = 1;
+            pending = SWITCH_ON;
+            monitor_host_power();
+            assert(!host_stop_deadline(1, strlen(report)) && grant == 1);
+        }
         assert(wlan == (first == 0x44) && cellular == (first == 0x22) && bluetooth == (first == 0x88));
         /* A later contact need not find the handshake in the rotating log. */
         report[before_ready] = 0;

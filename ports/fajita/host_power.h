@@ -253,6 +253,23 @@ static int host_fault(void) {
 }
 
 static int host_granted;
+
+/* The running desktop checks the monitor and its report on every tick. */
+static inline long host_stop_deadline(int hardware_running, size_t report_used) {
+    if (hardware_running &&
+#ifdef WCN739_RESIDENT
+        host_granted &&
+#endif
+        !host_connected()) {
+        say("Early return: modem monitor disconnected\n");
+    } else if (host_fault() || report_used >= sizeof report - 2048) {
+        say("Early return: modem observation stopped\n");
+    } else {
+        return 0;
+    }
+    return ms() + 2600;
+}
+
 #ifdef WCN739_DAILY
 /* Preserve readiness across installed report rotations, including when
  * the WLAN switch is used long after a different device started first. */

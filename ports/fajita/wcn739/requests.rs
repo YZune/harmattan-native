@@ -88,15 +88,12 @@ mod board {
                 }
             }
             let requested = self.wanted != 0 || self.issued != 0;
-            if requested != had_request {
-                if !mark(c"/run/wcn-request", requested) {
-                    return false;
-                }
-                // A cancelled last request can disarm the quiet wait. Once
-                // the one-use permit was granted, abort an unfinished start.
-                if !requested && granted {
-                    return false;
-                }
+            // Before the grant we can disarm the quiet wait. After it the
+            // hardware service may already be loading modules. It checks
+            // both markers throughout startup and monitoring. Keep them
+            // intact and use the latest wanted bits for each handoff.
+            if !granted && requested != had_request && !mark(c"/run/wcn-request", requested) {
+                return false;
             }
             if granted && ready {
                 for (bit, path) in [
@@ -176,9 +173,32 @@ mod board {
         assert_eq!(r.wanted, CELLULAR);
         assert!(r.poll(command(0, 1), false, false, |_, create| !create));
         assert_eq!(r.wanted, 0);
-        assert!(r.poll(command(8, 8), false, false, |_, create| create));
-        assert!(!r.poll(command(0, 8), true, false, |_, create| !create));
         assert!(!r.poll(Some(0x77), false, false, |_, _| panic!()));
+    }
+
+    #[test]
+    fn cancelling_after_grant_keeps_the_driver_but_forgets_the_consumer() {
+        for bit in [2, 4, 5, 8] {
+            for off in [command(0, bit), command(0, 1)] {
+                for ready in [false, true] {
+                    let mut r = Requests::default();
+                    assert!(r.poll(command(bit, bit), false, false, |path, create| {
+                        create && path == c"/run/wcn-request"
+                    }));
+                    // Cancellation can arrive on the very poll that observes readiness.
+                    assert!(r.poll(off, true, ready, |_, _| panic!()));
+                    assert!(r.poll(None, true, true, |_, _| panic!()));
+                    assert_eq!((r.wanted, r.issued), (0, 0));
+                    // A different switch must not recreate the shared marker or
+                    // bring back the cancelled request.
+                    let next = if bit == 8 { 2 } else { 8 };
+                    assert!(r.poll(command(next, next), true, true, |path, create| {
+                        create && path != c"/run/wcn-request"
+                    }));
+                    assert_eq!(r.issued, next as u8);
+                }
+            }
+        }
     }
 
     #[test]
