@@ -112,7 +112,9 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
         if name != 'com.nokia.time':
             ET.SubElement(policy, 'allow', send_destination=name)
     if cell:
-        require(not (phone or mobile or station or wcn_driver), 'Cell UI requires an offline system bus')
+        require(not (station or wcn_driver or mobile or phone) or (hal and (not networks or (mobile and bluetooth and setup == 'configured')) and probe is None and
+                ((station and settings and wcn_driver and not (mobile or phone)) or
+                 (mobile and phone and not (station or wcn_driver)))), 'Cell UI needs the retail HAL')
         # Ownership only. No system method permissions, remote lock or wipe.
         for name in ('com.nokia.cellui.pin', 'com.nokia.cellular_ui', 'com.nokia.oma_cp_ui', 'com.nokia.devicelock'):
             ET.SubElement(policy, 'allow', own=name)
@@ -143,14 +145,16 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
                           send_interface='org.bluez.Adapter', send_member='GetProperties')
     if setup:
         require(networks, 'dialogs require the original network group')
-        ET.SubElement(policy, 'allow', own='com.nokia.icd_ui')
-    if networks or probe in probe_groups.OFFLINE_ICD:
+        if not mobile:
+            ET.SubElement(policy, 'allow', own='com.nokia.icd_ui')
+    if (networks and not mobile) or probe in probe_groups.OFFLINE_ICD:
         connectivity.policy(policy, probe)
     device_mode.restrict_bus(policy)
     if hal:
-        require(cell, 'CSD requires offline Cell UI')
-        ET.SubElement(policy, 'deny', send_type='method_call', send_interface='com.nokia.mce.request',
-                      send_member='req_radio_states_change')
+        require(cell, 'CSD requires Cell UI')
+        if not station:
+            ET.SubElement(policy, 'deny', send_type='method_call', send_interface='com.nokia.mce.request',
+                          send_member='req_radio_states_change')
         for name in ('com.nokia.csd', 'com.nokia.csd.SIM', 'com.nokia.csd.CSNet', 'com.nokia.csd.ContextProvider',
                      'com.nokia.SSC.Modem', 'com.nokia.phone.SSC'):
             ET.SubElement(policy, 'allow', own=name)
@@ -161,7 +165,11 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
                 ('com.nokia.SSC.Modem', '/com/nokia/ssc/modem', 'com.nokia.SSC.Modem', 'GetProperties')):
             ET.SubElement(policy, 'allow', send_type='method_call', send_destination=name,
                           send_path=path, send_interface=interface, send_member=method)
-    if probe == 'cellular' or mobile or phone:
+    if hal and mobile:
+        # CSD already supplies SIM and CSNet. Only the packet bearer needs
+        # a new name. Keep card and network reads on the retail interfaces.
+        ET.SubElement(policy, 'allow', own='com.nokia.csd.GPRS')
+    elif probe == 'cellular' or mobile or phone:
         connectivity.cellular_policy(policy)
     if phone:
         require(not wcn_driver and probe is None, 'phone requires a paired RAM image')
@@ -227,8 +235,8 @@ def verify(tree, meta):
     import upstart
     cell = meta.get('upstart') in upstart.CELL_MODES
     hal = meta.get('upstart') in upstart.HAL_MODES
-    networks = meta.get('upstart') in upstart.NETWORK_MODES
-    bluetooth = meta.get('upstart') == upstart.BLUETOOTH_MODE
+    networks = upstart.bluetooth_jobs(meta)
+    bluetooth = upstart.controller(meta)
     haptics = feedback.enabled(meta)
     probe = meta.get('probe')
     wcn_driver = (meta.get('hardware') or {}).get('wcn739') in wcn739.DRIVERS
@@ -249,7 +257,7 @@ def verify(tree, meta):
             require(meta['sources'].get(path) == dict(source='/'+path, sha256=pin) and
                     sha(tree.resolve(path)) == pin, 'wrong original phone input '+path)
     connectivity.verify(tree, meta)
-    wcn_station.verify(tree, meta, station, dbus_send=cell, offline=hal)
+    wcn_station.verify(tree, meta, station, dbus_send=cell, offline=hal and not (station or mobile))
     settings = (meta.get('hardware') or {}).get('wcn_settings', False)
     wcn_settings.verify(tree, meta, settings)
     if settings:

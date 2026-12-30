@@ -738,7 +738,7 @@ def load_plan(mode, groups=None):
     if mode.desktop:
         add('ui', 'uinput.ko', 'uinput')
     if mode.bt_stack:
-        for name in bluetooth739.names(mode.bluetooth):
+        for name in bluetooth739.extra(mode.bluetooth, wlan=mode.wcn == 'daily'):
             add('bluetooth', 'modules/'+name+'.ko', name)
     if mode.nl80211:
         for name in ('rfkill', 'cfg80211'):
@@ -828,7 +828,8 @@ def verify(*, release, dtb, image=None, config=None, tree, records=(),
                     haptics=haptics, kernel_power=kernel_power, nl80211=nl80211)
     if bt_stack or bluetooth:
         if not (bt_stack and release == linux739.RELEASE and mode.desktop and not (mode.resident or nl80211)
-                and (not mode.wcn or mode.wcn == 'online') and (not bluetooth or mode.wcn == 'online')):
+                and (not mode.wcn or mode.wcn == 'online' or (mode.wcn == 'daily' and bluetooth))
+                and (not bluetooth or mode.wcn in ('online', 'daily'))):
             _fail('Bluetooth requires the isolated RAM network group')
         if bluetooth:
             bluetooth739.uart(dtb, undo=True)

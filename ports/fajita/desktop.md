@@ -12,7 +12,7 @@ The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop sessi
 - **Resize task cards** on the open applications page. Pinch two fingers together to see three columns. Spread them apart to return to two columns.
 - **Quick launch** by swiping up from the bottom of an app and pausing. Lift and tap Phone, Messaging, Camera or Web. Nokia Swipe controls the hold. Home follows the four original PR1.3 shortcut links.
 - **Return or close** by swiping inward from either side or up from the bottom to return Home, or down from the top to request a close. The display bridge forwards edge contacts to the plugin.
-- **Open the status menu** by tapping the clock at the top right. Use the original profile and media controls. The offline Internet and Bluetooth indicators do not enable wireless services. Change brightness in Settings and control playback in Music.
+- **Open the status menu** by tapping the clock at the top right. Use the original profile and media controls. In the offline trial the Internet and Bluetooth indicators leave the radios off. See [daily RAM](hardware.md#daily-ram-wi-fi) for connectivity. Change brightness in Settings and control playback in Music.
 - **Lock or leave** with Power. A short press locks the device. Press again or double-tap the standby clock to reveal the full lock. Swipe inward to unlock. Holding Power on the unlocked desktop starts the original shutdown sequence. A RAM run returns to fastboot after the preview. Keep USB attached through the paired return check.
 
 ## Offline applications

@@ -335,6 +335,10 @@ impl Message {
 pub struct Bus(Ptr);
 pub const SERVICES: [Text; 4] = [SIM, NET, GPRS, CONTEXT];
 
+fn bearer_names(retail: bool) -> &'static [Text] {
+    if retail { &[GPRS] } else { &[SIM, NET, GPRS] }
+}
+
 impl Drop for Bus {
     fn drop(&mut self) {
         unsafe {
@@ -357,7 +361,7 @@ impl Bus {
     pub fn open() -> Result<Self> {
         let bus = Self::client()?;
         unsafe {
-            for name in [SIM, NET, GPRS] {
+            for &name in bearer_names(cfg!(all(pr13_upstart, daily))) {
                 // DBUS_NAME_FLAG_DO_NOT_QUEUE and PRIMARY_OWNER.
                 if dbus_bus_request_name(bus.0, name.as_ptr(), 4, null_mut()) != 1 {
                     return Err(17);
@@ -376,7 +380,7 @@ impl Bus {
     }
 
     pub fn reopen(self) -> Result<Self> {
-        for name in [SIM, NET, GPRS] {
+        for &name in bearer_names(cfg!(all(pr13_upstart, daily))) {
             if unsafe { dbus_bus_release_name(self.0, name.as_ptr(), null_mut()) } != 1 {
                 return Err(21);
             }

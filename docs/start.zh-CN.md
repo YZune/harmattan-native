@@ -82,4 +82,6 @@ sh start sources
 
 工作目录默认为 `extracted/quickstart/`。每次新建 `run-*/`，镜像在其中的 `image/desktop/`，真机回传在 `image/desktop/status/`。保留首次成功构建供后续核验和复用。每轮重新生成镜像、核对摘要并单独绑定设备。保留工作目录中的共享镜像库 `.harmattan-images/` 和每轮的 `image-set.json`。下载缓存默认为 `extracted/fajita-cache/`。工作目录、介质、配对、日志与回传[仅限本机](../LEGAL.zh-CN.md)，不要上传。
 
+离线 RAM 桌面默认由[原版 Upstart](../ports/fajita/upstart.zh-CN.md)启动，按已完成首启设置的状态运行。蓝牙服务使用 Linux 7.3.9 的协议模块，蓝牙控制器、基带和 WLAN 保持关闭。复用旧内核包时，若同级没有 `bluetooth/`，首次构建会用锁定的源码重新生成模块并缓存到工作目录的 `bluetooth-739/`。也可设置 `HARMATTAN_BT_739` 指向已导出的模块目录。
+
 非默认配置可用绝对路径设置 `HARMATTAN_WORKSPACE`（新建的私有目录，路径用英文字母、数字、点、斜杠、下划线和连字符）和 `HARMATTAN_INPUT_CACHE`。已有[分步构建](build-from-scratch.zh-CN.md#使用统一入口构建)可用 `HARMATTAN_TOOLS`、`HARMATTAN_LINUX_739`、`HARMATTAN_REUSE_FROM` 分别指向工具目录、离线内核 bundle 和首次桌面目录。已配对的维护者可将 `HARMATTAN_PAIRING` 指向同机的可信私有配对文件，仅沿用机型、序列号摘要、面板标识和双槽状态。旧镜像及无线授权不会沿用。

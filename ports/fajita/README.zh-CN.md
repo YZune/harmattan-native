@@ -2,13 +2,16 @@
 
 [English](README.md) · [输入锁](inputs.json) · [原始介质](../../docs/guest-media.json) · [项目声明](../../NOTICE)
 
-[PR1.3 差异审计](pr13-audit.zh-CN.md)对照原版文件系统和五种构建的启动任务、应用入口。[后续移植方案](../../docs/pr13-port-plan.zh-CN.md)说明如何恢复缺失的跨应用动作和验证原版启动流程。[第二阶段实验](pr13-layer.zh-CN.md)记录完整只读层与媒体入口实测。[第三阶段实验](upstart.zh-CN.md)在专用离线 RAM 回放中用原版 Upstart 管理 29 个常驻服务和启动动画播放器，反馈回放另加 3 个服务。原版 `group-hal` 启动 `csd` 和 `sscd`，由 SIM 插件、SSC 和 MCE 提供离线状态。另有[实体基带 RAM 诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)，在 Cell UI 启动前通过原版 SIM1、SSC 和 CSNet 发布 6T 基带读数，主动中断一次注册，并核对重新注册和原版状态栏变化。原版 `group-mce` 在 MCE 和传感器服务之间启动 `ohmd`，桌面组按原有顺序启动 `fifo-to-initctl`、`timed`、`policy-cfd`、`qmkeyd`，并预启动 `devicelockd` 和 `celluid`。原版 FIFO 脚本转发唤醒这两个进程的事件。另有两组键盘回放，分别验证四个服务独立重启后的策略恢复和原有按键客户端重连，以及输入法和合成器恢复。
+**一加 6T（fajita）** 从 RAM 启动 64 位 Linux 内核，在骁龙 845 上直接执行诺基亚 N9 的原版 32 位 ARM 程序。临时启动独立于已安装的系统。构建和验证均无需 QEMU。
 
-[原版网络组](upstart.zh-CN.md#从-device_lock_done-到-networks_started)可在设备锁流程结束后由 Upstart 启动 `bluetoothd` 和 `icd2`。离线协议栈与 6T 实体蓝牙分开选择，常驻镜像保持原样。
+## 选择 RAM 会话
 
-默认构建用于在 **OnePlus 6T（fajita）** 上临时启动。手机从 RAM 运行适配 SDM845 的 64 位 Linux 内核，直接执行诺基亚 N9 固件中的 32 位 ARM 程序。安装在手机里的系统无需参与。构建、启动和验证均不运行 QEMU。
+- **首次体验或回归测试。** 按[三分钟快速入门](../../docs/start.zh-CN.md)操作，或[构建离线版](#离线构建)。网络服务会启动，基带、WLAN 与蓝牙控制器保持关闭。
+- **配对真机的日常测试。** [日常 RAM 桌面](hardware.zh-CN.md#日常-ram-联网)在同一镜像中提供蓝牙、[Wi-Fi](services.zh-CN.md#原版-wlan-连接路径)和蜂窝网络，默认运行 600 秒。卡槽 1 有就绪的中国移动 USIM 时，`--wcn-daily-once` 会通过计费流量进行两次 HTTPS 检查。无卡启动仅做了软件测试。详见[已验证的配置](../../STATUS.zh-CN.md)。
 
-[硬件指南](hardware.zh-CN.md)介绍独立的 6T 硬件诊断、Adreno 缩放和显示、扬声器及新增配对字段。配对 6T 的[日常 RAM 桌面](hardware.zh-CN.md#日常-ram-联网)默认走[原版 WLAN 连接路径](services.zh-CN.md#原版-wlan-连接路径)。硬件目录含锁定的 `rmnet.ko` 时，[日常版](hardware.zh-CN.md#wi-fi中国移动蜂窝数据和-volte)还支持中国移动蜂窝数据和 VoLTE 来电。使用 `--wcn-daily-once` 启动时会消耗计费流量进行两次 HTTPS 检查。纯离线构建请加 `--offline`。这套桌面和[独立锁定的 RAM 分阶段诊断](hardware.zh-CN.md#配对的-739-无线诊断)均不提供 ROM 安装功能。新[常驻构建](hardware.zh-CN.md#常驻版联网)默认包含 WLAN，开机时 Wi-Fi 关闭。选择内核包前请核对[已验证的配置](../../STATUS.zh-CN.md)。USB 网络和麦克风实验仍禁用。[Wi-Fi 公网 HTTPS 和浏览器检查](hardware.zh-CN.md#公网检查)需另行启用。指南保留无线禁令、预检、一次性回执和历史记录。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，已有三次会话在启动基带后进入 Qualcomm CrashDump Mode。常驻打包流程见[常驻桌面](resident.zh-CN.md)。
+两种会话都由 [PR1.3 原版 Upstart](upstart.zh-CN.md) 管理两条总线、桌面、设备锁和网络组。Upstart 启动 `bluetoothd` 和 `icd2`，沿已完成首启设置的路径运行到 `INIT_DONE`。日常版向 SSC 和 CSNet 提供真实基带状态。[实体基带诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)另行验证掉网与重新注册。移植过程见 [PR1.3 差异审计](pr13-audit.zh-CN.md)、[只读文件系统实验](pr13-layer.zh-CN.md)和[移植方案](../../docs/pr13-port-plan.zh-CN.md)。
+
+[硬件指南](hardware.zh-CN.md)介绍配对、显示、音频和[独立无线诊断](hardware.zh-CN.md#配对的-739-无线诊断)。[Wi-Fi 公网检查](hardware.zh-CN.md#公网检查)需另行启用。USB 网络和麦克风实验仍禁用。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，曾有三次会话在基带启动后进入 Qualcomm CrashDump Mode。请遵守[真机边界](#真机边界)。RAM 启动不能安装 ROM。新[常驻构建](hardware.zh-CN.md#常驻版联网)包含 WLAN，开机时 Wi-Fi 关闭。
 
 [常驻桌面](resident.zh-CN.md)使用当前的 A 启动链。电源菜单只能从桌面的「电源管理」图标打开。长按实体键不会调出这个菜单。设备专用安装器和 RAM 启动器分开，临时验证不改变已安装的旧版本。
 
@@ -20,10 +23,10 @@
 - [离线桌面](desktop.zh-CN.md)沿用原版启动器的 5 秒等待时间。通讯录和日历首次打开时显示原版设置向导。
 - 在应用左右边缘内滑或从底部上滑可返回桌面。从顶部下滑可请求关闭。诺基亚 Swipe 负责距离、速度和取消判定，应用自行处理未保存的数据。
 - 可以在记事本中试用原版键盘。交互版默认启用[触控与通知反馈](services.zh-CN.md#触觉反馈)，无需添加测试参数或使用一次性测试配置。
-- RAM 桌面暂时默认静音[开机铃声](services.zh-CN.md#启动音)。构建时加上 `--startup-sound` 即可恢复。媒体音量和常驻版保持不变。
-- RAM 会话时长可设为 120 至 1800 秒。设置、备忘、日历和输入历史只在本轮有效。
+- RAM 桌面暂时默认静音[开机铃声](services.zh-CN.md#启动音)。如需试听，请在离线构建时加上 `--startup-sound`。这个选项会关闭日常无线配置的自动选择。媒体音量和常驻版保持不变。
+- 离线 RAM 会话可设为 120 至 1800 秒，日常 RAM 会话可设为 300 至 1800 秒。设置、备忘、日历和输入历史只在本轮有效。
 - 桌面上短按电源键锁定，再按一次唤醒。双击待机时钟也能显示完整[锁屏](retail-ui.zh-CN.md)。从边缘向内滑动解锁，锁屏不提供身份验证。解锁后按住电源键 1.5 秒，原版服务会触发关机流程。临时启动会显示原版画面并返回 fastboot。请保持 USB 连接。
-- RAM 临时启动的时间取自发送镜像前的一次主机 UTC 采样，使用上海时区，含传输和启动延迟。内核电量计通过 ContextKit 提供实时读数。状态栏使用原版 sysuid 和 DSME 心跳服务。未移植通话、相机、系统休眠或完整的后台服务。[同步回放](services.zh-CN.md#同步)仅检查无设备时的界面。数据同步和闹钟唤醒仍未验证。
+- RAM 临时启动的时间取自发送镜像前的一次主机 UTC 采样，使用上海时区，含传输和启动延迟。内核电量计通过 ContextKit 提供实时读数。状态栏使用原版 sysuid 和 DSME 心跳服务。通话需要蜂窝服务，拍照需使用[独立实验镜像](desktop.zh-CN.md#后置主摄实验)。系统休眠和部分后台服务仍不可用。[同步回放](services.zh-CN.md#同步)仅检查无设备时的界面。数据同步和闹钟唤醒仍未验证。
 
 所有桌面会话都由[原版合成器](mcompositor.zh-CN.md)和诺基亚 Swipe 扩展处理这些交互。
 
@@ -75,7 +78,7 @@ D="$(mktemp -d "$PWD/extracted/fajita.XXXXXX")"
 
 # 内核构建。使用 LINUX_INPUTS、仓库内源码和工具链。
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --make "$GNUMAKE" --llvm "$LLVM_BIN" --out "$D/k739"
+  --make "$GNUMAKE" --llvm "$LLVM_BIN" --bluetooth --out "$D/k739"
 export HARMATTAN_LINUX_739="$D/k739/bundle"
 
 # 后续桌面输入。内核构建不使用这些输入。
@@ -87,7 +90,7 @@ python3.12 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
 ```
 
-上面的 `export` 只对本次示例的当前 shell 生效并供后续步骤复用。后续未传 `--linux-739` 的 `fajita_hardware_build` 离线示例会使用该环境。已有内核包的用户可直接设置 `HARMATTAN_LINUX_739`，或在命令中传入 `--linux-739 DIR`，或按 `PACKAGES/linux-739` 约定放置。
+上面的 `export` 只对本次示例的当前 shell 生效并供后续步骤复用。后续未传 `--linux-739` 的 `fajita_hardware_build` 离线示例会使用该环境。已有内核包的用户可直接设置 `HARMATTAN_LINUX_739`，或在命令中传入 `--linux-739 DIR`，或按 `PACKAGES/linux-739` 约定放置。普通离线 RAM 桌面需要上述 `--bluetooth` 导出的协议模块。复用旧内核包时，可设置 `HARMATTAN_BT_739` 指向对应的 `bluetooth/` 目录。
 
 先准备[硬件缓存](hardware.zh-CN.md#构建和核对)、[Mesa 和显示驱动的锁定输入](mcompositor.zh-CN.md)。将 `DUMMY_INPUTS` 指向显示驱动源码和头文件目录。所有桌面构建共用这些输入。
 
@@ -104,7 +107,7 @@ python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.
 
 构建过程会对 ELF 依赖、内核模块、设备树、启动头、解压后的归档、原版文件和模式隔离进行检查。构建器通过 inode 提取文件，验证器的 `--rootfs` 选项会按原始路径再次提取并比对每个已选文件。用同一工具链和 `--run-id` 在新目录重建可比较原始镜像与清单。实际传输时只在一次性副本中写入 UTC。主机优先使用独立的写时复制文件（APFS 或 Linux FICLONE），只改写 512 字节的命令行区域。文件系统不支持时分块复制。写入 USB 请求记录前核对完整基础镜像摘要，并逐字节检查传输副本。常驻候选的 RAM 试启动使用未经修改的独立副本。两条路径均不通过硬链接写入。请勿公开固件、SDK、字体、构建物、序列号、个人数据或设备记录。
 
-日常联网请使用[专用内核包、配对文件和启动命令](hardware.zh-CN.md#日常-ram-联网)。下方示例使用上面生成的离线镜像。
+日常 RAM 桌面请使用[专用内核包、配对文件和启动命令](hardware.zh-CN.md#日常-ram-联网)。下方示例使用上面生成的离线镜像。
 
 ## 真机边界
 
@@ -116,7 +119,7 @@ python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.
 
 [配对启动器](paired_boot.py) 默认只检查本地文件。使用者需在可信环境独立核对设备和镜像，提供私有 JSON 配置。字段为 `model`（`oneplus,fajita`）、`serial_sha256`（无换行的 fastboot 序列号摘要）、`image_sha256`（未写时间的镜像摘要）与 `ab`。`ab` 保存 `current-slot` 及两个槽各自的 `slot-unbootable`、`slot-successful`、`slot-retry-count`，键名含槽后缀，值均为字符串。请参照 [A/B 状态定义](https://source.android.com/docs/core/architecture/bootloader/updating)。
 
-在私有配置中加入构建时的 `panel_usb_id` 和[硬件配对字段](hardware.zh-CN.md)。接收器使用 macOS IOKit，每轮使用新目录。下列命令只检查设备。
+新构建的普通 RAM 桌面在私有配置中统一指定 `upstart="networks"`，包括统一的蓝牙、WLAN 和蜂窝日常版。在私有配置中加入构建时的 `panel_usb_id` 和[硬件配对字段](hardware.zh-CN.md)。接收器使用 macOS IOKit，每轮使用新目录。下列命令只检查设备。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \

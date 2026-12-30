@@ -108,6 +108,36 @@ class Baseband(unittest.TestCase):
             subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test', '--cfg', 'pr13_upstart',
                             SRC/'baseband/lib.rs', '-o', test], check=True)
             subprocess.run([test], check=True, capture_output=True)
+            output = subprocess.check_output([test, '--exact', '--nocapture',
+                'tests::daily_without_a_subscription_keeps_wlan_and_the_serving_feed'], text=True)
+        # The host observer has no DPM client. Add the daily endpoint and
+        # hardware envelope around the actual no-card Rust state transitions.
+        report = '\n'.join(s for s in output.splitlines() if s.startswith(('BASEBAND ', 'SERVING ')))
+        report = report.replace('online=1\n', 'online=1 data=1\n', 1).replace(
+            'BASEBAND dms_before=', 'BASEBAND endpoint=dpm versions=1/0\nBASEBAND dms_before=')
+        monitor = 'MODEM monitor running=1 rmtfs=1 ipa=1 link_down=1 wlfw=1 ms='
+        text = '\n'+monitor+'0\nMOBILE wlan-started\n'+report+'\n'+monitor+'276000\n'
+        result = baseband.check_daily(text)
+        self.assertFalse(result['mobile']['sim_present'])
+        self.assertFalse(result['voice']['listening'])
+        self.assertEqual(result['baseband']['queries'], 4)
+        for wrong in ['ready', 'initializing', 'pin', 'puk', 'unknown', 'error-parity']:
+            self.assertRaises(ValueError, baseband.check_daily, text.replace('cards=absent', 'cards='+wrong))
+        for extra in ['MOBILE profile', 'MOBILE dial', 'BASEBAND data=begin', 'IMSD pdn=up',
+                      'PHONE stage=listen', 'BASEBAND cellular=absent']:
+            self.assertRaises(ValueError, baseband.check_daily, text+extra+'\n')
+        self.assertRaises(ValueError, baseband.check_daily, text.replace('online=skipped', 'online=accepted'))
+        import upstart
+        prefix = 'sim=12 ssc=13 phone=13 mce=11 csnet=12 status=ModemNotReady modem='
+        plugin = 'HAL plugin=LockUIPlugin interface=1 bound=1'
+        text += ('[OK] Modem session rc=0\nHAL phase=session '+prefix+
+                 'Starting power=None phonet=None radios=15 card=None net=None service=None registration=Unknown coverage=Unknown\n'
+                 '[OK] Lock plugin rc=0\n'+plugin+'\n[OK] Modem final rc=0\nHAL phase=final '+prefix+
+                 'Inactive power=PowerOn phonet=None radios=15 card=None net=PowerOff service=NoCoverage '
+                 'registration=NoCoverage coverage=NoCoverage\n')
+        self.assertFalse(upstart.daily_serving_receipt(text, 12, 13, 11, plugin, bluetooth=True)['registered'])
+        with self.assertRaises(ValueError):
+            upstart.daily_serving_receipt(text.replace('ready=0', 'ready=1', 1), 12, 13, 11, plugin, bluetooth=True)
 
     def test_live_role_requires_its_own_paired_image(self):
         import upstart
@@ -533,7 +563,7 @@ class Baseband(unittest.TestCase):
         for key in ('timeout', 'ring-error', 'send-error', 'ring-sent', 'accepted'):
             self.assertRaises(ValueError, baseband.check_sms, idle.replace('ready', 'ready\nPHONE sms='+key))
 
-    def test_daily_shared_format_and_live_services(self):
+    def daily_report(self):
         text = self.data_report().replace('voice versions=1/0', 'voice versions=2/0')
         for flag in '10':
             text = text.replace('ipa=1 link_down='+flag, 'ipa=1 link_down='+flag+' wlfw=1')
@@ -545,6 +575,37 @@ class Baseband(unittest.TestCase):
                             'PHONE stage=listen\nBASEBAND data=https1')
         text = text.replace('BASEBAND stable=1', 'MOBILE disconnected\nMOBILE deleted\n'
                             'IMSD pdn=stopped\nIMSD stopped=1\nBASEBAND stable=1')
+        return text
+
+    def test_daily_serving_reads_must_follow_the_same_two_providers(self):
+        import upstart
+        text = self.daily_report()
+        end = int(text.rsplit('MODEM monitor ', 1)[1].splitlines()[0].split('ms=')[1])
+        prefix = 'sim=12 ssc=13 phone=13 mce=11 csnet=12 status='
+        plugin = 'HAL plugin=LockUIPlugin interface=1 bound=1'
+        text += ('[OK] Modem session rc=0\nHAL phase=session '+prefix+
+                 'ModemNotReady modem=Starting power=None phonet=None radios=7 card=None '
+                 'net=None service=None registration=Unknown coverage=Unknown\n'
+                 '[OK] Lock plugin rc=0\n'+plugin+'\n')
+        for ms in range(3500, end, 10000):
+            text += f'SERVING ms={ms} mode=2 ready=1 registration=1 bars=4 detached=0\n'
+        for label, phase in (('Daily snapshot', 'snapshot'), ('Daily refresh', 'refresh'), ('Modem final', 'final')):
+            text += (f'[OK] {label} rc=0\nHAL phase={phase} '+prefix+
+                     'Ok modem=Normal power=PowerOn phonet=None radios=7 card=Ready net=Registered '
+                     'service=Normal registration=Home coverage=FullService\n')
+
+        def check(report):
+            return upstart.daily_serving_receipt(report, 12, 13, 11, plugin)
+
+        self.assertEqual(check(text)['max_gap_ms'], 10000)
+        for old, new in (('ms=13500 mode=', 'ms=33500 mode='), ('ssc=13', 'ssc=12'), ('csnet=12', 'csnet=10'),
+                         ('registration=Home', 'registration=Unknown'), ('Daily refresh', 'Modem refresh'),
+                         ('ready=1 registration=1', 'ready=0 registration=1'), ('detached=0', 'detached=1')):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                check(text.replace(old, new, 1))
+
+    def test_daily_shared_format_and_live_services(self):
+        text = self.daily_report()
         self.assertTrue(baseband.check_daily(text)['voice']['listening'])
         resumed = text.replace('IMSD pdn=stopped',
                                'MOBILE dial\nBASEBAND data=resume\nBASEBAND data=mux\n'

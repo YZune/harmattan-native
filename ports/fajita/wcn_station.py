@@ -55,12 +55,12 @@ def select_mce(retail):
         retail.include('/'+name, MCE_ORIGINAL if module else name, executable=module)
 
 
-def select_mobile(retail, *, daily=False):
+def select_mobile(retail, *, daily=False, bluetooth=False):
     import wcn_settings
     connectivity.select(retail, 'cellular')
     select_mce(retail)
     for name in (PINS if daily else MOBILE):
-        retail.include(PINS[name][0], name, executable=name != RADIOS)
+        retail.include(PINS[name][0], ORIGINAL if name == RADIOS and bluetooth else name, executable=name != RADIOS)
     retail.include(DNS_SOURCE, DNS, executable=True)
     for name in (*WEB_PLUGINS, wcn_settings.GPRS_IAP):
         retail.include('/'+name, executable=True)
@@ -90,6 +90,11 @@ def modem_radios(data):
     return data.replace(b'WLANRadioState=true', b'WLANRadioState=false')
 
 
+def daily_radios(data):
+    modem_radios(data)  # checks the locked source and cellular/WLAN defaults
+    return data.replace(b'BluetoothRadioState=false', b'BluetoothRadioState=true')
+
+
 def bluetooth_radios(data):
     return modem_radios(data).replace(b'BluetoothRadioState=false', b'BluetoothRadioState=true')
 
@@ -99,6 +104,12 @@ def offline_radios(data):
     disabled = data.replace(b'=true', b'=false')
     require(disabled.count(b'RadioState=false') == 6, 'incomplete offline MCE radio settings')
     return disabled
+
+
+def ram_radios(data):
+    # Leave flight mode off without enabling any individual radio. Only the
+    # replay exercises the original flight confirmation and SIM banner.
+    return offline_radios(data).replace(b'MasterRadioState=false', b'MasterRadioState=true')
 
 
 def radio_config(data, *, resident=False):
@@ -128,10 +139,14 @@ def policy(rules):
 def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
     mobile = (meta.get('hardware') or {}).get('wcn739') in ('mobile', 'daily')
     daily = (meta.get('hardware') or {}).get('wcn739') == 'daily'
+    import upstart
+    combined = upstart.daily_desktop(meta)
+    if combined:
+        require(tree.resolve(RADIOS) == daily_radios(tree.resolve(ORIGINAL)), 'wrong daily radio defaults')
     for name, (source, digest) in PINS.items():
         selected = (enabled or daily or (mobile and name in MOBILE) or (dbus_send and name == 'usr/bin/dbus-send')
                     or (offline and name in (RADIOS, MODULE)))
-        key = ORIGINAL if name == RADIOS and not mobile else name
+        key = ORIGINAL if name == RADIOS and (not mobile or combined) else name
         require((key in tree.rows) == selected, 'wrong station component '+name)
         if selected:
             executable = name != RADIOS
@@ -144,7 +159,8 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
     if offline:
         import upstart
         defaults = (bluetooth_radios if meta.get('upstart') == upstart.BLUETOOTH_MODE else
-                    modem_radios if meta.get('upstart') in upstart.MODEM_MODES else offline_radios)
+                    modem_radios if meta.get('upstart') in upstart.MODEM_MODES else
+                    ram_radios if upstart.offline_ram(meta) else offline_radios)
         require(not (enabled or mobile or daily) and tree.resolve(RADIOS) == defaults(tree.resolve(ORIGINAL)),
                 'unexpected MCE radio state')
     info = meta.get('hardware') or {}

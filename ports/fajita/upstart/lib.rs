@@ -346,7 +346,7 @@ impl Snapshot {
 
     fn playing(&self, home: i32) -> bool {
         self.owners[INIT].inner == 1
-            && self.owners[..=HOME as usize].iter().all(|r| r.inner > 1)
+            && (0..=HOME as usize).all(|i| self.owners[i].inner > 1)
             && self.owners[HOME as usize].inner == home
             && self.owners[FIFO].inner > 1
             && self.owners[DEVLOCK].inner > 1
@@ -368,8 +368,8 @@ impl Snapshot {
     }
 
     fn matches_feed(&self, services: usize, allow_player: bool, setup: bool, fresh: bool) -> bool {
-        // The network group starts after the session snapshot. Its two
-        // children must appear together and be gone on core shutdown.
+        // Both kinds of WCN desktop have one live ICD. The protocol
+        // bundle also supplies BlueZ. Neither may survive core shutdown.
         let end = if allow_player {
             PLAYER as usize
         } else {
@@ -377,7 +377,11 @@ impl Snapshot {
         };
         let late = &self.owners[NETWORKS..INIT];
         let absent = late.iter().all(|r| r.outer == 0);
-        let present = late.iter().all(|r| r.inner > 1);
+        let present = if cfg!(pr13_wireless) {
+            late[0] == Owner::default() && late[1].inner > 1
+        } else {
+            late.iter().all(|r| r.inner > 1)
+        };
         services <= end
             && (absent || (services > CELL && !allow_player && present))
             && self.owners[INIT].inner == 1
@@ -385,7 +389,7 @@ impl Snapshot {
                 if setup && i == FEED && (allow_player || fresh) {
                     *r == Owner::default()
                 } else {
-                    r.inner > 1
+                    self.owners[i].inner > 1
                 }
             })
             && self.owners[services..end].iter().all(|r| r.outer == 0)
@@ -468,6 +472,45 @@ fn video_end(reader: i32, player: i32, receipt: &[u8]) -> bool {
             .and_then(|line| main_pid(b"xsession/mprogressindicator", line))
             == Some(player)
         && lines.next().is_none()
+}
+
+// Observe the original providers after the data client connects and
+// again once the hardware monitor confirms a stable session. Neither
+// observation starts a service or changes the radio state.
+fn daily_readback(previous: u32, log: &[u8]) -> u32 {
+    if previous >= 2 {
+        return 0;
+    }
+    let mut connected = false;
+    let mut listening = false;
+    let mut stable = false;
+    let mut monitored = false;
+    for line in log.rsplit(|b| *b == b'\n') {
+        match line {
+            b"MOBILE libconic" => connected = true,
+            b"PHONE stage=listen" => listening = true,
+            b"BASEBAND stable=1" => stable = true,
+            s if s.starts_with(b"MODEM monitor running=1 ") => monitored = true,
+            _ => continue,
+        }
+        if previous == 0 && connected {
+            return 1;
+        }
+        if previous == 1 && listening && stable && monitored {
+            return 2;
+        }
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn up_daily_readback(state: &mut u32, data: *const u8, len: usize) -> u32 {
+    // SAFETY: PID 1 borrows the report synchronously and owns the state.
+    let next = daily_readback(*state, unsafe { core::slice::from_raw_parts(data, len) });
+    if next != 0 {
+        *state = next;
+    }
+    next
 }
 
 // Only the RAM diagnostic calls this observer. The original FIFO and
@@ -796,7 +839,9 @@ mod native {
             3 => c"xsession/dbus",
             4 => c"group-x",
             5 => c"group-dsme",
-            n if n == SSC + 1 => return started(c"group-mce") && started(c"group-hal"),
+            n if n == SSC + 1 => {
+                return started(c"group-mce") && started(c"group-hal");
+            }
             n if n == HOME as usize + 1 => c"xsession/mthome",
             _ => return true,
         };
@@ -840,7 +885,11 @@ mod native {
                 // The load queue can finish before the introductory movie does.
                 rows.matches(count, label == c"session")
                     && (label != c"final"
-                        || (rows.owners[NETWORKS].inner > 1) == cfg!(pr13_networks))
+                        || if cfg!(pr13_wireless) {
+                            rows.owners[NETWORKS + 1].inner > 1
+                        } else {
+                            (rows.owners[NETWORKS].inner > 1) == cfg!(pr13_networks)
+                        })
                     && group_ready(count)
             },
             || unsafe { up_wait(50) },
@@ -956,7 +1005,8 @@ mod native {
 
     #[unsafe(no_mangle)]
     extern "C" fn up_welcome() -> i32 {
-        (up_ohm_poll(1200) == 1 && control(c"welcome", &[c"status", c"xsession/mwelcome"])) as i32
+        let args: &[&CStr] = &[c"status", c"xsession/mwelcome"];
+        (up_ohm_poll(1200) == 1 && control(c"welcome", args)) as i32
     }
 
     #[unsafe(no_mangle)]
@@ -1271,6 +1321,28 @@ mod tests {
     }
 
     #[test]
+    fn daily_observations_need_the_live_client_and_independent_refresh() {
+        let first = b"MOBILE libconic\n";
+        let phone = b"PHONE stage=listen\n";
+        let stable = b"BASEBAND stable=1\n";
+        let running = b"MODEM monitor running=1 rmtfs=1 ipa=1\n";
+        let all = [first.as_slice(), phone, stable, running].concat();
+        assert_eq!(daily_readback(0, b"MOBILE libconic-error\n"), 0);
+        assert_eq!(daily_readback(0, &all), 1);
+        assert_eq!(daily_readback(1, first), 0);
+        for missing in [phone.as_slice(), stable, running] {
+            let log = [phone.as_slice(), stable, running]
+                .into_iter()
+                .filter(|x| *x != missing)
+                .collect::<Vec<_>>()
+                .concat();
+            assert_eq!(daily_readback(1, &log), 0);
+        }
+        assert_eq!(daily_readback(1, &all), 2);
+        assert_eq!(daily_readback(2, &all), 0);
+    }
+
+    #[test]
     fn reception_needs_fresh_state_each_time() {
         let mut r = Reception::default();
         let home = b"SERVING ms=8000 mode=2 ready=1 registration=1 bars=4 detached=0\n";
@@ -1340,24 +1412,22 @@ mod tests {
                 inner: 10 + i as i32,
             };
         }
-        assert!(!s.playing(28));
-        s.owners[PLAYER as usize] = Owner {
+        let player = Owner {
             outer: 89,
             inner: 8,
         };
+        assert!(!s.playing(28));
+        s.owners[PLAYER as usize] = player;
         let reader = s.owners[FIFO];
         s.owners[FIFO] = Owner::default();
         assert!(!s.playing(28));
         s.owners[FIFO] = reader;
-        let lock = s.owners[DEVLOCK];
-        s.owners[DEVLOCK] = Owner::default();
-        assert!(!s.playing(28));
-        s.owners[DEVLOCK] = lock;
         assert!(s.playing(28));
         assert!(!s.playing(27));
-        for slot in [CSD, SSC] {
+        let wrong = Owner::default();
+        for slot in [CSD, SSC, DEVLOCK] {
             let provider = s.owners[slot];
-            s.owners[slot] = Owner::default();
+            s.owners[slot] = wrong;
             assert!(!s.playing(28));
             s.owners[slot] = provider;
         }
@@ -1366,7 +1436,7 @@ mod tests {
             s.owners[FEED] = Owner::default();
         }
         let cell = s.owners[CELL];
-        s.owners[CELL] = Owner::default();
+        s.owners[CELL] = wrong;
         assert!(s.playing(28)); // Cell UI follows Home and DESKTOP_READY.
         assert!(!s.matches(CELL + 1, true));
         s.owners[CELL] = cell;
@@ -1549,11 +1619,17 @@ mod tests {
             inner: 67,
             outer: 71,
         };
-        assert!(s.matches_feed(count, false, true, true));
+        assert_eq!(
+            s.matches_feed(count, false, true, true),
+            !cfg!(pr13_wireless)
+        );
         assert!(!s.matches_feed(count, false, true, false));
         s.owners[FEED] = feed;
         assert!(!s.matches_feed(count, false, true, true));
-        assert!(s.matches_feed(count, false, true, false));
+        assert_eq!(
+            s.matches_feed(count, false, true, false),
+            !cfg!(pr13_wireless)
+        );
         s.owners[CELL] = Owner::default();
         assert!(!s.matches_feed(count, false, true, false));
     }
@@ -1629,7 +1705,7 @@ mod tests {
     }
 
     #[test]
-    fn both_late_owners_follow_the_session_and_leave_on_shutdown() {
+    fn network_owners_follow_the_selected_hardware_and_leave_on_shutdown() {
         let mut s = Snapshot::default();
         s.owners[INIT] = Owner {
             inner: 1,
@@ -1659,7 +1735,10 @@ mod tests {
         if !cfg!(pr13_fresh) {
             s.owners[FEED] = feed;
         }
-        assert!(s.ready(count) && !s.matches(count, true));
+        assert_eq!(s.ready(count), !cfg!(pr13_wireless));
+        s.owners[NETWORKS] = Owner::default();
+        assert_eq!(s.ready(count), cfg!(pr13_wireless));
+        assert!(!s.matches(count, true));
         assert!(!s.ready(SERVICES));
         s.owners[..count].fill(Owner::default());
         assert!(!s.ready(0));

@@ -235,8 +235,9 @@ def desktop(folder, rootfs):
     for path, entry in tree.rows.items():
         record(path, entry.mode, entry.data)
     wire = hardware.wire_bytes(folder, info)
-    limit = hardware.MOBILE_RAW if info.get('wcn739') in wcn739.CELLULAR_WLAN else hardware.DESKTOP_RAW
-    limit += hardware.setup_bytes(meta.get('pr13_setup'))
+    import upstart
+    limit = hardware.raw_limit(info.get('wcn739'), True, meta.get('pr13_setup'),
+                               meta.get('system_files'), upstart.feedback_pack(meta))
     if wcn739.resident(info):
         raw = resident_xz.decompress(wire, limit)
     else:

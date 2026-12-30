@@ -138,6 +138,8 @@ struct Observer {
     activate: bool,
     #[cfg(test)]
     enable_online: bool,
+    #[cfg(all(test, pr13_upstart))]
+    daily_desktop: bool,
     #[cfg(any(test, online))]
     mode_allows_online: bool,
     #[cfg(daily)]
@@ -169,6 +171,8 @@ impl Observer {
             activate: false,
             #[cfg(test)]
             enable_online: false,
+            #[cfg(all(test, pr13_upstart))]
+            daily_desktop: false,
             #[cfg(any(test, online))]
             mode_allows_online: false,
             #[cfg(daily)]
@@ -531,11 +535,38 @@ impl Observer {
             {
                 return Err("card");
             }
-            #[cfg(daily)]
-            if !ready && elapsed < 30_000 {
-                self.deadline = elapsed + 500;
-                self.phase = Phase::WaitOnline;
-                return Ok(());
+            #[cfg(all(pr13_upstart, any(test, daily)))]
+            {
+                #[cfg(test)]
+                let desktop = self.daily_desktop;
+                #[cfg(not(test))]
+                let desktop = true;
+                if desktop && !ready {
+                    // Only a completed UIM read with no subscription can
+                    // dispense with a packet session. Keep polling NAS/UIM.
+                    if matches!(
+                        status,
+                        qmi::Status::Cards {
+                            states: ["absent" | "error-no-atr", "" | "absent" | "error-no-atr"],
+                            gw: ["none", "none"]
+                        }
+                    ) {
+                        self.feed.output.no_subscription()?;
+                        self.feed.started = true;
+                        io.report(format_args!(
+                            "BASEBAND online=skipped
+BASEBAND cellular=absent
+"
+                        ))?;
+                        self.phase = Phase::Late(false);
+                        return Ok(());
+                    }
+                    if elapsed < 30_000 {
+                        self.deadline = elapsed + 500;
+                        self.phase = Phase::WaitOnline;
+                        return Ok(());
+                    }
+                }
             }
             #[cfg(pr13_upstart)]
             {

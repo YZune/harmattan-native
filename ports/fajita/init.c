@@ -40,7 +40,7 @@ static int vt = -1;
  * Workload logs include every observed task. Keep the ordinary bound. */
 #if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE_LIVE) || \
     (defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP)) || defined(PR13_NETWORKS) || \
-    (defined(PR13_UPSTART) && defined(WCN739_ONLINE))
+    defined(PR13_MODEM_OBSERVER)
 /* The extended session preserves every USB prefix and ten-second lease. */
 static char report[131072];
 #elif defined(WITH_WORKLOAD) || defined(MOTION_CHECK) || defined(SETTINGS_CHECK) || defined(PR13_UPSTART)
@@ -255,7 +255,7 @@ static void as_user(void) {
 }
 #ifdef PR13_UPSTART
 static void poll_indicator(void);
-#ifdef WCN739_ONLINE
+#ifdef PR13_EARLY_RADIO
 static void cellular_progress(void);
 #endif
 #endif
@@ -292,7 +292,7 @@ static int run(const char *tag, char *const argv[], const char *expected) {
     while (1) {
 #ifdef PR13_UPSTART
         poll_indicator();
-#ifdef WCN739_ONLINE
+#ifdef PR13_EARLY_RADIO
         cellular_progress();
 #endif
 #endif
@@ -361,8 +361,7 @@ static int cgroup_ready;
 #endif
 #ifdef WITH_HARDWARE
 #include "extension.h"
-#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
-static int starting_desktop;
+#ifdef PR13_MODEM_OBSERVER
 static void observe_reception(void) {
     static struct reception { int64_t since; unsigned phase; } state;
     extern unsigned up_reception(struct reception *, int64_t, int, const void *, size_t);
@@ -388,6 +387,9 @@ static void observe_reception(void) {
     }
 }
 
+#endif
+#ifdef PR13_EARLY_RADIO
+static int starting_desktop;
 static void cellular_progress(void) {
     /* The session worker can spend several seconds waiting for retail
      * jobs. Drain its nonblocking event pipe without starting other work. */
@@ -396,6 +398,9 @@ static void cellular_progress(void) {
         next = ms() + 200;
         size_t before = used;
         read_hardware_events();
+#ifdef WCN739_DAILY
+        monitor_host_power();
+#endif
         if (used > before && port >= 0)
             send_frame();
     }
@@ -475,15 +480,20 @@ static int user_service(int argc, char **argv) {
         return result < 0 ? 125 : 0;
     }
 #endif
-#ifdef PR13_NETWORKS
-    if (!strcmp(argv[1], "--networks") && !strcmp(job, "fajita-networks-started")) {
+#if defined(PR13_NETWORKS) || defined(PR13_LIVE_ICD)
+    int observer = !strcmp(argv[1], "--networks") && !strcmp(job, "fajita-networks-started");
+    if (observer
+#ifdef PR13_LIVE_ICD
+        || (!strcmp(argv[1], "--wait-icd") && !strcmp(job, up_names[UP_ICD]))
+#endif
+    ) {
         as_user();
         base_environment();
         session_environment();
         if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1) ||
             setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
             return 125;
-        execl("/bin/bus-check", "bus-check", "networks", "started", (char *)NULL);
+        execl("/bin/bus-check", "bus-check", "networks", observer ? "started" : "wait", (char *)NULL);
         return 127;
     }
 #endif
@@ -532,7 +542,7 @@ static int user_service(int argc, char **argv) {
         return 127;
     }
     for (int i = 0; i < UP_COUNT; ++i) {
-        if (strcmp(up_names[i], job) || strcmp(up_programs[i], argv[1]))
+        if (!up_names[i][0] || strcmp(up_names[i], job) || strcmp(up_programs[i], argv[1]))
             continue;
         if (up_channels(i) > 0) {
             const char *param = getenv("PAR1");
@@ -552,14 +562,18 @@ static int user_service(int argc, char **argv) {
             return 125;
         /* libohm_upstart distinguishes first start from respawn. Preserve the
          * retail flag across base_environment(), which clears the environment. */
-        /* AF_BLUETOOTH is restricted to init_net. Keep the data clients isolated. */
-        if ((i == UP_CSD || i == UP_SSC || i == UP_ICD) && unshare(CLONE_NEWNET))
+        /* Only the live ICD needs the real interfaces. CSD and SSC stay isolated. */
+        if ((i == UP_CSD || i == UP_SSC
+#ifndef PR13_LIVE_ICD
+             || i == UP_ICD
+#endif
+             ) && unshare(CLONE_NEWNET))
             return 125;
         const char *respawn = getenv("UPSTART_JOB_RESPAWNED");
         int again = respawn && !strcmp(respawn, "1");
         const char *param = getenv("PAR1");
         const char *prestart = !again && param && !strcmp(param, "-prestart") ? "-prestart" : NULL;
-#ifdef PR13_NETWORKS
+#if defined(PR13_NETWORKS) || defined(PR13_LIVE_ICD)
         station_user(argv[1]);
 #else
         as_user();
@@ -607,7 +621,7 @@ static int user_service(int argc, char **argv) {
             return 127;
         }
         if (i == UP_SSC) {
-#ifdef WCN739_ONLINE
+#if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
             if (setenv("LD_PRELOAD", "/usr/lib/libfajita-ssc.so", 1))
                 return 125;
 #endif
@@ -1056,11 +1070,11 @@ int main(void) {
                 started = complete;
 #endif
                 if (started) {
-#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+#ifdef PR13_EARLY_RADIO
                     starting_desktop = 1;
 #endif
                     start_view();
-#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+#ifdef PR13_EARLY_RADIO
                     starting_desktop = 0;
 #endif
                 }
@@ -1154,12 +1168,12 @@ int main(void) {
             int recovery = 0;
 #endif
             if (up_pid > 1)
-#ifdef WCN739_ONLINE
+#if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
                 run("Modem final", (char *[]){"/bin/bus-check", "hal", "final", NULL}, NULL);
 #else
                 run("Offline final", (char *[]){"/bin/bus-check", "hal", "final", NULL}, NULL);
 #endif
-#ifdef PR13_NETWORKS
+#if defined(PR13_NETWORKS) || defined(PR13_LIVE_ICD)
             if (up_pid > 1) {
 #ifdef PR13_BLUETOOTH
                 char setup[12];
@@ -1197,7 +1211,26 @@ int main(void) {
 #ifdef WITH_HARDWARE
         if (sampled && !finish_at) {
             monitor_hardware();
-#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+#if defined(PR13_BLUETOOTH) && defined(WCN739_DAILY)
+            if (host_granted && !host_fault() && host_connected()) {
+                static int uart_started, sampled_hci;
+                /* WLAN has already installed rfkill and pwrseq by this point. */
+                if (!uart_started && strstr(report, "\nMODEM ready=1 ipa=1 ")) {
+                    uart_started = 1;
+                    bluetooth_modules();
+                }
+                /* The Upstart namespace has a private /sys. Export only
+                 * the appearance of hci0, never the host sysfs tree. */
+                if (uart_started == 1 && !access("/sys/class/bluetooth/hci0", F_OK) &&
+                    !mkdir("/run/hci-present", 0500))
+                    uart_started = 2;
+                if (!sampled_hci && !access("/run/network-owners", F_OK)) {
+                    sampled_hci = 1;
+                    bluetooth_status("started");
+                }
+            }
+#endif
+#ifdef PR13_MODEM_OBSERVER
             /* Observe the same read-only services on both diagnostic
              * samples. Neither check initiates a QMI transaction. */
             static int observed;

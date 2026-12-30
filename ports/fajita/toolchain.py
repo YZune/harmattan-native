@@ -23,7 +23,7 @@ def rustc():
     return compiler
 
 
-def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, networks=False, bluetooth=False, setup=False, fresh=False, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False):
+def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, wireless=False, networks=False, bluetooth=False, setup=False, fresh=False, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False):
     """Build from scratch. The link cache hashes this archive like any other input."""
     if name in ('egl', 'gles'):
         return bridge.library(scratch, rustc(), name, target)
@@ -37,6 +37,7 @@ def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, networks=F
                     '--remap-path-prefix='+str(SRC)+'=ports/fajita',
                     *(['--target', target] if target else []),
                     *(['--cfg', 'pr13_upstart'] if upstart else []),
+                    *(['--cfg', 'pr13_wireless'] if wireless else []),
                     *(['--cfg', 'pr13_networks'] if networks else []),
                     *(['--cfg', 'pr13_bluetooth'] if bluetooth else []),
                     *(['--cfg', 'pr13_setup'] if setup else []),
@@ -63,6 +64,7 @@ def gles_library(scratch, *, target=RUST_TARGET):
 
 def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, *, cache=None, init_flags=()):
     daily = '-DWCN739_DAILY=1' in flags
+    wireless = '-DPR13_LIVE_ICD=1' in flags
     live_ms = 0
     if '-DWCN739_MOBILE_LIVE=1' in flags:
         import wcn739
@@ -300,12 +302,14 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,-s',
                         '-Wl,-soname,libfajita-lock-orientation.so', SRC/'lock-orientation.c',
                         *libraries('lib/libmeegotouchcore.so.0'))
-            if '-DWCN739_ONLINE=1' in flags:
-                uim = rust_library(scratch, 'uim', target=EGL_TARGET)
+            if '-DWCN739_ONLINE=1' in flags or daily:
+                uim = rust_library(scratch, 'uim', target=EGL_TARGET, daily=daily)
                 # Linker arguments enter the compiler cache key verbatim.
                 script = (b'GLIBC_2.4 { global: dlopen; socket; bind; };\n'
                           b'UIM_1 { global: pn_route_subscribe; pn_route_unsubscribe; '
                           b'isi_sim_*; sim_get_status; isi_csnet_init; isi_csnet_cleanup; local: *; };\n')
+                if daily:
+                    script = script.replace(b'sim_get_status;', b'sim_get_status; sim_query_imsi; sim_query_iccid;')
                 exports = scratch/('uim-'+sha(script)+'.exports')
                 exports.write_bytes(script)
                 compile_one('usr/lib/libfajita-uim.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
@@ -427,14 +431,14 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                             '-Wl,-soname,'+soname, permission,
                             *libraries(*(('lib/libQtGui.so.4', 'lib/libstdc++.so.6') if role == 'pixmap' else
                                          ('lib/libcreds.so.2', 'lib/libdl.so.2')), 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
-            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, phone=True, inbound=inbound, daily=daily)
+            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, phone=True, inbound=inbound, daily=daily, upstart=daily)
             compile_one('bin/telephony', *arm32, '-Wl,--gc-sections,-s', adapter,
                         *libraries(*(['lib/libpulse-simple.so.0'] if inbound else []), 'lib/libdbus-1.so.3', 'lib/libglib-2.0.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         mobile = '-DWCN739_MOBILE=1' in flags
         if '-DPROBE_CELLULAR=1' in flags or mobile:
             obj = qt_object(touch_sysroot, 'cellular', '-fno-pie', '-fno-use-cxa-atexit',
                             '-isystem', inc/'dbus-1.0', *(['-DWCN739_MOBILE=1'] if mobile else []))
-            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, mobile=mobile, live_ms=live_ms, daily=daily)
+            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, upstart=daily, mobile=mobile, live_ms=live_ms, daily=daily)
             libs = ('lib/libconic.so.0', 'lib/libconnsettings.so.0', 'lib/libdbus-glib-1.so.2',
                     'lib/libglib-2.0.so.0', 'lib/libgobject-2.0.so.0') if mobile else ()
             compile_one('bin/mobile' if mobile else 'bin/cellular', *arm32, '-Wl,--gc-sections,-s', obj, adapter,
@@ -443,7 +447,11 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                    'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DPR13_UPSTART=1' in flags:
             bus_flags.append('-DPR13_UPSTART=1')
-            bus_flags.extend(f for f in flags if f in ('-DPR13_NETWORKS=1', '-DPR13_BLUETOOTH=1', '-DPR13_SETUP=1', '-DPR13_FRESH=1'))
+            bus_flags.extend(f for f in flags if f in ('-DPR13_NETWORKS=1', '-DPR13_BLUETOOTH=1', '-DPR13_RAM=1', '-DPR13_SETUP=1', '-DPR13_FRESH=1'))
+            if wireless:
+                bus_flags.append('-DPR13_LIVE_ICD=1')
+            if daily:
+                bus_flags.append('-DWCN739_DAILY=1')
             if '-DWCN739_ONLINE=1' in flags:
                 bus_flags.append('-DWCN739_ONLINE=1')
         if trace:
@@ -507,15 +515,15 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         native_libs = [scanout] if dest == 'init' else []
         if dest == 'init' and '-DPR13_UPSTART=1' in flags:
             networks = '-DPR13_NETWORKS=1' in flags
-            native_libs.append(rust_library(scratch, 'upstart', networks=networks,
+            native_libs.append(rust_library(scratch, 'upstart', networks=networks, wireless=wireless and not networks,
                                             setup='-DPR13_SETUP=1' in flags, fresh='-DPR13_FRESH=1' in flags,
-                                            bluetooth='-DPR13_BLUETOOTH=1' in flags))
+                                            bluetooth='-DPR13_BLUETOOTH=1' in flags, daily='-DWCN739_DAILY=1' in flags))
             import upstart
             if '-DPR13_MEDIA=1' in flags:
                 opts = (*opts, media_entries())
             slots = upstart.HAL_JOBS | upstart.FEEDBACK | upstart.ANIMATION | upstart.NETWORK_JOBS
             enabled = [(n not in upstart.FEEDBACK or '-DWITH_FEEDBACK=1' in flags)
-                       and (n not in upstart.NETWORK_JOBS or networks) for n in slots]
+                       and (n not in upstart.NETWORK_JOBS or networks or wireless and n == upstart.ICD) for n in slots]
             opts = (*opts, '-DUPSTART_NAMES='+','.join(
                 f'"{n}"' if on else '""' for n, on in zip(slots, enabled, strict=True)),
                 '-DUPSTART_PROGRAMS='+','.join(
@@ -595,6 +603,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         tools = [('hardware', hwlibs)]
         if '-DWITH_EMBEDDED=1' not in flags:
             pack_lib = 'xl/lib/liblzma.so.5' if '-DWCN739_RESIDENT=1' in flags else 'xl/lib/libz.so.1'
+            if '-DWCN739_DAILY=1' in flags:
+                from hardware import DAILY_DECODER
+                pack_lib = DAILY_DECODER
             tools.insert(0, ('load-pack', [pack_lib]))
         for source, libs in tools:
             opts = []
@@ -621,14 +632,22 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         opts.append(media_entries())
                 from retail_ui import desktop_files
                 from startup_audio import DECODER
+                daily_zh = wireless and '-DWITH_CHINESE=1' in flags
                 if '-DWCN739_MOBILE=1' in flags:
-                    from hardware import MOBILE_RAW
-                    opts.append(f'-DMOBILE_RAW={MOBILE_RAW}')
+                    from hardware import DAILY_ZH_RAW, MOBILE_RAW
+                    raw = DAILY_ZH_RAW if daily_zh else MOBILE_RAW
+                    if daily:
+                        from hardware import daily_extra
+                        raw += daily_extra()
+                    opts.append(f'-DMOBILE_RAW={raw}')
+                elif daily_zh:
+                    from core.pr13.retail import CHINESE_IME_PIN
+                    opts.append(f"-DIME_EXTRA={CHINESE_IME_PIN['size']}")
                 setup = '-DPR13_SETUP=1' in flags
                 if setup:
                     from core.pr13 import first_use
                     opts.append(f'-DSETUP_EXTRA={first_use.EXTRA_BYTES}')
-                paths = desktop_files(setup=setup, station_rom='-DWCN739_RESIDENT=1' in flags,
+                paths = desktop_files(setup=setup, daily_zh=daily_zh, station_rom='-DWCN739_RESIDENT=1' in flags,
                                       upstart_feedback='-DPR13_UPSTART=1' in flags and
                                       ('-DWITH_FEEDBACK=1' in flags or '-DPR13_NETWORKS=1' in flags)) | DECODER
                 require(all(re.fullmatch(r'[a-zA-Z0-9_./+-]+', n) for n in paths), 'unexpected pack path')

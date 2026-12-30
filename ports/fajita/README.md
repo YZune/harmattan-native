@@ -2,13 +2,16 @@
 
 [简体中文](README.zh-CN.md) · [Input lock](inputs.json) · [Original media](../../docs/guest-media.json) · [Notices](../../NOTICE)
 
-The [PR1.3 inventory](pr13-audit.md) compares the retail filesystem, startup jobs and application entry points across five builds. The [porting plan](../../docs/pr13-port-plan.md) describes how to restore missing actions and evaluate retail startup. The [phase 2 experiment](pr13-layer.md) covers the full read-only layer and media actions. In [phase 3](upstart.md), retail Upstart manages 29 long-running services and the startup player in dedicated offline RAM replays. Feedback adds three services. Retail `group-hal` starts `csd` and `sscd`. The SIM plugin, SSC and MCE supply offline state. A separate [online RAM session](upstart.md#physical-modem-and-retail-sim1-plugin) publishes 6T modem readings through retail SIM1, SSC and CSNet before Cell UI starts. It verifies one controlled loss of registration and recovery against the original status bar. The retail `group-mce` starts `ohmd` between MCE and sensord. The desktop group starts `fifo-to-initctl`, `timed`, `policy-cfd` and `qmkeyd` in their original positions. It also prestarts `devicelockd` and `celluid`. The FIFO reader relays the events that release both prestarts in the offline session. Two additional keyboard replays exercise policy recovery and reconnection of existing key clients across four individual service restarts and recovery of the input method and compositor.
+The **OnePlus 6T (fajita)** boots a 64-bit Linux kernel from RAM and runs the Nokia N9's original 32-bit ARM programs directly on the Snapdragon 845. Temporary boots work independently of the installed OS. The build and verification tools run without QEMU.
 
-[Retail network startup](upstart.md#from-device_lock_done-to-networks_started) lets Upstart start `bluetoothd` and `icd2` after device lock. The offline stack and the 6T controller have separate options. Installed images remain unchanged.
+## Choose a RAM session
 
-The default temporary boot targets the **OnePlus 6T (fajita)**. A 64-bit SDM845 Linux kernel boots from RAM. Its ARM compatibility support runs 32-bit ARM programs from the Nokia N9 firmware directly on the phone. The installed OS does not participate in the temporary boot. Building, booting and verification do not run QEMU.
+- **First trial or regression.** Follow the [three-minute quick start](../../docs/start.md) or [build offline](#offline-build). The network services start with the modem, WLAN and Bluetooth controller off.
+- **Everyday testing on a paired phone.** The [daily RAM desktop](hardware.md#daily-ram-wi-fi) includes Bluetooth, [Wi-Fi](services.md#original-wlan-station) and cellular service in one image. The default is 600 s. With a ready China Mobile USIM in slot 1, `--wcn-daily-once` makes two metered HTTPS requests. Startup without a SIM has software coverage only. See [tested configurations](../../STATUS.md).
 
-The [hardware guide](hardware.md) covers separate 6T diagnostics, Adreno scaling and presentation, speaker output and the extra pairing fields. The [daily RAM desktop](hardware.md#daily-ram-wi-fi) defaults to the [PR1.3 WLAN connection path](services.md#original-wlan-station) on the paired 6T. With the pinned `rmnet.ko` in the hardware directory, the [combined profile](hardware.md#wi-fi-china-mobile-data-and-volte) also offers China Mobile data and incoming VoLTE calls. Launching it with `--wcn-daily-once` uses metered data for two HTTPS checks. Use `--offline` for a radio-free build. This desktop and the [separately pinned RAM stages](hardware.md#paired-739-radio-stages) cannot install a ROM. New [resident builds](hardware.md#resident-wi-fi) include WLAN by default with Wi-Fi off at startup. See [tested configurations](../../STATUS.md) before selecting a bundle. USB networking and microphone trials remain disabled. The separate [Wi-Fi HTTPS and browser checks](hardware.md#public-web-checks) need an additional opt-in. The guide keeps the radio bans, preflights, one-use receipts and historical records. Three sessions entered Qualcomm CrashDump Mode after modem startup, including the [passive scan trial](hardware.md#failed-passive-scan). See [resident packaging](resident.md) for offline checks.
+Both use the [original PR1.3 Upstart jobs](upstart.md) for the two buses, desktop, device lock and network group. Upstart starts `bluetoothd` and `icd2` and follows the configured first-use path through `INIT_DONE`. The daily build feeds physical modem state to SSC and CSNet. The [modem diagnostic](upstart.md#physical-modem-and-retail-sim1-plugin) separately tests registration loss and recovery. See the [PR1.3 inventory](pr13-audit.md), [read-only filesystem experiment](pr13-layer.md) and [porting plan](../../docs/pr13-port-plan.md).
+
+The [hardware guide](hardware.md) covers pairing, display, audio and [separate radio diagnostics](hardware.md#paired-739-radio-stages). The [Wi-Fi web checks](hardware.md#public-web-checks) need separate opt-in. USB networking and microphone trials remain disabled. Three earlier sessions entered Qualcomm CrashDump Mode after modem startup, including the [passive scan trial](hardware.md#failed-passive-scan). Follow the [device precautions](#physical-device-precautions). RAM boots cannot install a ROM. New [resident builds](hardware.md#resident-wi-fi) include WLAN with Wi-Fi off at startup.
 
 The [resident desktop](resident.md) uses the current A boot chain. Open the power menu from the **Power** icon. Holding the physical key does not open this menu. The device-specific installer is separate from the RAM launcher. Testing this code in RAM leaves any earlier installation unchanged.
 
@@ -20,10 +23,10 @@ The [Mac companion](mac/README.md) adds separate USB data and touch interfaces o
 - The [offline desktop](desktop.md) uses the original five-second launcher timeout. On first use, Contacts and Calendar show their original setup screens.
 - Swipe inward from the side or up from the bottom of an app to return to Home. Drag down from the top to request a close. Nokia Swipe handles distance, velocity and cancellation. Apps handle unsaved data.
 - Try the original keyboard in Notes. Interactive builds enable [touch and notification feedback](services.md#haptic-feedback) by default. No test flag or one-use test profile is needed.
-- The RAM desktop currently mutes the [startup melody](services.md#startup-audio) by default. Add `--startup-sound` when building to hear it. Media volume and resident builds are unchanged.
-- Set a RAM session length of 120 to 1800 seconds. Settings, notes, calendar data and input history last only for that session.
+- The RAM desktop currently mutes the [startup melody](services.md#startup-audio) by default. To hear it, use `--startup-sound` in an offline build. This option excludes automatic daily radio selection. Media volume and resident builds are unchanged.
+- Set a session length of 120–1800 seconds for offline RAM or 300–1800 seconds for daily RAM. Settings, notes, calendar data and input history last only for that session.
 - On Home, press Power briefly to lock and press again to wake. Double-tapping the standby clock also shows the full [lock screen](retail-ui.md). Swipe inward from the edge to unlock. The lock has no authentication. On the unlocked desktop, holding Power triggers PR1.3 shutdown after 1.5 seconds. A temporary boot shows the original sequence and returns to fastboot. Keep USB connected.
-- A RAM boot takes one host UTC sample before transfer and uses the Shanghai time zone. Transfer and startup introduce a small delay. A ContextKit provider publishes live gauge readings. The original sysuid uses the PR1.3 DSME heartbeat service. Calls, camera, suspend and full background services remain outside this port. The [Sync replay](services.md#synchronization) checks the empty page. Data synchronization and alarm wakeup remain unverified.
+- A RAM boot takes one host UTC sample before transfer and uses the Shanghai time zone. Transfer and startup introduce a small delay. A ContextKit provider publishes live gauge readings. The original sysuid uses the PR1.3 DSME heartbeat service. Calls require cellular service. Camera capture requires a [separate test image](desktop.md#rear-camera-experiment). System suspend and some background services remain unavailable. The [Sync replay](services.md#synchronization) checks the empty page. Data synchronization and alarm wakeup remain unverified.
 
 The [PR1.3 compositor](mcompositor.md) and Nokia Swipe own these interactions in every desktop session.
 
@@ -75,7 +78,7 @@ D="$(mktemp -d "$PWD/extracted/fajita.XXXXXX")"
 
 # Kernel build. It uses LINUX_INPUTS, repository sources and the toolchain.
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --make "$GNUMAKE" --llvm "$LLVM_BIN" --out "$D/k739"
+  --make "$GNUMAKE" --llvm "$LLVM_BIN" --bluetooth --out "$D/k739"
 export HARMATTAN_LINUX_739="$D/k739/bundle"
 
 # Later desktop inputs. The kernel build does not use them.
@@ -87,7 +90,7 @@ python3.12 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
 ```
 
-The `export` above applies only to this example's current shell and subsequent steps in that shell. Later offline examples that call `fajita_hardware_build` without `--linux-739` reuse it. With an existing bundle, set `HARMATTAN_LINUX_739` directly, pass `--linux-739 DIR`, or use the `PACKAGES/linux-739` convention.
+The `export` above applies only to this example's current shell and subsequent steps in that shell. Later offline examples that call `fajita_hardware_build` without `--linux-739` reuse it. With an existing bundle, set `HARMATTAN_LINUX_739` directly, pass `--linux-739 DIR`, or use the `PACKAGES/linux-739` convention. The ordinary offline RAM desktop requires the protocol modules exported by `--bluetooth` above. When reusing an older bundle, set `HARMATTAN_BT_739` to the matching `bluetooth/` directory.
 
 Prepare the [hardware cache](hardware.md#build-and-verify) and [locked Mesa and display driver inputs](mcompositor.md). Set `DUMMY_INPUTS` to the display source and header directory. All desktop builds use these inputs.
 
@@ -104,7 +107,7 @@ Both debug and resident desktops include [Angry Birds Free with Magic](services.
 
 Checks cover ELF dependencies, kernel modules, device tree, boot header, decompressed archive, original files and mode isolation. The builder extracts by inode. The verifier's `--rootfs` option reads every selected source again by pathname and compares the contents. Rebuild in a fresh directory with the same tools and `--run-id` to compare the base image and manifest. Only a one-use transport copy gets the UTC sample. The host creates an independent copy-on-write file where available (APFS or Linux FICLONE) and updates just the 512-byte command line. Otherwise it copies in blocks. It checks the full base digest and compares every transfer byte before writing the USB request. A standalone RAM trial uses an unmodified private copy. Neither path writes through a hard link. Keep firmware, SDK files, fonts, generated images, serials, private data and device reports out of public trees.
 
-For daily Wi-Fi, use the [dedicated bundle, profile and boot command](hardware.md#daily-ram-wi-fi). The following example uses the offline image above.
+For the daily RAM desktop, use the [dedicated bundle, profile and boot command](hardware.md#daily-ram-wi-fi). The following example uses the offline image above.
 
 ## Physical device precautions
 
@@ -116,7 +119,7 @@ Use only a previously unlocked, independently identified test handset with suffi
 
 The [paired launcher](paired_boot.py) defaults to a local check. Independently verify the hardware and image in a trusted environment and supply a private JSON profile. Fields are `model` (`oneplus,fajita`), `serial_sha256` (fastboot serial without a trailing newline), `image_sha256` (base image before stamping) and `ab`. Under `ab`, record `current-slot` and both slots' `slot-unbootable`, `slot-successful` and `slot-retry-count` with the respective slot suffixes. Keep the values as strings. See the [A/B state definitions](https://source.android.com/docs/core/architecture/bootloader/updating).
 
-Add the same `panel_usb_id` and the [hardware pairing fields](hardware.md) to the private profile. The receiver uses macOS IOKit. Use a fresh directory per session. This checks the phone without booting.
+Pin `upstart="networks"` for every new ordinary RAM desktop, including the unified Bluetooth, WLAN and cellular build. Add the same `panel_usb_id` and the [hardware pairing fields](hardware.md) to the private profile. The receiver uses macOS IOKit. Use a fresh directory per session. This checks the phone without booting.
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \

@@ -142,13 +142,18 @@ class RamKernel(unittest.TestCase):
                 self.assertNotIn(linux739.BUNDLE_ENV, errors.getvalue())
             default = self.packages/'linux-739-wcn'
             shutil.copytree(self.bundle, default)
+            for flags in (['--offline'], ['--offline', '--startup-sound'], ['--session-seconds', '180']):
+                self.assertTrue(linux739.ram_desktop(parse(*flags)))
+            for flags in (['--offline', '--resident', '--rehearse-rom'], ['--offline', '--feedback-test'],
+                          ['--offline', '--ui-check'], ['--offline', '--probe', 'feedback']):
+                self.assertFalse(linux739.ram_desktop(parse(*flags)))
             daily = parse()
-            self.assertTrue(daily.wcn_interactive)
-            self.assertEqual((daily.wcn_739, daily.session_seconds, daily.linux_739), ('station', 600, default))
+            self.assertFalse(daily.wcn_interactive)
+            self.assertEqual((daily.wcn_739, daily.session_seconds, daily.linux_739), ('daily', 600, default))
             linux739._check_build_args(daily)
             with tempfile.TemporaryDirectory() as hw:
-                # Presence selects a build profile. hardware.pack still
-                # validates the pinned module before packaging it.
+                # Availability of the module cannot change the desktop.
+                self.assertEqual(parse('--hardware', hw).wcn_739, 'daily')
                 (Path(hw)/'rmnet.ko').touch()
                 combined = parse('--hardware', hw)
                 self.assertFalse(combined.wcn_interactive)
@@ -161,8 +166,8 @@ class RamKernel(unittest.TestCase):
             os.environ[linux739.WCN_BUNDLE_ENV] = str(self.bundle)
             for seconds in (300, 480, 1800):
                 selected = parse('--session-seconds', str(seconds))
-                self.assertTrue(selected.wcn_interactive)
-                self.assertEqual(selected.linux_739, self.bundle)
+                self.assertFalse(selected.wcn_interactive)
+                self.assertEqual((selected.wcn_739, selected.linux_739), ('daily', self.bundle))
                 linux739._check_build_args(selected)
             for extra in ([], ['--companion'], ['--power-check', '--session-seconds', '150']):
                 selected = parse('--resident', '--rehearse-rom', *extra)

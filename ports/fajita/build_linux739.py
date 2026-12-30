@@ -426,9 +426,10 @@ def build(args):
     wcn = getattr(args, 'wcn_739', False)
     settings = getattr(args, 'wcn_settings', False)
     require(not getattr(args, 'rmnet', False) or wcn, '--rmnet needs --wcn-739')
-    require(not (getattr(args, 'bluetooth', False) and
-                 (settings or getattr(args, 'camera', False) or getattr(args, 'rmnet', False))),
-            'Bluetooth export requires the plain offline or WCN kernel')
+    # Settings only changes ath10k_core. The Bluetooth and RMNET exports
+    # share the same WCN kernel and keep their independent module pins.
+    require(not (getattr(args, 'bluetooth', False) and getattr(args, 'camera', False)),
+            'Bluetooth export needs a non-camera kernel')
     require(not settings or wcn, '--wcn-settings needs --wcn-739')
     if wcn:
         if settings:

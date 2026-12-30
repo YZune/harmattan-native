@@ -85,7 +85,7 @@ def same_kernel(first, second):
 def _bundle_hint(interactive):
     if interactive:
         return (f'pass --linux-739 DIR, set {WCN_BUNDLE_ENV} or use PACKAGES/linux-739-wcn. '
-                'Build it with build_linux739.py --wcn-739 --wcn-settings '
+                'Build it with build_linux739.py --wcn-739 --wcn-settings --rmnet --bluetooth '
                 'or select --offline for a radio-free desktop')
     return (f'pass --linux-739 DIR, put the verified bundle in PACKAGES/linux-739, or set {BUNDLE_ENV}. '
             'Build it with build_linux739.py')
@@ -120,6 +120,15 @@ def _default_selection(args):
     return Path(packages)/('linux-739-wcn' if interactive else 'linux-739'), 'packages'
 
 
+def ram_desktop(args):
+    """Ordinary paired desktop only. Keep diagnostics and installed systems separate."""
+    return (bool(args.mcompositor and args.hardware and args.panel_usb) and
+            not any(getattr(args, key, None) for key in NON_DESKTOP_OPTIONS | {
+                'resident', 'standalone_a', 'storage_survey', 'boot_audit', 'userdata_check',
+                'install_plan', 'rescue_copy', 'rehearse_rom', 'pr13_layer', 'pr13_media', 'camera',
+                'wcn_settings_check', 'wcn_web', 'pr13_graphics_recovery', 'pr13_policy_recovery'}))
+
+
 def desktop_defaults(args):
     """Daily RAM and resident desktops use the settings-capable bundle."""
     args.wcn_interactive = False
@@ -143,14 +152,12 @@ def desktop_defaults(args):
         return
     if args.session_seconds is None:
         args.session_seconds = wcn739.INTERACTIVE_DEFAULT
-    # The verified RMNET input opts the paired RAM desktop into combined
-    # service. The boot still needs a matching daily profile and request.
-    if (not getattr(args, 'wcn_settings_check', False) and
-            isinstance(args.hardware, (str, os.PathLike)) and (Path(args.hardware)/'rmnet.ko').is_file()):
-        args.wcn_739 = 'daily'
-    else:
+    # Missing driver inputs must never silently select a different desktop.
+    if getattr(args, 'wcn_settings_check', False):
         args.wcn_739 = 'station'
         args.wcn_interactive = True
+    else:
+        args.wcn_739 = 'daily'
 
 
 def _default_bundle(args):

@@ -37,9 +37,9 @@ python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
 | `terminal` | Nokia N9 开发者模式的原版 [`meego-terminal_0.2.2+0m6_armel.deb`](https://n9.mpw.sh/n9mirror/tools/meego-terminal_0.2.2+0m6_armel.deb)，保存到 `hw-cache/`。 |
 | `decoder` | [硬件缓存](../ports/fajita/retail-ui.zh-CN.md#构建和检查)中的两个原始 Debian armel 包。 |
 | `mesa`、`xorg` | [Mesa 源码和开发包](../ports/fajita/freedreno.py)及 [Xorg 源码和头文件](../ports/fajita/build_dummy.py)，分别放在两个扁平目录。 |
-| `bundle-offline`、`bundle-daily`、`bundle-diagnostic` | 只需核对所选内核构建的 `bundle` 目录。[无线版本](../ports/fajita/wcn739.py)的归档摘要各不相同。日常 RAM 和常驻联网版用 `--wcn-739 --wcn-settings`，只用 `--wcn-739` 会生成独立的诊断包。 |
+| `bundle-offline`、`bundle-daily`、`bundle-diagnostic` | 核对所选内核的 `bundle/` 目录。日常 RAM 和常驻 WLAN 共用 `bundle-daily`。[诊断内核包](../ports/fajita/wcn739.py)只加 `--wcn-739`，有独立摘要。 |
 
-清单按文件摘要核对。构建器仍会检查包结构和内容，最终镜像需经 [verify.py](../ports/fajita/verify.py) 验证。
+构建[日常 RAM 内核](../ports/fajita/linux739.zh-CN.md#独立的-739-无线内核包)时加上 `--wcn-739 --wcn-settings --rmnet --bluetooth`，将 `rmnet.ko` 和 `bluetooth/` 留在 `bundle/` 同级。内核包清单只涵盖 `bundle/` 内的文件，桌面构建器另行核验导出的模块。常驻 WLAN 只需 `--wcn-739 --wcn-settings`。最后用 [verify.py](../ports/fajita/verify.py) 检查成品镜像。
 
 ## 按构建模式准备输入
 
@@ -50,7 +50,7 @@ python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
 | `kernel` | 0 | 0 | SDM845 源码，macOS 另需主机 ELF 头文件 |
 | `offline` | 43 | 52 | 离线桌面和常规 RAM 回放 |
 | `wlancond` | 43 | 53 | 需要无线监管数据库的离线回放 |
-| `daily` | 43 | 56 | 日常 Wi-Fi 桌面 |
+| `daily` | 43 | 65 | 包含 Wi-Fi、蓝牙与蜂窝数据的日常 RAM 桌面 |
 | `resident` | 43 | 57 | 含 XZ 支持的常驻 Wi-Fi 镜像 |
 
 所有桌面模式还会准备 Mesa、Xorg、两个 Debian 解码器归档和 Nokia Terminal。表中数量只统计基础包和硬件包目录。同一摘要用于多个位置时只占一个缓存条目。`inputs.py` 的完整清单和 `collect_packages.py` 继续支持包含 44 个基础包和 73 个硬件包的已有镜像。

@@ -154,7 +154,8 @@ class Workflow(unittest.TestCase):
             def simulate(command, env, log, **kwargs):
                 if '--jobs' in command:
                     staged = command[command.index('--out')+1]
-                    for name in ('linux', 'obj', 'bundle'):
+                    self.assertIn('--bluetooth', command)
+                    for name in ('linux', 'obj', 'bundle', 'bluetooth'):
                         (staged/name).mkdir(parents=True)
                     (staged/'build.log').write_text('log')
                     (staged/'obj/.config').write_text('config')
@@ -169,6 +170,7 @@ class Workflow(unittest.TestCase):
                         fajita.main(cmd)
                 else:
                     fajita.main(cmd + (['--keep-work'] if mode == 'keep' else []))
+            self.assertTrue((work/'bluetooth').is_dir())
             self.assertTrue((work/'bundle').is_dir() and (work/'build.log').exists())
             for name in ('linux', 'obj'):
                 self.assertEqual((work/name).exists(), mode == 'keep')

@@ -17,7 +17,7 @@ int up_welcomed(void) { return mpi_welcome != 0; }
 #endif
 
 void up_session_checks(void) {
-#ifdef WCN739_ONLINE
+#if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
     run("Modem session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
 #else
     run("Offline session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
@@ -43,7 +43,7 @@ static void start_session_jobs(void) {
     process_report(up_owners[UP_SSC], "ModemState", "libisi.so.1");
     process_report(up_owners[UP_MCE], "OfflineRadio", "libradiostates.so");
     process_report(up_owners[UP_DEVLOCK], "LockAngle", "libfajita-lock-orientation.so");
-#ifdef WCN739_ONLINE
+#if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
     process_report(up_owners[UP_SSC], "SSCDriver", "libfajita-ssc.so");
     process_report(up_owners[UP_CSD], "UIM", "libfajita-uim.so");
 #endif
@@ -84,7 +84,7 @@ static void start_session_jobs(void) {
 }
 
 static void report_session_jobs(void) {
-#if defined(PR13_UPSTART) && defined(WCN739_ONLINE)
+#if defined(PR13_UPSTART) && !defined(UI_CHECK)
     /* The panel has no /run/ui-inspect replay trigger. Read the same
      * module mappings directly from the jobs in the session snapshot. */
     process_report(up_owners[UP_IME], "Keyboard", "libmeego-keyboard.so");

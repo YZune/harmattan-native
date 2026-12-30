@@ -2,7 +2,7 @@
 
 [简体中文](hardware.zh-CN.md) · [Base build and device precautions](README.md) · [Standalone candidate](rom.md)
 
-Use [daily RAM Wi-Fi](#daily-ram-wi-fi) for interactive debugging on the authorized 6T. **Keep regression and acceptance tests on the radio-free Linux 7.3.9 build.** It includes Adreno scaling, the internal speaker and the original Settings app on Home. It omits the cellular modem driver pack, calibration copy and wireless features. The retired USB Ethernet experiment had only host tests. Temporary RAM sessions last 2–30 minutes. Notes, appointments, volume and clock changes disappear on reboot. Only the [opt-in resident desktop](resident.md#persistent-mydocs) can retain MyDocs. Calls, camera, suspend/resume and complete system audio remain unavailable. Do not rely on this port for calls, wakeup alarms or the only copy of any data.
+Use the [daily RAM desktop](#daily-ram-wi-fi) for interactive debugging on the authorized 6T. **Keep regression and acceptance tests on the radio-free Linux 7.3.9 build.** It includes Adreno scaling, the internal speaker and the original Settings app on Home. It omits the cellular modem driver pack, calibration copy and wireless features. The retired USB Ethernet experiment had only host tests. Temporary RAM sessions last 2–30 minutes. Notes, appointments, volume and clock changes disappear on reboot. Only the [opt-in resident desktop](resident.md#persistent-mydocs) can retain MyDocs. Incoming VoLTE and [camera capture](desktop.md#rear-camera-experiment) have separate test records. System suspend and complete audio routing remain unavailable. Do not rely on this port for calls, wakeup alarms or the only copy of any data.
 
 Three earlier RAM sessions entered **Qualcomm CrashDump Mode** after modem startup and before the first scan. The first enabled the radio automatically. The second ran for about 26 minutes with the modem off, waited for manual confirmation and idle audio, then lost USB status after a successful modem start request. No modem-ready or WLAN module load message was received in that run. The [third incident](#failed-passive-scan) followed WLAN module loading. All three returned to fastboot with unchanged A/B state and failed acceptance. The last status cannot identify the cause. Stop on a crash, interrupted report, battery problem or unexpected slot state. Preserve the private evidence and do not retry.
 
@@ -20,9 +20,9 @@ USB ROM and Power rehearsals cannot issue the permit. The resident package, serv
 
 ## Daily RAM Wi-Fi
 
-A plain paired `--mcompositor` desktop with `--hardware` and `--panel-usb` defaults to a 600 s interactive Wi-Fi session. If the hardware directory also contains the pinned `rmnet.ko`, it selects **daily** with China Mobile data and VoLTE. The two modes have different pairing profiles. Check the selected mode before booting. Use `--session-seconds` for 300–1800 s or build with `--offline` and the offline bundle to exclude both MSS and WLAN. Shorter sessions, replays, probes, performance runs, special display, sound and feedback tests, temporary Mac companion builds and storage tools stay offline. [Resident builds](#resident-wi-fi) have their own defaults. Explicit radio diagnostics retain their own rules.
+The standard paired `--mcompositor` build with `--hardware` and `--panel-usb` selects **one daily RAM desktop** for 600 seconds. The same image includes Bluetooth, WLAN and the cellular adapters with or without a SIM. Missing modules fail the build. Choose 300–1800 seconds with `--session-seconds`. Use `--offline` for radio-free tests. Short checks, replays, performance and storage tools keep their isolated paths. [Resident builds](#resident-wi-fi) and explicit diagnostics keep separate pairing and authorization.
 
-Use the [separate radio bundle](linux739.md#separate-739-radio-bundle), the [hardware build function](#build-and-verify) and a new output directory. The modem may register with a cellular network. A crash can require manual recovery. Keep USB connected and stop on failure.
+Prepare the [`daily` inputs](../../docs/guest-inputs.md#prepare-inputs-by-profile) and the [radio kernel](linux739.md#separate-739-radio-bundle) built with `--wcn-739 --wcn-settings --rmnet --bluetooth`. Keep `rmnet.ko` and `bluetooth/` beside `bundle/`. Use the [hardware build function](#build-and-verify) with the daily hardware cache and a fresh output directory. The modem may register automatically. A crash can require manual recovery. Keep USB connected and stop on failure.
 
 ```sh
 export HARMATTAN_WCN_739="$D/wcn739/bundle"
@@ -33,7 +33,7 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
 
 ### Wi-Fi, China Mobile data and VoLTE
 
-Use the Settings variant of the 7.3.9 WLAN bundle above. Supply the [RMNET and TLS inputs](#china-mobile-ipv4) in the hardware directory. To request the combined build explicitly, add `--wcn-739 daily --session-seconds 600` to the build command. Use a ready China Mobile USIM in the first slot. This mode uses metered data and checks two fixed HTTPS pages. Pair the new image and hardware digests with `wcn739="daily"` and `wifi_calibration_readonly=true`. It needs no separate preflight image, volume-key chord or station credentials on the Mac.
+The [hardware cache](#china-mobile-ipv4) supplies TLS packages and can also supply the pinned RMNET module. The daily pack keeps the transport filename `hardware.gz`. Its single Zstandard frame uses the pinned decoder in the boot image. The loader checks the digest, frame and exact decoded lengths before installing files. Pair both new digests with `upstart="networks"`, `wcn739="daily"` and `wifi_calibration_readonly=true`. With a ready China Mobile USIM in slot 1, this request uses metered data for two fixed HTTPS checks. No separate preflight image or volume-key chord is needed.
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot --wcn-daily-once \
@@ -42,13 +42,21 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
   --check-shader --capture "$D/daily/status" --require-hardware
 ```
 
+On [ordinary RAM boots](upstart.md#default-ram-desktops-on-the-paired-6t), device lock triggers `group-networks`. It starts BlueZ and ICD2. The board loads the shared drivers and starts WLAN and EAP services. The Rust adapter supplies modem state to SIM1, SSC and CSNet.
+
+**Without a SIM.** When UIM confirms empty slots or no reset response and neither GW session has a card selected, ICD2 waits for WLAN, EAP and CSNet. Startup skips cellular data, HTTPS checks over cellular, IMS and call setup. A locked or initializing card does not qualify. Only [software tests](../../STATUS.md#daily-ram-boot-on-30-december) cover this case.
+
+#### Cellular service with a ready China Mobile USIM in slot 1
+
 Use the desktop as soon as it appears. The [Rust session](baseband/daily.rs) starts the radio alongside the UI. It checks the primary USIM, requests online once and waits for home LTE registration. IMS and CMNET share the IPA parent with separate QMAP channels. Original ICD2 connects after it discovers the CMNET access point. In Settings, select Wi-Fi and enter the password on the phone. A valid WLAN lease takes precedence. When ICD2 releases CMNET, IMS can stay up. After Wi-Fi disconnects, libconic requests the previous CMNET connection once. This can resume metered traffic. Only a fresh ICD2 request can open another bearer. The adapter does not repeat the two HTTPS checks or redial on a rejected start.
 
 Answer incoming VoLTE calls in the original CallUi. This mode never dials or answers automatically. Outgoing tests still use the dedicated `phone` stage. The mute icon does not guarantee microphone silence. Before the RAM timer expires, the adapter closes the call and releases both bearers. Verification checks both HTTPS responses and the IMS registration and release. A running wlancond alone cannot establish Wi-Fi connectivity. Check association, lease, browser and speech separately.
 
 The daily image also enables the experimental [Messaging adapter](services.md#text-messages-on-the-daily-ram-desktop). It has no automatic test send. A send from Messaging can incur carrier charges. Incoming texts that the modem acknowledges and forwards may only exist in RAM. Save anything you need before the session ends. Do not rely on this image for important messages. Neither WLAN-only nor offline images enable the adapter.
 
-The launcher reports startup times relative to the USB receiver. The panel result stores them in `daily_startup_ms`. The first complete live record determines each time. On one paired 6T run, desktop readiness took 44.2 s, CMNET 64.3 s, IMS registration 66.2 s and CallUi readiness 67.6 s. Including 7.6 s between the Mac boot request and receiver start gives about 51.8, 71.9, 73.8 and 75.2 s respectively. An earlier incoming-only image took 187.1 s from the request to CallUi readiness. These measurements exclude building and verifying the image. Network registration times vary.
+#### Earlier daily RAM measurements
+
+For the unified desktop, see [device uptime at each Upstart event](upstart.md#unified-daily-image-on-30-december-2026). The launcher reports startup times relative to the USB receiver. The panel result stores them in `daily_startup_ms`. The first complete live record determines each time. On one paired 6T run, desktop readiness took 44.2 s, CMNET 64.3 s, IMS registration 66.2 s and CallUi readiness 67.6 s. Including 7.6 s between the Mac boot request and receiver start gives about 51.8, 71.9, 73.8 and 75.2 s respectively. An earlier incoming-only image took 187.1 s from the request to CallUi readiness. These measurements exclude building and verifying the image. Network registration times vary.
 
 The daily loader can transfer the hardware pack during panel observation. The hardware service still waits for both the panel sample and a verified pack. [Desktop preparation](services.md) overlaps sensor startup. The original wave and welcome movie retain their timing.
 
@@ -72,21 +80,21 @@ In a separate 540 s run the original Settings app connected to Wi-Fi. After Wi-F
 
 ### Wi-Fi only
 
-Leave `rmnet.ko` out of the hardware directory for the station workflow. Independently check the [pairing fields](README.md#physical-device-precautions) and both file digests. The private profile for new images needs `wcn739="station"`, `wcn_interactive=true`, `wcn_settings=true`, `wifi_calibration_readonly=true` and `wcn_driver_sha256` pinned to the boot image of a completed [host-driver](#paired-739-radio-stages) check on this phone. Set `DRIVER_EVIDENCE` to that build directory. Omit `wcn_web`. The paired launcher recognizes the interactive profile, verifies the image, original files and predecessor, then consumes a fresh one-use request. No volume keys or extra launch flag are needed.
+The following commands apply only to a retained `station` image. Set `STATION_IMAGE` to its directory. For a normal daily session use [the daily command](#wi-fi-china-mobile-data-and-volte). For a new isolated Settings diagnostic, see [the Settings check](#original-internet-connection-settings). Independently check the [pairing fields](README.md#physical-device-precautions) and both file digests. The station profile for the Upstart generation needs `upstart="networks"`, `wcn739="station"`, `wcn_interactive=true`, `wcn_settings=true`, `wifi_calibration_readonly=true` and `wcn_driver_sha256` pinned to the boot image of a completed [host-driver](#paired-739-radio-stages) check on this phone. Set `DRIVER_EVIDENCE` to that build directory. Omit `wcn_web`. The paired launcher recognizes the interactive profile, verifies the image, original files and predecessor, then consumes a fresh one-use request. No volume keys or extra launch flag are needed.
 
 ```sh
-python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \
-  --fastboot "$FASTBOOT" --panel-status "$D/daily/status" \
+python3.12 -B "$P/paired_boot.py" "$STATION_IMAGE" --profile "$PRIVATE_PROFILE" --boot \
+  --fastboot "$FASTBOOT" --panel-status "$STATION_IMAGE/status" \
   --rootfs "$D/retail/retail-rootfs.ext4" --driver-evidence "$DRIVER_EVIDENCE"
-python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" \
-  --check-shader --capture "$D/daily/status" --require-hardware --require-connection
+python3.12 -B "$P/verify.py" "$STATION_IMAGE" --rootfs "$D/retail/retail-rootfs.ext4" \
+  --check-shader --capture "$STATION_IMAGE/status" --require-hardware --require-connection
 ```
 
 Enter the WLAN name and passphrase only at the hidden terminal prompts. Wait for **Wi-Fi connected. Touch is now available.** An earlier touch stops the run. MCE temporarily delays blanking during the join for at most 180 s. The desktop releases this request after the original IAP connects, the kernel confirms the selected network and the first valid lease is observed. USB, battery, temperature, driver, firmware and link checks continue. A failure ends the session without reconnecting. A successful return proves local connectivity. Check visible output and physical touch separately. No automatic web requests or screenshots are scheduled.
 
 ### Original Internet connection settings
 
-The PR1.3 **Internet connection** applet and the system status menu use the same `icd2` and `wlancond` services. The original `conndlgs` process runs as the desktop user. The Rust client sets the initial access point name in RAM. Network settings disappear on reboot. The original MCE subscriber supplies `System.WlanEnabled` and ICD publishes the network state and type to `sysuid`. Only the master and WLAN radio bits are enabled.
+In the dedicated Settings diagnostic, the PR1.3 **Internet connection** applet and the system status menu use the same `icd2` and `wlancond` services. The original `conndlgs` process runs as the desktop user. The Rust client sets the initial access point name in RAM. Network settings disappear on reboot. The original MCE subscriber supplies `System.WlanEnabled` and ICD publishes the network state and type to `sysuid`. Only the master and WLAN radio bits are enabled.
 
 The original MCE subscriber references two undefined Qt slots. The Rust adapter forwards both to the subscriber’s existing radio-state handler. The MCE input adapter only accepts master and WLAN changes after a local contact. PID 1 consumes the original `CONNDLGS_READY` line on the startup FIFO before accepting the one-use network input. After a deliberate disconnect, a clean exit of `eapd` permits service activation and a new bus owner check. The adapter never sends a second connection request. The usual `--require-connection` stability check still rejects interrupted leases.
 
@@ -245,9 +253,9 @@ The [Upstart variant](upstart.md#physical-modem-and-retail-sim1-plugin) adds `--
 
 ### Retail network group and physical Bluetooth
 
-Use the [network group options](upstart.md#from-device_lock_done-to-networks_started) and matching profile with the direct online command above. `--pr13-networks DIR` selects only the Bluetooth stack. Add `--pr13-bluetooth` to enable UART6 and the WCN3990 on the 6T. Both online combinations retain `--wcn-online-once` and the controlled registration loss. Ordinary online and offline boots keep the controller off.
+Use the [network group options](upstart.md#from-device_lock_done-to-networks_started) and matching profile with the direct online command above. `--pr13-networks DIR` selects only the Bluetooth stack. Add `--pr13-bluetooth` to enable UART6 and the WCN3990 on the 6T. Both online combinations retain `--wcn-online-once` and the controlled registration loss. The default daily RAM build enables the controller automatically without the diagnostic registration cycle. Offline boots keep it off.
 
-The extension delivers `crbtfw21.tlv` and `crnv21.bin` from the existing locked OnePlus firmware archive under the paths requested by the driver and DTB. Load the physical Bluetooth modules only after the board grant. If the sole missing controller option is its address, the [Rust adapter](upstart/bluetooth.rs) uses the Linux Bluetooth management interface to supply a random locally administered unicast address for this session. Wait for the configured index and a successful Set Powered reply before stock BlueZ enumerates the controller. Keep an existing address. The adapter reads no Bluetooth calibration partition, reports no addresses and persists no pairing state. MCE value 11 indicates the master, cellular and Bluetooth policy bits. Require HCI_UP and HCI_RUNNING over UART with HCI_RAW clear and one powered adapter reported by BlueZ. Discovery, pairing, audio and identity across boots need separate acceptance.
+The extension delivers `crbtfw21.tlv` and `crnv21.bin` from the existing locked OnePlus firmware archive under the paths requested by the driver and DTB. Load the physical Bluetooth modules only after the board grant. If the sole missing controller option is its address, the [Rust adapter](upstart/bluetooth.rs) uses the Linux Bluetooth management interface to supply a random locally administered unicast address for this session. Wait for the configured index and a successful Set Powered reply before stock BlueZ enumerates the controller. Keep an existing address. The adapter reads no Bluetooth calibration partition, reports no addresses and persists no pairing state. The Bluetooth diagnostic expects MCE value 11 for master, cellular and Bluetooth. Daily RAM also enables WLAN and expects 15. Require HCI_UP and HCI_RUNNING over UART with HCI_RAW clear and one powered adapter reported by BlueZ. Discovery, pairing, audio and identity across boots need separate acceptance.
 
 ### IMS data observation
 

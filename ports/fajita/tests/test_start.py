@@ -248,6 +248,42 @@ class QuickStart(unittest.TestCase):
         self.assertEqual([row[0] for row in commands if '--reuse-from' in row], ['desktop', 'verify'])
         self.assertFalse(any('--boot' in row or '--check-phone' in row for row in commands))
 
+    def test_old_bundles_get_one_cached_protocol_export_and_custom_paths_win(self):
+        bundle = self.work/'kernel/build/bundle'
+        bundle.mkdir(parents=True)
+        (self.work/'tools').mkdir()
+        (self.work/'inputs').mkdir()
+        original = bundle/'kernel.tar'
+        original.write_bytes(b'original')
+        stacks, exports = [], []
+
+        def run(cmd, env, **kwargs):
+            if cmd[4] == 'kernel':
+                exports.append(cmd)
+                path = Path(cmd[cmd.index('--out')+1])/'build/bluetooth'
+                path.mkdir(parents=True)
+                (path/'bluetooth.ko').touch()
+            if cmd[4] == 'desktop':
+                stacks.append(Path(env['HARMATTAN_BT_739']))
+            return 0
+
+        with patch.object(start.host_work, 'execute', side_effect=run), patch.object(start, 'add_terminal'), \
+                patch.object(subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
+            for n in range(4):
+                folder = self.work/('run-'+str(n))
+                folder.mkdir()
+                if n == 2:
+                    (bundle.parent/'bluetooth').mkdir()
+                if n == 3:
+                    os.environ['HARMATTAN_BT_739'] = str(self.root/'custom')
+                start.build('python', self.work, folder, self.root, 'private', False)
+        self.assertEqual(len(exports), 1)
+        cached = self.work/'bluetooth-739'
+        self.assertEqual(stacks, [cached, cached, bundle.parent/'bluetooth', self.root/'custom'])
+        self.assertTrue((cached/'bluetooth.ko').exists())
+        self.assertEqual(original.read_bytes(), b'original')
+        self.assertEqual(list(bundle.iterdir()), [original])
+
     def test_upgrade_adds_only_the_missing_terminal_and_never_replaces_an_input(self):
         dep = start.fajita.dep
         source = dep.Source('hw-cache/terminal.deb', 'n9/terminal.deb', sha(b'package'), 'TERMINAL_INPUTS')
@@ -393,7 +429,7 @@ class Phone(unittest.TestCase):
                          display_cycle=False, ams641rw=True, panel_state=True, display_recovery=True,
                          display_recommit=False, heartbeat=True, compression='xz', page_flip=True,
                          card_cache=True, card_filter=True, card_worker=True, keyboard=True,
-                         chinese=True, organiser=True)
+                         chinese=True, organiser=True, upstart='networks', pr13_setup='configured', feedback=True)
         (self.image/'boot.img').write_bytes(b'image')
         (self.image/'hardware.gz').write_bytes(b'pack')
         (self.image/'manifest.json').write_text(json.dumps(self.meta))
@@ -454,10 +490,14 @@ class Phone(unittest.TestCase):
             self.assertEqual(run.call_count, 3)
         profile = json.loads((self.image/'profile.json').read_bytes())
         self.assertEqual(profile, self.owner | dict(image_sha256=sha(b'image'), hardware_sha256=sha(b'pack'),
-                                                    wifi_calibration_readonly=False))
+                                                    wifi_calibration_readonly=False, upstart='networks'))
 
     def test_invalid_payload_radio_or_wrong_mode_stops_before_usb(self):
         with patch.object(phone.fajita, 'run') as run:
+            for change in (dict(upstart=None), dict(upstart='hal'), dict(pr13_setup='fresh')):
+                with patch.dict(self.meta, change), self.assertRaises(ValueError):
+                    (self.image/'manifest.json').write_text(json.dumps(self.meta))
+                    self.launch()
             for key, value in [('wifi', True), ('resident', True), ('modem_check','station'), ('seconds', 600)]:
                 with patch.dict(self.meta['hardware'], {key:value}), self.assertRaises(ValueError):
                     (self.image/'manifest.json').write_text(json.dumps(self.meta))

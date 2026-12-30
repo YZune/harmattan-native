@@ -11,8 +11,9 @@ use core::{
 use crate::timing::{EXTRA_MS, PAGE_WAIT_MS};
 
 const IAP: Text = c"fajita-ram-cmnet";
-// GPRS compares the IAP with SIM.Identity. Neither value is a subscriber ID.
-const CARD: Text = c"cmnet-ram";
+#[path = "identity.rs"]
+mod identity;
+use identity::CARD;
 const CTX: Text = c"com.nokia.csd.GPRS.Context";
 const PATH: Text = c"/com/nokia/csd/gprs/context1";
 const INITIAL: State = State {
@@ -530,9 +531,13 @@ impl Adapter {
     fn call(&mut self, bus: &Bus, m: &Message) -> Result<()> {
         let root = m.matches(bus, GPRS, GPRS_PATH);
         let ctx = m.matches(bus, GPRS, PATH);
-        let identity = m.matches(bus, SIM, SIM_PATH)
+        let identity = !cfg!(pr13_upstart)
+            && m.matches(bus, SIM, SIM_PATH)
             && m.method(c"com.nokia.csd.SIM.Identity", c"GetIMSI", c"");
         if !root && !ctx && !identity {
+            if cfg!(pr13_upstart) {
+                return bus.send(m.error(c"org.freedesktop.DBus.Error.UnknownMethod")?);
+            }
             if unsafe { cellular_sender_pid(dbus_message_get_sender(m.0)) } == self.pid as u32 {
                 if m.matches(bus, SIM, SIM_PATH) {
                     report(b'J')
@@ -645,7 +650,12 @@ impl Adapter {
         } else if n == 2 && bytes[0] == b'S' && bytes[1] <= 5 {
             let old = self.state;
             self.state.bars = bytes[1];
-            // Do not republish the entire provider: packet data is independent.
+            // The daily CSNet plugin receives the live signal from the serving
+            // sampler. Retain the modem measurement without a second publisher.
+            if cfg!(pr13_upstart) {
+                report(200 + self.state.bars);
+                return Ok(());
+            }
             unsafe {
                 if self.state.bars == 0 {
                     context_provider_set_null(KEYS[4].as_ptr());
@@ -676,7 +686,9 @@ impl Adapter {
             self.addresses = [ip, dns];
             self.phase = Phase::Up;
             self.up_at = unsafe { g_get_monotonic_time() };
-            unsafe { context_provider_set_boolean(KEYS[5].as_ptr(), 1) }
+            if !cfg!(pr13_upstart) {
+                unsafe { context_provider_set_boolean(KEYS[5].as_ptr(), 1) }
+            }
             report(b'L');
         } else if n == 1
             && bytes[0] == 0
@@ -689,7 +701,9 @@ impl Adapter {
             let handoff = cfg!(daily) && self.phase == Phase::Closing;
             self.phase = Phase::Down;
             bus.send(Message::signal(PATH, CTX, c"Disconnected")?)?;
-            unsafe { context_provider_set_boolean(KEYS[5].as_ptr(), 0) }
+            if !cfg!(pr13_upstart) {
+                unsafe { context_provider_set_boolean(KEYS[5].as_ptr(), 0) }
+            }
             report(b'F');
             bus.send(Message::signal(PATH, CTX, c"Deleted")?)?;
             report(b'X');
@@ -831,8 +845,17 @@ fn wait_icd(bus: &Bus) -> Result<i32> {
 fn serve() -> Result<()> {
     report(b'B');
     unsafe { g_type_init() }
+    // Make the volatile APN available before taking the GPRS name. The
+    // retail ICD pre-start waits on that name, WLAN and the real SIM.
+    if cfg!(pr13_upstart) {
+        profile()?;
+    }
     let bus = Bus::open()?;
-    let provider = Provider::new()?;
+    let provider = if cfg!(pr13_upstart) {
+        None
+    } else {
+        Some(Provider::new()?)
+    };
     method(
         &bus,
         c"com.nokia.mce",
@@ -842,8 +865,10 @@ fn serve() -> Result<()> {
         false,
     )?;
     unsafe { dbus_connection_flush(bus.0) }
-    provider.publish(INITIAL);
-    profile()?;
+    if let Some(provider) = &provider {
+        provider.publish(INITIAL);
+        profile()?;
+    }
     #[cfg(daily)]
     let pid = wait_icd(&bus)?;
     #[cfg(not(daily))]
@@ -875,7 +900,7 @@ fn serve() -> Result<()> {
     let mut con: Ptr = null_mut();
     let mut stopping = false;
     let mut apps = Apps::default();
-    let mut dialogs = false;
+    let mut dialogs = cfg!(all(pr13_upstart, daily));
     let mut announced = false;
     let scans = Bus::client()?;
     let mut search = Search::default();
@@ -917,7 +942,9 @@ fn serve() -> Result<()> {
         }
         let now = unsafe { g_get_monotonic_time() };
         if driver.ready && !announced && (cfg!(daily) || now - start >= 750_000) {
-            bus.changed(State::EMPTY, driver.state)?;
+            if !cfg!(pr13_upstart) {
+                bus.changed(State::EMPTY, driver.state)?;
+            }
             bus.send(Message::signal(GPRS_PATH, GPRS, c"Available")?)?;
             bus.send(Message::signal(GPRS_PATH, GPRS, c"Attached")?)?;
             announced = true;
@@ -946,7 +973,11 @@ fn serve() -> Result<()> {
         }
         if driver.ready && !dialogs {
             // conndlgs signals readiness to the original Upstart FIFO.
-            if unsafe { open(c"/var/run/upstart.fifo".as_ptr(), 0x80800) } < 0 {
+            // A supervised desktop already has the stock reader. A second
+            // reader could consume VIDEO_END before the init job receives it.
+            if !cfg!(pr13_upstart)
+                && unsafe { open(c"/var/run/upstart.fifo".as_ptr(), 0x80800) } < 0
+            {
                 return Err(42);
             }
             launch(&[

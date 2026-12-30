@@ -82,9 +82,9 @@ SETTINGS_ARCHIVE = KERNEL['archive']
 
 def panel_for(meta):
     import upstart
-    if meta.get('upstart') == upstart.BLUETOOTH_MODE:
+    if upstart.controller(meta):
         import bluetooth739
-        require(stage(meta.get('hardware') or {}) == 'online' and
+        require(stage(meta.get('hardware') or {}) in ('online', 'daily') and
                 meta.get('kernel_sha256') == KERNEL['vmlinuz'], 'unexpected Bluetooth board')
         return bluetooth739.PANEL
     return KERNEL['panel_dtb']

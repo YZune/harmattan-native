@@ -184,6 +184,21 @@ impl Uim {
         Self { published: false }
     }
 
+    #[cfg(daily)]
+    pub fn no_subscription(&self) -> Result<()> {
+        unsafe extern "C" {
+            fn open(path: *const core::ffi::c_char, flags: i32, ...) -> i32;
+        }
+        // SAFETY: O_CLOEXEC | O_EXCL | O_CREAT | O_WRONLY. A boot decision,
+        // never a live SIM status. The root-owned RAM directory dies on reboot.
+        let fd = unsafe { open(c"/run/icd-wlan-only".as_ptr(), 0x800c1, 0o444u32) };
+        if fd < 0 || unsafe { close(fd) } != 0 {
+            return Err("icd-wlan");
+        }
+        Ok(())
+    }
+
+    #[cfg(not(daily))]
     pub fn requested(&self) -> bool {
         unsafe extern "C" {
             fn access(path: *const core::ffi::c_char, mode: i32) -> i32;

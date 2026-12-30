@@ -2,7 +2,9 @@
 
 [English](pr13-port-plan.md) · [第一阶段审计](../ports/fajita/pr13-audit.zh-CN.md) · [共用系统会话](layering.zh-CN.md#第三阶段共用系统会话)
 
-**目标。** 以锁定的 Nokia N9 零售文件系统为完整清单。用户空间默认继承原版应用、服务、插件、注册和触发条件。按机型记录每一项差异。开机任务、按需任务、首次启动和故障恢复分别验证。第一阶段已完成离线盘点。[第二阶段实验](../ports/fajita/pr13-layer.zh-CN.md)记录只读承载和三个媒体入口的结果。[第三阶段](../ports/fajita/upstart.zh-CN.md)在隔离的 RAM 会话中用原版 Upstart 管理启动动画和 29 个常驻服务，包含 `ohmd`、`fifo-to-initctl`、`timed`、`policy-cfd` 和 `qmkeyd`。反馈回放另加 immvibed、ngfd 和 mfeedbackd。预启动的原版 `celluid` 和 `devicelockd` 分别在 `VIDEO_END`、`PIN_CODE_DONE` 后响应会话总线调用。离线验收跟到 `DEVICE_LOCK_DONE`，原版 `group-hal` 启动 `csd` 与 `sscd`，回放核对离线状态和 `liblockui.so` 的 Qt 插件接口。离线回放保持基带和网络组关闭。单独的在线 RAM 镜像在 Cell UI 启动前向原版 SIM1、SSC 和 CSNet 提供 6T 基带实测状态，并核对受控掉网、重新注册和原版状态栏变化。下一步跟踪设备锁完成后的网络服务组并核对服务归属。锁码界面待验证。图库验收从第一次查询默认动作前开始跟踪进程退出和名称归属。加载队列由原版 `GROUP_DESKTOP_DONE` 事件触发。独立诊断在 Xorg 和 Home 保持运行时验证输入法恢复与 `mcompositor-restarted` 联动。另一项诊断逐个重启四个服务，检查 OHM 在两条总线上恢复策略服务，以及 sysuid 内原有的三个按键订阅在 `qmkeyd` 重启后继续收到通知。完整启动链、X 服务恢复和实体音量键仍需单独验证。构建默认值和常驻系统保持不变。
+**目标。** 以锁定的诺基亚 N9 零售文件系统为完整清单。尽量沿用原版应用、服务、插件、注册和触发条件，按机型记录每一项例外。分别验证正常开机、按需激活、首次启动和故障恢复。
+
+**6T 当前进度。** [第一阶段](../ports/fajita/pr13-audit.zh-CN.md)对照原版清单审计了五种构建。[第二阶段](../ports/fajita/pr13-layer.zh-CN.md)验证了完整文件系统的只读承载和三个媒体入口。普通 RAM 镜像仍按清单选取文件打包。[第三阶段](../ports/fajita/upstart.zh-CN.md)已把原版启动链接入普通离线和日常 RAM 桌面。[有卡日常版](../STATUS.zh-CN.md#12-月-30-日统一日常版)真机已到达 `INIT_DONE`。常驻镜像保留现有启动路径。
 
 ## 第二阶段　先解决覆盖范围和容量
 
@@ -14,7 +16,7 @@
 
 ### 2B　先做本机只读文件系统实验
 
-[启动包](../ports/fajita/image.py)上限为 60,500,000 字节，解压后的 initramfs 必须小于 256 MiB。[扩展包](../ports/fajita/hardware.py)还有独立的传输、解压限制。RAM 桌面传输上限 144 MiB，普通桌面解压上限 320 MiB，蜂窝组合包为 324 MiB。常驻包受[原有双区布局](../ports/fajita/rom.py)约束，每区 128 MiB，含 4 KiB 头。下表单位为字节，传输与解压余量不能相加。
+[启动包](../ports/fajita/image.py)上限为 60,500,000 字节，解压后的 initramfs 必须小于 256 MiB。[扩展包](../ports/fajita/hardware.py)还有独立的传输、解压限制。RAM 桌面传输上限 144 MiB，下表记录第一阶段的历史样本，当时普通桌面解压上限为 320 MiB，蜂窝组合包为 324 MiB。统一日常版按首启资源、额外蓝牙模块和所选语言资源的锁定大小增加解压额度。常驻包受[原有双区布局](../ports/fajita/rom.py)约束，每区 128 MiB，含 4 KiB 头。下表单位为字节，传输与解压余量不能相加。
 
 | 样本 | 启动镜像 | 距启动上限 | 扩展传输大小 | 扩展解压大小 | 距解压上限 |
 |---|---:|---:|---:|---:|---:|
@@ -40,7 +42,7 @@
 2. **验证原版 Upstart。** 在隔离的 ARM 测试系统中评估原版 `/sbin/init` 作为该系统 PID 1，检查 `initctl`、libnih、系统总线、会话身份和进程回收。验证真正的板级就绪事件如何满足原版条件。保留 6T 启动前检查和退出路径，不伪造就绪信号。原版 Xomap、SGX 和 N9 私有服务的接口缺口逐项定位。若原版 init 无法运行，记录确切失败调用，保留现行 PID 1 路径作为可回退版本。
 3. **分组交接。** 先核对总线、GConf、DSME、MCE 与传感器，再交接 Xorg、合成器、Home、输入法、反馈和后台任务。逐组验证启动、按需激活、停止、异常退出与重启上限。同一进程只允许一个监督者，同一总线名称只允许预期提供方持有。切换前撤掉相应手工启动。对原版的重启整机、写盘及硬件操作先做隔离验证。
 
-6T 的[网络组实验](../ports/fajita/upstart.zh-CN.md#从-device_lock_done-到-networks_started)保留原版 `DEVICE_LOCK_DONE → group-networks → NETWORKS_STARTED` 触发链。分别验收 BlueZ 控制器上电和 ICD2 空闲状态。[首启实验](../ports/fajita/upstart.zh-CN.md#从-networks_started-到-network_apps_started)在输入法和 Home 之前运行原版检查器。新用户等待向导操作，已配置测试会话沿 `MSTARTUP_DONE → group-nw-apps → NETWORK_APPS_STARTED` 继续。逐项检查应用后，[桌面启动链](../ports/fajita/upstart.zh-CN.md#从-network_apps_started-到-base_boot_done)沿运营商和连接对话框事件进入 Cherry 与滑动教程。首启模式只由原版 `BASE_BOOT_DONE` 放行启动器。[最后一组](../ports/fajita/upstart.zh-CN.md#从-base_boot_done-到-init_done)对原版空应用目录执行原版加载器，分别检查退出结果、`EXT_APPS_STARTED`、运行级别为 2 的系统总线信号、`INIT_DONE` 和 RAM 启动计数。
+6T 的[网络组](../ports/fajita/upstart.zh-CN.md#从-device_lock_done-到-networks_started)保留原版 `DEVICE_LOCK_DONE → group-networks → NETWORKS_STARTED` 触发链。分别验收 BlueZ 控制器上电和 ICD2 连接状态。[首启实验](../ports/fajita/upstart.zh-CN.md#从-networks_started-到-network_apps_started)在输入法和 Home 之前运行原版检查器。新用户等待向导操作，已配置的 RAM 会话沿 `MSTARTUP_DONE → group-nw-apps → NETWORK_APPS_STARTED` 继续。逐项检查应用后，[桌面启动链](../ports/fajita/upstart.zh-CN.md#从-network_apps_started-到-base_boot_done)沿运营商和连接对话框事件进入 Cherry 与滑动教程。普通 RAM 桌面只由原版 `BASE_BOOT_DONE` 放行启动器。[最后一组](../ports/fajita/upstart.zh-CN.md#从-base_boot_done-到-init_done)对原版空应用目录执行原版加载器，分别检查退出结果、`EXT_APPS_STARTED`、运行级别为 2 的系统总线信号、`INIT_DONE` 和 RAM 启动计数。
 
 ## 第四阶段　按使用场景补齐
 

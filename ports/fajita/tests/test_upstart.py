@@ -467,6 +467,18 @@ class FirstUse(unittest.TestCase):
                                   desktop=True, mcompositor=True, retail_ui=True, startup_muted=True,
                                   sha256='0'*64, bytes=1)))
 
+    def test_configured_offline_ram_requires_normal_panel_and_no_replay(self):
+        valid = meta() | dict(mode='panel', feedback=True, upstart='networks', pr13_setup='configured')
+        del valid['probe']
+        board.check_mode(valid)
+        self.assertTrue(board.offline_ram(valid))
+        for change in (dict(probe='feedback'), dict(performance=True), dict(feedback=False),
+                       dict(pr13_setup='fresh'), dict(companion=True), dict(pr13_layer='layer'),
+                       *(dict(hardware=valid['hardware'] | {key: True})
+                         for key in ('resident', 'wcn739', 'wifi', 'rom'))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                board.check_mode(valid | change)
+
     def test_first_use_session_policy_is_separate_from_settings(self):
         import build
         from core.pr13.first_use import SESSION_NAMES
@@ -931,6 +943,9 @@ class Upstart(unittest.TestCase):
         ini = b''.join(key+b'RadioState=true\n' for key in (b'Master', b'Cellular', b'WLAN'))
         ini += b''.join(key+b'RadioState=false\n' for key in (b'Bluetooth', b'NFC', b'FMTX'))
         with patch.dict(station.PINS, {station.RADIOS: ('/settings', board.sha(ini))}):
+            master = station.ram_radios(ini)
+            self.assertEqual(master.count(b'=true'), 1)
+            self.assertIn(b'MasterRadioState=true', master)
             self.assertEqual(station.modem_radios(ini), ini.replace(b'WLANRadioState=true', b'WLANRadioState=false'))
             self.assertRaises(ValueError, station.modem_radios, ini+b'ExtraRadioState=true\n')
             self.assertNotIn(b'=true', station.offline_radios(ini))
@@ -972,8 +987,9 @@ class Upstart(unittest.TestCase):
         import toolchain
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder)/'roles'
-            for crate in ('upstart/lib.rs', 'qmkeys/lib.rs', 'uim/lib.rs', 'memnotify.rs'):
-                subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test',
+            for crate, flags in [('upstart/lib.rs', []), ('upstart/lib.rs', ['--cfg', 'pr13_wireless']),
+                                 ('qmkeys/lib.rs', []), ('uim/lib.rs', []), ('memnotify.rs', [])]:
+                subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test', *flags,
                                 Path(board.__file__).parent/crate, '-o', binary], check=True)
                 subprocess.run([binary], check=True, capture_output=True)
 
@@ -1003,6 +1019,95 @@ class Upstart(unittest.TestCase):
                 self.assertIn(old, text)
                 with self.subTest(old=old), self.assertRaises(ValueError):
                     board.receipt(text.replace(old, 'missing'), candidate)
+
+    def test_wireless_group_keeps_the_original_event_and_icd_lifecycle(self):
+        self.assertEqual(set(board.ICD_INPUTS), {stock.PREFIX+n+'.conf' for n in (board.NETWORK_GROUP, board.ICD)})
+        if not os.environ.get('HARMATTAN_TEST_ROOTFS'):
+            return
+        import json
+        from core.pr13.retail import Retail
+        lock = json.loads((Path(board.__file__).parent/'inputs.json').read_bytes())
+        retail = Retail(Path(os.environ['HARMATTAN_TEST_ROOTFS']), lock['retail_rootfs'])
+        jobs = {}
+        for path, digest in board.ICD_INPUTS.items():
+            text = retail.read('cat /'+path)
+            self.assertEqual(board.sha(text.encode()), digest)
+            jobs[path.removeprefix(stock.PREFIX).removesuffix('.conf')] = text
+        result = {}
+        board.network_jobs(result, jobs.__getitem__, wireless=True)
+        self.assertEqual(set(result), {board.ICD, board.NETWORK_GROUP, board.NETWORK_EVENT})
+        self.assertEqual(result[board.NETWORK_GROUP], jobs[board.NETWORK_GROUP])
+        icd = result[board.ICD]
+        self.assertIn('stop on stopping xsession\nnice 5\nrespawn\nrespawn limit 10 100\noom -1\n', icd)
+        self.assertEqual(icd.count('exec /init /usr/sbin/icd2\n'), 1)
+        self.assertIn('exec /init --wait-icd\nend script', icd)
+        self.assertNotIn('start on ', icd)
+        with self.assertRaises(ValueError):
+            board.network_jobs({}, lambda name: jobs[name].replace('NETWORKS_STARTED', 'EARLY'), wireless=True)
+        with self.assertRaises(ValueError):
+            board.network_jobs({}, lambda name: jobs[name].replace('10 100', '10 200'), wireless=True)
+
+    def test_live_desktops_use_networks_and_recheck_older_fifo_reports(self):
+        options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True)
+        tree = source(**options)
+        expected = board.projection(tree, **options)
+        current = board.projection(tree, **options, wireless=True)
+        task = current.pop(board.ROOT+board.DIALOGS_READY+'.conf')
+        self.assertIn(b'start on CONNDLGS_READY\ntask\n', task)
+        self.assertEqual(current, expected)
+        for name in ('csd', 'sscd', board.DEVLOCK, board.CELL, board.ICD, board.BLUETOOTH):
+            self.assertNotIn(board.ROOT+name+'.conf', current)
+        hw = dict(desktop=True, mcompositor=True, retail_ui=True, startup_muted=True, seconds=300,
+                  wifi=False, sha256='0'*64, bytes=123)
+        for radio in (dict(wcn739='daily', baseband_causes=True, baseband_gw=True, baseband_rf=True),
+                      dict(wcn739='station', wcn_interactive=True, wcn_settings=True, wcn_target_check=True)):
+            candidate = dict(upstart='fifo', mode='panel', feedback=True, hardware=hw | radio,
+                             kernel_release=meta()['kernel_release'])
+            board.check_mode(candidate)
+            self.assertTrue(board.feedback_pack(candidate))
+            self.assertTrue(board.interactive_panel(candidate))
+            current = candidate | dict(upstart='networks')
+            board.check_mode(current)
+            self.assertTrue(board.live_icd(current))
+            self.assertFalse(board.offline_ram(current))
+            self.assertFalse(board.bluetooth_jobs(current))
+            self.assertFalse(board.live_icd(candidate))
+            for change in (dict(pr13_setup='configured'), dict(feedback=False),
+                           dict(probe='feedback'), dict(hardware=hw | radio | dict(resident=True)),
+                           dict(hardware=hw | radio | dict(wcn_settings_check=True))):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    board.check_mode(candidate | change)
+                if radio['wcn739'] == 'daily' and change == dict(pr13_setup='configured'):
+                    unified = current | change
+                    board.check_mode(unified)
+                    self.assertTrue(board.controller(unified))
+                    self.assertTrue(board.bluetooth_jobs(unified))
+                    self.assertTrue(board.live_icd(unified))
+                    with self.assertRaises(ValueError):
+                        board.check_mode(unified | dict(pr13_setup='fresh'))
+                else:
+                    with self.subTest(change=change), self.assertRaises(ValueError):
+                        board.check_mode(current | change)
+            text = example(False, **options, haptics=True, media=False)
+            with self.assertRaises(ValueError):
+                board.receipt(text, current)
+            text = text.replace('fajita-video-end ', board.DIALOGS_READY+' stop/waiting\nfajita-video-end ')
+            result = board.receipt(text, candidate)
+            self.assertEqual(len(result['services']), 28)
+            self.assertEqual(result['jobs_stopped'], 44)
+            # The early X path may overlap the first DSP read only on daily.
+            sample = 'SENSOR ready=1 wait=500\n'
+            early_x = text.replace(sample, '').replace('UP control=mode ', sample+'UP control=mode ')
+            if radio['wcn739'] == 'daily':
+                self.assertEqual(board.receipt(early_x, candidate), result)
+            else:
+                with self.assertRaises(ValueError):
+                    board.receipt(early_x, candidate)
+            late = text.replace(sample, '').replace('UP control=desktop ', sample+'UP control=desktop ')
+            with self.assertRaises(ValueError):
+                board.receipt(late, candidate)
+            with self.assertRaises(ValueError):
+                board.receipt(text.replace(board.DIALOGS_READY+' stop/waiting', 'icd2 start/running'), candidate)
 
     def test_fifo_lifecycle_and_handoff(self):
         options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True)
@@ -1260,6 +1365,27 @@ class Upstart(unittest.TestCase):
         self.assertEqual(sorted(steps), steps)
         with self.assertRaises(ValueError):
             board.check_jobs(tree, system=True)
+
+    def test_daily_report_size_is_independent_of_a_touch_prompt(self):
+        import receiver
+        for stage, seconds, expected in (('daily', 300, True), ('daily', 1800, True),
+                                         ('mobile', 300, False), ('mobile', 420, True),
+                                         ('station', 300, False), ('daily', 299, False)):
+            self.assertEqual(receiver.interactive_report(dict(wcn739=stage, seconds=seconds)), expected)
+        self.assertTrue(receiver.interactive_report(dict(wcn_interactive=True)))
+        with tempfile.TemporaryDirectory() as tmp:
+            rid = 'HT6CC00114455'
+            hw = dict(wcn739='daily', seconds=300)
+            reader = receiver.Capture(rid, Path(tmp), panel=True, interactive=receiver.interactive_report(hw))
+            prefix = reader.head.ljust(49100, b'x')
+            reader.add(reader.begin + prefix + reader.end)
+            larger = prefix.ljust(131071, b'y')
+            with self.assertRaisesRegex(ValueError, 'invalid report'):
+                receiver.Capture(rid, Path(tmp), panel=True).add(reader.begin + larger + reader.end)
+            reader.add(reader.begin + larger + reader.end)
+            self.assertEqual(reader.report, larger)
+            with self.assertRaisesRegex(ValueError, 'invalid report'):
+                reader.add(reader.begin + larger + b'z' + reader.end)
 
     def test_upstart_report_capacity(self):
         import receiver

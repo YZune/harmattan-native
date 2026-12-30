@@ -2,18 +2,20 @@
 
 [简体中文](STATUS.zh-CN.md) · [Overview](README.md) · [Development history](CHANGELOG.md) · [Validation levels](ports/fajita/README.md#validation-levels-and-evidence-reuse)
 
-**Developer preview · Results through 29 December 2026 · fajita · Linux 7.3.9.** On one paired 6T, we tested the rear camera in an experimental offline image and China Mobile services in separate RAM sessions. **Full L4 acceptance of the combined changes is pending.** The [installed desktop](#choosing-a-build) has its own, narrower test record. Keep another phone for important calls and messages, and back up your data.
+**Developer preview · Results through 30 December 2026 · fajita · Linux 7.3.9.** The [latest daily RAM boot](#daily-ram-boot-on-30-december) reached the original PR1.3 `INIT_DONE` event on one paired 6T. **Full L4 acceptance is pending.** The table includes earlier targeted tests on that phone. The [installed desktop](#choosing-a-build) has a separate test record. Keep another phone for important calls and messages, and back up your data.
 
 ## What works and what remains
 
 | Area | Evidence | Limit or next check |
 | --- | --- | --- |
 | [Panel scaling](ports/fajita/hardware.md#compare-final-panel-filters) | The 1× desktop defaults to bilinear. Paired Raster and Motion comparisons used the same 480 × 854 source dimensions. | Small text may look softer. Use `--nearest` to compare. Existing installations keep their filter. |
-| [Home, Swipe and input](ports/fajita/mcompositor.md) | Original PR1.3 `mcompositor` and Nokia Swipe, ARM32 applications, English and Chinese input. Four consecutive Desktop replays passed. | Check visibility and physical touch separately. |
+| [PR1.3 startup](ports/fajita/upstart.md) | Upstart managed 34 services. Its network group started BlueZ and ICD2. The launcher entered normal mode after `BASE_BOOT_DONE`. | Tested with a configured user and a China Mobile USIM in slot 1. No-SIM startup has software coverage only. |
+| [Home, Swipe and input](ports/fajita/mcompositor.md) | Original PR1.3 `mcompositor` and Nokia Swipe, ARM32 apps, English and Chinese input. An earlier build passed four consecutive Desktop replays. | The latest unattended boot recorded 3 compositor swaps. Interactive acceptance requires at least 10. |
 | [Apps](ports/fajita/desktop.md) | Calculator, Notes, Gallery, Music and other original apps have individual checks. `e0302f3` includes targeted game, search, motion, density and Power evidence. | Confirm actual touch, visible output and game audio separately. |
 | [Nokia Terminal](ports/fajita/services.md#nokia-terminal) | The 15-frame paired RAM replay verified keyboard input, `id` as UID 1000, task switching, exit and relaunch. | Hands-on testing remains pending. At 0 lux, the Qt light sensor check failed during the replays. |
 | [Experimental rear camera](ports/fajita/desktop.md#rear-camera-experiment) | In a dark scene, the original `camera-ui` and `libqcamera` received IMX519 preview frames and saved two 4656×3496 JPEGs, one with flash set to Off and one to On. The N9 preset still reads **7M**. | Stills only. Standard images show the missing-device alert. Front and secondary cameras, video recording, tap focus and geotagging are outside this experiment. Photos disappear on reboot. |
-| [Daily Wi-Fi](ports/fajita/hardware.md#daily-ram-wi-fi) | Paired RAM checks at `16cbf55` and `9c82122` covered a connection, original Settings and the status menu. | Separate website probes do not establish general browser compatibility. Historical radio failures remain documented. |
+| [Bluetooth](ports/fajita/upstart.md#unified-daily-image-on-30-december-2026) | BlueZ reported one powered UART controller at network startup and again before shutdown. | Scanning, pairing a peripheral and audio remain unverified. |
+| [Daily Wi-Fi](ports/fajita/hardware.md#daily-ram-wi-fi) | The unified image loaded the WLAN driver and ICD2 plugin. Earlier RAM checks at `16cbf55` and `9c82122` covered a connection, Settings and the status menu. | The latest boot did not associate with an access point. Website probes alone cannot establish general browser compatibility. |
 | [China Mobile data](ports/fajita/hardware.md#wi-fi-china-mobile-data-and-volte) | The 6T registered on LTE and IMS. The original ICD2 service connected to CMNET. Wi-Fi took priority. When Wi-Fi disconnected, a single reconnect request restored CMNET. The tester opened a new page and IMS stayed registered. | The combined daily profile makes two metered HTTPS requests at startup. Falling back to cellular data can incur further charges. These results cover China Mobile only. |
 | [VoLTE calls](ports/fajita/hardware.md#original-pr13-phone-in-ram) | In daily RAM the tester answered an incoming call in the original CallUi, confirmed two-way speech and hung up. A separate `phone` diagnostic verified outgoing connection and release through Phone and Ring. | The outgoing test used the Phone API. Dial-pad interaction and outgoing audio remain unconfirmed. The mute icon cannot guarantee microphone silence. |
 | [Experimental SMS in daily RAM](ports/fajita/services.md#text-messages-on-the-daily-ram-desktop) | The original Messaging interface sent a carrier query. The adapter reassembled a two-part reply, Ring acknowledged it and Tracker showed both messages in one conversation. | Open Messaging after the cellular account comes online. An early launch can leave it unable to handle texts. The reply was still unread at the last check. Screen display and marking it read by hand remain unverified. |
@@ -29,8 +31,8 @@ Start with the [offline build](docs/build-from-scratch.md). The bundle names bel
 | --- | --- | --- |
 | Standard RAM with `--offline` | `bundle-offline` | First trial (180 s) and regression builds. No modem, WLAN or camera capture. The [24 December suite](#bilinear-default-on-24-december) covers that earlier build. |
 | [Camera experiment](ports/fajita/desktop.md#rear-camera-experiment) | `bundle-offline` + 16 pinned camera modules | Opt in with `--offline --camera <modules>` on a separate RAM image. The camera diagnostic runs separately from the grouped replays. |
-| [Wi-Fi only](ports/fajita/hardware.md#wi-fi-only) | `bundle-daily` | Eligible paired interactive RAM sessions without `rmnet.ko` use the `station` profile. No cellular data, calls or SMS. |
-| [Combined daily RAM](ports/fajita/hardware.md#wi-fi-china-mobile-data-and-volte) | `bundle-daily` + pinned `rmnet.ko` | The `daily` profile needs its own pairing and a ready China Mobile USIM in slot 1. Wi-Fi, CMNET, incoming VoLTE and experimental SMS. Texts can cost money. History lives only in RAM. |
+| [Wi-Fi diagnostic](ports/fajita/hardware.md#wi-fi-only) | `bundle-daily` | Retained `station` captures and the explicit Settings check use their own profiles. |
+| [Daily RAM](ports/fajita/hardware.md#wi-fi-china-mobile-data-and-volte) | `bundle-daily` + RMNET and Bluetooth exports | One paired image for Bluetooth and Wi-Fi. No-card startup has software coverage. A ready China Mobile USIM in slot 1 enables CMNET, incoming VoLTE and experimental SMS. Texts can cost money. History lives only in RAM. |
 | [Dedicated Phone tests](ports/fajita/hardware.md#paired-739-radio-stages) | `bundle-diagnostic` + pinned `rmnet.ko` | Separate paired RAM stages for outgoing (`phone`) and incoming (`incoming`) calls. Each live test needs specific authorization. |
 | Resident with `--offline` | `bundle-offline` | The installed 22 December desktop has hands-on results. |
 | [Resident WLAN](ports/fajita/hardware.md#resident-wi-fi) | `bundle-daily` | Default for new `--resident` desktops. Wi-Fi is **off at startup**. Offline verification only. |
@@ -40,6 +42,14 @@ USB ROM and Power rehearsals cannot start the radio. The [retired trials](ports/
 RAM boots can affect boot metadata. Resident installation overwrites parts of the existing OS. Read the [phone precautions](ports/fajita/README.md#physical-device-precautions) and [recovery requirements](ports/fajita/resident.md#evidence-before-installation) first.
 
 ## Reading the evidence
+
+### Daily RAM boot on 30 December
+
+The paired 6T ran the Chinese desktop unattended for 300 seconds. At 52.29 s of device uptime the original jobs emitted `BASE_BOOT_DONE`. The launcher switched to normal mode 10 ms later. The third-party directory was empty. The original loader completed and Upstart emitted `EXT_APPS_STARTED` at 55.33 s and `INIT_DONE` at **55.35 s**. The [event trace](ports/fajita/upstart.md#unified-daily-image-on-30-december-2026) uses device uptime. Earlier measurements from the Mac boot request use a different clock and endpoint.
+
+- **Phone.** Both fixed HTTPS checks over China Mobile data succeeded. IMS registered and the call service began listening. No calls or texts were sent. The phone returned to fastboot after 343 s with both slots unchanged.
+- **Host.** Software tests covered two empty SIM slots, a reader with no reset response and a ready primary card. Rebuilding with the same run ID reproduced the boot image and hardware pack byte for byte. The default 600 s build also passed offline verification.
+- **Still open.** There was no hands-on check of the screen or touch. The compositor activity threshold was not met, so this run has targeted startup and radio results only. `RAM_VERIFIED` and full L4 acceptance remain pending.
 
 ### Targeted results from 25 to 29 December
 

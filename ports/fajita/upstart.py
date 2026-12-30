@@ -79,6 +79,8 @@ FIFO_SCRIPT = FIFO+'.sh'
 FIFO_JOBS = OHM | {FIFO: ('StartupFifo', '/bin/busybox')}
 DEVLOCK = 'xsession/devicelockd'
 CELL = 'xsession/celluid'
+# Stock Cell UI waits for a modem response before releasing PIN_CODE_DONE.
+CELL_WAIT_MS = 10_000
 CELL_JOBS = FIFO_JOBS | {
     DEVLOCK: ('DeviceLock', '/usr/bin/devicelockd'),
     CELL: ('CellUI', '/usr/bin/celluid'),
@@ -97,6 +99,7 @@ LAUNCHES = {
 }
 LOCK_DONE = 'fajita-device-lock-done'
 VIDEO_END = 'fajita-video-end'
+DIALOGS_READY = 'fajita-wlan-dialogs'
 KEY_CLIENT = 'usr/lib/libfajita-qmkeys.so'
 OHM_EVENT = 'usr/lib/libfajita-ohm-event.so'
 FEEDBACK = {
@@ -112,6 +115,12 @@ NETWORK_GROUP = 'xsession/group-networks'
 NETWORK_EVENT = 'fajita-networks-started'
 BLUETOOTH = 'xsession/bluetoothd'
 ICD = 'xsession/icd2'
+# Read-only compatibility with the first paired cellular capture.
+DAILY = 'daily-networks'
+# The Settings kernel has no matching HCI export. The retail group already
+# tolerates an unavailable Bluetooth job, then starts the same ICD2 as on N9.
+ICD_INPUTS = {original.PREFIX+n+'.conf': original.NETWORK_INPUTS[original.PREFIX+n+'.conf']
+                for n in (NETWORK_GROUP, ICD)}
 NETWORK_JOBS = {
     BLUETOOTH: ('BlueZ', '/usr/sbin/bluetoothd'),
     ICD: ('Internet', '/usr/sbin/icd2'),
@@ -122,7 +131,7 @@ DEVICE_TRIGGER = 'start on started group-dsme and fajita-sensors-ready\nstop on 
 COMMON = 'console output\nenv PATH=/sbin:/usr/sbin:/usr/bin:/bin\n'
 
 
-def select(retail, *, networks=False, setup=None):
+def select(retail, *, hal=True, networks=False, setup=None, wireless=False):
     if setup:
         from core.pr13 import first_use
         directory = retail.lookup('/'+boot.APPS_DIR)
@@ -133,11 +142,11 @@ def select(retail, *, networks=False, setup=None):
         for path, (source, _, _) in first_use.INPUTS.items():
             retail.include(source, path, executable=path in first_use.LATE)
     retail.include('/'+original.FIFO, ROOT+FIFO_SCRIPT, executable=True)
-    for path in original.NETWORK_INPUTS if networks else ():
+    for path in original.NETWORK_INPUTS if networks else ICD_INPUTS if wireless else ():
         retail.include('/'+path, executable=path.startswith('usr/sbin/'))
-    for path in original.HAL_INPUTS:
+    for path in original.HAL_INPUTS if hal else ():
         retail.include('/'+path, executable=path.startswith('usr/sbin/') or path.endswith('.so'))
-    for path in original.CELL_INPUTS:
+    for path in original.CELL_INPUTS if hal else ():
         retail.include('/'+path, executable=path.startswith(('usr/bin/', 'usr/lib/')))
     for path in original.FIFO_INPUTS:
         retail.include('/'+path)
@@ -332,13 +341,15 @@ def hal_jobs(result, job):
                       'pre-stop exec /bin/busybox rm -f /var/run/csd/pid\n')
 
 
-def network_jobs(result, job, *, bluetooth=False):
+def network_jobs(result, job, *, bluetooth=False, wireless=False):
     """Keep the unmodified group as the sole source of NETWORKS_STARTED."""
     group = job(NETWORK_GROUP)
     require(sha(group.encode()) == original.NETWORK_INPUTS[original.PREFIX+NETWORK_GROUP+'.conf'],
             'changed network start order or event')
     result[NETWORK_GROUP] = group
     for name, (_, program) in NETWORK_JOBS.items():
+        if wireless and not bluetooth and name == BLUETOOTH:
+            continue
         lines = list(original.lines(job(name)))
         life = [s for s in lines if s.startswith(('stop on ', 'nice ', 'respawn', 'oom '))]
         limit = '3 300' if name == BLUETOOTH else '10 100'
@@ -346,19 +357,24 @@ def network_jobs(result, job, *, bluetooth=False):
         require(life == ['stop on stopping xsession', 'nice 5', 'respawn', 'respawn limit '+limit, 'oom -1']
                 and command in lines and not any(s.startswith('start on ') for s in lines),
                 'changed network job '+name)
-        # Replace Aegis and the N9 IDLETIMER module hooks. The board has
-        # neither a data interface in these namespaces nor a DHCP child.
+        # Replace Aegis and the N9 IDLETIMER module hooks. The live
+        # ICD keeps its data interfaces. Offline ICD runs in isolation.
         result[name] = COMMON+'\n'.join(life)+'\nexec /init '+program+'\n'
     if bluetooth:
         result[BLUETOOTH] += 'pre-start exec /init --configure-bt\n'
     result[ICD] += ('pre-start script\n  : > /var/run/icd2.pid\n'
                     '  /bin/busybox chown 1000:1000 /var/run/icd2.pid\nend script\n')
+    if wireless:
+        # Keep the group's original start condition. Only the ICD pre-start
+        # waits for the services needed by the physical bearers.
+        result[ICD] = result[ICD].replace('end script\n', '  exec /init --wait-icd\nend script\n')
     # Observe this event separately from daemon readiness. The retail
     # script intentionally continues even if either start command fails.
     result[NETWORK_EVENT] = (COMMON+'start on NETWORKS_STARTED\nstop on stopping xsession\n'
                              'post-start script\n  read now rest < /proc/uptime\n'
                              '  echo "$now $UPSTART_EVENTS" > /run/networks-started\n'
                              '  exec /init --networks > /run/network-owners\nend script\n')
+
 
 
 # Unlike a desktop replay, real first use can remain in the wizard indefinitely.
@@ -762,7 +778,7 @@ def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False, fifo=
         result[name] = result[name].replace('start on fajita-home-started', 'start on GROUP_DESKTOP_DONE')
 
 
-def projection(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None):
+def projection(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, wireless=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None):
     def job(name):
         return tree.resolve(original.PREFIX+name+'.conf').decode()
 
@@ -797,9 +813,11 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
     if hal:
         require(cell, 'HAL group requires Cell UI')
         hal_jobs(result, job)
-    if networks:
-        require(hal, 'networks require device lock and HAL')
-        network_jobs(result, job, bluetooth=bluetooth)
+    live_icd = wireless and hal
+    if networks or live_icd:
+        require(hal and (not wireless or (networks == bluetooth and
+                (not networks or (modem and setup == 'configured')))), 'networks require device lock and HAL')
+        network_jobs(result, job, bluetooth=bluetooth, wireless=live_icd)
     require(not modem or hal, 'UIM requires the original CSD job')
     require(not cell or fifo, 'Cell UI requires the FIFO')
     require(not fifo or ohm, 'FIFO requires the OHM generation')
@@ -808,6 +826,12 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
     if desktop:
         require(system, 'desktop requires the system service generation')
         desktop_jobs(result, job, shell=shell, haptics=haptics, policy=policy, fifo=fifo, cell=cell, setup=setup)
+    if wireless and not modem:
+        require(fifo and cell == hal, 'wrong live desktop service group')
+        # The PR1.3 reader is the only consumer. Let conndlgs use the
+        # same FIFO as the startup player, even when it starts much later.
+        result[DIALOGS_READY] = (COMMON+'start on CONNDLGS_READY\ntask\n'
+                                 'script\n  echo "$UPSTART_EVENTS" > /run/wcn-dialogs-ready\nend script\n')
     if ohm and not cell:
         # Cold boot receives ohm-running from libohm_upstart, independently
         # of the later load-launcher session agent. No board event fallback.
@@ -833,6 +857,8 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
         selected += ['mandatorybinary '+HAL_JOBS[name][1] for name in ('csd', 'sscd')]
     if networks:
         selected += ['mandatorybinary '+program for _, program in NETWORK_JOBS.values()]
+    elif live_icd:
+        selected.append('mandatorybinary '+NETWORK_JOBS[ICD][1])
     scripts = {}
     if cell:
         selected += ['mandatorybinary '+CELL_JOBS[name][1] for name in (CELL, DEVLOCK)]
@@ -847,7 +873,7 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
         selected += ['mandatorybinary /usr/bin/mstartup-checker', 'mandatorybinary /usr/bin/mstartup']
     selected += ['mandatory /etc/init/'+n+'.conf' for n in result]
     manifest = [line for line in selected if line in mandatory]
-    require(len(manifest) == (62 if setup else 53 if networks else 50 if hal else 45 if cell else 39 if fifo else 37 if ohm else 35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
+    require(len(manifest) == (62 if setup else 53 if networks else 51 if live_icd else 50 if hal else 45 if cell else 39 if fifo else 37 if ohm else 35 if policy else 31 if shell else 27 if desktop else 18 if system else 8), 'unexpected mandatory list')
     return scripts | {ROOT+name+'.conf': value.encode() for name, value in result.items()} | {
         'etc/board-init.conf': ('\n'.join(manifest)+'\n').encode()}
 
@@ -863,7 +889,7 @@ def setup_files(setup):
     return files
 
 
-def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None):
+def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, wireless=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None):
     # Resume points are inputs to the original checks in disposable RAM only.
     if setup:
         tree.directory('var/local')
@@ -877,7 +903,7 @@ def install(tree, *, system=True, desktop=False, shell=False, haptics=False, pol
         tree.file(BROWSER_RAM, browser_activation(tree.resolve(BROWSER)))
     for alias in ('start', 'stop'):
         tree.link('sbin/'+alias, '/sbin/initctl', relative=True)
-    for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup).items():
+    for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, wireless=wireless, hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup).items():
         tree.file(path, value)
 
 
@@ -890,26 +916,78 @@ NETWORK_OFFLINE = ('networks', 'networks-graphics', 'networks-recovery')
 NETWORK_MODES = (*NETWORK_OFFLINE, NETWORK_MODEM, BLUETOOTH_MODE)
 EARLY_CELL = (CELLULAR, NETWORK_MODEM, BLUETOOTH_MODE)
 MODEM_MODES = (ONLINE, LIVE_MODEM, *EARLY_CELL)
-HAL_MODES = (*MODEM_MODES, *NETWORK_OFFLINE, 'hal', 'hal-graphics', 'hal-recovery')
+HAL_MODES = (DAILY, *MODEM_MODES, *NETWORK_OFFLINE, 'hal', 'hal-graphics', 'hal-recovery')
 CELL_MODES = ('cell', 'cell-graphics', 'cell-recovery', *HAL_MODES)
 FIFO_MODES = ('fifo', 'fifo-graphics', 'fifo-recovery', *CELL_MODES)
 OHM_MODES = ('ohm', 'ohm-graphics', 'ohm-recovery', *FIFO_MODES)
 GRAPHICS_RECOVERY = ('recovery', 'ohm-graphics', 'fifo-graphics', 'cell-graphics', 'hal-graphics', 'networks-graphics')
 SERVICE_RECOVERY = ('policy-recovery', 'ohm-recovery', 'fifo-recovery', 'cell-recovery', 'hal-recovery', 'networks-recovery')
 RECOVERY_MODES = (*GRAPHICS_RECOVERY, *SERVICE_RECOVERY)
-POLICY_MODES = ('policy', 'ohm', 'fifo', 'cell', 'hal', 'networks', *MODEM_MODES, *RECOVERY_MODES)
+POLICY_MODES = (DAILY, 'policy', 'ohm', 'fifo', 'cell', 'hal', 'networks', *MODEM_MODES, *RECOVERY_MODES)
 SHELL_MODES = ('shell', *POLICY_MODES)
 GENERATIONS = ('system', 'desktop', *SHELL_MODES)
 
 
+def wireless_ram(meta):
+    # fifo is retained only for checking earlier paired images.
+    return meta.get('mode') == 'panel' and (meta.get('upstart') in ('fifo', DAILY) or
+           (meta.get('upstart') == 'networks' and 'wcn739' in (meta.get('hardware') or {})))
+
+
+def live_icd(meta):
+    return wireless_ram(meta) and meta['upstart'] != 'fifo'
+
+
+def daily_desktop(meta):
+    return (meta.get('mode') == 'panel' and meta.get('upstart') == 'networks' and
+            (meta.get('hardware') or {}).get('wcn739') == 'daily' and meta.get('pr13_setup') == 'configured')
+
+
+def controller(meta):
+    return meta.get('upstart') == BLUETOOTH_MODE or daily_desktop(meta)
+
+
+def bluetooth_jobs(meta):
+    return controller(meta) or (meta.get('upstart') in NETWORK_MODES and not live_icd(meta))
+
+
+def offline_ram(meta):
+    return meta.get('mode') == 'panel' and meta.get('upstart') == 'networks' and not wireless_ram(meta)
+
+
+def interactive_panel(meta):
+    return offline_ram(meta) or wireless_ram(meta) or meta.get('upstart') in MODEM_MODES
+
+
 def feedback_pack(meta):
-    return (meta.get('upstart') in (*MODEM_MODES, *NETWORK_OFFLINE) or
+    return (interactive_panel(meta) or meta.get('upstart') in NETWORK_OFFLINE or
             (meta.get('upstart') == 'hal' and meta.get('probe') == 'feedback'))
 
 
 def check_mode(meta):
     hw = meta.get('hardware') or {}
     generation = meta.get('upstart')
+    if wireless_ram(meta):
+        import wcn739
+        stage = wcn739.paired_stage(hw)
+        require(('pr13_setup' not in meta or daily_desktop(meta)) and
+                (generation != DAILY or stage == 'daily') and
+                meta.get('kernel_release') == linux739.RELEASE and meta.get('feedback') is True and
+                (stage == 'daily' or (stage == 'station' and hw.get('wcn_settings') is True)) and
+                not {'resident', 'rom', 'wcn_web', 'wcn_settings_check'}.intersection(hw) and
+                not (linux739.REPLAY_META | {'maintenance', 'pr13_layer', 'companion', 'mydocs',
+                     'live_session', 'rescue_copy', 'camera'}).intersection(meta),
+                'invalid live RAM desktop')
+        return
+    if offline_ram(meta):
+        require(meta.get('pr13_setup') == 'configured' and meta.get('feedback') is True and
+                meta.get('kernel_release') == linux739.RELEASE and hw.get('wifi') is False and
+                hw.get('desktop') and hw.get('mcompositor') and
+                set(hw) <= linux739.DESKTOP_INFO | {'startup_muted'} and
+                not (linux739.REPLAY_META | {'maintenance', 'pr13_layer', 'companion', 'mydocs',
+                     'live_session', 'rescue_copy', 'camera', 'power_check'}).intersection(meta),
+                'invalid offline RAM desktop')
+        return
     if 'pr13_setup' in meta:
         require(meta['pr13_setup'] in SETUP_MODES and
                 (generation in (NETWORK_MODEM, BLUETOOTH_MODE) or
@@ -950,9 +1028,10 @@ def verify(tree, meta):
     setup = meta.get('pr13_setup')
     require(('pr13_setup' not in meta or (setup in SETUP_MODES and
             (meta.get('upstart') in (NETWORK_MODEM, BLUETOOTH_MODE) or
-             (setup == 'configured' and meta.get('upstart') == 'networks' and meta.get('probe') == 'feedback'))))
+             (setup == 'configured' and meta.get('upstart') == 'networks' and
+              (meta.get('probe') == 'feedback' or offline_ram(meta) or daily_desktop(meta))))))
             and (b'--checker' in tree.resolve('init')) == bool(setup)
-            and (b'WIZARD phase=' in tree.resolve('bin/bus-check')) == bool(setup and meta.get('mode') == 'panel')
+            and (b'WIZARD phase=' in tree.resolve('bin/bus-check')) == bool(setup and meta.get('upstart') in MODEM_MODES)
             and all((k in tree.rows) == (k in setup_files(setup)) for k in setup_files('configured'))
             and (PRESTART_RAM in tree.rows) == (setup == 'configured')
             and (BROWSER_RAM in tree.rows) == (setup == 'configured')
@@ -960,7 +1039,7 @@ def verify(tree, meta):
             and (PRESTART_RAM.encode() in tree.resolve('init')) == (setup == 'configured')
             and ('usr/bin/mstartup-checker' in tree.rows) == bool(setup), 'unexpected first-use profile')
     if setup:
-        if meta.get('mode') == 'panel':
+        if meta.get('upstart') in MODEM_MODES:
             require(SETUP_HANDOFF[setup].encode() in tree.resolve('init'), 'wrong reception checkpoint')
         if setup == 'configured':
             require(tree.rows[BROWSER_RAM].mode == 0o100644 and
@@ -978,14 +1057,20 @@ def verify(tree, meta):
                     meta['sources'].get(path) == dict(source=source, sha256=digest) and
                     tree.rows[path].mode == (0o100755 if path in first_use.LATE else 0o100644),
                     'wrong first-use input '+path)
-    networks = meta.get('upstart') in NETWORK_MODES
-    require((b'HCI phase=' in tree.resolve('init')) == (meta.get('upstart') == BLUETOOTH_MODE) and
-            all((k in tree.rows) == networks for k in original.NETWORK_INPUTS) and
-            (b'/run/networks-started' in tree.resolve('init')) == networks and
+    networks = bluetooth_jobs(meta)
+    wireless = live_icd(meta)
+    daily = wireless and meta['hardware']['wcn739'] == 'daily'
+    if daily_desktop(meta):
+        screen = tree.resolve('bin/screen-service')
+        require(all(name+b'\0' not in screen for name in (b'desktop_visible', b'base_boot_done', b'init_done')),
+                'duplicate daily desktop completion signals')
+    require((b'HCI phase=' in tree.resolve('init')) == controller(meta) and
+            all((k in tree.rows) == (networks or wireless and k in ICD_INPUTS) for k in original.NETWORK_INPUTS) and
+            (b'/run/networks-started' in tree.resolve('init')) == (networks or wireless) and
             (b'ListAdapters' in tree.resolve('bin/bus-check')) == networks,
             'wrong network group generation')
-    modem = meta.get('upstart') in MODEM_MODES
-    live = meta.get('upstart') in (LIVE_MODEM, *EARLY_CELL)
+    modem = daily or meta.get('upstart') in MODEM_MODES
+    live = daily or meta.get('upstart') in (LIVE_MODEM, *EARLY_CELL)
     ssc = 'usr/lib/libfajita-ssc.so'
     require((ssc in tree.rows) == live and (ssc.encode() in tree.resolve('init')) == live,
             'wrong SSC driver for Upstart mode')
@@ -1001,15 +1086,17 @@ def verify(tree, meta):
     if live:
         require(sha(tree.resolve('usr/sbin/sscd')) == original.HAL_INPUTS['usr/sbin/sscd'] and
                 b'/run/csd-uim' in tree.resolve(ssc) and b'SERVING ms=' in tree.resolve('bin/hardware') and
-                b'Modem refresh' in tree.resolve('init'), 'missing live modem transport')
+                (b'Daily refresh' if daily else b'Modem refresh') in tree.resolve('init'), 'missing live modem transport')
     adapter = 'usr/lib/libfajita-uim.so'
     publisher = 'bin/hardware' in tree.rows and b'/run/csd-uim' in tree.resolve('bin/hardware')
     require((adapter in tree.rows) == modem and publisher == modem,
             'wrong SIM driver for Upstart mode')
     if modem:
-        require(b'/run/csd-uim' in tree.resolve(adapter) and
-                all(k in tree.resolve('init') for k in (b'Modem snapshot', b'/var/lib/mce', b'KeyboardRaster', b'HomePaint')),
-                'missing paired SIM observation or RAM radio state')
+        require(b'/run/csd-uim' in tree.resolve(adapter) and (b'Daily snapshot' if daily else b'Modem snapshot') in tree.resolve('init'),
+                'missing paired SIM observation')
+    if interactive_panel(meta):
+        require(all(k in tree.resolve('init') for k in (b'/var/lib/mce', b'KeyboardRaster', b'HomePaint')),
+                'missing RAM radio state or panel observers')
     require(all((key in tree.rows) == enabled for key in ('sbin/init', 'sbin/initctl',
                                                        'etc/board-init.conf', ROOT.rstrip('/'))) and
             (b'/sbin/initctl' in tree.resolve('init')) == enabled,
@@ -1069,7 +1156,7 @@ def verify(tree, meta):
     policy = meta['upstart'] in POLICY_MODES
     shell = meta['upstart'] in SHELL_MODES
     desktop = shell or meta['upstart'] == 'desktop'
-    haptics = meta.get('upstart') in MODEM_MODES or meta.get('probe') == 'feedback'
+    haptics = interactive_panel(meta) or meta.get('probe') == 'feedback'
     require((b'fajita-welcome-ready' in tree.resolve('init')) == (shell and not cell), 'wrong shell generation')
     system = desktop or meta['upstart'] == 'system'
     require((b'fajita-desktop-ready' in tree.resolve('init')) == desktop, 'wrong desktop job generation')
@@ -1084,6 +1171,8 @@ def verify(tree, meta):
             inputs |= original.OHM_INPUTS
         if hal:
             inputs |= original.HAL_INPUTS
+        if wireless:
+            inputs |= ICD_INPUTS
         if networks:
             inputs |= original.NETWORK_INPUTS
             path, digest = original.BLUEZ
@@ -1101,12 +1190,12 @@ def verify(tree, meta):
     for path, digest in inputs.items():
         require(sha(tree.resolve(path)) == digest and
                 meta['sources'].get(path) == dict(source='/'+path, sha256=digest), 'wrong Upstart input '+path)
-    bluetooth = meta.get('upstart') == BLUETOOTH_MODE
-    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup)
+    bluetooth = controller(meta)
+    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, wireless=wireless_ram(meta), hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup)
 
 
-def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None):
-    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup)
+def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, wireless=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None):
+    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, wireless=wireless, hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup)
     for alias in ('sbin/start', 'sbin/stop'):
         require(alias in tree.rows and tree.rows[alias].mode == 0o120777 and
                 tree.target(alias) == 'sbin/initctl', 'unbound initctl alias')
@@ -1501,7 +1590,7 @@ def cellular_receipt(text, csd, ssc, mce, plugin, status, *, bluetooth=False, wi
                 recovered_ms=next(int(r[1]) for r in rows if r.start() > mode[1].start() and r[4] == '1'))
 
 
-def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellular=False, bluetooth=False, setup=None):
+def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellular=False, bluetooth=False, setup=None, ram=False, daily=False, station=False):
     csd, ssc, mce, cell, lock = (owners[n][1] for n in ('csd', 'sscd', 'mce', CELL, DEVLOCK))
     require(owners['dsme'][1] < csd < ssc < owners[FIFO][1], 'wrong group-hal service order')
     require(process('CellularNetwork', HAL_JOBS['csd'][1], 1000, r'libcsd-csnet\.so') == csd and
@@ -1510,7 +1599,7 @@ def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellula
             'wrong offline module owner')
     # Offline and retained snapshot captures have no QMI feed for SSC.
     prefix = f'sim={csd} ssc={ssc} phone={ssc} mce={mce} csnet=0 status='
-    suffix = f'modem=Starting power=None phonet=None radios={3 if modem else 0}'
+    suffix = f'modem=Starting power=None phonet=None radios={3 if modem else 5 if station else int(ram)}'
     state = prefix+'ModemNotReady '+suffix
     plugin = 'HAL plugin=LockUIPlugin interface=1 bound=1'
     session = 'HAL phase=session '+state
@@ -1521,6 +1610,11 @@ def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellula
         require(re.findall(r'^HAL .+$', text, re.M) == [session, plugin, *([snapshot] if modem else []), final] and
                 f'[OK] {label} session rc=0\n'+session in text and f'[OK] {label} final rc=0\n'+final in text and
                 '[OK] Lock plugin rc=0\n'+plugin in text, 'wrong HAL source or lock UI binding')
+    if daily:
+        require(process('UIM', HAL_JOBS['csd'][1], 1000, r'libfajita-uim\.so') == csd and
+                process('SSCDriver', HAL_JOBS['sscd'][1], 1000, r'libfajita-ssc\.so') == ssc,
+                'wrong daily UIM or SSC owner')
+        return daily_serving_receipt(text, csd, ssc, mce, plugin, bluetooth=bluetooth)
     if modem:
         import baseband
         require(process('UIM', HAL_JOBS['csd'][1], 1000, r'libfajita-uim\.so') == csd and
@@ -1560,6 +1654,12 @@ def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellula
                  snapshot, 'BASEBAND stable=1', final, 'CELL ')]
         require(min(order) >= 0 and order == sorted(order), 'unexpected SIM observation window')
         return dict(sim='Ok', modem='online', registered=True, csnet=False, radios=3, plugin='LockUIPlugin')
+    if ram:
+        order = [text.find(label) for label in (*session_checks(session, plugin, setup), 'FIFO VIDEO_END=', final, 'CELL ')]
+        require(min(order) >= 0 and order == sorted(order) and
+                not re.search(r'^(?:WM (?:flight_decline|sim_banner_ms)=|UI_TEST )', text, re.M),
+                'wrong offline desktop startup')
+        return dict(sim='ModemNotReady', modem='Starting', csnet=False, radios=1, plugin='LockUIPlugin')
     prompt = once('WM flight_decline=', rf'{cell} ms=(\d+)')
     delay = int(prompt[1])
     banner = int(once('WM sim_banner_ms=', r'(\d+)')[1])
@@ -1570,11 +1670,55 @@ def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellula
                 decline_ms=delay, banner_ms=banner, plugin='LockUIPlugin')
 
 
-def network_receipt(text, owners, process, once, *, cellular, bluetooth=False):
-    """The group emits the event even if either service failed. Verify both replies twice."""
+def daily_serving_receipt(text, csd, ssc, mce, plugin, *, bluetooth=False):
+    """The bearer, QMI status feed and the original HAL must agree independently."""
+    import baseband
+    status = baseband.check_daily(text)['baseband']
+    absent = status['online'] == 'skipped'
+    rows = list(re.finditer(r'^SERVING ms=(\d+) mode=([012]) ready=([01]) registration=([0-5]) bars=([0-5]) detached=([01])$', text, re.M))
+    times = [int(row[1]) for row in rows]
+    monitors = re.findall(r'^MODEM monitor running=1 rmtfs=1 ipa=1 link_down=[01] wlfw=1 ms=(\d+)$', text, re.M)
+    require(monitors and len(rows) == len(re.findall('^SERVING ', text, re.M)) and len(rows) >= 16 and
+            abs(int(monitors[-1])-times[-1]) <= 15_000 and
+            all(0 < b-a <= 16_000 for a, b in zip(times, times[1:])) and
+            all(r[4] not in ('1', '2') or (r[2], r[3], r[6]) == ('2', '1', '0') for r in rows) and
+            (all(r[3] == r[4] == r[5] == '0' for r in rows) if absent else
+             any(r[4] == '1' and int(r[5]) > 0 for r in rows)), 'missing or stale daily radio feed')
+    prefix = f'sim={csd} ssc={ssc} phone={ssc} mce={mce} csnet={csd} status='
+    radios = 15 if bluetooth else 7
+    initial = ('HAL phase=session '+prefix+f'ModemNotReady modem=Starting power=None phonet=None radios={radios} '
+               'card=None net=None service=None registration=Unknown coverage=Unknown')
+    expected = [initial, plugin]
+    labels = ['Modem session', 'Modem final']
+    if absent:
+        # No mobile session requests snapshot/refresh. SIM1's route stays
+        # down. Check that the final SSC/CSNet report matches the live mode.
+        state = {
+            '0': 'Starting power=None phonet=None radios=15 card=None net=None service=None registration=Unknown coverage=Unknown',
+            '1': 'Inactive power=PowerOn phonet=None radios=15 card=None net=PowerOff service=NoCoverage registration=NoCoverage coverage=NoCoverage',
+            '2': 'Normal power=PowerOn phonet=None radios=15 card=None net=None service=None registration=Unknown coverage=Unknown',
+        }
+        require(bluetooth and rows[-1].start() < text.find('HAL phase=final '), 'missing final no-card sample')
+        expected.append('HAL phase=final '+prefix+'ModemNotReady modem='+state[rows[-1][2]])
+    else:
+        labels[1:1] = ['Daily snapshot', 'Daily refresh']
+    for phase in (() if absent else ('snapshot', 'refresh', 'final')):
+        recent = [row for row in rows if row.start() < text.find('HAL phase='+phase+' ')]
+        require(recent and recent[-1][4] == '1' and status['nas' if phase == 'snapshot' else 'nas_late'].get('roaming') == 'no',
+                'no home registration before '+phase)
+        expected.append(f'HAL phase={phase} '+prefix+f'Ok modem=Normal power=PowerOn phonet=None radios={radios} '
+                        'card=Ready net=Registered service=Normal registration=Home coverage=FullService')
+    require(re.findall(r'^HAL .+$', text, re.M) == expected and '[OK] Lock plugin rc=0\n'+plugin in text and
+            all('[OK] '+label+' rc=0\n'+row in text for label, row in zip(
+                labels, (initial, *expected[2:]), strict=True)),
+            'wrong daily SSC, SIM1 or CSNet readback')
+    return dict(sim='absent' if absent else 'Ok', registered=not absent, csnet=True, samples=len(times), first_ms=times[0],
+                last_ms=times[-1], max_gap_ms=max(b-a for a, b in zip(times, times[1:])))
+
+
+def check_bluetooth(text, once, bluetooth, *, wlan=False):
     import bluetooth739
-    bluez, icd = (owners[name][1] for name in NETWORK_JOBS)
-    modules = bluetooth739.names(bluetooth)
+    modules = bluetooth739.extra(bluetooth, wlan=wlan)
     lines = re.findall(r'^module /modules/('+'|'.join(map(re.escape, bluetooth739.MODULES))+r')\.ko (.+)$', text, re.M)
     require(lines == [(n, 'loaded') for n in modules], 'wrong Bluetooth driver load order')
     samples = [f'HCI phase={p} error=0 bus=3 up=1 running=1 raw=0' for p in ('started', 'final')]
@@ -1583,6 +1727,50 @@ def network_receipt(text, owners, process, once, *, cellular, bluetooth=False):
         samples.insert(1, 'HCI setup='+setup[0])
     require(re.findall(r'^HCI .+$', text, re.M) == (samples if bluetooth else []),
             'unpowered or unexpected Bluetooth controller')
+
+
+def wireless_receipt(text, owners, process, once, *, daily, bluetooth=False):
+    icd = owners[ICD][1]
+    plugins = [('Policy', r'libicd_policy_one\.so'), ('Network', r'libicd_network_wlan\.so')]
+    if daily:
+        plugins.append(('GPRS', r'libicd_network_gprs\.so'))
+    require(owners[CELL][1] < icd and all(
+        process('Internet'+role, NETWORK_JOBS[ICD][1], 1000, lib) == icd
+        for role, lib in plugins), 'wrong live ICD owner or plugins')
+    stamp = once('NETWORK event=', r'(\d+\.\d{2}) NETWORKS_STARTED')
+    done = once('CELL ', r'cell=.+ done=(\d+\.\d{2})')
+    delay = (int(stamp[1].replace('.', ''))-int(done[1].replace('.', '')))*10
+    suffix = f'icd={icd} names=4 other=0 wlancond=1'
+    if bluetooth:
+        bluez = owners[BLUETOOTH][1]
+        require(daily and owners[CELL][1] < bluez < icd, 'wrong live Bluetooth owner')
+        check_bluetooth(text, once, True, wlan=True)
+        suffix = f'bluetooth={bluez} adapters=1 powered=1 '+suffix
+    else:
+        require(not re.search(r'^(?:HCI |(?:PROCESS|OWNER) BlueZ )', text, re.M), 'unexpected BlueZ')
+    require(980 <= delay < 62_000 and re.findall(r'^NETWORK .+$', text, re.M) == ['NETWORK event='+stamp[0],
+            'NETWORK phase=started '+suffix, 'NETWORK phase=final '+suffix] and
+            '[OK] Networks final rc=0\nNETWORK phase=final '+suffix+'\n' in text,
+            'wrong live network group or duplicate ICD owner')
+    absent = daily and '\nBASEBAND cellular=absent\n' in text
+    clients = ('MOBILE profile\n', 'MOBILE icd2\n', 'MOBILE libconic\n') if daily else (
+               'WCN_STA services=1\n', 'WCN_STA owners=1\n')
+    if absent:
+        require(bluetooth and 'MOBILE wlan-started\n' in text and 'MOBILE profile\n' not in text,
+                'wrong no-card ICD clients')
+        clients = ()
+    points = [text.find(s) for s in ('FIFO VIDEO_END=', *clients, 'NETWORK event=', 'NETWORK phase=final ', 'CELL cell=')]
+    require(min(points) >= 0 and points == sorted(points), 'wrong live ICD client order')
+    result = dict(delay_ms=delay, icd=icd, wlancond=True, gprs=daily and not absent)
+    if bluetooth:
+        result.update(adapters=1, powered=True)
+    return result
+
+
+def network_receipt(text, owners, process, once, *, cellular, bluetooth=False):
+    """The group emits the event even if either service failed. Verify both replies twice."""
+    bluez, icd = (owners[name][1] for name in NETWORK_JOBS)
+    check_bluetooth(text, once, bluetooth)
     require(owners[CELL][1] < bluez < icd and
             process('InternetPolicy', NETWORK_JOBS[ICD][1], 1000, r'libicd_policy_one\.so') == icd and
             process('InternetNetwork', NETWORK_JOBS[ICD][1], 1000, r'libicd_network_wlan\.so') == icd,
@@ -1763,7 +1951,9 @@ def receipt(text, meta):
     cell = meta.get('upstart') in CELL_MODES
     fifo = meta.get('upstart') in FIFO_MODES
     ohm = meta.get('upstart') in OHM_MODES
-    networks = meta.get('upstart') in NETWORK_MODES
+    wireless = live_icd(meta)
+    daily = wireless and meta['hardware']['wcn739'] == 'daily'
+    networks = wireless or bluetooth_jobs(meta)
     from core.pr13.first_use import APPLICATIONS, START, WIZARD, FEED
     setup = meta.get('pr13_setup')
     fresh = setup == 'fresh'
@@ -1774,10 +1964,10 @@ def receipt(text, meta):
     if meta.get('upstart') not in EARLY_CELL:
         require(not re.search(r'^(?:CELLULAR |TRANSITION |\[OK\] Reception )', text, re.M),
                 'unexpected cellular transition')
-    if meta.get('upstart') not in (LIVE_MODEM, *EARLY_CELL):
+    if not daily and meta.get('upstart') not in (LIVE_MODEM, *EARLY_CELL):
         require(not re.search(r'^(?:SERVING |(?:PROCESS|OWNER) SSCDriver |HAL phase=refresh |\[OK\] Modem refresh )',
                               text, re.M), 'unexpected live serving report')
-    if meta.get('upstart') not in MODEM_MODES:
+    if not daily and meta.get('upstart') not in MODEM_MODES:
         require(not re.search(r'^(?:(?:PROCESS|OWNER) UIM |HAL phase=snapshot |\[OK\] Modem snapshot )',
                               text, re.M), 'unexpected SIM observation')
     policy_test = meta.get('upstart') in SERVICE_RECOVERY
@@ -1804,7 +1994,7 @@ def receipt(text, meta):
     policy = meta.get('upstart') in POLICY_MODES
     shell = meta.get('upstart') in SHELL_MODES
     desktop = shell or meta.get('upstart') == 'desktop'
-    haptics = shell and (meta.get('upstart') in MODEM_MODES or meta.get('probe') == 'feedback')
+    haptics = shell and (interactive_panel(meta) or meta.get('probe') == 'feedback')
     if not desktop:
         require(not re.search(r'^DESK ', text, re.M), 'unexpected desktop handoff')
     if not desktop and meta.get('upstart') != 'system':
@@ -1839,6 +2029,8 @@ def receipt(text, meta):
         groups = (*SHELL_GROUPS, PLAYER, PLAYER_RESULT)
         if fifo:
             groups += (VIDEO_END,)
+        if wireless_ram(meta) and not daily:
+            groups += (DIALOGS_READY,)
         if cell:
             groups += (*LAUNCHES, LOCK_DONE)
         if hal:
@@ -1850,7 +2042,7 @@ def receipt(text, meta):
             services.pop(FEED)
     initial_count = len(services)
     if networks:
-        services = services | NETWORK_JOBS
+        services = services | (NETWORK_JOBS if bluetooth_jobs(meta) else {ICD: NETWORK_JOBS[ICD]})
         groups += (NETWORK_GROUP, NETWORK_EVENT)
     routes = BUS_NAMES | {'ohmd': 'system org.freedesktop.ohm', CONTEXT: 'system com.nokia.policy.pcfd',
                           'dsme': 'system com.nokia.dsme', 'mce': 'system com.nokia.mce',
@@ -1949,7 +2141,7 @@ def receipt(text, meta):
             startup_metrics = launch_receipt(text, once)
             if meta['upstart'] in EARLY_CELL:
                 require(startup_metrics['cell_attempt'] == startup_metrics['lock_attempt'] == 1 and
-                        max(startup_metrics[k] for k in ('cell_ms', 'lock_ms', 'done_ms')) < 10000,
+                        max(startup_metrics[k] for k in ('cell_ms', 'lock_ms', 'done_ms')) < CELL_WAIT_MS,
                         'Cell UI or device lock missed its initial launch window')
             for name in (DEVLOCK, CELL):
                 role = services[name][0]
@@ -2166,8 +2358,15 @@ def receipt(text, meta):
             'incomplete Upstart lifecycle')
     once('END status=', r'0 .+')
     display = ('PANEL_INPUT setup=1', 'UP control=panel ', 'DESK job=xomap ', 'UP end=x') if desktop else ()
+    samples = ('SENSOR ready=1 ',)
+    if wireless_ram(meta) and meta['hardware']['wcn739'] == 'daily':
+        # The daily view can start X once the DSP writers exist. Their
+        # first sample still gates group-mce and the rest of the desktop.
+        require(0 <= text.find('DSP accelerometer=') < text.find('SENSOR ready=1 ') <
+                text.find('UP control=mode '), 'wrong daily sample barrier')
+        samples = ()
     start = (('UP init=before ', 'UP end=system', '[OK] PR1.3 system bus rc=0', 'UP control=request ',
-              'UP end=buses', 'SESSION published=', 'SESSION_BUS=PASS', 'DSP accelerometer=', 'SENSOR ready=1 ', *display, 'UP control=mode ',
+              'UP end=buses', 'SESSION published=', 'SESSION_BUS=PASS', 'DSP accelerometer=', *samples, *display, 'UP control=mode ',
               'UP end=dsme', 'DSME peer=', 'Heartbeat pid=', 'SENSOR input=', 'UP control=samples ', 'UP end=devices')
              if system else ('[OK] PR1.3 system bus rc=0', 'UP init=before ', 'UP end=system', 'SESSION_BUS=PASS'))
     sequence = ('THEME pid=', 'MPI start=', 'UP control=desktop ', 'DESK job=xsession/mcompositor ',
@@ -2195,11 +2394,14 @@ def receipt(text, meta):
     result = dict(guest_pid=1, services=list(owners), jobs_stopped=len(owners)+len(groups),
                   clipboard_recovery=meta.get('probe') == 'history', media_binds=meta.get('probe') == 'media')
     if hal:
-        modem = meta['upstart'] in MODEM_MODES
+        modem = daily or meta['upstart'] in MODEM_MODES
         result['modem' if modem else 'offline'] = hal_receipt(
-            text, owners, process, once, modem=modem, live=meta['upstart'] in (LIVE_MODEM, *EARLY_CELL),
-            cellular=meta['upstart'] in EARLY_CELL, bluetooth=meta['upstart'] == BLUETOOTH_MODE, setup=setup)
-    if networks:
+            text, owners, process, once, modem=modem, daily=daily, station=wireless and not daily,
+            live=daily or meta['upstart'] in (LIVE_MODEM, *EARLY_CELL),
+            cellular=meta['upstart'] in EARLY_CELL, bluetooth=controller(meta), setup=setup, ram=offline_ram(meta))
+    if wireless:
+        result['networks'] = wireless_receipt(text, owners, process, once, daily=daily, bluetooth=controller(meta))
+    elif networks:
         result['networks'] = network_receipt(text, owners, process, once, cellular=modem,
                                              bluetooth=meta['upstart'] == BLUETOOTH_MODE)
     if cell:

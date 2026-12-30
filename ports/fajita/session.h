@@ -138,7 +138,8 @@ static void station_user(const char *exe) {
 #ifdef PR13_NETWORKS
     if (!strcmp(exe, "/usr/sbin/bluetoothd"))
         caps = (1u << 12) | (1u << 13); /* HCI control and raw sockets */
-#else
+#endif
+#if !defined(PR13_NETWORKS) || defined(PR13_LIVE_ICD)
     if (!strcmp(exe, "/usr/sbin/wlancond") || !strcmp(exe, "/usr/bin/eapd.real"))
         caps = (1u << 12) | (1u << 13); /* NET_ADMIN, NET_RAW */
     if (!strcmp(exe, "/usr/sbin/icd2"))
@@ -823,6 +824,14 @@ static void start_view(void) {
 #ifndef PR13_UPSTART
     child_status(&xpid, "server");
 #endif
+#ifdef WCN739_DAILY
+}
+
+/* Xorg can start when the DSP writers appear. Wait for their first
+ * sample before group-mce so the OHM plugin's synchronous request and
+ * all desktop channel handoffs can be serviced without a gap. */
+static void start_view(void) {
+#endif
     if (xpid <= 0)
         return;
 #ifdef SYSTEM_UI
@@ -1024,15 +1033,6 @@ static void start_view(void) {
     /* Start clients once the display observer is listening for their maps. */
     for (int i = 0; i < 40 && access("/tmp/observer-ready", F_OK); i++)
         usleep(25000);
-#ifdef WCN739_DAILY
-}
-
-/* The stock compositor waits for MCE. Start its animation clock only
- * after the synchronous sensor readers can finish initialization. */
-static void start_view(void) {
-    if (bridge <= 1)
-        return;
-#endif
 #ifdef WITH_MCOMPOSITOR
     start_animation();
 #endif
@@ -1213,9 +1213,11 @@ static void start_view(void) {
         symlink("/xl/lib/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt") ||
 #ifdef WCN739_DAILY
         !prepare_pid("/var/run/wlancond.pid") || !prepare_pid("/var/run/eap.pid") ||
-        !prepare_pid("/var/run/dhcp-params.conf") || !prepare_pid("/var/run/resolv.conf.wlan0") ||
+        !prepare_pid("/var/run/dhcp-params.conf") || !prepare_pid("/var/run/resolv.conf.wlan0")
+#else
+        !prepare_pid("/var/run/icd2.pid")
 #endif
-        !prepare_pid("/var/run/icd2.pid"))
+    )
         say("MOBILE pid-file-error\n");
 #endif
 #ifdef PR13_UPSTART

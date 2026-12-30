@@ -16,14 +16,14 @@
 
 ## 两条总线
 
-原版 `/etc/init/group-dbus.conf`、`/etc/init/dbus.conf` 和 `/etc/init/xsession/dbus.conf` 将系统服务与图形会话分开。[PID 1](session.h)先启动前台运行的原版系统守护进程和 GConf，再启动独立的原版会话守护进程。普通桌面、回放、性能监测和常驻打包走同一路径。独立的非桌面诊断保留自己的会话配置。
+普通 RAM 启动时，[原版 Upstart](upstart.zh-CN.md) 通过 `/etc/init/group-dbus.conf` 和 `/etc/init/dbus.conf` 启动系统总线和 GConf。6T 提前请求运行 `/etc/init/xsession/dbus.conf`，建立会话总线。两个守护进程均在原版 init 管理下前台运行。[板级进程](session.h)在客户端连接前核对套接字和进程归属。常驻镜像及未启用 Upstart 的诊断保留各自的启动路径。
 
 | 总线 | 套接字 | 启动时核对的名称 |
 |---|---|---|
 | 系统 | `/var/run/dbus/system_bus_socket` | GConf、DSME、MCE、timed、sysuid 的 `com.nokia.system_ui`、OHM、资源管理器、pcfd、`com.nokia.SensorService`、`com.nokia.bme`、`org.pulseaudio.Server` |
 | 会话 | `/tmp/bus` | MServiceFw、Tracker 存储、Files、Files.Index、Applications、Userguides、sysuid 的 ScreenLock、`org.maemo.mcompositor.context`、OHM 会话代理、播放管理、`com.nokia.FeedEngine`、contactsd 和两个 CommHistory 名称 |
 
-两条总线都以 UID 1000 运行。系统总线还接受 PulseAudio 专用账号，它只能持有 `org.pulseaudio.Server`。6T 的 RAM 环境没有完整的 Upstart、Aegis 和特权激活助手。[系统配置](message_bus.py)保留原版监听地址、EXTERNAL 认证、限制和默认拒绝规则，只开放已移植的名称和回调。系统服务目录只有 GConf 和按需激活的 SystemInfo，两者均不提权。应用仍从[会话目录](build.py)激活。按键注入、系统电源请求和蜂窝授时仍受限。
+两条总线都以 UID 1000 运行。系统总线还接受 PulseAudio 专用账号，它只能持有 `org.pulseaudio.Server`。6T 的 RAM 环境运行选定的 PR1.3 任务，未启用 Aegis 和特权激活助手。[系统配置](message_bus.py)保留原版监听地址、EXTERNAL 认证、限制和默认拒绝规则，只开放已移植的名称和回调。系统服务目录只有 GConf 和按需激活的 SystemInfo，两者均不提权。应用仍从[会话目录](build.py)激活。按键注入、系统电源请求和蜂窝授时仍受限。
 
 [只读检查程序](bus-check.cpp)核对两个总线实例的 ID 不同，逐项查询唯一连接、UID、PID，并检查另一条总线上没有同名服务。它直接向文件索引器的唯一连接请求状态。主机现将系统总线的 11 个名称、会话总线的 14 个名称与 PID 1 从进程和模块取得的记录交叉核对。sysuid 和 ohmd 各自跨两条总线，四个索引名称属于同一个进程。交互桌面和两种[触觉专项](#触觉反馈)还会核对通知策略与后端的两个系统总线名称。
 
@@ -138,9 +138,9 @@ Ring 生成 SMS-SUBMIT 分段。[ARM32 CSD 适配器](cellular/sms.rs)在系统�
 
 [驱动](fajita_apds.c)提供 `/dev/apds990x0`，将照度四舍五入为整数 lux，将远、近两种状态分别映射为 0 和 1023。未使用的原始值字段保留为零。两路都取得首样本后，每次打开设备都可以读取一条 [14 字节记录](apds_sample.h)，后续各自独立接收可读通知。一次读取前的多次变化合并为最新状态。传输进程退出后，读取返回错误。此前固定返回无遮挡的拦截已移除。
 
-PID 1 依据 `/etc/init/group-mce.conf` 和 `sensord.conf` 的顺序启动 MCE 和原版 `/usr/sbin/sensord`。两者初始化时都会同步读取设备，因此 PID 1 最多等 18 秒取得首样本，期间继续监测设备。超时后保留诊断能力，验收失败。桌面会话单独计时。
+MCE 和原版 `/usr/sbin/sensord` 初始化时都会同步读取设备。板级进程监测首个样本，最长等待 18 秒。超时后保留诊断能力，验收失败。桌面会话单独计时。
 
-[日常 RAM 版](hardware.zh-CN.md#日常-ram-联网)的[启动适配层](scanout/startup.rs)在传感器传输进程启动后，就允许 Xorg、MCE、sensord、合成器和显示桥开始初始化。MCE 和 sensord 的首次读取可能阻塞。PID 1 等到首样本到达或超时后，再发出动画信号、启动 Home 并检查各项服务。实测过早发信号会让原版波纹动画在屏幕能显示之前就开始播放。
+[日常 RAM 版](hardware.zh-CN.md#日常-ram-联网)可以在传感器初始化期间启动 Xorg。首样到达后，[板级适配器](upstart/lib.rs)发出 `fajita-sensors-ready`。当 DSME 也已就绪，原版 `group-mce` 依次启动 MCE、OHM 和 sensord，再进入桌面组。实测过早发出动画信号会让波纹动画在屏幕能显示之前就开始播放。
 
 两条消费路径分别负责不同的工作。
 
@@ -220,7 +220,7 @@ MPI 仍完整解码原片和音轨。[PCM 进程](sound.h)对 MPI 结束前打�
 [桌面构建](retail-ui.zh-CN.md#构建和检查)现已接入原版 ARM32 `/usr/bin/MProgressIndicator` 和 OpenGL 主题。按[锁定的固件](inputs.json)核对主题选择文件、`custom` 下的两张标志图、六张 PVR 纹理和 `MainAnimation_LowNoise.mp4`。即便选择 OpenGL，播放器也会读这两张 JPEG。缺失时，6T 上的原程序以 255 退出。影片实际采用 RIFF AVI 容器，含 100 帧 MPEG-4 Visual 视频和 175 个 MP3 包，帧率为 24000/1001。[验证程序](startup_audio.py)同时检查整份影片和内嵌音轨。已移除独立启动音客户端。
 
 * **X11 启动前**　GLES 渲染进程、纹理和播放器来自硬件包。屏幕比这些组件先就绪。桌面版的 [PID 1](init.c) 将 tty1 切到图形模式，文本报告保留在内存和配对 USB 通道。通过首次电源和机型检查后，[显示驱动](startup_fb.h)以桌面用户身份调用 PR1.3 [libjpeg](startup-logo.c)，解码 MPI 原版的 `custom/nokia-logo.jpg`。解码程序只把像素写到内存文件。驱动按[桌面相同的方向和比例](startup_pixels.h)送显，回读核对 fb0 的全部可见像素。硬件包和传感器就绪前保持静态标志，随后由原版 MPI 播放动画和旋律。6T 引导程序画面、独立维护镜像和硬件诊断镜像的终端保持原样。
-* **会话**　[专用 Upstart 回放](upstart.zh-CN.md)通过原版任务启动播放器、发送信号，其中 `mwelcome` 等待 `CELLUI_READY`、`ohm-running` 和 `GROUP_DESKTOP_DONE`。原版 FIFO 脚本把 `VIDEO_END` 交给 celluid 启动任务。默认 RAM 系统缺少完整的 Upstart 和蜂窝会话。[PID 1](startup_session.h) 在 `mcompositor` 之前启动原版播放器，等 sysuid 启动后发送信号 16。Home 启动后按 `group-desktop.conf` 的常规流程累计等待 6 秒，再向同一个进程发送 `SIGUSR2`。离线会话保持调制解调器关闭，跳过 PIN 码等待图标。启动时沿用桌面的 X11 和 KMS 显示路径，交接给 Home 后再开放输入和回放。自动回放从现有监督程序时限中为启动任务预留 6 秒。
+* **会话**　普通 RAM 桌面由 [PR1.3 原版 Upstart](upstart.zh-CN.md) 运行播放器和信号任务。`mpi-animation` 发送信号 16。`mwelcome` 等到 `CELLUI_READY`、`ohm-running` 和 `GROUP_DESKTOP_DONE` 后才发出 `SIGUSR2`。原版 FIFO 读取器把 `VIDEO_END` 交给 Cell UI 启动任务。未启用 Upstart 的构建使用[板级启动逻辑](startup_session.h)。显示桥全程使用 X11 和 KMS。输入和回放等待桌面交给 Home。
 * **启动波纹**　MPI 在信号 16 的处理函数中调用 GLES 上传纹理。如果打断 6T 渲染通道中未完成的提交，新提交可能提前取走上次的应答。[启动器](compositor_session.h)只在 MPI 子进程执行程序前屏蔽该信号。成功交换画面并完成 XSync 后，[EGL 适配层](../../adapters/graphics/egl-window.c)在渲染线程上把[待处理的信号](../../adapters/graphics/startup_signal.h)交给原版处理函数。报告需包含启动波纹前已完成的帧号、三张纹理和正常退出记录。
 * **图形**　两个 GL 客户端各用独立的 Freedreno 进程。[纹理上传层](../../adapters/graphics/gles/pvrtc.rs)把原始 PVRTC1 四位纹理解码为 Adreno 可用的 RGBA。[GLES 客户端](../../adapters/graphics/gles-client.c)消除着色器中 `wave` 函数与同名 uniform 的命名冲突。波纹计算和时序仍由原程序控制。只有合成器能报告覆盖层交换。
 * **窗口层级**　6T 的两段画面共用一个重定向的 24 位 X 窗口。即使没有充电状态切换，sysuid 的通知预览仍可能遮挡波纹。[播放器适配层](mpi-compat.c)在 MPI 映射自己的窗口前，将该窗口的 `_MEEGO_STACKING_LAYER` 设为 6。PR1.3 原版合成器把普通通知放在 5.5 层。这个 6T 专用设置随窗口退出而消失，其他窗口、前台应用和通知偏好均保持原样。反复弹出横幅的电流波动由[电量接口](retail-ui.zh-CN.md#电池与充电指示)单独处理。
@@ -255,7 +255,7 @@ MPI 仍完整解码原片和音轨。[PCM 进程](sound.h)对 MPI 结束前打�
 
 `--mcompositor` 交互版默认启用触觉反馈，包括常驻候选镜像及其 RAM 排练版。常驻版的 `--power-check` 回放也启用触觉反馈，以便加载包含原版振动效果的同一份系统包。构建清单记录 `feedback: true`。配对时沿用普通配置格式，按新镜像更新摘要。两种[触觉专项](retail-ui.zh-CN.md#专项短诊断)保留各自的测试模式。其他回放、性能采样和存储调查不启用触觉反馈。
 
-PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibed`、`ngfd` 和 `mfeedbackd`。[PID 1](feedback.h) 以会话用户身份启动原版程序。两条路径共用原版 TouchSense 守护进程。
+PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibed`、`ngfd` 和 `mfeedbackd`。普通 RAM 桌面由[板级适配器](feedback.h)为 Upstart 准备振动和触摸设备，原版守护进程以会话用户身份运行。两条路径共用原版 TouchSense 守护进程。
 
 * **触控**　原版 `meegofeedbackd` 读取播放套接字、反应映射和 GConf 优先级。反应映射插件通过 `/dev/input/ts` 读取 Xorg 使用的同一份转换后触摸输入。振动后端通过 `libimmvibe` 与 `/var/run/immvibed` 下的请求和应答管道通信。主题效果、6,500 微秒延迟上限和 1,000 毫秒时长上限均来自原始文件系统。
 * **通知**　只有回放版包含[一次性客户端](ngf-check.c)，通过 libngf 请求原版 `warning_tacticon` 事件。OHM 在系统总线上持有 `com.nokia.NonGraphicFeedback1`，通过通知和振动策略管理请求。原版 `ngfd` 在同一总线上持有带 `.Backend` 后缀的名称。[离线配置](feedback.py)保留原版总线、转换、资源、情景模式、ImmVibe 插件及事件文件。这份 ngfd 配置不加载声音播放、通话和背光插件。
@@ -333,9 +333,13 @@ PR1.3 的 `/etc/init/xsession/group-desktop.conf` 在 Home 之后启动 `immvibe
 
 ## 会话服务
 
-下面描述默认启动路径。[第三阶段离线 RAM 实验](upstart.zh-CN.md)用原版 Upstart 管理两条总线、GConf、加载五个模块的 DSME 服务端、MCE、ohmd、sensord、csd、sscd 和七个会话服务。原版 SIM 插件、SSC 和 MCE 提供离线状态，调制解调器保持隔离。[单独的在线诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)在 Cell UI 启动前开始读取 DMS、UIM 和 NAS。稳定时每 10 秒读取一次，首次搜网、受控掉网和恢复期间加快采样。CSD 中的原版 SIM1、CSNet 插件和原版 SSC 发布结果，原版 CSNet 的 ContextKit 提供端更新信号格。样本缺失或过期时不能报已注册。`group-x` 启动 Xorg。`xsession/group-desktop` 启动动画播放器、fifo-to-initctl、timed、主题服务、policy-cfd、处于开机模式的 applauncherd、mcompositor、sysuid、qmkeyd、devicelockd、动画信号任务、输入法和 Home，发出 `DESKTOP_READY` 后启动 celluid。两个预启动服务都由原版启动任务通过会话总线唤醒。反馈回放还启动 immvibed、ngfd 和 mfeedbackd。板级适配提供心跳、时钟适配、隔离的音量键输入和图形通道，并调用 Home 的显示方法。`GROUP_DESKTOP_DONE` 触发加载队列和将 applauncherd 切回普通模式的任务。合成器重启时发出原版 `mcompositor-restarted` 事件，重新启动输入法。服务恢复诊断核对时钟和上下文服务的新属主，确认原会话代理让新的 `ohmd` 在会话总线上恢复播放管理，并用隔离输入验证 `qmkeyd2` 重启前后 sysuid 的三个原有订阅都能收到通知。
+[普通 RAM 会话](upstart.zh-CN.md)由 `group-x` 启动 Xorg。原版 `xsession/group-desktop` 启动播放器、FIFO 读取器、timed、主题服务、policy-cfd、处于开机模式的 applauncherd、mcompositor、sysuid、qmkeyd、devicelockd、输入法和 Home。启用反馈时另有 immvibed、ngfd 和 mfeedbackd。板级提供心跳、时钟接口、隔离的音量输入和图形通道。
 
-[输入清单](xsession.py)锁定 PR1.3 的 `/etc/init/xsession` 任务、原版程序、本地联系人插件和 CommHistory 激活文件。PID 1 导出会话总线的 PID 和地址，写入 `/tmp/session_bus_address.user`。启动 Home 后，以 UID 1000 按 `group-load-launcher` 的顺序启动[离线任务](xsession.h)。索引器、OHM 代理、contactsd 和 smartsearch 保留原版 nice 值 5。PID 1 直接监测进程退出，RAM 环境暂未恢复 Upstart 按负载间隔启动、自动重启进程和重启系统的策略。
+[6T 基带适配层](baseband/serving.rs)把实时 DMS、UIM 和 NAS 采样交给 CSD 的原版 SIM1、CSNet 插件以及 SSC。CSNet 的 ContextKit 提供方更新信号格。缺失或过期的样本无法证明已经注册。[在线诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)单独验证掉网和重新注册。离线体验保持基带关闭。
+
+`GROUP_DESKTOP_DONE` 放行加载队列。原版首启任务决定何时显示 Home。普通 RAM 桌面只有在 `BASE_BOOT_DONE` 后才将 applauncherd 切到正常模式。合成器重启时，原版 `mcompositor-restarted` 事件触发输入法重启。服务诊断另行核对时钟和上下文服务归属、OHM 重启后的播放管理恢复，以及 qmkeyd2 重启后 sysuid 原有三项订阅的按键投递。
+
+[输入清单](xsession.py)锁定 PR1.3 的 `/etc/init/xsession` 任务、原版程序、本地联系人插件和 CommHistory 激活文件。会话总线任务发布 `/tmp/session_bus_address.user`。启用 Upstart 时，[板级代码](xsession.h)记录文件索引器、OHM 会话代理、contactsd、commhistoryd、剪贴板、smartsearch 和 FeedEngine 的进程归属。只有未启用 Upstart 的构建才编译直接拉起这些服务的逻辑。
 
 * **播放管理**　文件索引器启动后，`ohm-session-agent` 在会话总线上持有 `org.freedesktop.ohm_session_agent`，通过系统总线向 OHM 通知新会话。同一个 `ohmd` 加载 `libohm_media.so`，在会话总线上提供 `org.maemo.Playback.Manager`。[检查程序](session_bus.h)先订阅再调用 `GetMute`，核对该属主单独发出的布尔信号 `Mute`。
 * **联系人**　`com.nokia.contactsd` 提供导入状态，本地运行原版生日、垃圾回收和修复插件。Qt Contacts 的 Tracker 引擎读取生日列表也需要 N9 的 Aegis 接口。[守护进程适配](contactsd-compat.c)核对运行中的程序文件，与通讯录、电话和信息共用[私有主目录属主检查](tracker_owner.h)，不授予元数据用户组权限。启动检查要求生日插件生成标记、回收插件写入查询文件，且活动导入列表为空。
@@ -785,6 +789,8 @@ readback 和八个固定键盘采样。这四轮没有失败；`v568`、`v570` �
 `--desktop-check` 要求原版索引器最终返回 `Idle`，数据库中恰好有 30 张可用照片。另一次查询只选取有创建日期且尺寸为 480 × 854 的照片，核对全部文件名及按创建日期、文件名降序排列的结果。见[图库像素变化和音乐测试范围](desktop.zh-CN.md)。这不能证明所有媒体格式、长期数据库升级或用户媒体导入可用。
 
 ## 启动任务覆盖情况
+
+当前日常镜像的启动记录见 [12 月 30 日 Upstart 实测](upstart.zh-CN.md#2026-年-12-月-30-日统一日常版)。下表保留早期桌面的对照数据。
 
 2026 年 12 月 16 日，逐项对照 PR1.3 的 `/etc/init/xsession` 两组启动任务、桌面镜像的原件路径、打包程序和配对 6T 上的进程映射。任务可能有前置条件、多条命令或不同启动器。以下仅统计各项选取的目标，不按数量推算功能完成度。
 
