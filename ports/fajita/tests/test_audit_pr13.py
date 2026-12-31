@@ -26,6 +26,80 @@ def read_rows(directory, name):
         return list(csv.DictReader(stream, delimiter='\t'))
 
 
+class OverlaySnapshots(unittest.TestCase):
+    def setUp(self):
+        self.names = sorted(p[len('etc/init/'):-len('.conf')] for p in audit.review_queues()
+                            if p not in exclusions.whiteout_paths())
+        self.rows = [name+' stop/waiting' for name in self.names]
+
+    @staticmethod
+    def block(rows, phase='before', rc=0):
+        return (f'UP control={phase} rc={rc}\n'+''.join(row+'\n' for row in rows)+
+                f'UP end={phase}\n')
+
+    def test_exact_lists_preserve_diagnostics_without_claiming_success(self):
+        self.assertEqual(len(self.names), 92)
+        self.assertIn('dbus', self.names)
+        self.assertIn('xsession/dbus', self.names)
+        self.assertNotIn('bme', self.names)
+        current = dict.fromkeys(self.names, 'stop/waiting')
+        current.update({'dbus': 'start/running, process 12',
+                        'xsession/dbus': 'start/running, process 14\n\tpost-start process 15',
+                        'xsession/group-networks': 'start/post-start, (post-start) process 20',
+                        'xsession/group-nw-apps': 'start/running'})
+        report = ('unrelated output\n'+self.block(self.rows)+self.block([], 'level')+
+                  self.block(['ohmd start/running, process 19'], 'ohm')+
+                  self.block([f'{n} {s}' for n, s in reversed(current.items())], 'missing')+
+                  self.block(self.rows, 'missing', 86)+self.block(self.rows, 'stalled')+
+                  'UP shutdown=failed\n')
+        actual = audit.overlay_job_snapshots(report)
+        self.assertEqual([(s.phase, s.rc) for s in actual],
+                         [('before', 0), ('missing', 0), ('missing', 86), ('stalled', 0)])
+        self.assertEqual(actual[1].jobs, current)
+        self.assertEqual(actual[0].jobs, dict.fromkeys(self.names, 'stop/waiting'))
+        self.assertEqual(actual[2].jobs, actual[0].jobs)
+        # A diagnostic may be the only available snapshot. No phase ordering
+        # or active-service requirement belongs to this inventory check.
+        self.assertEqual(audit.overlay_job_snapshots(self.block(self.rows, 'missing', 86)), [actual[2]])
+
+    def test_reject_missing_duplicate_masked_extra_and_partial_rows(self):
+        good = self.block(self.rows)
+        for rows, reason in (
+                ([], 'incomplete'), (self.rows[:-1], 'incomplete'),
+                (self.rows+[self.rows[0]], 'duplicate'),
+                (self.rows[:-1]+[self.rows[0]], 'duplicate'),
+                (self.rows+['foreign stop/waiting'], 'unexpected'),
+                (self.rows[:-1]+['bme stop/waiting'], 'unexpected'),
+                (self.rows[:-1]+[self.names[-1]+' start/runn'], 'job row'),
+                (self.rows[:-1]+[self.names[-1]+' start/running, process '], 'job row'),
+                (self.rows[:-1]+[self.names[-1]+' start/running, process 0'], 'job row'),
+                (self.rows+['\tpost-start process 14'], 'child process'),
+                (['\tpost-start process 14']+self.rows, 'child process')):
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                audit.overlay_job_snapshots(good+self.block(rows, 'missing')+good)
+
+    def test_reject_absent_foreign_nested_or_unterminated_snapshots(self):
+        ok = self.block(self.rows, 'session')
+        for bad in ('', 'unrelated output\n', self.block([], 'stop'), self.block(self.rows, 'foreign'),
+                    ok+self.block(self.rows, 'player'), ok+'UP end=session\n',
+                    ok+ok.removesuffix('UP end=session\n'), ok+ok[:-1], ok.replace('\nUP end=', 'UP end='),
+                    ok.replace('UP end=session', 'UP end=final'), ok.replace('rc=0', 'rc=256'),
+                    ok.replace('rc=0', 'rc=0 extra'), ok.replace('UP end=session', ok+'UP end=session')):
+            with self.subTest(length=len(bad)), self.assertRaises(ValueError):
+                audit.overlay_job_snapshots(bad)
+
+    def test_snapshot_inventory_follows_the_registration_and_masks(self):
+        jobs = audit.review_queues() | {'etc/init/new.conf': 'session'}
+        with patch.object(audit, 'review_queues', return_value=jobs):
+            with self.assertRaisesRegex(ValueError, 'incomplete'):
+                audit.overlay_job_snapshots(self.block(self.rows))
+            snapshot, = audit.overlay_job_snapshots(self.block(self.rows+['new stop/waiting']))
+            self.assertIn('new', snapshot.jobs)
+        with patch.object(exclusions, 'whiteout_paths', return_value=[]), \
+                self.assertRaisesRegex(ValueError, 'job whiteouts'):
+            audit.overlay_job_snapshots(self.block(self.rows))
+
+
 class HandoffTest(unittest.TestCase):
     def setUp(self):
         self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))

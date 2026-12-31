@@ -78,6 +78,79 @@ def review_queues():
     return result
 
 
+@dataclass(frozen=True)
+class OverlayJobSnapshot:
+    """One complete initctl list, independent of command and readiness results."""
+    phase: str
+    rc: int
+    jobs: dict[str, str]
+
+
+_LIST_PHASES = frozenset(('before', 'system', 'buses', 'x', 'dsme', 'devices', 'session', 'final', 'stopped',
+                          'missing', 'stalled'))
+_OTHER_CONTROLS = frozenset(('level', 'request', 'panel', 'mode', 'samples', 'ohm', 'desktop', 'player',
+                             'welcome', 'stop', 'shutdown', 'power'))
+_PROCESS = r'(?:pre-start|post-start|pre-stop|post-stop)'
+_JOB_STATE = re.compile(
+    rf'(?:start|stop|respawn)/(?:waiting|starting|spawned|running|stopping|killed|{_PROCESS})'
+    rf'(?:, (?:\({_PROCESS}\) )?process [1-9][0-9]*)?')
+
+
+def _overlay_job_states(lines, expected):
+    jobs = {}
+    previous = None
+    for line in lines:
+        # Retail initctl can print a second process below its main row.
+        if line.startswith('\t'):
+            require(previous and ', process ' in jobs[previous] and
+                    re.fullmatch(rf'\t{_PROCESS} process [1-9][0-9]*\n', line),
+                    'invalid initctl child process')
+            jobs[previous] += '\n'+line[:-1]
+            previous = None
+            continue
+        name, _, state = line.partition(' ')
+        require(name in expected, 'unexpected PR1.3 overlay job')
+        require(name not in jobs, 'duplicate PR1.3 overlay job')
+        require(state.endswith('\n') and _JOB_STATE.fullmatch(state[:-1]), 'invalid initctl job row')
+        jobs[name] = state[:-1]
+        previous = name
+    require(jobs.keys() == expected, 'incomplete PR1.3 overlay job list')
+    return jobs
+
+
+def overlay_job_snapshots(text):
+    """Audit list structure only. Callers decide which phases and states are required.
+
+    scan() checks the retail job inventory against review_queues(). Retain
+    every diagnostic list in order, including repeated missing snapshots.
+    """
+    included, excluded = exclusions.partition_jobs(set(review_queues()))
+    require({p for p in exclusions.whiteout_paths() if descriptor(p) == 'upstart'} == excluded.keys(),
+            'inconsistent PR1.3 job whiteouts')
+    expected = {p.removeprefix(original.PREFIX).removesuffix('.conf') for p in included}
+    snapshots = []
+    phase = None
+    for line in text.splitlines(keepends=True):
+        if line.startswith('UP control='):
+            header = re.fullmatch(r'UP control=([a-z-]+) rc=(0|[1-9][0-9]{0,2})\n', line)
+            require(phase is None and header and int(header[2]) <= 255, 'invalid initctl control header')
+            phase, rc = header[1], int(header[2])
+            require(phase in _LIST_PHASES or phase in _OTHER_CONTROLS, 'unexpected initctl control phase')
+            lines = []
+        elif line.startswith('UP end='):
+            require(phase and line == 'UP end='+phase+'\n', 'mismatched initctl control boundary')
+            if phase in _LIST_PHASES:
+                snapshots.append(OverlayJobSnapshot(phase, rc, _overlay_job_states(lines, expected)))
+            else:
+                require(len(lines) <= 1, 'unexpected list in non-list control')
+            phase = None
+        elif phase:
+            lines.append(line)
+    require(phase is None, 'truncated initctl control block')
+    require(snapshots, 'missing PR1.3 overlay job list')
+    return snapshots
+
+
 @dataclass
 class File:
     mode: int
