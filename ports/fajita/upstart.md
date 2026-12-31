@@ -31,6 +31,10 @@ The desktop prepares Xorg when the DSP writers appear. MCE, OHM and the desktop 
 
 Both card states use `pr13_setup=configured`. The Rust observer accepts empty or no-ATR readers only when neither GW session is selected. It keeps the status feed running and skips online mode, packet data, IMS bearer and phone setup in that case. A locked or initializing card cannot trigger this path. The daily ICD2 job has no radio readiness barrier. The dedicated station test retains its barrier. `NETWORKS_STARTED` drives first-use selection, `MSTARTUP_DONE`, the network application group, operator setup, Cherry and tutorial decisions. The stock jobs publish `DESKTOP_VISIBLE` and `BASE_BOOT_DONE`, release the launcher and run the third-party group through `EXT_APPS_STARTED` and `INIT_DONE`. The screen observer no longer emits those completion signals. Retained station and FIFO captures remain readable.
 
+### Configured replays on 31 December 2026
+
+In the [full L4 batch](gles.md#full-l4-on-31-december-2026) on `b63354528ad0`, all eight core runs and the USB Power rehearsal reached `INIT_DONE`. Each verified 36 supervised services and stopped 98 jobs on exit. The eight core runs began replay after the event. The other 14 RAM diagnostics ran in isolation and provide no startup coverage. The daily radio and installed boot paths remain separate.
+
 ### Shared desktop checks on 30 December 2026
 
 - The Chinese daily RAM build, USB ROM rehearsal and standalone candidate used identical PR1.3 jobs, 9,856 original files and the same 131,833,302 bytes of compressed [system resources](resident.md#system-resources-and-upgrades). The offline builds shared 9,796 originals and 108,654,655 compressed bytes. These comparisons exclude the outer loader, deployment settings and ROM header.

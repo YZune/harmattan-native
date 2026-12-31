@@ -4,7 +4,7 @@
 
 The goal is to run the same MeeGo Harmattan PR1.3 desktop on multiple boards. For another phone with a known chip, start with the device tree, board drivers and device manifest. A new chip also needs platform support. Each phone keeps its own acceptance record.
 
-**Progress** — Phase 1 passed acceptance. The Ace 3 passed the Phase 2 Adreno 740 desktop and swipe recheck. The 6T remains the supported port. Its Phase 2 L4 and Power checks are pending. Physical multitouch and full motion acceptance remain open. The directories and profiles below describe the migration target. The existing `sh start` command still applies only to the 6T.
+**Progress** — Phase 1 passed acceptance. The Ace 3 passed the Phase 2 Adreno 740 desktop and swipe recheck. The 6T remains the supported port. The 6T passed [full offline L4 and Power](../ports/fajita/gles.md#full-l4-on-31-december-2026) with the shared graphics backends on 31 December. Physical multitouch and full motion acceptance remain open. The directories and profiles below describe the migration target. The existing `sh start` command still applies only to the 6T.
 
 ## Dependency direction
 
@@ -82,7 +82,7 @@ The [link recipe](../adapters/graphics/bridge.py) selects the compositor or appl
 | Build the two Ace 3 renderers without a 6T source directory | All 16 FD740 and 15 softpipe outputs matched their respective baselines byte for byte |
 | Build and verify both Ace 3 RAM images with the original filesystem | Both passed. Each `desktop.z` matched its own previous build. The source manifest changed with the move |
 | Rebuild 6T AppGL, Motion, Raster and Retina offline | With the graphics changes isolated, the boot image, hardware package and manifest matched for all four cases |
-| Device acceptance | Ace 3 passed two FD740 RAM replays after the client move and a separate flip stress test. The targeted commit covers code tree `49a9921b8e74`. The 6T still needs L4 and the separate Power rehearsal |
+| Device acceptance | Ace 3 passed two FD740 RAM replays after the client move and a separate flip stress test. The targeted commit covers code tree `49a9921b8e74`. The later 6T candidate `b63354528ad0` passed all 22 RAM runs and the separate Power rehearsal |
 
 ### Adreno 740 device validation
 

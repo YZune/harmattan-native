@@ -267,6 +267,21 @@ Configured Desktop replays set `keyboard_slide`. Only the original input server 
 
 During the first change from black, the existing X read also covers the bottom of the screen. `WM key_onset` must contain the original 13 ARGB rows at x=470, y=841–853 while the three fixed pixels are transparent. The checker measures both fixed pixel stability and Qt completion from this first paint (150–700 ms) and from mapping (300–1,000 ms). It retains all eight scheduled samples and the original checks on intermediate pixels, cadence and blending. Missing or duplicate evidence fails. Older images keep the original interval between fixed pixel changes.
 
+#### Forward slide on the frozen 6T candidate
+
+The four consecutive Desktop runs in the [full L4 batch](gles.md#full-l4-on-31-december-2026) on `b63354528ad0` captured both event orders. Times are in milliseconds. The first four columns of measurements start at the first X read on mapping. Elapsed time starts at the forward Qt animation call and includes time spent waiting in the client. Qt reported one stopped loop at 350 of 350 ms in all four runs.
+
+| Run | First shadow | First probe change | Stable probes | Qt `finished()` | Elapsed | Stable minus finish |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 11 | 52.999 | 203.813 | 302.113 | 416.457 | 422.379 | −114.344 |
+| 12 | 27.160 | 191.476 | 361.391 | 355.238 | 365.406 | +6.153 |
+| 13 | 33.284 | 203.018 | 403.441 | 396.005 | 407.748 | +7.436 |
+| 14 | 48.173 | 198.259 | 365.825 | 358.905 | 367.979 | +6.920 |
+
+In run 11 the fixed pixels changed for just 98.300 ms. They first changed 150.814 ms after the shadow appeared and reached their final colours 114.344 ms before Qt signalled completion. The observed interval from first shadow to completion was 363.458 ms. In runs 12–14 the stable pixels followed the signal by 6.153–7.436 ms. A constant correction to the probe times would fail across these runs. The earlier 95.468 ms interval on `88038985fff4` still lacks a measured completion time.
+
+All 32 scheduled samples passed. After excluding the 36 px status bar and normalizing the independently verified launcher calendar, 35 of 40 scene bodies matched across all four runs, including the Contacts form and typed name. The two lock screens, scroll and two switcher scenes varied and passed their individual checks.
+
 ### Keyboard background
 
 Maliit uses the PR1.3 implementation of `MPlainWindow::drawBackground` in `libmeego-keyboard.so`. The [raster adapter](../../adapters/graphics/raster.cpp) used to intercept this method to clear old keyboard pixels. The shared translucent viewport code already clears damaged pixels before Qt repaints. Removing the second clear lets the original plugin handle its background. The [image check](compositor.py) rejects either the keyboard plugin name or a reference to `MPlainWindow` in the raster adapter.

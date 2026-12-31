@@ -139,6 +139,23 @@ The five [fixed groups](probe_groups.py) in the full list share initial Home, un
 
 Each group needs one boot. Every member and the paired return must pass. A grouped run shares startup state. Use the individual case names for cold starts and to isolate failures. Keep failed records and build a fresh image for each subsequent run. Historical group timings below measure the device interval from the paired receipts, one sample per case on the same phone and kernel.
 
+### Full L4 on 31 December 2026
+
+Frozen source `b63354528ad0` (commit `765ec30`, Git tree `57348316f011`) passed all 22 offline RAM runs and the separate USB Power rehearsal on one paired OnePlus 6T with Linux 7.3.9. Each run used a fresh image and a single ticket. The full batch had no skips, failures or retries. The eight core runs below were part of this batch. The earlier standalone core result counts separately.
+
+| Session | Runs in checklist order | Images | Readbacks | Flips | Device seconds |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Isolated diagnostics | 01, 03–04, 06–09, 16–22 | 188 | 275 | 13,365 | 1,794 |
+| Configured Upstart | 02 Motion, 05 Interaction, 10 Settings, 11–14 Desktop, 15 Apps | 306 | 361 | 15,329 | 1,779 |
+| [USB Power](#separate-power-rehearsal) | 23 | 28 | 34 | 1,110 | 195 |
+| **Total** | **23/23** | **522** | **670** | **29,804** | **3,768** |
+
+The core replays started after `INIT_DONE` and verified 36 supervised services each. All four consecutive Desktop runs passed the [Maliit timing and composition checks](mcompositor.md#timing-the-original-slide). Power verified the locked hold, the off, restart and Fastboot previews, the original logo and a 1,522 ms shutdown sequence. The USB package stayed in RAM. The phone returned to the bootloader with both slots unchanged after every run.
+
+The [independent review](acceptance.py) reopened all 23 images and captures and confirmed the frozen source, order and paired returns. Every cold rebuild matched. The 9,473 original inputs and 6,069 system files common to all runs were identical. The binary comparison found no unexpected differences within each configuration. All runs recorded FD630, PR1.3 mcompositor with Nokia Swipe, 146–147 lux and no kernel errors.
+
+The public host suite ran 1,092 tests with six original-media skips. All 1,085 6T tests with the original inputs passed, as did the extended GLES checks. This offline batch did not test human visibility, physical touch, listening, live radios or booting an installed partition.
+
 ### Paired command times on the same 6T
 
 On 21 December 2026 we compared the 7.3.9 workflow with `8ccf581`. Each column sums elapsed times for accepted paired commands, including device time and checks inside the commands. Builds, gaps, development runs, failed attempts and the separate Power preflight and verification are excluded. Rows overlap.
@@ -192,7 +209,7 @@ The two groups captured 32 images. All 51 original observations mapped to the ex
 
 ## Manage replay storage
 
-Use [acceptance.py](acceptance.py) for a foreground batch. Set `BATCH` to a new private directory and `DRIVER` to your local script. Both commands check space for every planned run, one build at a time. The full plan includes the four consecutive Desktop boots and separate Power rehearsal. Choose `quick`, `graphics`, `core` or `power` for a smaller scope. Include extra retained runs with `--extra N`.
+Run [acceptance.py](acceptance.py) in the foreground from a Git checkout. Both `run` and `review` use Git to list tracked files and untracked sources for the candidate fingerprint. Set `BATCH` to a new private directory and `DRIVER` to your local script. Both commands check space for every planned run, one build at a time. The full plan includes the four consecutive Desktop boots and separate Power rehearsal. Choose `quick`, `graphics`, `core` or `power` for a smaller scope. Include extra retained runs with `--extra N`.
 
 ```sh
 python3.12 -B "$P/acceptance.py" plan --stage full --out "$BATCH"

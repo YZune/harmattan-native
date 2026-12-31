@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.zh-CN.md) · [Overview](README.md) · [Development history](CHANGELOG.md) · [Validation levels](ports/fajita/README.md#validation-levels-and-evidence-reuse)
 
-**Developer preview · Results through 31 December 2026 · fajita · Linux 7.3.9.** The [latest daily RAM boot](#daily-ram-boot-on-30-december) reached the original PR1.3 `INIT_DONE` event on one paired 6T. **Calculator entry passed on the phone. The current candidate has yet to pass the core batch and full L4.** The table includes earlier targeted tests on that phone. The [installed desktop](#choosing-a-build) has a separate test record. Keep another phone for important calls and messages, and back up your data. See [offline replay results](#configured-replays-on-31-december) for the new startup path.
+**Developer preview · Results through 31 December 2026 · fajita · Linux 7.3.9.** The [latest daily RAM boot](#daily-ram-boot-on-30-december) reached the original PR1.3 `INIT_DONE` event on one paired 6T. **The [full offline L4 batch](#configured-replays-on-31-december) passed all 22 RAM runs and the separate Power rehearsal.** The table includes earlier targeted tests on that phone. The [installed desktop](#choosing-a-build) has a separate test record. Keep another phone for important calls and messages, and back up your data.
 
 ## What works and what remains
 
@@ -45,6 +45,12 @@ RAM boots can affect boot metadata. Resident installation overwrites parts of th
 
 ### Configured replays on 31 December
 
+**Frozen source `b63354528ad0` passed [full L4](ports/fajita/gles.md#full-l4-on-31-december-2026) in one batch.** The 22 RAM runs included 14 isolated diagnostics and eight core replays on the original configured PR1.3 Upstart chain. Each core replay verified 36 supervised services and started after `INIT_DONE`. The separate USB Power rehearsal brought the total to 23 passes, 522 images, 670 readbacks and 29,804 flips. Every cold rebuild matched. The independent review confirmed all 23 distinct images and unchanged A/B state. The earlier eight-run qualification was separate.
+
+The four consecutive Desktop runs captured [both orders of Maliit completion](ports/fajita/mcompositor.md#forward-slide-on-the-frozen-6t-candidate). In run 11 the three fixed pixels stabilized 114.344 ms before Qt finished. In the next three runs they stabilized after the signal. All 32 scheduled samples passed. This offline result leaves installed boot, radio operation and hands-on display, touch and listening checks separate.
+
+#### Earlier batches and retained failures
+
 Both initial full batches stopped at the [Calculator cold start](ports/fajita/mcompositor.md#calculator-cold-start-on-31-december). The same frozen candidate passed AppGL and failed Motion in each batch. After inspecting the first failure and checking the paired phone and both slots, we used fresh images and tickets for one independent repeat. Both Motion runs captured 44 images after `INIT_DONE` and verified 36 supervised services. Each had four distinct intermediate positions during entry. The minimum is five. All four RAM boots returned with unchanged A/B state and matched their cold rebuilds.
 
 In those batches, Raster was built in advance without a ticket. The remaining RAM runs and Power did not start.
@@ -55,17 +61,17 @@ A targeted Settings run verified all 40 images and 19 process and module checks.
 
 With the readback guard, a targeted Settings run passed. The next full batch passed AppGL through Interaction, including Motion. The sixth run failed the [Phone check](ports/fajita/desktop.md#phone-startup-and-window-reuse). The trace recorded the unmap 8.273 ms after Home took over and 1,627.287 ms before the next launch request. The checker now validates window events against the swipe, the reopen request and the foreground change. Four archived runs passed offline review. The original failure remains on record.
 
-The next standalone core batch passed four runs. In the second Desktop run, the first painted and settled keyboard samples were 149.282 ms apart, below the 150 ms minimum. Both keyboard crops matched the first run. A separate full batch on the same candidate passed the first 14 runs, including four consecutive Desktop runs at 178, 164, 203 and 175 ms. Apps captured all 40 images but failed the [Songs comparison](ports/fajita/desktop.md) while the alphabet index was visible. The offline playback check confirmed pause, resume and 494,592 muted PCM frames. Both batch failures stand.
+The next standalone core batch passed four runs. In the second Desktop run, the first change and stable reading at the fixed keyboard probes were 149.282 ms apart, below the 150 ms minimum in use at the time. Both keyboard crops matched the first run. A separate full batch on the same candidate passed the first 14 runs, including four consecutive Desktop runs with fixed-probe intervals of 178, 164, 203 and 175 ms. Apps captured all 40 images but failed the [Songs comparison](ports/fajita/desktop.md) while the alphabet index was visible. The offline playback check confirmed pause, resume and 494,592 muted PCM frames. Both batch failures stand.
 
-With the revised Songs capture time, the full batch passed the first 16 runs, including all eight configured core replays. The eight runs verified 36 supervised services each, with 306 images, 361 readbacks and 15,334 flips in total. Four consecutive Desktop runs measured 160, 175, 153 and 159 ms for the keyboard slide. The isolated History run failed because it still used the window list alone. Its 22 images passed offline review with the shared Phone trace check. The unmap followed the return to Home by 7.696 ms. That batch stopped before Search and remains incomplete.
+With the revised Songs capture time, the full batch passed the first 16 runs, including all eight configured core replays. The eight runs verified 36 supervised services each, with 306 images, 361 readbacks and 15,334 flips in total. The fixed keyboard probes took 160, 175, 153 and 159 ms to settle after their first change in four consecutive Desktop runs. The isolated History run failed because it still used the window list alone. Its 22 images passed offline review with the shared Phone trace check. The unmap followed the return to Home by 7.696 ms. That batch stopped before Search and remains incomplete.
 
 After the History checker update, another full batch passed the first 15 runs, including the eight core replays with 306 images, 361 readbacks and 15,390 flips. The isolated Wallpaper run captured a [black grid after the first swap](ports/fajita/mcompositor.md). The batch stopped there. A targeted diagnostic passed 14 captures without reproducing it. The shared reader now distinguishes an overlay publication from its copy to the root window.
 
 With the copy check, the next batch passed 14 runs including four consecutive Desktop runs. The Apps capture missed the same-second check for the [Music progress strip](ports/fajita/desktop.md). The displayed strip and the player source were each valid for different seconds. The run remains failed. The observer now samples between the measured updates.
 
-On frozen source `ea5dd480177b`, the first full batch stopped at the early status menu in Motion. The second passed the first 13 runs. Its fourth Desktop run captured all 40 images and a 160 ms keyboard slide. The early keyboard edge appeared over the changing Contacts background and missed the required composite. The settled form and name crops matched the previous three runs. The independent core batch stopped at the [same menu check](ports/fajita/mcompositor.md#calculator-cold-start-on-31-december). Calculator entry and fade passed separate checks in all three captures.
+On frozen source `ea5dd480177b`, the first full batch stopped at the early status menu in Motion. The second passed the first 13 runs. Its fourth Desktop run captured all 40 images and measured 160 ms from the first change at the fixed keyboard probes to stable colours. The early keyboard edge appeared over the changing Contacts background and missed the required composite. The settled form and name crops matched the previous three runs. The independent core batch stopped at the [same menu check](ports/fajita/mcompositor.md#calculator-cold-start-on-31-december). Calculator entry and fade passed separate checks in all three captures.
 
-A separate run of items 15 through 22 passed, including Apps and Wallpaper. The USB Power rehearsal verified 28 images, 34 readbacks, 1,108 flips and the shutdown, reboot and Fastboot previews. Across these batches, seven of eight core runs and 21 of 22 RAM runs have individual passes. Each configured run reached `INIT_DONE` with 36 supervised services. A/B state was unchanged. **Neither the eight-run core batch nor full L4 passed.** We keep the individual results separate. Panel captures do not establish visibility, touch or audible output.
+A separate run of items 15 through 22 passed, including Apps and Wallpaper. The USB Power rehearsal verified 28 images, 34 readbacks, 1,108 flips and the shutdown, reboot and Fastboot previews. Across these batches, seven of eight core runs and 21 of 22 RAM runs have individual passes. Each configured run reached `INIT_DONE` with 36 supervised services. A/B state was unchanged. Source `ea5dd480177b` passed neither the complete core batch nor full L4. We keep the individual results separate. Panel captures do not establish visibility, touch or audible output.
 
 The [startup audit](ports/fajita/pr13-audit.md) on this source compared the ordinary offline desktop, all eight core builds and Power. All ten used the same 9,827 retail source files. Startup configuration and default associations matched. The Power and RAM desktop system payloads were byte-identical. These offline comparisons count only as build checks.
 
@@ -73,11 +79,11 @@ The [startup audit](ports/fajita/pr13-audit.md) on this source compared the ordi
 
 Frozen source `88038985fff4` passed one Motion run and four consecutive Desktop runs on the paired 6T. All five offline RAM boots reached `INIT_DONE` with 36 supervised services. Each verified PR1.3 mcompositor with Nokia Swipe, matched an independent cold build and returned with A/B unchanged. The checks covered 204 images, 239 readbacks and 9,945 flips. The five builds shared 9,832 original inputs and 6,138 system files.
 
-The [status menu check](ports/fajita/mcompositor.md#status-menu-icon-coordinates) now accounts for the two measured icon origins on the same animation tick. In the [Contacts form](ports/fajita/mcompositor.md#maliit-over-the-contacts-form), all 32 fixed samples passed. From first paint to settled keyboard the intervals were 169.724, 154.606, 162.043 and 155.027 ms. In run three the original edge appeared seven rows below the usual position. The source, background and display agreed there. The settled form and name images matched across all four runs.
+The [status menu check](ports/fajita/mcompositor.md#status-menu-icon-coordinates) now accounts for the two measured icon origins on the same animation tick. In the [Contacts form](ports/fajita/mcompositor.md#maliit-over-the-contacts-form), all 32 fixed samples passed. From the first change in the fixed probes to stable colours the intervals were 169.724, 154.606, 162.043 and 155.027 ms. In run three the original edge appeared seven rows below the usual position. The source, background and display agreed there. The settled form and name images matched across all four runs.
 
 An earlier instrumented Desktop run stopped after 21 images without a verified return before the deadline. A subsequent read-only check confirmed the paired phone and unchanged slots. The interrupted run remains a separate failure.
 
-**The new candidate has five targeted passes.** Interaction, Settings and Apps remain untested on this source. The eight-run core batch, full L4 and the separate Power rehearsal remain pending. The captures do not establish panel visibility or physical touch.
+A later core batch on `88038985fff4` passed Motion, Interaction, Settings and the first Desktop run. The second Desktop run stopped the batch. Only 95.468 ms separated the first change in the fixed keyboard pixels from their final colours. That capture lacked the [Qt completion signal](ports/fajita/mcompositor.md#timing-the-original-slide) and remains failed. The last two Desktop runs and Apps did not start.
 
 #### Earlier targeted checks
 
@@ -97,7 +103,7 @@ The five [targeted cases](ports/fajita/gles.md#grouped-739-diagnostics) ran afte
 
 Two 300 s daily RAM builds ran on the paired 6T with a China Mobile USIM. Both returned to fastboot with unchanged slots. On the final build, the original group emitted `NETWORKS_STARTED` 3.63 s after device lock. The WLAN system bus owner matched the Upstart job at both checks. IMS registered, the phone service listened and the packet profile stayed idle. Neither run requested a CMNET connection or issued an HTTPS probe.
 
-Host tests covered empty slots, PIN and PUK status, missing UIM, a delayed registration after 135 s of searching, loss and recovery, roaming and another carrier. Physical Wi-Fi association, EAP activation, the locked SIM prompt and loss of coverage still need a hands-on check. Each idle run recorded three compositor swaps. The ten-swap requirement and L4 remain open.
+Host tests covered empty slots, PIN and PUK status, missing UIM, a delayed registration after 135 s of searching, loss and recovery, roaming and another carrier. Physical Wi-Fi association, EAP activation, the locked SIM prompt and loss of coverage still need a hands-on check. Each idle run recorded three compositor swaps. Neither daily build met the ten-swap requirement or underwent full L4.
 
 ### Daily RAM boot on 30 December
 
@@ -105,7 +111,7 @@ Before the automatic connectivity tests were removed, the paired 6T ran the Chin
 
 - **Phone.** Both fixed HTTPS checks over China Mobile data succeeded. IMS registered and the call service began listening. No calls or texts were sent. The phone returned to fastboot after 343 s with both slots unchanged.
 - **Host.** Software tests covered two empty SIM slots, a reader with no reset response and a ready primary card. Rebuilding with the same run ID reproduced the boot image and hardware pack byte for byte. The default 600 s build also passed offline verification.
-- **Still open.** There was no hands-on check of the screen or touch. The compositor activity threshold was not met, so this run has targeted startup and radio results only. `RAM_VERIFIED` and full L4 acceptance remain pending.
+- **Still open.** There was no hands-on check of the screen or touch. The compositor activity threshold was not met, so this run has targeted startup and radio results only. This daily build did not receive `RAM_VERIFIED` or undergo full L4.
 
 ### Targeted results from 25 to 29 December
 

@@ -141,7 +141,7 @@ python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.
 
 修改[触摸输入](scanout.zh-CN.md#触摸输入)时可用 `python3.12 -B ports/fajita/check_gles.py --touch`。修改[显示队列](scanout.zh-CN.md)时可用 `python3.12 -B ports/fajita/check_gles.py --scanout`。修改 ARM32 [EGL](gles.zh-CN.md#arm32-egl-资源归属) 和 [GLES](gles.zh-CN.md#arm32-gles-缓冲区和绘制) 适配库时可用 `python3.12 -B ports/fajita/check_gles.py --egl`。修改 GLES 工作进程时，先用 `python3.12 -B ports/fajita/check_gles.py` 运行[离线快速检查](gles.zh-CN.md#日常修改与检查)，再按下方适用级别验收。
 
-使用 `python3.12 -B ports/fajita/check_gles.py --plan-739` 可列出 [7.3.9 RAM 回放清单](gles.zh-CN.md#739-合并专项)，不会访问手机。追加 `quick` 列出 AppGL 和 Motion，追加 `graphics` 再列出 Raster 和 Retina。追加 `core` 只列使用已配置 Upstart 的八轮，含合并专项 Interaction。完整清单用 15 次启动覆盖 25 个专项，另有七轮完整回放，包含连续四轮 Desktop。L4 还需单独[演练 Power](gles.zh-CN.md#单独演练-power)。
+使用 `python3.12 -B ports/fajita/check_gles.py --plan-739` 可列出 [7.3.9 RAM 回放清单](gles.zh-CN.md#739-合并专项)，不会访问手机。追加 `quick` 列出 AppGL 和 Motion，追加 `graphics` 再列出 Raster 和 Retina。追加 `core` 只列使用已配置 Upstart 的八轮，含合并专项 Interaction。完整清单用 15 次启动覆盖 25 个专项，另有七轮完整回放，包含连续四轮 Desktop。L4 还需单独[演练 Power](gles.zh-CN.md#单独演练-power)。[12 月 31 日验收结果](gles.zh-CN.md#2026-年-12-月-31-日完整-l4-验收)按启动路径列出了通过的 23 轮。
 
 ```sh
 python3.12 -B ports/fajita/check_gles.py --extended --index
