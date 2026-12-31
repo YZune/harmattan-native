@@ -46,7 +46,10 @@ class HandoffTest(unittest.TestCase):
         self.stock = {
             self.mapper: 'Name=com.nokia.MServiceFw\nExec=/usr/bin/mservicemapper',
             store: 'Name=org.freedesktop.Tracker1\nExec=/usr/lib/tracker/tracker-store',
-            'etc/init/xsession/dbus.conf': 'post-start script\n'+address+'/usr/bin/aegis-session --set-dbus\n'+
+            'etc/init/xsession/dbus.conf': 'stop on stopped xsession\nrespawn limit 0 0\nreboot\n'
+                'script\nexec 5>/tmp/dbus-info-address 6>/tmp/dbus-info-pid\n'
+                'exec /usr/bin/aegis-exec -u user -l "exec dbus-daemon --session --nofork '
+                '--print-address=5 --print-pid=6"\nend script\npost-start script\n'+address+'/usr/bin/aegis-session --set-dbus\n'+
                 send+'session_started || true\nend script\n',
             'etc/init/xsession.conf': 'post-start script\nelse\n'+default+'fi\n'+emit+
                 'echo "runlevel switched to $RUNLEVEL"\n'+level,
@@ -121,6 +124,39 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(set(audit.observed_handoffs({}, rows).values()), {'unobserved'})
         self.data.pop('etc/init/xsession/group-desktop.conf')
         self.assertIn('trigger', self.rows()['session_started']['gaps'])
+
+    def test_overlay_handoffs_match_publishers_even_after_board_lifecycle_edits(self):
+        self.facts['overlay'] = {}
+        self.files.update(self.retail)
+        bus, session = 'etc/init/xsession/dbus.conf', 'etc/init/xsession.conf'
+        self.data[bus] = ('start on fajita-session-requested\n'+self.stock[bus].replace(
+            'respawn limit 0 0\nreboot\n', 'respawn limit 3 300\n'))
+        self.data[session] = ('start on started xomap and stopped tracker-init RESULT=ok and fajita-desktop-ready\n'
+                              +self.stock[session])
+        self.data[self.system] = ('<busconfig><policy context="default">'
+                                  '<allow send_type="signal"/></policy></busconfig>')
+        rows = self.rows()
+        self.assertEqual({r['state'] for r in rows.values()}, {'declared'})
+        self.assertEqual(set(audit.observed_handoffs({}, rows).values()), {'unobserved'})
+        for path, old, new, key, gap in (
+                (bus, '--set-dbus', '--debug', 'session_started', 'command'),
+                (bus, 'post-start script', 'post-stop script', 'session_started', 'command'),
+                (bus, 'session_bus_address.user', 'other', 'session_started', 'command'),
+                (bus, '--print-pid=6', '--print-pid=5', 'Mapper', 'session'),
+                (bus, '-u user', '-u root', 'TrackerStore', 'session'),
+                (bus, 'exec 5>', 'exec 7>', 'session_started', 'session'),
+                (bus, 'stop on stopped xsession', 'stop on core_shutdown', 'Mapper', 'session'),
+                (session, 'RUNLEVEL=2', 'RUNLEVEL=5', 'runlevel_switch_done', 'command'),
+                (session, 'initctl emit', 'echo', 'runlevel_switch_done', 'command'),
+                (self.system, 'send_type="signal"', 'send_type="method_call"', 'session_started', 'policy'),
+                (self.system, '</busconfig>', '<policy context="mandatory"><deny send_type="signal" '
+                 'send_member="session_started"/></policy></busconfig>', 'session_started', 'policy')):
+            with self.subTest(old=old), patch.dict(self.data, {path: self.data[path].replace(old, new)}):
+                result = self.rows()
+                self.assertIn(gap, result[key]['gaps'].split('|'))
+                other = 'session_started' if key == 'runlevel_switch_done' else 'runlevel_switch_done'
+                if path != self.system:
+                    self.assertEqual(result[other]['state'], 'declared')
 
     def test_each_handoff_requires_a_retail_client_input(self):
         for key, client in (('session_started', 'usr/bin/timed'), ('runlevel_switch_done', 'lib/dsme/state.so'),

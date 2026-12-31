@@ -6,6 +6,8 @@
 
 Check `overlay-job-gaps.tsv` for missing mandatory paths, lost event sources and starts of absent jobs. The first required gap per consumer appears in `summary.json` under `overlay_coverage`. Optional starts, alternatives and load-launcher attempts are separate. A literal in the supervisor may indicate a board event source. Confirm emission and service ownership on the phone. D-Bus include files and wildcard declarations give static evidence only.
 
+For the retail session bus, check the daemon arguments, both file descriptors, shutdown trigger and original post-start publication sequence. The static signal check covers direct rules in the main configuration. A matching declaration stays unobserved until the runtime evidence identifies the sender and consumer. The previous injected signal observer is absent from the retail job tree.
+
 The five samples below are historical. Compare setup states, service overrides in `activation-overrides.tsv`, association changes in `association-changes.tsv` and missing keys per profile in `summary.json`.
 
 Compare each default key and its target. A media projection must resolve the approved keys without losing or remapping unrelated entries. Previously missing targets can become available independently. Keep the historical totals as observations. For each exception record the retail trigger, board condition, provider, consumer, reason, affected profiles, review condition and positive and negative checks.

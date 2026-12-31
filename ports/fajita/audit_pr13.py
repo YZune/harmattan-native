@@ -588,6 +588,43 @@ def declares_owner(config, name):
     return any(rule.get('own') in ('*', name) for rule in config.iter('allow'))
 
 
+def declares_signal(config, member):
+    """Check the relevant broadcast declarations, including the retail default allow."""
+    target = dict(send_type='signal', send_interface='com.nokia.startup.signal',
+                  send_path='/com/nokia/startup/signal', send_member=member)
+    allowed = False
+    for scope in ("context='default'", "user='root'", "context='mandatory'"):
+        for policy in config.findall('policy[@'+scope+']'):
+            for rule in policy:
+                if rule.attrib and all(k in target and value in (target[k], '*')
+                                       for k, value in rule.attrib.items()):
+                    allowed = rule.tag == 'allow'
+    return allowed
+
+
+def retail_publisher(texts, data, name):
+    """Validate the original post-start sequence independently of the other publisher."""
+    def source(job):
+        path = original.PREFIX+job+'.conf'
+        return data.get(path, '') if job+'.conf' == name else texts[path]
+
+    try:
+        original.startup_publications(source)
+    except ValueError:
+        return False
+    return True
+
+
+def retail_session_daemon(commands):
+    """The original session daemon owns both output FDs and stops with xsession."""
+    daemon = ['script', 'exec 5>/tmp/dbus-info-address 6>/tmp/dbus-info-pid',
+              'exec /usr/bin/aegis-exec -u user -l "exec dbus-daemon --session --nofork '
+              '--print-address=5 --print-pid=6"', 'end script']
+    return (commands.count('script') == 1 and
+            [s for s in commands if s.startswith('stop on ')] == ['stop on stopped xsession'] and
+            any(commands[i:i+len(daemon)] == daemon for i in range(len(commands))))
+
+
 def activation(out, texts, images):
     rows, counts = [], {}
     for bus in ('system', 'session'):
@@ -702,6 +739,12 @@ def static_handoffs(retail, texts, desktop):
     observer = ('start on starting xsession/dbus' in board.get(monitor+'.conf', []) and
                 'expect stop' in board[monitor+'.conf'] and
                 board.get(monitor+'.sh') == ['exec /bin/bus-check startup-signals'])
+    bus_job = board.get('xsession/dbus.conf', [])
+    if overlay:
+        daemon = retail_session_daemon(bus_job) and executable('usr/bin/dbus-daemon')
+    else:
+        daemon = ('exec /init /bin/dbus-daemon' in bus_job and 'stop on stopped xsession' in bus_job and
+                  executable('bin/dbus-daemon', 'usr/bin/dbus-daemon'))
     for key, client in SIGNAL_CLIENTS.items():
         name = original.STARTUP_SIGNALS[key]+'.conf'
         commands = board.get(name, [])
@@ -718,9 +761,10 @@ def static_handoffs(retail, texts, desktop):
         manual = ['bin/screen-service'] if key in facts['screen_signals'] else []
         checks = dict(publisher=senders == [name], sender=executable('usr/bin/dbus-send'))
         if overlay:
-            policy = any(rule.get('send_member') == key and rule.get('send_interface') == 'com.nokia.startup.signal'
-                         for rule in system.findall("policy[@user='root']/allow"))
-            checks['command'] = commands == list(original.lines(texts[original.PREFIX+name]))
+            policy = declares_signal(system, key)
+            checks['command'] = retail_publisher(texts, data, name)
+            if key == 'session_started':
+                checks['session'] = daemon
             if not trigger:
                 trigger = join(p for p, lines in board.items()
                                if any(target+'.conf' == name for target, _ in job_starts(lines)))
@@ -734,12 +778,6 @@ def static_handoffs(retail, texts, desktop):
 
     stock, current = (bus_names(index, 'session') for index in (texts, data))
     opposite = bus_names(data, 'system')
-    bus_job = board.get('xsession/dbus.conf', [])
-    daemon = ('exec /init /bin/dbus-daemon' in bus_job and 'stop on stopped xsession' in bus_job and
-              executable('bin/dbus-daemon', 'usr/bin/dbus-daemon'))
-    if overlay:
-        daemon = (bus_job == list(original.lines(texts[original.PREFIX+'xsession/dbus.conf'])) and
-                  executable('usr/bin/dbus-daemon'))
     end = original.TRACKER_STOP
     control = 'exec /'+original.TRACKER_CONTROL+' -t > /dev/null'
     retail_stop = list(original.lines(texts[original.PREFIX+end+'.conf']))
