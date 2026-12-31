@@ -320,7 +320,7 @@ def verify(tree, meta):
     require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
                                                station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=meta.get("pr13_setup"),
                                                managed=original.WLAN_JOB in tree.rows, sound=upstart.supervised_audio(meta),
-                                               startup_signals=upstart.STARTUP_CONF in tree.rows,
+                                               startup_signals=upstart.signal_inputs(tree, meta),
                                                radio_settings=wcn_station.independent_radios(tree, meta)) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
@@ -419,7 +419,7 @@ PROCESSES = {
 }
 
 
-def check_activation(text, desktop_replay):
+def check_activation(text, desktop_replay, *, overlay=False):
     """The miner needs the store. Mapper can remain dormant until a real lookup."""
     rows = re.findall(r'^SESSION_ACTIVATION (.*)$', text, re.M)
     order = ['[OK] PR1.3 services rc=0', '[OK] Activation cold rc=0']
@@ -447,14 +447,21 @@ def check_activation(text, desktop_replay):
             (lookups if desktop_replay else []), 'wrong mapper lookup or service reuse')
     if desktop_replay:
         order[-2:-2] = ['SESSION_RESOLVE '+lookup for lookup in lookups]
-    require(re.findall(r'^TRACKER_STOP (.*)$', text, re.M) == ['waiting=1', 'result=1'],
-            'missing or premature Tracker stop')
+    # The retail overlay has no job writing /run/tracker-result. A zero
+    # records the absence of the legacy "ok" receipt. Only the pinned
+    # descriptor below witnesses TrackerStore exiting, without an exit code.
+    result = 'result=0' if overlay else 'result=1'
+    require(re.findall(r'^TRACKER_STOP (.*)$', text, re.M) == ['waiting=1', result],
+            'unexpected overlay Tracker receipt' if overlay else 'missing or premature Tracker stop')
+    if overlay:
+        require(re.findall(r'^SESSION cleared=(.*)$', text, re.M) == ['1'] and
+                not re.search(r'^UP shutdown=', text, re.M), 'uncleared overlay session')
     order += ['TRACKER_STOP waiting=1', 'UP init=final ', 'UP end=stopped', 'SESSION cleared=1',
-              'TRACKER_STOP result=1', 'VIEWER_EXIT=finished']
+              'TRACKER_STOP '+result, 'VIEWER_EXIT=finished']
     positions = [text.find('\n'+line) for line in order]
     require(positions[0] >= 0 and all(a < b for a, b in zip(positions, positions[1:])),
             'wrong session activation order')
-    info = dict(resolved=desktop_replay, tracker_stop='ok')
+    info = dict(resolved=desktop_replay, tracker_stop='unverified' if overlay else 'ok')
     starters, exits = [], []
     for role, pid in phases['final'].items():
         if pid:
@@ -462,10 +469,13 @@ def check_activation(text, desktop_replay):
             end = f'{role} exited=1'
             starters.append(start)
             exits.append(end)
-            require(text.index('TRACKER_STOP waiting=1') < text.find('\nSESSION_STARTER '+start) <
-                    text.index('UP init=final ') and
+            pinned = text.find('\nSESSION_STARTER '+start)
+            if overlay:
+                require(text.index('TRACKER_STOP waiting=1') < text.find('\nPROCESS '+role+' ') <
+                        text.find('\nOWNER '+role+' ') < pinned, 'wrong overlay activation observation '+role)
+            require(text.index('TRACKER_STOP waiting=1') < pinned < text.index('UP init=final ') and
                     text.index('SESSION cleared=1') < text.find('\nSESSION_EXIT '+end) <
-                    text.index('TRACKER_STOP result=1'), 'wrong session process lifetime '+role)
+                    text.index('TRACKER_STOP '+result), 'wrong session process lifetime '+role)
         else:
             require(not re.search(r'^(?:OWNER|PROCESS) '+role+r' ', text, re.M), 'unowned service '+role)
         info[role] = dict(pid=pid, state='active' if pid else 'idle', ready=bool(phases['ready'][role]),
@@ -475,9 +485,11 @@ def check_activation(text, desktop_replay):
     return info
 
 
-def check_runtime(text, *, haptics=False, fresh=False, sound=False, activation=False, desktop_replay=False):
+def check_runtime(text, *, haptics=False, fresh=False, sound=False, activation=False, desktop_replay=False,
+                  overlay=False):
     """Also require negative lookups on the opposite bus. An aliased
     connection or service started on both sides cannot satisfy this."""
+    import upstart
     labels = ('Activation cold', 'Activation final') if activation else ('PR1.3 service mapper',)
     for label in ('PR1.3 system bus', 'PR1.3 qdbus ListNames', 'PR1.3 services', *labels, 'PR1.3 bus owners'):
         require(re.findall(r'^\[\w+\] '+re.escape(label)+r'.*$', text, re.M) == ['[OK] '+label+' rc=0'],
@@ -497,7 +509,7 @@ def check_runtime(text, *, haptics=False, fresh=False, sound=False, activation=F
         roles.remove('FeedEngine')
     if activation:
         require('PR1.3 service mapper' not in text, 'unexpected manual session launch')
-        info = check_activation(text, desktop_replay)
+        info = check_activation(text, desktop_replay, overlay=overlay)
         expected_routes = expected_routes | {'session': {n: r for n, r in expected_routes['session'].items()
                                                           if n not in session_services.SERVICES}}
         if not info['Mapper']['pid']:
@@ -508,16 +520,20 @@ def check_runtime(text, *, haptics=False, fresh=False, sound=False, activation=F
     pids = {}
     for role in roles:
         owners = re.findall(r'^OWNER '+role+r' (.*)$', text, re.M)
-        uid = 1002 if role == 'SoundServer' else 1000
-        m = len(owners) == 1 and re.fullmatch(rf'pid=([1-9]\d*) uid={uid} gid={uid}', owners[0])
+        uid = gid = 1002 if role == 'SoundServer' else 1000
+        if overlay and role == 'SystemBus':
+            uid, gid = upstart.MESSAGEBUS
+        m = len(owners) == 1 and re.fullmatch(rf'pid=([1-9]\d*) uid={uid} gid={gid}', owners[0])
         require(m and int(m[1]) > 1 and m[1] not in pids.values(), 'wrong service owner '+role)
         pids[role] = m[1]
         if role in PROCESSES:
             path, module = PROCESSES[role]
             gui = int(role in ('FileMiner', 'ContactsDaemon', 'History', 'Clipboard', 'FeedEngine'))
-            expected = f'/{path} pid={m[1]} QtGui={gui} {module}=1 emulation=0'
+            program = upstart.OVERLAY_EARLY.get(role, '/'+path) if overlay else '/'+path
+            expected = f'{program} pid={m[1]} QtGui={gui} {module}=1 emulation=0'
             require(re.findall(r'^PROCESS '+role+r' (.*)$', text, re.M) == [expected],
                     'missing original process '+role)
+    upstart.check_bus_sockets(text, overlay, pids['SystemBus'], pids['SessionBus'])
     for label, (role, module) in xsession.MODULES.items():
         path = (PROCESSES | sysuid.CLIENTS)[role][0]
         expected = f'/{path} pid={pids[role]} QtGui={int(role != "Policy")} {module}=1 emulation=0'

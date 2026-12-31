@@ -89,7 +89,20 @@ def verify(tree, meta, late):
     service = tree.resolve('bin/hardware')
     monitor = tree.resolve('bin/pulse-output')
     client = tree.resolve('bin/screen-service')
-    launcher = tree.resolve(upstart.ROOT+'pulseaudio.conf') if sound else service
+    if 'pr13_overlay' in meta:
+        from pr13_layer import BOARD_DIR
+        prefix = BOARD_DIR+'/'
+        launcher = tree.resolve(prefix+'etc/init/pulseaudio.conf')
+        require(sound and launcher.count(upstart.OVERLAY_PULSE_COMMAND.encode()) == 2 and
+                b' -p /lib ' not in launcher and
+                tree.resolve(prefix+PROFILE) == profile(True) and
+                tree.resolve(prefix+SPEAKER) == steps(tree.resolve(REFERENCE)) and
+                tree.target(prefix+ROUTE) == prefix+SPEAKER and
+                re.search(rb'^pulse:[^:]*:1002:1002:', tree.resolve(prefix+'etc/passwd'), re.M) and
+                re.search(rb'^pulse:[^:]*:1002:', tree.resolve(prefix+'etc/group'), re.M),
+                'unexpected OverlayFS PulseAudio job, speaker profile or account')
+    else:
+        launcher = tree.resolve(upstart.ROOT+'pulseaudio.conf') if sound else service
     require(all(k in launcher for k in (b'/usr/bin/pulseaudio', b'--system', b'--disallow-exit=yes',
                                         b'--disallow-module-loading=yes', b'/etc/pulse/fajita.pa')) and
             (b'/usr/bin/pulseaudio' in service) != sound and b'/bin/pulse-output' in service and 'bin/pulseaudio' not in tree.rows and
@@ -111,7 +124,7 @@ MODULES = {
 }
 
 
-def check_runtime(text):
+def check_runtime(text, *, overlay=False):
     """Bind the PCM worker, private volume peer and system bus to one server."""
     records = re.findall(r'^AUDIO pr13=(.*)$', text, re.M)
     row = len(records) == 1 and re.fullmatch(r'([1-9]\d*) monitor=([1-9]\d*) worker=([1-9]\d*)', records[0])
@@ -121,10 +134,26 @@ def check_runtime(text):
     require(re.findall(r'^PULSE (.*)$', text, re.M) == [f'peer={pid} steps=6 current=1'] and
             re.findall(r'^BUS system org\.pulseaudio\.Server (.*)$', text, re.M) == [f'pid={pid} other=0'] and
             re.findall(r'^AUDIO server=(.*)$', text, re.M) == ['1 fifo=1'] and
-            re.findall(r'^AUDIO arm32=(.*)$', text, re.M) == ['0'] and
             not re.search(r'^(?:AUDIO (?:monitor_exit|direct|card|fifo)=|EXIT screen-service=(?!0$))', text, re.M),
             'wrong PulseAudio peer, gain table or playback path')
-    for role, module in MODULES.items():
+    modules = MODULES
+    if overlay:
+        import startup_audio
+        # The retail player exits under Upstart. Use its actual client,
+        # pipeline and pidfd observations. PCM continuity is checked
+        # independently by startup_audio.check_playback.
+        proof = startup_audio.inspect_overlay_animation(text)
+        clients = re.findall(r'^PROCESS Startup \S+ pid=([1-9][0-9]*) ', text, re.M)
+        require(not re.search(r'^AUDIO arm32\b', text, re.M) and
+                all(proof.get(key) is True for key in ('owners', 'pidfd', 'fifo', 'pipeline', 'scanout')) and
+                len(clients) == 1 and clients[0] not in row.groups() and
+                text.find('AUDIO pr13=') < text.find('AUDIO server=1 ') < text.find('MPI start='),
+                'unverified overlay PulseAudio client')
+        modules = MODULES | {'StreamRestore': 'module-stream-restore.so'}
+    else:
+        require(re.findall(r'^AUDIO arm32=(.*)$', text, re.M) == ['0'],
+                'wrong PulseAudio peer, gain table or playback path')
+    for role, module in modules.items():
         require(re.findall(r'^PROCESS '+role+r' (.*)$', text, re.M) ==
                 [f'/{SERVER} pid={pid} QtGui=0 {module}=1 emulation=0'] and
                 re.findall(r'^OWNER '+role+r' (.*)$', text, re.M) == [f'pid={pid} uid=1002 gid=1002'],

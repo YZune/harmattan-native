@@ -17,7 +17,381 @@ def chunk(tag, data):
     return tag + struct.pack('<I', len(data)) + data + b'\0'*(len(data) % 2)
 
 
+def overlay_report():
+    """Synthetic IDs and times for one complete, retail-supervised player."""
+    common = StartupAudio.report().splitlines()
+    modules = [line for line in common if line.startswith(('PROCESS ', 'OWNER '))]
+    frames = [line for line in common if line.startswith('MPI frame=')]
+    def jobs(phase, state):
+        return [f'UP init={phase} outer=160 inner=1 parent=1',
+                f'UP owner={phase} job=xsession/fifo-to-initctl outer=280 inner=130 parent=160',
+                f'UP owner={phase} job=xsession/celluid outer=290 inner=140 parent=160',
+                f'UP control={phase} rc=0', f'xsession/mprogressindicator {state}',
+                'xsession/ui-startup/start-celluid start/running',
+                'xsession/celluid start/running, process 140',
+                'xsession/fifo-to-initctl start/running, process 130', f'UP end={phase}']
+
+    running = 'start/running, process 120'
+    return '\n'.join([
+        *common[:4], 'DESK job=xsession/mprogressindicator pid=120 group=default channels=2',
+        'MPI start=120 renderer=119', *modules[:4], 'FIFO reader=130 pipe=1',
+        'PROCESS StartupFifo /bin/busybox pid=130 QtGui=0 /lib/libc-2.10.1.so=1 emulation=0',
+        'OWNER StartupFifo pid=130 uid=0 gid=0', 'DESK player outer=270 inner=120 parent=160',
+        'UP control=player rc=0', 'xsession/mprogressindicator '+running, 'UP end=player',
+        *modules[4:], 'MPI cell-wait=observed recorded=23000 phase=early entered=16000 checked=23001',
+        *jobs('session', running),
+        'PROCESS CellUI /usr/bin/celluid pid=140 QtGui=1 libcellular-qt.so.1=1 emulation=0',
+        'OWNER CellUI pid=140 uid=1000 gid=1000', '[OK] CellUI owner rc=0', '140',
+        'AUDIO pcm=2 rate=48000 frames=145408 drained=1', 'AUDIO gaps=0 interrupted=0',
+        'PRESENT updates=1 contacts=0', 'PANEL controls=ready',
+        'CELL_WAIT start=10000 deadline=30000 check=30001 stamp=23000 root=1 allowed=1',
+        'MPI exit status=0 signal=0', 'MPI finished ms=26000',
+        'MPI log=1 textures=6 swaps=400 errors=0', 'MPI layer=6', 'MPI decoder=1',
+        'MPI audio=1', 'MPI expose=0', 'MPI events=0', 'MPI sink=1', 'MPI watch=1',
+        'MPI surface=854 depth=24', 'MPI wave_frame=36', 'MPI state=3 result=2',
+        frames[0], 'MPI state=4 result=1', *frames[1:], 'MPI state=3 result=1',
+        'MPI bus_return=1', 'MPI state=1 result=1', 'MPI movie=101 span=4128 gap=48',
+        'MPI stop=1', 'MPI video=0 sent=401 matched=70 changes=51 span=26900 scans=190',
+        'MPI video=1 sent=101 matched=100 changes=96 span=4128 scans=190',
+        'MPI log=0 textures=0 swaps=0 errors=0', 'MPI eos=1 errors=0',
+        'EXIT startup-renderer=0', 'MODE desktop=ready', 'EXIT bridge=0',
+        *jobs('final', 'stop/waiting'), 'UP control=stop rc=0', 'UP end=stop',
+        'KMS flips=220 readbacks=7 restored=1', 'GPU completed=220 dispatch_ms=42 fallback=0', ''])
+
+
 class StartupAudio(unittest.TestCase):
+    def test_overlay_animation_observations_never_claim_legacy_receipts(self):
+        report = overlay_report()
+        result = startup.inspect_overlay_animation(report)
+        for name in ('owners', 'pidfd', 'fifo', 'pipeline', 'window', 'scanout', 'desktop', 'audio'):
+            self.assertIs(result[name], True)
+        self.assertEqual(result['issues'], ['signal-unobserved', 'legacy-residency',
+                                            'legacy-stop-order', 'legacy-textures'])
+        self.assertEqual(result['facts'], dict(
+            logo_ms=815, wave_frame=36, wave_changes=51, movie_frames=101, movie_changes=96,
+            span_ms=4128, max_gap_ms=48, textures=6, finish_ms=26000, window_margin_ms=7000,
+            pcm_frames=145408))
+        self.assertRaises(ValueError, startup.check_animation, report, dispatched=True, supervised=True)
+        self.assertFalse(startup.inspect_overlay_animation(self.report())['desktop'])
+        marker = 'MPI cell-wait=observed recorded=23000 phase=early entered=16000 checked=23001\n'
+        session = report.replace(marker, '').replace(
+            'UP end=session\n', 'UP end=session\n'+marker.replace('phase=early', 'phase=session'))
+        self.assertTrue(startup.inspect_overlay_animation(session)['window'])
+        for phase in ('early', 'early-after-post-start'):
+            edge = report.replace('phase=early', 'phase='+phase).replace(
+                '23000', '30000').replace('23001', '30000')
+            self.assertEqual(startup.inspect_overlay_animation(edge)['facts']['window_margin_ms'], 0)
+        # PID values are unique only within their own namespace.
+        remapped = report.replace('outer=270 ', 'outer=7 ').replace(
+            'outer=280 ', 'outer=120 ').replace('outer=290 ', 'outer=8 ')
+        self.assertEqual(startup.inspect_overlay_animation(remapped), result)
+
+    def test_overlay_animation_rejects_wrong_or_repeated_evidence(self):
+        text = overlay_report()
+        for name, old, new in [
+                ('owners', 'OWNER Startup pid=120 uid=1000', 'OWNER Startup pid=120 uid=0'),
+                ('owners', 'outer=270 ', 'outer=1 '), ('owners', 'parent=160', 'parent=1'),
+                ('owners', 'inner=120', 'inner=121'), ('owners', 'libgstpulse.so=1', 'libgstpulse.so=0'),
+                ('owners', 'UP end=player', 'UP end=player\nUP end=player'),
+                ('fifo', 'reader=130 pipe=1', 'reader=130 pipe=0'),
+                ('fifo', 'outer=280', 'outer=270'), ('fifo', 'inner=130', 'inner=120'),
+                ('fifo', 'OWNER StartupFifo pid=130 uid=0', 'OWNER StartupFifo pid=130 uid=1000'),
+                ('fifo', 'start-celluid start/running', 'start-celluid start/post-start'),
+                ('fifo', 'UP control=session rc=0', 'UP control=session rc=0\nxsession/celluid stop/waiting'),
+                ('pidfd', 'status=0 signal=0', 'status=-1 signal=0'),
+                ('pidfd', 'status=0 signal=0', 'status=0 signal=9'),
+                ('pidfd', 'MPI finished', 'MPI reaped=1\nMPI finished'),
+                ('pidfd', 'mprogressindicator stop/waiting', 'mprogressindicator start/running, process 120'),
+                ('pidfd', 'UP owner=final job=xsession/celluid outer=290',
+                 'UP owner=final job=xsession/celluid outer=291'),
+                ('pipeline', 'MPI bus_return=1', 'MPI bus_return=2'),
+                ('pipeline', 'MPI bus_return=1', 'MPI bus_return=1\nMPI bus_return=1'),
+                ('pipeline', 'eos=1 errors=0', 'eos=1 errors=1'),
+                ('pipeline', 'MPI stop=1', 'MPI animation=1\nMPI stop=1'),
+                ('pipeline', 'MPI stop=1', 'FIFO VIDEO_END=130 player=120\nMPI stop=1'),
+                ('scanout', 'movie=101', 'movie=100'), ('scanout', 'gap=48', 'gap=126'),
+                ('scanout', 'changes=96', 'changes=94'), ('scanout', 'shown=1', 'shown=0'),
+                ('scanout', 'frame=1 ms=0', 'frame=1 ms=126'),
+                ('scanout', 'hash=2334345223', 'hash=2334345224'),
+                ('scanout', 'GPU completed=220', 'GPU completed=219'),
+                ('window', 'phase=early', 'phase=session'), ('window', 'entered=16000', 'entered=24000'),
+                ('window', 'root=1', 'root=0'), ('window', 'allowed=1', 'allowed=0'),
+                ('window', 'stamp=23000', 'stamp=22999'), ('window', 'deadline=30000', 'deadline=30001'),
+                ('window', 'check=30001', 'check=40001'), ('window', 'check=30001', 'check=30000'),
+                ('desktop', 'MODE desktop=ready', 'Home timeout\nMODE desktop=ready'),
+                ('desktop', 'EXIT bridge=0', 'EXIT bridge=11'),
+                ('audio', 'interrupted=0', 'interrupted=1'),
+                ('audio', 'AUDIO pcm=', 'AUDIO movie_error=1\nAUDIO pcm=')]:
+            with self.subTest(component=name, field=old, mutation=new):
+                bad = text.replace(old, new, 1)
+                self.assertNotEqual(bad, text)
+                report = startup.inspect_overlay_animation(bad)
+                self.assertFalse(report[name])
+                self.assertIn(name, report['issues'])
+                if name == 'audio':
+                    self.assertRaises(ValueError, startup.check_playback, bad)
+                else:
+                    self.assertFalse(report['desktop'])
+        for a, b in [('UP control=session rc=0', 'UP end=session'),
+                     ('MPI exit status=0 signal=0', 'MODE desktop=ready')]:
+            swapped = text.replace(a, '@').replace(b, a).replace('@', b)
+            self.assertFalse(startup.inspect_overlay_animation(swapped)['desktop'])
+
+    @unittest.skipIf(sys.platform == 'win32', 'requires Unix descriptors')
+    def test_overlay_audio_meter_consumes_real_log_in_chunks_and_rejects_replacement(self):
+        sound = (Path(toolchain.SRC)/'sound.h').read_text()
+        start = sound.index('struct audio_progress {')
+        abi = sound[start:sound.index('\n#endif', start)].replace('"/tmp/', '"')
+        code = r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static int metadata(int rc, struct stat *st) {
+    if (!rc) st->st_uid = st->st_gid = 0; /* Root in the RAM image. */
+    return rc;
+}
+#define fstat(fd, st) metadata(fstat(fd, st), st)
+#define lstat(path, st) metadata(lstat(path, st), st)
+''' + abi + r'''
+int main(void) {
+    umask(0077);
+    struct audio_progress progress = {0};
+    FILE *log = fopen("mpi.log", "w");
+    assert(log);
+    for (int i = 0; i < 4096; ++i)
+        fputs("padding\n", log);
+    fputs("MPI upload=1 time=3 hash=45\nMPI eos=1\nMPI bus_", log);
+    assert(!fflush(log));
+    for (int i = 1; i <= 5; ++i) {
+        struct audio_update u = movie_audio(&progress);
+        assert(u.playing && !u.tested && !u.report_error);
+        if (i < 5) assert(progress.offset == 8192u*i);
+    }
+    struct audio_progress replaced = progress;
+    fputs("return=1\n", log);
+    assert(!fclose(log));
+    struct audio_update u = movie_audio(&progress);
+    assert(!u.playing && u.tested && !u.report_error && access("mpi-done", F_OK));
+    assert(!rename("mpi.log", "saved"));
+    log = fopen("mpi.log", "w");
+    assert(log);
+    for (int i = 0; i < 4096; ++i)
+        fputs("padding\n", log);
+    fputs("MPI upload=1 time=3 hash=45\nMPI eos=1\nMPI bus_return=1\n", log);
+    assert(!fclose(log));
+    u = movie_audio(&replaced);
+    assert(u.playing && !u.tested && u.report_error);
+    assert(!symlink("mpi.log", "mpi-done"));
+    u = movie_audio(&replaced);
+    assert(u.playing && !u.tested && !u.report_error);
+    assert(!unlink("mpi-done") && !close(open("mpi-done", O_CREAT|O_EXCL|O_WRONLY, 0600)));
+    u = movie_audio(&replaced);
+    assert(!u.playing && u.tested && !u.report_error && replaced.failed);
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'meter'
+            archive = toolchain.rust_library(Path(tmp), 'upstart', target=None, overlay=True, setup=True)
+            gc = '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-x', 'none', gc,
+                            archive, '-o', exe], input=code, text=True, check=True)
+            subprocess.run([exe], cwd=tmp, check=True, timeout=5)
+
+    @unittest.skipIf(sys.platform == 'win32', 'requires Unix descriptor and file mode APIs')
+    def test_overlay_player_observer_uses_pinned_process_and_owned_logs(self):
+        source = (Path(toolchain.SRC)/'startup_session.h').read_text()
+        start = source.index('struct mpi_pidfd_info {')
+        binding = source[start:source.index('#elif defined(PR13_UPSTART)', start)]
+        # Inject poll and Linux PIDFD_GET_INFO results into the real binding.
+        # Rust tests independently exercise the wait-status decoder.
+        code = r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static int mpi_handle, mpi_pid, events, response, reads, recorded;
+static int observe(struct pollfd *p, int count, int timeout) {
+    assert(p->fd == mpi_handle && count == 1 && !timeout && p->events == POLLIN);
+    p->revents = events;
+    return events != 0;
+}
+static int metadata(int fd, unsigned long command, void *buf) {
+    assert(fd == mpi_handle && command == _IOWR(0xff, 11, char[64]));
+    assert(*(uint64_t *)buf == 8);
+    ++reads;
+    if (response < 0) return -1;
+    if (!response) *(uint64_t *)buf = 0;
+    int status = 9 << 8;
+    memcpy((char *)buf + 60, &status, 4);
+    return 0;
+}
+static void say(const char *format, int code, int signal) {
+    assert(!strcmp(format, "MPI exit status=%d signal=%d\n") && !signal);
+    recorded = code;
+}
+#define poll observe
+#define ioctl metadata
+''' + binding + r'''
+struct mpi_exit up_mpi_exit(int raw) { return (struct mpi_exit){raw, 0}; }
+int main(void) {
+    for (response = -1; response <= 1; ++response) {
+        int saved = mpi_handle = dup(STDERR_FILENO);
+        assert(saved >= 0);
+        mpi_pid = 34;
+        reads = events = 0;
+        assert(!indicator_gone() && mpi_pid == 34 && mpi_handle == saved);
+        events = POLLERR;
+        assert(!indicator_gone() && !reads);
+        events = POLLIN | POLLHUP;
+        recorded = -2;
+        assert(indicator_gone() && reads == 1 && recorded == (response > 0 ? 9 << 8 : -1));
+        assert(mpi_pid == -1 && mpi_handle == -1 && fcntl(saved, F_GETFD) < 0 && errno == EBADF);
+    }
+    struct stat st;
+    int fd = open("log", O_CREAT | O_EXCL | O_WRONLY, 0600);
+    assert(fd >= 0 && !close(fd));
+    fd = up_owned_log("log", getuid(), &st);
+    assert(fd >= 0 && !close(fd));
+    assert(up_owned_log("log", getuid()+1, &st) < 0);
+    assert(!symlink("log", "alias") && up_owned_log("alias", getuid(), &st) < 0);
+    assert(!mkfifo("fifo", 0600) && up_owned_log("fifo", getuid(), &st) < 0);
+    assert(!chmod("log", 0620) && up_owned_log("log", getuid(), &st) < 0);
+    assert(!chmod("log", 0600) && !link("log", "copy") && up_owned_log("log", getuid(), &st) < 0);
+}
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder)/'observe'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', exe],
+                           input=code, text=True, check=True)
+            subprocess.run([exe], cwd=folder, check=True, timeout=5)
+
+    def test_overlay_observes_the_player_without_legacy_stop_or_success_receipts(self):
+        source = (Path(toolchain.SRC)/'startup_session.h').read_text()
+        def preprocess(flags):
+            return subprocess.check_output(['cc', '-E', '-P', '-x', 'c', '-DPR13_UPSTART',
+                                            '-DFAJITA_LINUX_739', *flags, '-'],
+                                           input=source, text=True)
+        overlay = preprocess(['-DPR13_OVERLAY'])
+        legacy = preprocess([])
+        for value in ('SYS_pidfd_send_signal', '/run/mpi-result', '/run/up-video', 'MPI animation=',
+                      'MPI reaped=', 'AUDIO arm32=0'):
+            self.assertIn(value, legacy)
+            self.assertNotIn(value, overlay)
+        self.assertIn('if (!indicator_gone())', overlay)
+        self.assertIn('"/tmp/mpi-done"', overlay)
+        self.assertIn('MPI wave_frame=#', overlay)
+
+    @unittest.skipIf(sys.platform == 'win32', 'requires Unix descriptor and file mode APIs')
+    def test_cell_wait_uses_pinned_handoff_and_private_timestamp(self):
+        def binding(name, signature):
+            src = (Path(toolchain.SRC)/name).read_text()
+            start = src.index(signature)
+            code = src[start:src.index('\n#endif', start)]
+            self.assertEqual(code.count('"/run/pr13/cell-wait"'), 1)
+            return code.replace('"/run/pr13/cell-wait"', '"stamp"')
+
+        writer = binding('startup_session.h', 'void up_mpi_cell_wait(')
+        reader = binding('bridge.c', 'static void report_cell_wait(')
+        log = (Path(toolchain.SRC)/'compositor_log.h').read_text()
+        log = log[log.index('static int gl_log_matches('):log.index('static int gl_diagnostic(')]
+        panel = (Path(toolchain.SRC)/'panel_report.h').read_text()
+        match, = [s.strip().removesuffix(' ||') for s in panel.splitlines()
+                  if 'gl_log_matches(buf, "CELL_WAIT ' in s]
+        code = r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static int mpi_reader = 32, mpi_pid = 31, mpi_handle = 42;
+static int result, owner, clock_ms = 15500;
+static char buf[256];
+static const char *reported;
+static int ms(void) { return clock_ms; }
+static long msec(void) { return 21003; }
+static void say(const char *fmt, const char *message, long stamp, const char *phase, long entry, long checked) {
+    assert(!strcmp(fmt, "MPI cell-wait=%s recorded=%ld phase=%s entered=%ld checked=%ld\n"));
+    assert(!strcmp(phase, "early") && entry == 13900 && checked == clock_ms);
+    assert(stamp == (strcmp(message, "observed") ? 0 : clock_ms));
+    reported = message;
+}
+static int observe(struct pollfd *p, int n, int ms) {
+    assert(p->fd == 42 && p->events == POLLIN && n == 1 && ms == 0);
+    return result;
+}
+static int metadata(int fd, struct stat *st) {
+    if (fstat(fd, st)) return -1;
+    st->st_uid = owner;
+    return 0;
+}
+#define poll observe
+#define fstat metadata
+#define printf(...) snprintf(buf, sizeof buf, __VA_ARGS__)
+''' + writer + reader + log + 'static int accepted(void) { return ' + match + '; }\n' + r'''
+#define up_mpi_cell_wait(reader, player, error) up_mpi_cell_wait((reader), (player), (error), "early", 13900)
+int main(void) {
+    up_mpi_cell_wait(32, 31, "launcher");
+    assert(!strcmp(reported, "launcher") && observed_cell_wait() == -ENOENT);
+    report_cell_wait(1000, 21000, observed_cell_wait(), 0);
+    assert(accepted() && strstr(buf, "check=21003 stamp=-") && strstr(buf, " allowed=0\n"));
+    buf[strlen(buf)-1] = 0;
+    assert(!accepted());
+    strcat(buf, " private\n");
+    assert(!accepted());
+    up_mpi_cell_wait(27, 31, NULL);
+    assert(!strcmp(reported, "handoff"));
+    up_mpi_cell_wait(32, 30, NULL);
+    assert(!strcmp(reported, "handoff"));
+    mpi_handle = -1;
+    up_mpi_cell_wait(32, 31, NULL);
+    assert(!strcmp(reported, "handoff"));
+    mpi_handle = 42;
+    for (result = -1; result <= 1; result += 2) {
+        up_mpi_cell_wait(32, 31, NULL);
+        assert(!strcmp(reported, "handoff") && observed_cell_wait() == -ENOENT);
+    }
+    result = 0;
+    up_mpi_cell_wait(32, 31, NULL);
+    assert(!strcmp(reported, "observed") && observed_cell_wait() == 15500);
+    report_cell_wait(1000, 21000, observed_cell_wait(), 1);
+    assert(accepted() && strstr(buf, "stamp=15500 root=") && strstr(buf, " allowed=1\n"));
+    clock_ms = 28000;
+    up_mpi_cell_wait(32, 31, NULL);
+    assert(!strcmp(reported, "record") && observed_cell_wait() == 15500);
+    owner = 1000;
+    assert(observed_cell_wait() == -EBADMSG);
+    owner = 0;
+    assert(!chmod("stamp", 0620) && observed_cell_wait() == -EBADMSG);
+    assert(!chmod("stamp", 0600) && !link("stamp", "other") && observed_cell_wait() == -EBADMSG);
+    assert(!unlink("other") && !truncate("stamp", 2) && observed_cell_wait() == -EBADMSG);
+    assert(!unlink("stamp") && !mkfifo("stamp", 0600) && observed_cell_wait() == -EBADMSG);
+    assert(!unlink("stamp") && !symlink("other", "stamp") && observed_cell_wait() == -ELOOP);
+    up_mpi_cell_wait(32, 31, NULL);
+    assert(!strcmp(reported, "record") && access("other", F_OK));
+}
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder)/'wait'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', exe],
+                           input=code, text=True, check=True)
+            subprocess.run([exe], cwd=folder, check=True, timeout=5)
+
     def test_only_original_audio_packets(self):
         frames = chunk(b'00dc', b'video01wb') + chunk(b'01wb', b'one') + chunk(b'01wb', b'two')
         stream = chunk(b'LIST', b'movi'+frames)

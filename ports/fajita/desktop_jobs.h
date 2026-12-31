@@ -3,6 +3,7 @@
  * descriptors once per verified process over a root-only socket in /run. */
 extern int up_channels(int);
 extern int up_client(int, unsigned char, int, unsigned, unsigned);
+extern int up_graphics_init(const char *);
 /* A listener per role allows the original --no-wait player and the theme
  * process to connect in either order without exchanging descriptors. */
 static int jobs_socket[UP_COUNT];
@@ -34,6 +35,24 @@ static int jobs_poll(int fd) {
     struct pollfd event = {.fd = fd, .events = POLLIN};
     return poll(&event, 1, 6000) == 1 && (event.revents & POLLIN);
 }
+
+#ifdef PR13_OVERLAY
+/* The guest shares /tmp with the worker. Retail post-stop can already
+ * have rotated the X log, so keep the server's separate stderr as well. */
+size_t up_job_tail(const char *path, unsigned uid, unsigned char *data, size_t size) {
+    struct stat st;
+    int fd = up_owned_log(path, uid, &st);
+    if (fd < 0)
+        return 0;
+    ssize_t n = pread(fd, data, size, st.st_size > (off_t)size ? st.st_size - (off_t)size : 0);
+    close(fd);
+    return n > 0 ? (size_t)n : 0;
+}
+
+void up_xorg_report(const char *errors, const char *log, int status, int signal) {
+    say("DESK xorg stderr=%s log=%s status=%d signal=%d\n", errors, log, status, signal);
+}
+#endif
 
 /* The caller owns every sent fd. A receiver keeps its CLOEXEC copies
  * only until the ordinary board ABI duplicates them into the retail task. */
@@ -74,8 +93,17 @@ static int jobs_attach(int client, int slot, int *fds) {
         !up_client(slot, request, peer.pid, peer.uid, peer.gid))
         return 0;
     snprintf(path, sizeof path, "/proc/%d/exe", peer.pid);
-    if (readlink(path, exe, sizeof exe-1) <= 0 || strcmp(exe, "/init"))
+    ssize_t length = readlink(path, exe, sizeof exe-1);
+    if (length <= 0 || length >= (ssize_t)sizeof exe-1 || !up_graphics_init(exe))
         return 0;
+#ifdef PR13_OVERLAY
+    /* The guest's /init is a file bind. Verify both the peer's root and
+     * the executable behind the procfs link before passing descriptors. */
+    struct stat running, adapter;
+    if (!up_guest_root(AT_FDCWD, peer.pid) || stat(path, &running) || stat("/init", &adapter) ||
+        running.st_dev != adapter.st_dev || running.st_ino != adapter.st_ino)
+        return 0;
+#endif
     /* The job namespace has no writable cgroup tree. Assign the waiting
      * client in the board namespace before it starts any renderer threads. */
     const char *group = boost_group(up_programs[slot]);
@@ -251,6 +279,11 @@ static int jobs_exec(int slot, const char *path, int prestart, int boot_mode) {
         raster_fd = fds[3];
         pass_screen_fds(path);
         execl(path, path, ":0", "-dpi", "254", "+bs", "-noreset", "-nocursor",
+#ifdef PR13_OVERLAY
+              /* Retail xomap uses the shared RAM path. Its guest /var/log
+               * belongs to root and this server already runs as user. */
+              "-logfile", "/tmp/Xorg.0.log",
+#endif
               "-fp", "built-ins", "-sigstop", (char *)NULL);
         break;
     case UP_PLAYER:

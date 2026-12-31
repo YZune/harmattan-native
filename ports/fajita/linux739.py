@@ -122,11 +122,14 @@ def _default_selection(args):
 
 
 def ram_desktop(args):
-    """Ordinary paired desktop. Exclude diagnostic profiles and the ROM envelope."""
+    """Select configured RAM desktops, including the offline OverlayFS guest."""
+    layer = bool(getattr(args, 'pr13_layer', None))
+    overlay = bool(getattr(args, 'pr13_overlay', False))
     return (bool(args.mcompositor and args.hardware and args.panel_usb) and
+            layer == overlay and (not overlay or args.offline) and
             not any(getattr(args, key, None) for key in NON_DESKTOP_OPTIONS | {
                 'resident', 'standalone_a', 'storage_survey', 'boot_audit', 'userdata_check',
-                'install_plan', 'rescue_copy', 'rehearse_rom', 'pr13_layer', 'pr13_overlay', 'pr13_media', 'camera',
+                'install_plan', 'rescue_copy', 'rehearse_rom', 'pr13_media', 'camera',
                 'wcn_settings_check', 'wcn_web', 'pr13_graphics_recovery', 'pr13_policy_recovery'}))
 
 
@@ -247,6 +250,12 @@ def _check_build_args(args):
 
     require(not get('offline') or not (get('wcn_739') or get('wcn_web') or get('wcn_interactive')),
             'wireless options on an offline desktop')
+    require(not get('overlay_module') or get('pr13_overlay'), '--overlay-module requires --pr13-overlay')
+    if get('pr13_overlay'):
+        require(get('pr13_layer'), '--pr13-overlay requires --pr13-layer')
+        require(get('offline') and ram_desktop(args) and not get('pr13_bluetooth') and
+                get('pr13_setup') in (None, 'configured'),
+                '--pr13-overlay requires a dedicated --offline configured RAM panel')
     if get('wcn_interactive'):
         require(get('wcn_739') == 'station' and not (get('wcn_web') or get('startup_sound')),
                 'interactive WLAN requires the settings-capable desktop')
@@ -327,6 +336,9 @@ def storage_board(meta):
 def check_mode(meta, pins):
     """Apply the same release and strict 7.3.9 whitelist on both sides of the image."""
     release = release_of(meta)
+    if 'pr13_overlay' in meta:
+        require(release == RELEASE and 'upstart' in meta and 'pr13_layer' in meta,
+                'OverlayFS requires a 7.3.9 PR1.3 layer with Upstart')
     if 'pr13_local_actions' in meta or meta.get('probe') == 'local_actions':
         require(meta.get('pr13_local_actions') is True and meta.get('pr13_media') is True,
                 'local actions require the configured content actions')

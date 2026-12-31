@@ -284,10 +284,7 @@ def assemble(args, stack):
     layer = getattr(args, 'pr13_layer', None)
     overlay = getattr(args, 'pr13_overlay', False)
     overlay_module = getattr(args, 'overlay_module', None)
-    require(not overlay or layer, '--pr13-overlay requires --pr13-layer')
-    require(not overlay_module or overlay, '--overlay-module requires --pr13-overlay')
     require(not getattr(args, 'pr13_media', False) or layer, '--pr13-media requires --pr13-layer')
-    require(not (overlay and getattr(args, 'pr13_media', False)), '--pr13-overlay already includes all retail media files')
     case = retail_ui.replay_case(vars(args), arguments=True)
     core_replay = (not (power_check or performance or resident_mode) and (ui_check or probe is not None)
                    and case in retail_ui.CONFIGURED_REPLAYS and not layer)
@@ -295,7 +292,8 @@ def assemble(args, stack):
     system_desktop = linux739.ram_desktop(args) or resident_mode or core_replay
     offline = system_desktop and not wcn
     daily = wcn == 'daily'
-    packed_actions = offline or daily
+    # The merged guest already has every original action and activation file.
+    packed_actions = (offline or daily) and not overlay
     wireless = (system_desktop and interactive) or daily
     boot_jobs = boot_jobs or offline or wireless
     if offline or daily:
@@ -333,10 +331,11 @@ def assemble(args, stack):
             probe not in (None, 'media'), wcn, getattr(args, 'camera', None), getattr(args, 'install_plan', None))),
             '--pr13-layer needs an isolated offline RAM desktop')
         if overlay:
-            overlay_module = overlay_module or Path(bundle).parent/'overlay.ko'
+            overlay_module = overlay_module or bundle.parent/'overlay.ko'
             require(overlay_module.is_file(),
                     'Build the matching kernel with --overlay. Keep overlay.ko beside bundle/ '
                     'or pass --overlay-module PATH')
+            packages.overlay_module(overlay_module)
     camera = getattr(args, 'camera', None)
     require(probe != 'camera' or camera, 'camera diagnostic requires --camera DIR')
     if camera:
@@ -711,7 +710,7 @@ def assemble(args, stack):
                 connectivity.install_control(tree, bundle.parent/'obj')
             xsession.select(retail)
             if boot_jobs:
-                upstart.select(retail, networks=bool(bt_modules), setup=setup, wireless=wireless)
+                upstart.select(retail, networks=bool(bt_modules), setup=setup, wireless=wireless, overlay=overlay)
                 if not wireless:
                     wcn_station.select_offline_radios(retail)
             checks = probe_groups.members(probe)
@@ -784,7 +783,8 @@ def assemble(args, stack):
             desktop.install(tree, music=apps_check)
             if boot_jobs:
                 upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True, fifo=True, cell=boot_jobs, hal=boot_jobs, wireless=wireless,
-                                modem=wcn == 'online' or daily, networks=bool(bt_modules), bluetooth=bluetooth, setup=setup)
+                                modem=wcn == 'online' or daily, networks=bool(bt_modules), bluetooth=bluetooth,
+                                setup=setup, overlay=overlay)
                 if packed_actions:
                     init_flags = (*init_flags, upstart.messaging_standby(tree, setup))
             if probe == 'media':
@@ -803,8 +803,10 @@ def assemble(args, stack):
             reference = appgles.stage_reference(tree, comparison, args.rootfs)
         if layer:
             if overlay:
+                upstart.check_overlay_targets(retail)
                 layer_info, overlay_info = pr13_layer.stage_overlay(
                     layer, out, tree, retail, overlay_module=overlay_module, offline=bool(args.offline))
+                upstart.verify_overlay_bindings(tree)
             else:
                 layer_info = pr13_layer.stage(layer, out, tree)
                 if media:
@@ -852,7 +854,7 @@ def assemble(args, stack):
                                 bool(args.hardware),
                                 resident=resident_mode, desktop=retail_mode, haptics=haptics,
                                 bt_stack=bool(bt_modules), bluetooth=bluetooth, nl80211=probe == 'wlancond',
-                                daily_board=getattr(args, 'daily_board', False))
+                                daily_board=getattr(args, 'daily_board', False), overlay=overlay)
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check,
                     companion_id=companion_id, web=web, settings_check=settings_check)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
@@ -1010,7 +1012,7 @@ def main(argv=None):
     parser.add_argument('--pr13-layer', type=Path, metavar='FILE',
                         help='mount a private, read-only PR1.3 retail image in offline RAM only')
     parser.add_argument('--pr13-overlay', action='store_true',
-                        help='mount the PR1.3 layer as a subtractive OverlayFS guest root with whiteouts')
+                        help='boot configured PR1.3 Upstart on --pr13-layer with OverlayFS (--offline RAM panel only)')
     parser.add_argument('--overlay-module', type=Path, metavar='KO',
                         help='overlay.ko built by build_linux739.py --overlay (default beside kernel bundle)')
     parser.add_argument('--camera', type=Path, metavar='DIR', help='pinned IMX519 modules for offline RAM')

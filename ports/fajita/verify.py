@@ -309,7 +309,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                             live_display=meta.get('live_session', {}).get('mode') == 'display',
                             panel_driver=meta.get('panel_driver', False), haptics=retail_ui.feedback.enabled(meta),
                             nl80211=meta.get('probe') == 'wlancond', bt_stack=bt_stack, bluetooth=bluetooth,
-                            daily_board=daily_board)
+                            daily_board=daily_board, overlay='pr13_overlay' in meta)
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     resources = meta.get('system_files')
     game = meta.get('angry_birds', False)
@@ -335,6 +335,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         for name in first_use.LATE:
             tree.file(name, late[name], 0o755)
     upstart.verify(tree, meta)
+    if 'pr13_overlay' in meta:
+        upstart.verify_overlay_bindings(tree, late)
     for name in (*angrybirds.LATE, *retail_ui.RESIDENT_LATE, CHINESE_IME):
         if name in late:
             tree.file(name, late[name], 0o755)
@@ -567,6 +569,9 @@ def compare_retail(meta, rootfs):
     digests = read_originals(rootfs, requests, hashes=True)
     for (name, info), digest in zip(rows, digests, strict=True):
         require(digest == info['sha256'], 'factory contents mismatch '+name)
+    if 'pr13_overlay' in meta:
+        import pr13_layer
+        pr13_layer.verify_original(rootfs, meta)
     return len(rows)
 
 
@@ -1424,7 +1429,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             text, meta['mode'] == 'ui-check', recovery=meta.get('upstart') in upstart.GRAPHICS_RECOVERY)
         result['retail_ui']['launcher'] = launcher.check_runtime(text, meta)
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
-        result['retail_ui']['audio'] = retail_ui.pulse_service.check_runtime(text)
+        result['retail_ui']['audio'] = retail_ui.pulse_service.check_runtime(text, overlay='pr13_overlay' in meta)
         result['retail_ui']['audio']['startup_frames'] = startup_audio.check_playback(text)
         if release == linux739.RELEASE:
             if meta['mode'] == 'ui-check' and not meta['hardware'].get('resident'):
@@ -1443,6 +1448,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         haptics = retail_ui.feedback.enabled(meta)
         result['retail_ui']['buses'] = message_bus.check_runtime(
             text, sound=upstart.supervised_audio(meta), haptics=haptics, fresh=meta.get('pr13_setup') == 'fresh',
+            overlay='pr13_overlay' in meta,
             activation=upstart.session_activation(meta), desktop_replay=bool(meta.get('desktop_check')))
         if upstart_info is not None:
             result['retail_ui']['upstart'] = upstart_info
@@ -1453,6 +1459,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         if haptics:
             result['retail_ui']['feedback'] = retail_ui.feedback.check_runtime(
                 text, sound=upstart.supervised_audio(meta), manual=meta.get('feedback_test', False), desktop=meta.get('feedback', False),
+                overlay='pr13_overlay' in meta,
                 upstart_owner=upstart_info['feedback_owner'] if upstart_info is not None else None)
         result['retail_ui']['sensors'] = sensors.check_runtime(
             text, lock_probe='lock' in probe_groups.interactions(meta.get('probe')))

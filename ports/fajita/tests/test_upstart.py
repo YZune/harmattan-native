@@ -479,6 +479,49 @@ class FirstUse(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 board.check_mode(valid | change)
 
+    def test_overlay_preserves_retail_activation_and_seeds_the_merged_root(self):
+        from unittest.mock import patch
+        valid = dict(mode='panel', upstart='networks', pr13_setup='configured', feedback=True,
+                     kernel_release=meta()['kernel_release'], hardware=meta()['hardware'],
+                     pr13_layer={}, pr13_overlay=dict(offline=True))
+        board.check_mode(valid)
+        for change in (dict(upstart='hal'), dict(pr13_setup='tutorial'), dict(pr13_overlay=None),
+                       dict(pr13_overlay=dict(offline=False)), dict(pr13_layer=None), dict(pr13_layer=dict(media=[])),
+                       dict(pr13_media=True), dict(pr13_local_actions=True), dict(probe='media', mode='ui-check'),
+                       dict(hardware=valid['hardware'] | dict(resident=True)),
+                       dict(hardware=valid['hardware'] | dict(wcn739='daily'))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                board.check_mode(valid | change)
+
+        tree = Tree()
+        with patch.object(board, 'projection', side_effect=AssertionError('legacy job projection')):
+            board.install(tree, setup='configured', networks=True, overlay=True)
+        self.assertFalse({board.PRESTART_RAM, board.BROWSER_RAM, board.MESSAGING_RAM}.intersection(tree.rows))
+        self.assertFalse(any(path.startswith('etc/board-') for path in tree.rows))
+        for path, data in board.setup_files('configured').items():
+            self.assertEqual(tree.resolve('pr13-board/'+path), data)
+        init = b'/run/pr13/merged\0/modules/overlay.ko\0'
+        tree.file('init', init)
+        shim = 'pr13-board/usr/bin/aegis-exec'
+        tree.file(shim, b'\x7fELF\x01', 0o755)
+        board.verify_overlay(tree, True)
+        for path in ('etc/board-init.conf', board.ROOT+'dbus.conf'):
+            with self.subTest(path=path), patch.dict(tree.rows, {path: tree.rows['init']}), self.assertRaises(ValueError):
+                board.verify_overlay(tree, True)
+        with self.assertRaises(ValueError):
+            board.verify_overlay(tree, False)
+        for path in (shim, 'pr13-board/'+board.ACCEPTED):
+            item = tree.rows.pop(path)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                board.verify_overlay(tree, True)
+            tree.rows[path] = item
+        for data in (b'/modules/overlay.ko\0', b'/run/pr13/merged\0',
+                     init+b'/etc/board-jobs\0', init+b'/etc/board-init.conf\0'):
+            del tree.rows['init']
+            tree.file('init', data)
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                board.verify_overlay(tree, True)
+
     def test_configured_replay_excludes_other_probes_and_power(self):
         import retail_ui
         base = dict(upstart='networks', pr13_setup='configured', trace_version=2, mode='ui-check',
@@ -624,7 +667,7 @@ class FirstUse(unittest.TestCase):
         import re
         from core.pr13.first_use import APPLICATIONS, FEED
 
-        def read(text, branch='configured', acl_pid=None):
+        def read(text, branch='configured', acl_pid=None, overlay=False):
             def once(prefix, pattern):
                 lines = re.findall('^'+re.escape(prefix)+r'(.*)$', text, re.M)
                 match = len(lines) == 1 and re.fullmatch(pattern, lines[0])
@@ -636,7 +679,7 @@ class FirstUse(unittest.TestCase):
                 return dict(Sync=80, Dialogs=120, Mission=130, MissionACL=acl_pid, Wizard=66, ApplicationLife=125,
                             MissionLauncher=82)[name]
             return board.setup_receipt(text, branch, {FEED: (160, 83)}, process, once,
-                                       mission_acl=acl_pid is not None)
+                                       mission_acl=acl_pid is not None, overlay=overlay)
 
         def sample(fresh):
             peers = {'com.nokia.icd_ui': 120, 'com.nokia.mstartup': 0, 'com.meego.msyncd': 80,
@@ -665,6 +708,12 @@ class FirstUse(unittest.TestCase):
 
         configured, fresh = sample(False), sample(True)
         self.assertTrue(read(configured)['completed'])
+        merged = configured.replace('libc.so.6=1', board.OVERLAY_FIFO_LIBC+'=1')
+        self.assertEqual(read(merged, overlay=True), read(configured))
+        for sample_text, overlay in ((configured, True), (merged, False),
+                                     (merged.replace(board.OVERLAY_FIFO_LIBC+'=1', board.OVERLAY_FIFO_LIBC+'=0', 1), True)):
+            with self.assertRaisesRegex(ValueError, 'Invoker'):
+                read(sample_text, overlay=overlay)
         self.assertTrue(read(configured, acl_pid=130)['completed'])
         with self.assertRaisesRegex(ValueError, 'adapter owner'):
             read(configured, acl_pid=131)
@@ -1352,6 +1401,8 @@ class Upstart(unittest.TestCase):
             binary = Path(folder)/'roles'
             for crate, flags in [('upstart/lib.rs', []), ('upstart/lib.rs', ['--cfg', 'pr13_wireless']),
                                  ('upstart/lib.rs', ['--cfg', 'pr13_networks', '--cfg', 'pr13_setup']),
+                                 ('upstart/lib.rs', ['--cfg', 'pr13_networks', '--cfg', 'pr13_setup',
+                                                    '--cfg', 'pr13_overlay']),
                                  ('upstart/lib.rs', ['--cfg', 'pr13_networks', '--cfg', 'daily']),
                                  ('player_pcm/lib.rs', []), ('qmkeys/lib.rs', []), ('uim/lib.rs', []), ('memnotify.rs', [])]:
                 subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test', *flags,
@@ -1487,6 +1538,29 @@ class Upstart(unittest.TestCase):
             with self.assertRaises(ValueError):
                 board.receipt(text.replace(board.DIALOGS_READY+' stop/waiting', 'icd2 start/running'), candidate)
 
+    def test_overlay_fifo_evidence_still_requires_the_reader_and_mapping(self):
+        candidate = dict(mode='panel', upstart='networks', pr13_setup='configured', feedback=True,
+                         kernel_release=meta()['kernel_release'], hardware=meta()['hardware'],
+                         pr13_layer={}, pr13_overlay=dict(offline=True),
+                         entries=dict.fromkeys((*stock.TRACKER_STOP_INPUTS, 'pr13-board/etc/init/xsession/dbus.conf')))
+        text = example(False, system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True,
+                       cell=True, hal=True, haptics=True, media=False)+'SETUP marker=0\n'
+        for role, path in board.OVERLAY_EARLY.items():
+            old = '/bin/dbus-daemon' if role.endswith('Bus') and role != 'UpstartBus' else path[len(board.OVERLAY_ROOT):]
+            text = text.replace(f'PROCESS {role} {old} ', f'PROCESS {role} {path} ')
+        text = text.replace('OWNER SystemBus pid=7 uid=1000 gid=1000', 'OWNER SystemBus pid=7 uid=30007 gid=30015')
+        # This HAL-only fixture ends before the network group.
+        with self.assertRaisesRegex(ValueError, 'PROCESS StartupFifo'):
+            board.receipt(text, candidate)
+        text = text.replace('libc.so.6=1', board.OVERLAY_FIFO_LIBC+'=1')
+        with self.assertRaisesRegex(ValueError, 'PROCESS BlueZ'):
+            board.receipt(text, candidate)
+        for old, bad in ((board.OVERLAY_FIFO_LIBC+'=1', board.OVERLAY_FIFO_LIBC+'=0'),
+                         ('StartupFifo /bin/busybox', 'StartupFifo /bin/sh'),
+                         ('StartupFifo pid=17 uid=0', 'StartupFifo pid=17 uid=1000')):
+            with self.subTest(old=old), self.assertRaisesRegex(ValueError, 'StartupFifo'):
+                board.receipt(text.replace(old, bad), candidate)
+
     def test_fifo_lifecycle_and_handoff(self):
         options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True)
         tree = source(**options)
@@ -1503,6 +1577,8 @@ class Upstart(unittest.TestCase):
             result = board.receipt(text, candidate)
             self.assertEqual(len(result['services']), 28 if haptics else 25)
             self.assertEqual(result['jobs_stopped'], 43 if haptics else 40)
+            with self.assertRaisesRegex(ValueError, 'PROCESS StartupFifo'):
+                board.receipt(text.replace('libc.so.6=1', board.OVERLAY_FIFO_LIBC+'=1'), candidate)
             for noise in ('FIFO early=1', 'GALLERY watch=2 ms=42', 'EXIT GalleryWatch=0'):
                 with self.assertRaises(ValueError):
                     board.receipt(text+noise+'\n', candidate)

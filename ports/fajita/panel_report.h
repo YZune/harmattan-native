@@ -171,6 +171,9 @@ static void monitor_panel(long start) {
                 !strncmp(buf, "DRIVER_PAGE ", 12) || !strncmp(buf, "DRIVER_END ", 11) ||
 #endif
 #ifdef WITH_RETAIL_UI
+#if defined(PR13_OVERLAY) && defined(PR13_CELL_WAIT_MS)
+                gl_log_matches(buf, "CELL_WAIT start=# deadline=# check=# stamp=# root=# allowed=#") ||
+#endif
                 !strcmp(buf, "PANEL controls=ready\n") || !strcmp(buf, "MODE desktop=ready\n") ||
                 !strncmp(buf, "XORG release=", 13) || !strcmp(buf, "XORG concurrent_scanout=1\n") ||
                 !strncmp(buf, "WM ", 3) || !strncmp(buf, "LOCK ", 5) || !strncmp(buf, "STANDBY ", 8) ||

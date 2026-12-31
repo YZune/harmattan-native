@@ -297,6 +297,42 @@ static pid_t sound_peer(void) {
 }
 #endif
 
+#ifdef PR13_OVERLAY
+/* Opened exclusively by the desktop worker, passed to the retail player
+ * as stderr. This never runs on the PCM thread. A bad or replaced log
+ * leaves the gap monitor armed through the normal interruption limit. */
+struct audio_progress {
+    uint64_t device, inode, size, offset;
+    int movie, eos, returned, failed;
+};
+struct audio_update { int playing, tested, report_error; };
+extern struct audio_update up_mpi_audio(struct audio_progress *, uint64_t, uint64_t, uint64_t,
+                                       const unsigned char *, size_t, size_t, int);
+
+static int movie_owned(const struct stat *st) {
+    return S_ISREG(st->st_mode) && !st->st_uid && !st->st_gid &&
+           st->st_nlink == 1 && (st->st_mode & 07777) == 0600;
+}
+
+static struct audio_update movie_audio(struct audio_progress *progress) {
+    struct stat st = {0}, done;
+    int exited = !lstat("/tmp/mpi-done", &done) && movie_owned(&done) && !done.st_size;
+    unsigned char buf[8192], *data = NULL;
+    size_t count = 0;
+    int fd = progress->failed ? -1 : open("/tmp/mpi.log", O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd >= 0) {
+        if (!fstat(fd, &st) && movie_owned(&st) && st.st_size >= 0 && (uint64_t)st.st_size >= progress->offset) {
+            uint64_t remaining = st.st_size - progress->offset;
+            count = remaining < sizeof buf ? remaining : sizeof buf;
+            if (pread(fd, buf, count, progress->offset) == (ssize_t)count)
+                data = buf;
+        }
+        close(fd);
+    }
+    return up_mpi_audio(progress, st.st_dev, st.st_ino, st.st_size, data, count, sizeof buf, exited);
+}
+#endif
+
 static void audio_tick(long now, int card) {
     static int frames, drains;
 #ifdef APPS_CHECK
@@ -406,11 +442,23 @@ static void audio_tick(long now, int card) {
     /* The original movie owns its audio stream. Keep the gap monitor
      * armed until the player completes, including the quiet tail. */
     if (meter && !player && !client_tested) {
+#ifdef PR13_OVERLAY
+        static struct audio_progress progress;
+        if (meter->playing || !access("/tmp/mpi-playing", F_OK)) {
+            meter->playing = 1;
+            struct audio_update next = movie_audio(&progress);
+            meter->playing = next.playing;
+            client_tested = next.tested;
+            if (next.report_error)
+                dprintf(1, "AUDIO movie_error=1\n");
+        }
+#else
         meter->playing = !access("/tmp/mpi-playing", F_OK);
         if (!access("/tmp/mpi-done", F_OK)) {
             meter->playing = 0;
             client_tested = 1;
         }
+#endif
     }
 #endif
     int status;

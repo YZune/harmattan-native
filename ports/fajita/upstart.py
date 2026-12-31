@@ -30,6 +30,23 @@ HANDOFF = {
     'sensord': ('SensorService', '/usr/sbin/sensord'),
     **SERVICES,
 }
+# The locked rootfs has only /usr/bin/dbus-daemon. The historical RAM
+# projection copied it to /bin and launched both instances as the user.
+OVERLAY_BUSES = {
+    'dbus': ('SystemBus', '/usr/bin/dbus-daemon'),
+    'xsession/dbus': ('SessionBus', '/usr/bin/dbus-daemon'),
+}
+OVERLAY_ROOT = '/run/pr13/merged'
+# The retail loader follows /lib/libc.so.6. procfs reports its target,
+# unlike the historical RAM projection which copied the file by soname.
+OVERLAY_FIFO_LIBC = '/lib/libc-2.10.1.so'
+MESSAGEBUS = (30007, 30015)
+OVERLAY_EARLY = {
+    'Upstart': OVERLAY_ROOT+'/sbin/init',
+    'UpstartBus': OVERLAY_ROOT+'/sbin/init',
+    'GConf': OVERLAY_ROOT+SERVICES['gconfd'][1],
+    **{role: OVERLAY_ROOT+path for role, path in OVERLAY_BUSES.values()},
+}
 GRAPHICS = {
     'xomap': ('XServer', '/usr/bin/Xorg'),
     'xsession/mcompositor': ('Compositor', '/usr/bin/mcompositor'),
@@ -151,7 +168,7 @@ DEVICE_TRIGGER = 'start on started group-dsme and fajita-sensors-ready\nstop on 
 COMMON = 'console output\nenv PATH=/sbin:/usr/sbin:/usr/bin:/bin\n'
 
 
-def select(retail, *, hal=True, networks=False, setup=None, wireless=False):
+def select(retail, *, hal=True, networks=False, setup=None, wireless=False, overlay=False):
     if setup:
         from core.pr13 import first_use
         for path in original.TRACKER_STOP_INPUTS:
@@ -163,7 +180,7 @@ def select(retail, *, hal=True, networks=False, setup=None, wireless=False):
             require(retail.resolve('/'+name)[0] == '/bin/busybox', 'wrong boot applet '+name)
         for path, (source, _, _) in first_use.INPUTS.items():
             retail.include(source, path, executable=path in first_use.LATE)
-    retail.include('/'+original.FIFO, ROOT+FIFO_SCRIPT, executable=True)
+    retail.include('/'+original.FIFO, original.FIFO if overlay else ROOT+FIFO_SCRIPT, executable=True)
     if networks and wireless:
         for path in original.WLAN_INPUTS:
             retail.include('/'+path, executable=path == 'usr/bin/eapd')
@@ -179,7 +196,7 @@ def select(retail, *, hal=True, networks=False, setup=None, wireless=False):
         retail.include('/'+path, executable=path.startswith(('usr/bin/', 'usr/lib/')))
     for path in original.FIFO_INPUTS:
         retail.include('/'+path)
-    for path, (source, _) in EXECUTABLES.items():
+    for path, (source, _) in (original.EXECUTABLES if overlay else EXECUTABLES).items():
         retail.include('/'+source, path, executable=True)
     # Startup audio already selects the player, wave and welcome inputs.
     for path in original.INPUTS | original.SYSTEM_INPUTS | original.DESKTOP_INPUTS | original.SHELL_INPUTS | original.POLICY_INPUTS | original.OHM_INPUTS:
@@ -192,6 +209,13 @@ def select(retail, *, hal=True, networks=False, setup=None, wireless=False):
 def session_activation(meta):
     """Retained images with the old two manual launchers have neither job."""
     entries = meta.get('entries', {})
+    if 'pr13_overlay' in meta:
+        from pr13_layer import BOARD_DIR
+        require(meta.get('pr13_setup') == 'configured' and
+                all(path in entries for path in original.TRACKER_STOP_INPUTS) and
+                f'{BOARD_DIR}/etc/init/xsession/dbus.conf' in entries and
+                not any(path.startswith(ROOT) for path in entries), 'wrong OverlayFS session activation')
+        return True
     present = STARTUP_CONF in entries
     components = (*original.TRACKER_STOP_INPUTS, ROOT+original.TRACKER_STOP+'.conf',
                   ROOT+original.TRACKER_STOP+'.sh', ROOT+TRACKER_RESULT+'.conf')
@@ -1054,16 +1078,25 @@ def setup_files(setup):
     return files
 
 
-def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, wireless=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None):
+def install(tree, *, system=True, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, wireless=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None, overlay=False):
     # Resume points are inputs to the original checks in disposable RAM only.
     if setup:
         tree.directory('var/local')
-        tree.directory(ROOT+'apps')
+        if not overlay:
+            tree.directory(ROOT+'apps')
         for name in BOOT_APPLETS:
             tree.link(name, '/bin/busybox')
     for name, data in setup_files(setup).items():
         tree.file(name, data, 0o644)
-    if setup == 'configured':
+    if overlay:
+        # The merged guest has its own /var. Leave retail standby and D-Bus
+        # activation files intact and seed only the configured user state.
+        from pr13_layer import BOARD_DIR
+        require(setup == 'configured' and networks and not (wireless or bluetooth or modem),
+                'OverlayFS requires the configured offline desktop')
+        for name, data in setup_files(setup).items():
+            tree.file(f'{BOARD_DIR}/{name}', data)
+    elif setup == 'configured':
         tree.file(PRESTART_RAM, standby_entries(tree.resolve(PRESTART)))
         tree.file(BROWSER_RAM, browser_activation(tree.resolve(BROWSER)))
         if wireless and bluetooth:
@@ -1071,6 +1104,8 @@ def install(tree, *, system=True, desktop=False, shell=False, haptics=False, pol
             tree.file(MISSION_RAM, mission_activation(tree.resolve(ACTIVATION)))
     for alias in ('start', 'stop'):
         tree.link('sbin/'+alias, '/sbin/initctl', relative=True)
+    if overlay:
+        return
     for path, value in projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, wireless=wireless, hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup).items():
         tree.file(path, value)
 
@@ -1159,6 +1194,11 @@ def messaging_binds(meta):
 def verify_messaging_standby(tree, meta):
     enabled = messaging_binds(meta)
     init = tree.resolve('init')
+    if 'pr13_overlay' in meta:
+        from pr13_layer import BOARD_DIR
+        require(not enabled and not any(f'{BOARD_DIR}/{path}' in tree.rows
+                                        for path in (local.MESSAGING_SERVICE, PRESTART, BROWSER)),
+                'unexpected OverlayFS standby override')
     require((MESSAGING_RAM in tree.rows) == enabled and
             all((('/'+path+'\0').encode() in init) == enabled for path in (MESSAGING_RAM, local.MESSAGING_SERVICE)),
             'inconsistent Messaging standby bind')
@@ -1173,6 +1213,13 @@ def check_mode(meta):
     messaging_binds(meta)
     hw = meta.get('hardware') or {}
     generation = meta.get('upstart')
+    overlay = 'pr13_overlay' in meta
+    if overlay:
+        require(meta.get('mode') == 'panel' and offline_desktop(meta) and not hw.get('resident') and
+                isinstance(meta['pr13_overlay'], dict) and meta['pr13_overlay'].get('offline') is True and
+                isinstance(meta.get('pr13_layer'), dict) and 'media' not in meta['pr13_layer'] and
+                not {'pr13_media', 'pr13_local_actions'}.intersection(meta),
+                'OverlayFS requires an isolated offline Upstart panel')
     if hw.get('resident'):
         import wcn739
         mode = meta.get('mode')
@@ -1219,7 +1266,8 @@ def check_mode(meta):
                 meta.get('kernel_release') == linux739.RELEASE and hw.get('wifi') is False and
                 hw.get('desktop') and hw.get('mcompositor') and
                 set(hw) <= linux739.DESKTOP_INFO | {'startup_muted'} and
-                not (linux739.REPLAY_META | {'maintenance', 'pr13_layer', 'companion', 'mydocs',
+                ('pr13_layer' in meta) == overlay and
+                not (linux739.REPLAY_META | {'maintenance', 'companion', 'mydocs',
                      'live_session', 'rescue_copy', 'camera', 'power_check'}).intersection(meta),
                 'invalid offline RAM desktop')
         return
@@ -1257,9 +1305,126 @@ def check_mode(meta):
             'Upstart needs a dedicated paired offline RAM replay')
 
 
+OVERLAY_RUNTIME = frozenset((
+    'run', 'run/pr13', 'run/up-input', 'tmp', 'home', 'home/user/MyDocs', 'var/run/dbus', 'var/run/pulse',
+    'proc', 'sys', 'sys/class', 'sys/class/backlight', 'sys/class/input',
+    'dev', 'dev/null', 'dev/zero', 'dev/random', 'dev/urandom', 'dev/shm', 'dev/input', 'dev/fb0',
+))
+
+
+def overlay_bindings():
+    """Only board interfaces used from the retail PID and mount namespace.
+
+    The two EGL aliases bind the respective GLES inode directly. No link
+    or directory is followed, and the outer GL workers stay outside.
+    """
+    import compositor
+    import desktop
+    import device_mode
+    import launcher
+    import xserver
+    import xsession
+    files = (
+        'init', 'bin/bus-check', xserver.CONFIG, xserver.DRIVER,
+        *(f'usr/lib/libfajita-{name}.so' for name in device_mode.ADAPTERS),
+        OHM_EVENT, KEY_CLIENT, 'usr/lib/libfajita-lock-orientation.so',
+        launcher.ADAPTER, xsession.ADAPTER, 'usr/lib/libfajita-dcp.so',
+        'usr/lib/libfajita-raster.so', 'usr/lib/libfajita-paint.so',
+        compositor.ADAPTER, compositor.APP_ADAPTER,
+        'usr/lib/libfajita-mpi.so', *startup_audio.DECODER,
+        desktop.PLAYBACK, 'usr/lib/libfajita-query.so', 'usr/lib/libfajita-media.so',
+    )
+    pairs = tuple((name, name) for name in files) + (
+        (compositor.ADAPTER, compositor.EGL), (compositor.APP_ADAPTER, compositor.APP_EGL))
+    require(len({target for _, target in pairs}) == len(pairs) and all(
+        re.fullmatch(r'[a-zA-Z0-9_./+-]+', path)
+        and all(part not in ('', '.', '..') for part in path.split('/'))
+        and path not in OVERLAY_RUNTIME
+        for pair in pairs for path in pair), 'invalid OverlayFS adapter path')
+    return pairs
+
+
+def check_overlay_targets(retail):
+    """Refuse to hide any retail file or traverse a link in its parent chain."""
+    from pr13_layer import MOUNTPOINTS
+    libc = retail.resolve('/lib/libc.so.6')
+    require(isinstance(libc, tuple) and len(libc) == 3 and libc[0] == OVERLAY_FIFO_LIBC,
+            'unexpected retail FIFO reader libc target')
+    for _, name in overlay_bindings():
+        for path in reversed(Path(name).parents[:-1]):
+            entry = retail.lookup('/'+str(path))
+            require((entry and stat.S_ISDIR(entry[1])) or (not entry and str(path) in MOUNTPOINTS),
+                    'missing or unsafe OverlayFS parent '+str(path))
+        require(retail.lookup('/'+name) is None, 'OverlayFS adapter would replace retail '+name)
+
+
+def verify_overlay_bindings(tree, late=None):
+    """Verify boot sources and, when unpacked, the existing startup decoder."""
+    import xserver
+    from pr13_layer import BOARD_DIR
+    pairs = overlay_bindings()
+    init = tree.resolve('init')
+    require((OVERLAY_FIFO_LIBC+'\0').encode() in init, 'missing OverlayFS FIFO reader libc target')
+    destinations = set(re.findall(OVERLAY_ROOT.encode()+rb'/([^\0]+)\0', init))
+    require(destinations == {name.encode() for name in OVERLAY_RUNTIME | {dst for _, dst in pairs}},
+            'wrong OverlayFS adapter mount table')
+    for src, target in pairs:
+        require(f'{BOARD_DIR}/{target}' not in tree.rows, 'conflicting OverlayFS adapter '+target)
+        if late is not None and src in startup_audio.DECODER:
+            require(src not in tree.rows and src in late and sha(late[src]) == startup_audio.DECODER[src]['sha256'],
+                    'wrong OverlayFS startup decoder '+src)
+            continue
+        file = tree.rows.get(src)
+        if src == xserver.CONFIG:
+            require(file and file.mode == 0o100644 and file.data == (xserver.SRC/'xorg.conf').read_bytes(),
+                    'wrong OverlayFS Xorg layout')
+        else:
+            arch = 2 if src == 'init' else 1
+            require(file and file.mode == 0o100755 and file.data.startswith(b'\x7fELF'+bytes([arch])),
+                    'missing or invalid OverlayFS adapter '+src)
+
+
+def verify_overlay(tree, overlay):
+    """Bind the advertised guest root to the actual namespace entry code."""
+    from pr13_layer import BOARD_DIR, OVERLAY_MODULE
+    init = tree.resolve('init')
+    shim = f'{BOARD_DIR}/usr/bin/aegis-exec'
+    require(((OVERLAY_ROOT+'\0').encode() in init) == (('/'+OVERLAY_MODULE+'\0').encode() in init) ==
+            (shim in tree.rows) == overlay, 'inconsistent OverlayFS guest root')
+    if overlay:
+        require(tree.rows[shim].mode == 0o100755 and tree.resolve(shim).startswith(b'\x7fELF\x01') and
+                'etc/board-init.conf' not in tree.rows and ROOT.rstrip('/') not in tree.rows and
+                not any(name.startswith(ROOT) for name in tree.rows) and
+                b'/etc/board-jobs\0' not in init and b'/etc/board-init.conf\0' not in init,
+                'unexpected OverlayFS shim or legacy job bind')
+        for name, data in setup_files('configured').items():
+            path = f'{BOARD_DIR}/{name}'
+            require(path in tree.rows and tree.rows[path].mode == 0o100644 and tree.resolve(path) == data,
+                    'wrong OverlayFS first-use input '+name)
+
+
+def signal_inputs(tree, meta):
+    """Verify the actual retail signal publishers, including board edits."""
+    entries = meta.get('entries', {})
+    if 'pr13_overlay' not in meta:
+        return STARTUP_CONF in tree.rows
+    from core.pr13 import overlay_jobs
+    from pr13_layer import BOARD_DIR
+    for signal, job in original.STARTUP_SIGNALS.items():
+        path = original.PREFIX+job+'.conf'
+        if path in overlay_jobs.INPUTS:
+            path = f'{BOARD_DIR}/{path}'
+        require(path in entries and path in tree.rows and tree.rows[path].mode == 0o100644 and
+                ('com.nokia.startup.signal.'+signal).encode() in tree.resolve(path),
+                'missing OverlayFS signal publisher '+signal)
+    return True
+
+
 def verify(tree, meta):
     import retail_ui
     verify_messaging_standby(tree, meta)
+    overlay = 'pr13_overlay' in meta
+    verify_overlay(tree, overlay)
     enabled = 'upstart' in meta
     if enabled:
         require((b'WM replay_after=INIT_DONE' in tree.resolve('bin/xbridge')) == retail_ui.core_replay(meta),
@@ -1281,6 +1446,7 @@ def verify(tree, meta):
                     'wrong Settings standby observation')
     from core.pr13 import first_use
     setup = meta.get('pr13_setup')
+    standby = setup == 'configured' and not overlay
     require(('pr13_setup' not in meta or (setup in SETUP_MODES and
             (meta.get('upstart') in (NETWORK_MODEM, BLUETOOTH_MODE) or
              (setup == 'configured' and meta.get('upstart') == 'networks' and
@@ -1288,15 +1454,15 @@ def verify(tree, meta):
             and (b'--checker' in tree.resolve('init')) == bool(setup)
             and (b'WIZARD phase=' in tree.resolve('bin/bus-check')) == bool(setup and meta.get('upstart') in MODEM_MODES)
             and all((k in tree.rows) == (k in setup_files(setup)) for k in setup_files('configured'))
-            and (PRESTART_RAM in tree.rows) == (setup == 'configured')
-            and (BROWSER_RAM in tree.rows) == (setup == 'configured')
-            and (BROWSER_RAM.encode() in tree.resolve('init')) == (setup == 'configured')
-            and (PRESTART_RAM.encode() in tree.resolve('init')) == (setup == 'configured')
+            and (PRESTART_RAM in tree.rows) == standby
+            and (BROWSER_RAM in tree.rows) == standby
+            and (BROWSER_RAM.encode() in tree.resolve('init')) == standby
+            and (PRESTART_RAM.encode() in tree.resolve('init')) == standby
             and ('usr/bin/mstartup-checker' in tree.rows) == bool(setup), 'unexpected first-use profile')
     if setup:
         if meta.get('upstart') in MODEM_MODES:
             require(SETUP_HANDOFF[setup].encode() in tree.resolve('init'), 'wrong reception checkpoint')
-        if setup == 'configured':
+        if standby:
             require(tree.rows[BROWSER_RAM].mode == 0o100644 and
                     tree.resolve(BROWSER_RAM) == browser_activation(tree.resolve(BROWSER)), 'wrong standby delay')
             require(tree.rows[PRESTART_RAM].mode == 0o100644 and
@@ -1336,10 +1502,10 @@ def verify(tree, meta):
                 and tree.rows['usr/bin/eapd'].mode == 0o100755, 'unexpected daily network launcher')
     if setup:
         screen = tree.resolve('bin/screen-service')
-        current = STARTUP_CONF in tree.rows
-        require((STARTUP_CONF in meta.get('entries', {})) == current and
+        current = signal_inputs(tree, meta)
+        require((STARTUP_CONF in meta.get('entries', {})) == (current and not overlay) and
                 (b'startup-signals\0' in tree.resolve('bin/bus-check')) == current and
-                (b'/etc/init/fajita-startup-signals.sh\0' in tree.resolve('init')) == current and
+                (overlay or (b'/etc/init/fajita-startup-signals.sh\0' in tree.resolve('init')) == current) and
                 all((name.encode()+b'\0' in screen) == (not current and name in
                     ('session_started', 'runlevel_switch_done')) for name in original.STARTUP_SIGNALS),
                 'wrong startup signal publishers or observer')
@@ -1376,8 +1542,8 @@ def verify(tree, meta):
     if interactive_panel(meta):
         require(all(k in tree.resolve('init') for k in (b'/var/lib/mce', b'KeyboardRaster', b'HomePaint')),
                 'missing RAM radio state or panel observers')
-    require(all((key in tree.rows) == enabled for key in ('sbin/init', 'sbin/initctl',
-                                                       'etc/board-init.conf', ROOT.rstrip('/'))) and
+    require(all((key in tree.rows) == enabled for key in ('sbin/init', 'sbin/initctl')) and
+            all((key in tree.rows) == (enabled and not overlay) for key in ('etc/board-init.conf', ROOT.rstrip('/'))) and
             (b'/sbin/initctl' in tree.resolve('init')) == enabled,
             'unexpected Upstart bootstrap')
     hal = meta.get('upstart') in HAL_MODES
@@ -1388,7 +1554,11 @@ def verify(tree, meta):
             and (LOCK_ORIENTATION.encode() in tree.resolve('init')) == hal, 'wrong HAL generation')
     require(all((path in tree.rows) == cell for path in ('usr/bin/celluid', 'usr/bin/devicelockd')) and
             (b'--launch\0' in tree.resolve('init')) == cell, 'wrong cellular UI generation')
-    require((ROOT+FIFO_SCRIPT in tree.rows) == fifo and (b'/run/up-video' in tree.resolve('init')) == fifo,
+    reader = original.FIFO if overlay else ROOT+FIFO_SCRIPT
+    init = tree.resolve('init')
+    require((reader in tree.rows) == fifo and (b'/run/up-video' in init) == (fifo and not overlay) and
+            (not overlay or (b'/run/mpi-result' not in init and b'/tmp/mpi-done' in init and
+                             b'MPI exit status=%d signal=%d' in init)),
             'wrong FIFO generation')
     require((KEY_CLIENT in tree.rows) == ohm and (b'/usr/lib/libfajita-qmkeys.so' in tree.resolve('init')) == ohm,
             'wrong key client generation')
@@ -1430,7 +1600,7 @@ def verify(tree, meta):
     require((b'REJOIN injected=' in tree.resolve('init')) == recovery and
             all((b'/tmp/graphics-ready' in tree.resolve(path)) == recovery for path in ('init', 'bin/xbridge')),
             'unexpected graphics fault injection')
-    for path, (source, digest) in EXECUTABLES.items():
+    for path, (source, digest) in (original.EXECUTABLES if overlay else EXECUTABLES).items():
         require(tree.rows[path].mode == 0o100755 and sha(tree.resolve(path)) == digest and
                 meta['sources'][path] == dict(source='/'+source, sha256=digest), 'wrong Upstart program '+path)
     policy = meta['upstart'] in POLICY_MODES
@@ -1481,7 +1651,7 @@ def verify(tree, meta):
             inputs |= original.CELL_INPUTS
         if fifo:
             inputs |= original.FIFO_INPUTS
-            require(meta['sources'].get(ROOT+FIFO_SCRIPT) ==
+            require(meta['sources'].get(reader) ==
                     dict(source='/'+original.FIFO, sha256=original.FIFO_SHA256), 'wrong FIFO reader provenance')
         if haptics:
             inputs |= original.FEEDBACK_INPUTS
@@ -1489,12 +1659,10 @@ def verify(tree, meta):
         require(sha(tree.resolve(path)) == digest and
                 meta['sources'].get(path) == dict(source='/'+path, sha256=digest), 'wrong Upstart input '+path)
     bluetooth = controller(meta)
-    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, wireless=wireless_desktop(meta), hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup)
+    check_jobs(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, wireless=wireless_desktop(meta), hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup, overlay=overlay)
 
 
-def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, wireless=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None):
-    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, wireless=wireless, hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup,
-                        startup_signals=STARTUP_CONF in tree.rows)
+def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, wireless=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None, overlay=False):
     for alias in ('sbin/start', 'sbin/stop'):
         require(alias in tree.rows and tree.rows[alias].mode == 0o120777 and
                 tree.target(alias) == 'sbin/initctl', 'unbound initctl alias')
@@ -1508,12 +1676,29 @@ def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False,
                 'var/run/first-boot' not in tree.rows and
                 all(tree.target(name) == 'bin/busybox' for name in BOOT_APPLETS),
                 'unexpected initial boot state')
+    if fifo:
+        reader = original.FIFO if overlay else ROOT+FIFO_SCRIPT
+        require(reader in tree.rows and tree.rows[reader].mode == 0o100755 and
+                sha(tree.resolve(reader)) == original.FIFO_SHA256 and
+                tree.target('usr/bin/cut') == 'bin/busybox', 'unbound FIFO reader')
+    if overlay:
+        from core.pr13 import overlay_jobs
+        from pr13_layer import BOARD_DIR
+        # pr13_layer independently verifies the content against the policy
+        # lock. Only registered retail jobs may be changed in the guest.
+        prefix = BOARD_DIR+'/'
+        selected = {name[len(prefix):] for name, row in tree.rows.items()
+                    if (name == prefix+'etc/init.conf' or name.startswith(prefix+original.PREFIX))
+                    and not stat.S_ISDIR(row.mode)}
+        require(selected == overlay_jobs.INPUTS.keys() and
+                all(tree.rows[prefix+path].mode == 0o100644 for path in selected),
+                'unexpected OverlayFS Upstart overrides')
+        return
+    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, wireless=wireless, hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup,
+                        startup_signals=STARTUP_CONF in tree.rows)
     expected = directories | {ROOT+'xsession/load-launcher.sh'} | {p for p in active if p.startswith(ROOT)}
     if fifo:
         expected.add(ROOT+FIFO_SCRIPT)
-        require(tree.rows[ROOT+FIFO_SCRIPT].mode == 0o100755 and
-                sha(tree.resolve(ROOT+FIFO_SCRIPT)) == original.FIFO_SHA256 and
-                tree.target('usr/bin/cut') == 'bin/busybox', 'unbound FIFO reader')
     require({p for p in tree.rows if p.startswith(ROOT) or p == ROOT.rstrip('/')} == expected and
             all(tree.rows[p].mode == 0o40755 for p in directories), 'unexpected active Upstart input')
     for path, value in active.items():
@@ -2142,7 +2327,7 @@ def network_receipt(text, owners, process, once, *, cellular, bluetooth=False):
                 icd_active=0, context='disconnected')
 
 
-def setup_receipt(text, setup, owners, process, once, *, mission_acl=False):
+def setup_receipt(text, setup, owners, process, once, *, mission_acl=False, overlay=False):
     """Check both original branches independently of the completion event."""
     from core.pr13.first_use import APPLICATIONS, FEED
     fresh = setup == 'fresh'
@@ -2182,9 +2367,10 @@ def setup_receipt(text, setup, owners, process, once, *, mission_acl=False):
     require(start <= done <= times[0] and list(times) == sorted(times) and times[2]-times[1] >= 990 and
             end-times[-1] >= 990 and list(pids) == sorted(set(pids)) and pids[0] > 1,
             'wrong network application order or timing')
+    libc = re.escape(OVERLAY_FIFO_LIBC if overlay else 'libc.so.6')
     for job in ('xsession/conndlgs', 'xsession/applifed'):
         pid = launches[job][1]
-        once('PROCESS Invoker /usr/bin/invoker pid='+str(pid)+' ', r'QtGui=0 libc\.so\.6=1 emulation=0')
+        once('PROCESS Invoker /usr/bin/invoker pid='+str(pid)+' ', f'QtGui=0 {libc}=1 emulation=0')
         once('OWNER Invoker pid='+str(pid)+' ', 'uid=1000 gid=1000')
     require(not re.search(r'^PROCESS (?:Wizard|ActiveSync|MessageServer|Notifications) ', text, re.M),
             'unexpected first-use or idle account process')
@@ -2354,6 +2540,19 @@ def check_replay_start(text, events):
                 'clock interval differs from replay trace')
 
 
+def check_bus_sockets(text, overlay, system=None, session=None):
+    """Tie both Unix listeners to the daemon PIDs in the worker's namespace."""
+    expected = []
+    if overlay:
+        require(system and session and int(system) > 1 and int(session) > 1 and int(system) != int(session),
+                'missing or aliased OverlayFS bus PID')
+        for role, path, pid, owner in (('SystemBus', '/var/run/dbus/system_bus_socket', system, 0),
+                                       ('SessionBus', '/tmp/bus', session, 1000)):
+            expected.append(f'BUS_SOCKET {role} {path} mode=140777 uid={owner} gid={owner} '
+                            f'peer={pid} peer_uid={owner} peer_gid={owner}')
+    require(re.findall(r'^BUS_SOCKET.*$', text, re.M) == expected, 'wrong bus socket or listener')
+
+
 def receipt(text, meta):
     """Match initctl's view, kernel namespace IDs, mappings and the two bus observers."""
     hal = meta.get('upstart') in HAL_MODES
@@ -2413,7 +2612,11 @@ def receipt(text, meta):
     if not desktop and meta.get('upstart') != 'system':
         require(not re.search(r'^(?:SESSION (?:published|cleared)|DSME peer|SENSOR input)=', text, re.M),
                 'unexpected system handoff')
+    overlay = 'pr13_overlay' in meta
+    if not overlay:
+        check_bus_sockets(text, False)
     if 'upstart' not in meta:
+        require(not overlay, 'OverlayFS requires Upstart')
         require(not re.search(r'^(UP |(?:PROCESS|OWNER) Upstart)', text, re.M), 'unexpected Upstart session')
         return
     check_mode(meta)
@@ -2425,10 +2628,15 @@ def receipt(text, meta):
         return row
 
     def process(role, path, uid, module=r'[^ ]+'):
+        gid = uid
+        if overlay:
+            path = OVERLAY_EARLY.get(role, path)
+            if role == 'SystemBus':
+                uid, gid = MESSAGEBUS
         row = once('PROCESS '+role+' ', re.escape(path)+r' pid=(\d+) QtGui=[01] '+module+'=1 emulation=0')
         pid = int(row[1])
         require(pid > 1, 'invalid service PID')
-        once('OWNER '+role+' ', f'pid={pid} uid={uid} gid={uid}')
+        once('OWNER '+role+' ', f'pid={pid} uid={uid} gid={gid}')
         return pid
 
     init = process('Upstart', '/sbin/init', 0, r'libnih\.so\.1')
@@ -2475,7 +2683,8 @@ def receipt(text, meta):
     modules = {audio.TONE: r'libpulse-mainloop-glib\.so\.0', audio.PULSE: r'libpulsecore-0\.9\.19\.so',
                'csd': r'libcsd-sim1\.so', 'sscd': r'libisi\.so\.1',
                CELL: r'libcellular-qt\.so\.1', DEVLOCK: r'libMssfCryptoQt\.so\.0',
-               FIFO: r'libc\.so\.6', 'ohmd': r'libohm_resource\.so', 'dbus': r'libexpat\.so', 'xsession/dbus': r'libexpat\.so',
+               FIFO: re.escape(OVERLAY_FIFO_LIBC) if overlay else r'libc\.so\.6',
+               'ohmd': r'libohm_resource\.so', 'dbus': r'libexpat\.so', 'xsession/dbus': r'libexpat\.so',
                'dsme': r'/lib/dsme/dbusproxy\.so', 'mce': r'/usr/lib/mce/modules/libdisplay\.so',
                'sensord': r'libsensorfw\.so\.1', 'xomap': r'dummy_drv\.so',
                'xsession/mcompositor': r'libmcompositor\.so\.1',
@@ -2502,6 +2711,8 @@ def receipt(text, meta):
         require(outer > 1 and pid == (inner if system else outer), 'wrong PID view '+name)
         seen.append(outer)
         owners[name] = outer, inner
+    if overlay:
+        check_bus_sockets(text, True, owners['dbus'][1], owners['xsession/dbus'][1])
     if sound:
         server = owners[audio.PULSE][1]
         require(owners['dsme'][1] < server < owners['csd'][1] and
@@ -2871,7 +3082,7 @@ def receipt(text, meta):
         result['replay_after'] = 'INIT_DONE'
     if setup:
         result['setup'] = setup_receipt(text, setup, owners, process, once,
-                                        mission_acl=MISSION_RAM in meta.get('entries', {}))
+                                        mission_acl=MISSION_RAM in meta.get('entries', {}), overlay=overlay)
         result['boot'] = boot_receipt(text, setup, owners, process, once, startup_signals=startup_signals)
         if startup_signals:
             result['startup_signals'] = publications

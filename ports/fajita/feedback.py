@@ -30,6 +30,7 @@ CLIENTS = {
 }
 CONFIG = 'usr/share/ngfd/ngfd.ini'
 MFD = 'usr/lib/meegofeedbackd/'
+WAKEUP = '/'+MFD+'libmeegofeedback-wakeup.so'
 PARAM = 'etc/immvibed/pparam_Maemo'
 LINKS = {
     PARAM: PARAM+'_RM-696.so',
@@ -152,13 +153,16 @@ def notification_frames(text):
     return during[0][0]-before[-1][0]
 
 
-def check_runtime(text, *, manual=False, desktop=False, upstart_owner=None, sound=False):
+def check_runtime(text, *, manual=False, desktop=False, upstart_owner=None, sound=False, overlay=False):
     from retail_ui import client_owners, KEYBOARD_CLIENTS
     import sysuid
 
     require(not (manual and desktop), 'ambiguous haptics mode')
     replay = not (manual or desktop)
     roles = CLIENTS | {'Policy': sysuid.CLIENTS['Policy']}
+    if overlay:
+        require(upstart_owner is not None, 'missing overlay TouchSense owner')
+        roles['FeedbackWakeup'] = (CLIENTS['Feedback'][0], WAKEUP)
     if sound:
         roles.update(AUDIO_CLIENTS)
     if sound and replay:
@@ -167,7 +171,7 @@ def check_runtime(text, *, manual=False, desktop=False, upstart_owner=None, soun
     if replay:
         roles.update(Keyboard=KEYBOARD_CLIENTS['Keyboard'],
                      KeyboardFeedback=('usr/bin/meego-im-uiserver', 'libmeegofeedback.so.0'))
-    client_owners(text, roles)
+    client_owners(text, roles, overlay=overlay)
     require(re.findall(r'^module /fajita_vibra\.ko (.*)$', text, re.M) == ['loaded'] and
             re.findall(r'^FEEDBACK (.*)$', text, re.M) == ['request=1 reply=1 player=1 maps=1'] and
             not re.search(r'^EXIT (?:immvibed|ngfd|meegofeedbackd|ohmd)=', text, re.M) and

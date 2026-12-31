@@ -538,13 +538,19 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             networks = '-DPR13_NETWORKS=1' in flags
             native_libs.append(rust_library(scratch, 'upstart', networks=networks, wireless=wireless and not networks,
                                             setup='-DPR13_SETUP=1' in flags, fresh='-DPR13_FRESH=1' in flags,
-                                            bluetooth='-DPR13_BLUETOOTH=1' in flags, daily=daily, resident=resident))
+                                            bluetooth='-DPR13_BLUETOOTH=1' in flags, daily=daily, resident=resident,
+                                            overlay='-DPR13_OVERLAY=1' in flags))
             import upstart
             if '-DPR13_MEDIA=1' in flags:
                 opts = (*opts, media_entries())
             slots = upstart.AUDIO_JOBS | upstart.FEEDBACK | upstart.ANIMATION | upstart.NETWORK_JOBS
             if daily:
                 slots |= upstart.WLAN_JOBS
+            if '-DPR13_OVERLAY=1' in flags:
+                slots |= upstart.OVERLAY_BUSES
+                opts = (*opts, f'-DPR13_OVERLAY_FIFO_LIBC="{upstart.OVERLAY_FIFO_LIBC}"',
+                        '-DPR13_OVERLAY_BINDS='+','.join(
+                            f'{{"/{src}","{upstart.OVERLAY_ROOT}/{dst}"}}' for src, dst in upstart.overlay_bindings()))
             enabled = [(n not in upstart.FEEDBACK or '-DWITH_FEEDBACK=1' in flags)
                        and (n not in upstart.NETWORK_JOBS or networks or wireless and n == upstart.ICD) for n in slots]
             opts = (*opts, '-DUPSTART_NAMES='+','.join(
@@ -653,6 +659,10 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                             mobile='-DWCN739_MOBILE=1' in flags, live_ms=live_ms, daily=daily, resident=resident)]
                 elif any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
                     adapter = [rust_library(scratch, 'wcn739')]
+                elif '-DPR13_OVERLAY=1' in flags:
+                    # Retain only the incremental player log observer from PID 1's archive.
+                    adapter = ['-Wl,--gc-sections,--exclude-libs,libfajita_upstart.a',
+                               scratch/'libfajita_upstart.a']
             if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:
                 if any(f.startswith('-DPR13_LAYER_SECONDS=') for f in flags):
                     adapter = [rust_library(scratch, 'retail_layer', overlay='-DPR13_OVERLAY=1' in flags)]

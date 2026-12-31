@@ -46,6 +46,27 @@ def capture(sound=False):
 
 
 class Haptics(unittest.TestCase):
+    def test_upstart_fifo_checks_follow_the_service_root(self):
+        session = (SRC/'session.h').read_text()
+        guest = session.rindex('#ifdef PR13_OVERLAY', 0, session.index('#define UP_GUEST('))
+        source = session[guest:session.index('#endif', guest)+len('#endif')]+'\n'+(SRC/'feedback.h').read_text()
+        for overlay in (False, True):
+            with self.subTest(overlay=overlay):
+                flags = ['-DPR13_OVERLAY'] if overlay else []
+                expanded = subprocess.check_output(['cc', '-E', '-P', '-x', 'c', '-DPR13_UPSTART', *flags, '-'],
+                                                   input=source, text=True)
+                code = re.sub(r'"\s+"', '', expanded)
+                base = ('/proc/1/root' if overlay else '')+'/var/run/immvibed'
+                for fifo in ('tspreq', 'tsprsp'):
+                    # Poll, final startup gate and shutdown evidence must agree.
+                    self.assertEqual(code.count(f'feedback_file("{base}/{fifo}", S_IFIFO)'), 3)
+                self.assertEqual('mkdir("/var/run/immvibed"' in code, not overlay)
+                wakeup = f'process_report(feedback_pid, "FeedbackWakeup", "{feedback.WAKEUP}")'
+                self.assertEqual(code.count(wakeup), int(overlay))
+                self.assertNotIn('mkdir("/proc/1/root/var/run/immvibed"', code)
+                self.assertIn('imm_pid = up_graphics(UP_IMM)', code)
+                self.assertIn('symlink("/dev/input/pr13-touch", "/proc/1/root/dev/input/ts")', code)
+
     def test_audio_requires_live_plugins_callback_and_a_new_drain(self):
         text = ('AUDIO pcm=2 rate=48000 frames=153600 drained=1\n' + capture(True).replace('VIBRA note ',
                 'EXIT ngf-sound=0\nAUDIO pcm=2 rate=48000 frames=164864 drained=2\n'
@@ -168,6 +189,34 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
             with self.subTest(owner=owner), self.assertRaises(ValueError):
                 feedback.check_runtime(panel, desktop=True, upstart_owner=owner)
         self.assertRaises(ValueError, feedback.check_runtime, text, desktop=True, upstart_owner=(inner, inner))
+
+    def test_overlay_requires_wakeup_and_qtgui_in_the_feedback_daemon(self):
+        old = re.sub(r'^.*(?:Keyboard|ngf-check|VIBRA (?:unlocked|notification|note|text)).*\n',
+                     '', capture(), flags=re.M)
+        inner = int(re.search(r'^OWNER TouchSense pid=(\d+) ', old, re.M)[1])
+        old = re.sub(r'^(VIBRA \w+ pid=)\d+', r'\g<1>382', old, flags=re.M)
+        pid = re.search(r'^OWNER Feedback pid=(\d+) ', old, re.M)[1]
+        daemon = f'/usr/bin/meegofeedbackd pid={pid} QtGui='
+        indirect = old.replace(daemon+'0', daemon+'1')
+        target = '/usr/lib/meegofeedbackd/libmeegofeedback-wakeup.so'
+        mapping = f'PROCESS FeedbackWakeup {daemon}1 {target}=1 emulation=0\n'
+        owner = f'OWNER FeedbackWakeup pid={pid} uid=1000 gid=1000\n'
+        text = indirect+mapping+owner
+        args = dict(desktop=True, upstart_owner=(382, inner))
+        self.assertEqual(feedback.check_runtime(text, overlay=True, **args), feedback.check_runtime(old, **args))
+        self.assertRaises(ValueError, feedback.check_runtime, text, **args)
+        self.assertRaises(ValueError, feedback.check_runtime, text, desktop=True, overlay=True)
+        for bad in (old, indirect, text+mapping, text+owner, text.replace(target+'=1', target+'=0'),
+                    text.replace(target, target+'.other'), text.replace(owner, owner.replace('uid=1000', 'uid=0')),
+                    text.replace(mapping+owner, (mapping+owner).replace(f'pid={pid}', 'pid=77')),
+                    text.replace('QtGui=0 libngfd_dbus', 'QtGui=1 libngfd_dbus')):
+            self.assertRaises(ValueError, feedback.check_runtime, bad, overlay=True, **args)
+        for role in ('Feedback', 'FeedbackImmVibe', 'ReactionMap', 'FeedbackWakeup'):
+            with self.subTest(role=role):
+                label = f'PROCESS {role} '+daemon
+                self.assertIn(label+'1', text)
+                self.assertRaises(ValueError, feedback.check_runtime, text.replace(label+'1', label+'0'),
+                                  overlay=True, **args)
 
     def test_manual_readbacks_are_not_a_notification_or_keyboard_replay(self):
         text = re.sub(r'^.*(?:Keyboard|ngf-check).*\n', '', capture(), flags=re.M)

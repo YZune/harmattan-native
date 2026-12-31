@@ -1,6 +1,8 @@
 """The two original PR1.3 buses and their unprivileged service owners."""
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 from xml.etree import ElementTree as ET
@@ -13,6 +15,244 @@ import message_bus as bus
 
 
 class MessageBus(unittest.TestCase):
+    @unittest.skipIf(sys.platform == 'win32', 'requires Unix descriptors')
+    def test_overlay_session_publication_checks_complete_root_owned_files(self):
+        import toolchain
+        src = Path(toolchain.SRC)
+        startup = (src/'startup_session.h').read_text()
+        start = startup.index('static int up_owned_log(')
+        owned = startup[start:startup.index('#elif', start)]
+        jobs = (src/'upstart.h').read_text()
+        begin = jobs.index('static int up_publication_read(')
+        reader = jobs[begin:jobs.index('#include "desktop_jobs.h"', begin)]
+        code = r'''
+#define _GNU_SOURCE
+#define PR13_OVERLAY
+#include <assert.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static int wrong_owner, up_bus_authenticated, reported;
+static int metadata(int fd, struct stat *st) {
+    if (fstat(fd, st)) return -1;
+    st->st_uid = wrong_owner;
+    return 0;
+}
+static void say(const char *format, int pid) {
+    assert(!strcmp(format, "SESSION published=%d address=1\n") && pid == 34);
+    ++reported;
+}
+#define fstat metadata
+extern int up_session_info(int, const char *, const char *, const char *);
+''' + owned + reader.replace('"/tmp/', '"') + r'''
+static void put(const char *name, const char *data, size_t size) {
+    int fd = open(name, O_WRONLY | O_TRUNC | O_CREAT, 0644);
+    assert(fd >= 0 && write(fd, data, size) == (ssize_t)size && !close(fd));
+}
+#define LINE(name, data) put(name, data, sizeof(data)-1)
+int main(void) {
+    const char *addr = "dbus-info-address", *pid = "dbus-info-pid", *env = "session_bus_address.user";
+    LINE(addr, "unix:path=/tmp/bus\n");
+    LINE(env, "export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\n");
+    assert(!up_published(34));
+    LINE(pid, "+34\n");
+    assert(!up_published(34));
+    LINE(pid, "34\n");
+    assert(!up_published(35));
+    wrong_owner = 1000;
+    assert(!up_published(34));
+    wrong_owner = 0;
+    for (int i = 0; i < 3; ++i) {
+        const char *file = ((const char *[]){pid, addr, env})[i];
+        assert(!chmod(file, 0620) && !up_published(34));
+        assert(!chmod(file, 0644));
+        assert(!link(file, "backup") && !up_published(34));
+        assert(!unlink(file) && !symlink("backup", file) && !up_published(34));
+        assert(!unlink(file) && !mkfifo(file, 0600) && !up_published(34));
+        assert(!unlink(file) && !rename("backup", file));
+    }
+    LINE(pid, "34\nsecond\n");
+    assert(!up_published(34));
+    LINE(pid, "34\n");
+    LINE(addr, "unix:path=/tmp/bus");
+    assert(!up_published(34));
+    LINE(addr, "unix:path=/tmp/bus\n");
+    LINE(env, "export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\0trailer\n");
+    assert(!up_published(34));
+    assert(!reported && !up_bus_authenticated);
+    LINE(env, "export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\n");
+    assert(up_published(34) && reported == 1 && up_bus_authenticated == 34);
+    assert(!strcmp(getenv("DBUS_SESSION_BUS_ADDRESS"), "unix:path=/tmp/bus"));
+    assert(!strcmp(getenv("DBUS_SESSION_BUS_PID"), "34"));
+}
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'publish'
+            archive = toolchain.rust_library(Path(tmp), 'upstart', target=None, overlay=True, setup=True)
+            gc = '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-x', 'none', gc,
+                            archive, '-o', exe], input=code, text=True, check=True)
+            subprocess.run([exe], cwd=tmp, check=True, timeout=5)
+
+    def test_icd_reports_only_the_existing_owner_checks_on_overlay_failure(self):
+        source = (Path(bus.__file__).parent/'bus-check.cpp').read_text()
+        begin = source.index('    const char *names[]', source.index('static int connectivity('))
+        end = source.index('    QDBusMessage query =', begin)
+        code = r'''
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#define PR13_UPSTART 1
+typedef unsigned uint;
+struct QString : std::string {
+    using std::string::string;
+    bool startsWith(char c) const { return !empty() && front() == c; }
+};
+typedef QString QLatin1String;
+typedef char QLatin1Char;
+template<class T> struct QDBusReply {
+    T result;
+    const char *fault;
+    bool isValid() const { return !fault; }
+    T value() const { return result; }
+    const QDBusReply &error() const { return *this; }
+    QString name() const { return fault; }
+};
+struct Bus {
+    int owners = 0, uids = 0, pids = 0, registrations = 0;
+    const char *states;
+    explicit Bus(const char *cases) : states(cases) {}
+    QDBusReply<QString> serviceOwner(const QString &name) {
+        const char *expected[] = {"com.nokia.icd", "com.nokia.icd2", "com.nokia.icd2.context",
+                                  "org.freedesktop.NetworkManager"};
+        assert(owners < 4 && name == expected[owners]);
+        switch (states[owners++]) {
+        case 'a': return {"", "org.freedesktop.DBus.Error.NameHasNoOwner"};
+        case 'e': return {"", "private error"};
+        case 'f': return {"malformed", nullptr};
+        default: return {":private", nullptr};
+        }
+    }
+    QDBusReply<uint> serviceUid(const QString &) {
+        ++uids;
+        return {states[owners-1] == 'u' ? 0u : 1000u, nullptr};
+    }
+    QDBusReply<uint> servicePid(const QString &) {
+        ++pids;
+        char c = states[owners-1];
+        return {c == 'p' ? 1u : c == 'm' ? 25u : 22u, nullptr};
+    }
+    QDBusReply<bool> isServiceRegistered(const QString &name) {
+        assert((name == "com.nokia.wlancond") == (owners == 4));
+        char c = states[registrations++];
+        return {c == 's', c == '?' ? "private error" : nullptr};
+    }
+};
+static int observe(Bus *bus, Bus *other) {
+''' + source[begin:end] + r'''
+#endif
+    return 0;
+}
+static void check(const char *names, const char *other, int uids, int pids, int result = 7) {
+    Bus system(names), session(other);
+    assert(observe(&system, &session) == result);
+    assert(system.owners == 4 && system.uids == uids && system.pids == pids);
+    assert(system.registrations == 1 && session.registrations == 4 && !session.owners);
+}
+int main() {
+    check("....", "....", 4, 4, 0);
+    check("aeuf", "....", 1, 0);
+    check(".pm.", ".s.?", 4, 4);
+    check("...a", "....", 3, 3);
+    check("s...", "....", 4, 4);
+    check("?...", "....", 4, 4);
+}
+'''
+        expected = ['ICD owner-check legacy='+row for row in (
+            'unregistered api=owner-error context=uid manager=owner-format other=0000 wlancond=absent',
+            'owned api=pid context=pid-mismatch manager=owned other=010? wlancond=absent',
+            'owned api=owned context=owned manager=unregistered other=0000 wlancond=absent',
+            'owned api=owned context=owned manager=owned other=0000 wlancond=present',
+            'owned api=owned context=owned manager=owned other=0000 wlancond=error')]
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory)/'icd'
+            for flags in ([], ['-DPR13_OVERLAY=1']):
+                subprocess.run(['c++', '-std=c++11', '-Wall', '-Werror', *flags, '-x', 'c++', '-', '-o', binary],
+                               input=code, text=True, check=True)
+                self.assertEqual(subprocess.check_output([binary], text=True).splitlines(), expected if flags else [])
+
+    def test_hal_owner_failure_stops_at_the_existing_query(self):
+        source = (Path(bus.__file__).parent/'bus-check.cpp').read_text()
+        begin = source.index('    const char *names[]', source.index('static int hal_services('))
+        end = source.index('    QDBusReply<bool> net =', begin)
+        # Exercise the actual Qt observer loop without a bus or subscriber data.
+        code = r'''
+#include <assert.h>
+#include <stdio.h>
+#include <string>
+typedef unsigned uint;
+typedef std::string QString;
+typedef QString QLatin1String;
+template<class T> struct QDBusReply {
+    T result;
+    bool valid;
+    bool isValid() const { return valid; }
+    T value() const { return result; }
+};
+struct Bus {
+    int calls, fail;
+    bool lost;
+    bool step(char kind) {
+        assert(calls < 16 && "oupo"[calls % 4] == kind);
+        return calls++ == fail;
+    }
+    QDBusReply<QString> serviceOwner(const QString &name) {
+        const char *names[] = {"com.nokia.csd.SIM", "com.nokia.SSC.Modem", "com.nokia.phone.SSC", "com.nokia.mce"};
+        assert(calls < 16 && name == names[calls / 4]);
+        bool recheck = calls % 4 == 3;
+        bool failed = step('o');
+        if (failed && (!recheck || lost)) return {"", false};
+        return {failed ? ":other" : ":private", true};
+    }
+    QDBusReply<uint> serviceUid(const QString &owner) {
+        assert(owner == ":private");
+        return {step('u') ? 1001u : 1000u, true};
+    }
+    QDBusReply<uint> servicePid(const QString &owner) {
+        assert(owner == ":private");
+        return {step('p') ? 1u : 2u, true};
+    }
+};
+static int observe(Bus *info) {
+''' + source[begin:end] + r'''
+    return 0;
+}
+int main() {
+    for (int fail = -1; fail < 16; ++fail) {
+        Bus bus = {0, fail, false};
+        assert(observe(&bus) == (fail < 0 ? 0 : 35));
+        assert(bus.calls == (fail < 0 ? 16 : fail + 1));
+        if (fail % 4 == 3) {
+            Bus lost = {0, fail, true};
+            assert(observe(&lost) == 35 && lost.calls == fail + 1);
+        }
+    }
+}
+'''
+        expected = [f'HAL owner-check={role} reason={reason}'
+                    for role in ('csd-sim', 'ssc-modem', 'phone-ssc', 'mce')
+                    for reason in ('owner-unavailable', 'uid', 'pid', 'owner-changed', 'owner-recheck')]
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory)/'hal'
+            for flags in ([], ['-DPR13_OVERLAY=1']):
+                subprocess.run(['c++', '-std=c++11', '-Wall', '-Werror', *flags, '-x', 'c++', '-', '-o', binary],
+                               input=code, text=True, check=True)
+                self.assertEqual(subprocess.check_output([binary], text=True).splitlines(), expected if flags else [])
+
     def test_only_local_show_message_is_added_offline(self):
         configured = dict(extended=True, cell=True, setup='configured')
         before = build.session_bus(True, True, **configured)
@@ -305,7 +545,47 @@ class MessageBus(unittest.TestCase):
             with self.assertRaises(ValueError):
                 bus.check_runtime(bad)
 
-    def activated(self, *, desktop=False, mapper=False, fresh=False):
+    def overlay_buses(self, original, pids):
+        root = '/run/pr13/merged'
+        system, session = pids['SystemBus'], pids['SessionBus']
+        text = original.replace(' /bin/dbus-daemon ', f' {root}/usr/bin/dbus-daemon ')
+        text = text.replace('GConf /usr/', 'GConf '+root+'/usr/').replace(
+            f'OWNER SystemBus pid={system} uid=1000 gid=1000',
+            f'OWNER SystemBus pid={system} uid=30007 gid=30015')
+        sockets = (f'BUS_SOCKET SystemBus /var/run/dbus/system_bus_socket mode=140777 uid=0 gid=0 '
+                   f'peer={system} peer_uid=0 peer_gid=0\n'
+                   f'BUS_SOCKET SessionBus /tmp/bus mode=140777 uid=1000 gid=1000 '
+                   f'peer={session} peer_uid=1000 peer_gid=1000\n')
+        return text, sockets
+
+    def test_overlay_requires_original_buses_and_their_own_listener(self):
+        lines, pids = self.owner_rows()
+        original = '\n'.join(lines)+'\n'
+        root = '/run/pr13/merged'
+        system, session = pids['SystemBus'], pids['SessionBus']
+        text, sockets = self.overlay_buses(original, pids)
+        self.assertEqual(bus.check_runtime(text+sockets, overlay=True), {'system': 11, 'session': 14})
+        for bad in (original, original+sockets, text, text+sockets+sockets):
+            self.assertRaises(ValueError, bus.check_runtime, bad, overlay=True)
+        self.assertRaises(ValueError, bus.check_runtime, original+sockets)
+        self.assertRaises(ValueError, bus.check_runtime, text+sockets)
+        for before, after in (
+                ('SystemBus '+root, 'SystemBus '), ('SessionBus '+root, 'SessionBus '),
+                ('GConf '+root, 'GConf '), (root, '/run/pr13/merged2'),
+                (root+'/usr/bin/dbus-daemon', root+'/bin/dbus-daemon'),
+                ('uid=30007 gid=30015', 'uid=1000 gid=1000'), ('uid=30007', 'uid=0'),
+                ('gid=30015', 'gid=30007'), (f'OWNER SessionBus pid={session} uid=1000', 'OWNER SessionBus uid=0'),
+                ('mode=140777', 'mode=100777'), ('mode=140777', 'mode=140755'),
+                ('mode=140777 uid=0', 'mode=140777 uid=1000'),
+                ('mode=140777 uid=1000 gid=1000', 'mode=140777 uid=1000 gid=0'),
+                ('peer_uid=0', 'peer_uid=30007'), ('peer_gid=1000', 'peer_gid=30015'),
+                (f'peer={system}', f'peer={session}'), ('/tmp/bus ', '/tmp/bus-old '),
+                ('BUS_SOCKET SessionBus ', 'BUS_SOCKET SystemBus ')):
+            with self.subTest(before=before, after=after):
+                self.assertIn(before, text+sockets)
+                self.assertRaises(ValueError, bus.check_runtime, (text+sockets).replace(before, after, 1), overlay=True)
+
+    def activated(self, *, desktop=False, mapper=False, fresh=False, overlay=False):
         original, pids = self.owner_rows()
         active = ['TrackerStore']
         if mapper or desktop:
@@ -338,11 +618,20 @@ class MessageBus(unittest.TestCase):
                          for name in ('Contacts', 'ContentSearch'))
         lines.extend(activation('final'))
         lines.append('TRACKER_STOP waiting=1')
-        lines.extend(f'SESSION_STARTER {role} pid={pids[role]} session=1 pinned=1' for role in active)
+        for role in active:
+            if overlay:
+                for prefix in ('PROCESS ', 'OWNER '):
+                    lines.append(lines.pop(next(i for i, line in enumerate(lines)
+                                                if line.startswith(prefix+role+' '))))
+            lines.append(f'SESSION_STARTER {role} pid={pids[role]} session=1 pinned=1')
         lines.extend(('UP init=final outer=20 inner=1 parent=1', 'UP end=stopped', 'SESSION cleared=1'))
         lines.extend(f'SESSION_EXIT {role} exited=1' for role in active)
-        lines.extend(('TRACKER_STOP result=1', 'VIEWER_EXIT=finished'))
-        return '\n'.join(lines)+'\n'
+        lines.extend(('TRACKER_STOP result=0' if overlay else 'TRACKER_STOP result=1', 'VIEWER_EXIT=finished'))
+        text = '\n'.join(lines)+'\n'
+        if overlay:
+            text, sockets = self.overlay_buses(text, pids)
+            return sockets+text
+        return text
 
     def test_activation_distinguishes_idle_ready_and_desktop_lookups(self):
         for options in ({}, dict(fresh=True), dict(mapper=True), dict(desktop=True),
@@ -354,11 +643,51 @@ class MessageBus(unittest.TestCase):
                 active = desktop or options.get('mapper', False)
                 self.assertEqual(result['session'], 13 + active - fresh)
                 self.assertEqual(result['activation']['resolved'], desktop)
+                self.assertEqual(result['activation']['tracker_stop'], 'ok')
                 self.assertEqual(result['activation']['Mapper']['state'], 'active' if active else 'idle')
                 self.assertTrue(result['activation']['TrackerStore']['exited'])
                 self.assertRaises(ValueError, bus.check_runtime, text, fresh=fresh)
                 self.assertRaises(ValueError, bus.check_runtime, text, fresh=fresh, activation=True,
                                   desktop_replay=not desktop)
+
+    def test_overlay_activation_proves_exit_without_tracker_control_status(self):
+        text = self.activated(mapper=True, overlay=True)
+        kwargs = dict(overlay=True, activation=True)
+        result = bus.check_runtime(text, **kwargs)
+        info = result['activation']
+        self.assertEqual(info['tracker_stop'], 'unverified')
+        self.assertEqual(result['session'], 14)
+        for role in ('Mapper', 'TrackerStore'):
+            self.assertTrue(info[role]['ready'] and info[role]['exited'])
+        tracker = info['TrackerStore']['pid']
+        pin = f'SESSION_STARTER TrackerStore pid={tracker} session=1 pinned=1'
+        end = 'SESSION_EXIT TrackerStore exited=1'
+        for old, new in (
+                ('cold org.freedesktop.Tracker1 pid=0', 'cold org.freedesktop.Tracker1 pid=3'),
+                ('ready org.freedesktop.Tracker1 pid=', 'ready org.freedesktop.Tracker1 pid=9'),
+                ('final com.nokia.MServiceFw pid=', 'final com.nokia.MServiceFw pid=8'),
+                ('available=1 other=0', 'available=1 other=1'), ('available=1', 'available=0'),
+                ('OWNER TrackerStore pid=', 'OWNER TrackerStore pid=8'),
+                ('libtracker-data.so=1', 'libtracker-data.so=0'),
+                (pin, ''), (pin, pin+'\n'+pin), (pin, pin.replace('pinned=1', 'pinned=0')),
+                (pin, pin.replace('session=1', 'session=0')), (pin, pin.replace('pid=', 'pid=8')),
+                ('TRACKER_STOP waiting=1', 'TRACKER_STOP waiting=0'),
+                ('TRACKER_STOP result=0', 'TRACKER_STOP result=1'),
+                ('TRACKER_STOP result=0', 'TRACKER_STOP result=0\nTRACKER_STOP result=0'),
+                ('TRACKER_STOP result=0', ''), ('UP end=stopped', 'UP shutdown=failed'),
+                ('SESSION cleared=1', 'SESSION cleared=0'),
+                ('SESSION cleared=1', 'SESSION cleared=1\nSESSION cleared=0'),
+                ('SESSION cleared=1', 'UP shutdown=failed\nSESSION cleared=1'),
+                ('SESSION_EXIT Mapper exited=1', 'SESSION_EXIT Mapper exited=0'),
+                (end, ''), (end, end+'\n'+end), (end, 'SESSION_EXIT TrackerStore exited=0')):
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, text)
+                self.assertRaises(ValueError, bus.check_runtime, text.replace(old, new, 1), **kwargs)
+        for line, before in ((pin, 'PROCESS TrackerStore '), (end, 'SESSION cleared=1'),
+                             ('SESSION cleared=1', 'UP end=stopped'), ('TRACKER_STOP result=0', end)):
+            with self.subTest(line=line, before=before):
+                bad = text.replace(line+'\n', '').replace(before, line+'\n'+before)
+                self.assertRaises(ValueError, bus.check_runtime, bad, **kwargs)
 
     def test_activation_rejects_early_launch_wrong_owner_and_incomplete_stop(self):
         text = self.activated(desktop=True)

@@ -410,6 +410,12 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
         return 6;
     const char *names[] = {"com.nokia.icd", "com.nokia.icd2", "com.nokia.icd2.context",
                            "org.freedesktop.NetworkManager"};
+#ifdef PR13_OVERLAY
+    // The fixed diagnostic below covers exactly these four names.
+    enum { roles = sizeof names / sizeof names[0] };
+    const char *status[roles == 4 ? roles : -1];
+    char shadows[roles];
+#endif
     QString target;
 #ifdef PR13_UPSTART
     uint icd = 0;
@@ -420,9 +426,12 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
         QDBusReply<QString> owner = bus->serviceOwner(QLatin1String(name));
         QDBusReply<bool> shadow = other->isServiceRegistered(QLatin1String(name));
         uint pid = 0;
-        if (owner.isValid() && owner.value().startsWith(QLatin1Char(':'))) {
+        const bool unique = owner.isValid() && owner.value().startsWith(QLatin1Char(':'));
+        bool user = false;
+        if (unique) {
             QDBusReply<uint> uid = bus->serviceUid(owner.value());
-            if (uid.isValid() && uid.value() == 1000)
+            user = uid.isValid() && uid.value() == 1000;
+            if (user)
                 pid = bus->servicePid(owner.value()).value();
             if (!strcmp(name, "com.nokia.icd2"))
                 target = owner.value();
@@ -431,6 +440,17 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
         if (!i)
             icd = pid;
         ok &= icd == pid;
+#ifdef PR13_OVERLAY
+        // Classify the original replies without a recheck or activation.
+        // Never copy a bus name, a peer identifier or raw error text.
+        if (!owner.isValid())
+            status[i] = owner.error().name() == QLatin1String("org.freedesktop.DBus.Error.NameHasNoOwner")
+                ? "unregistered" : "owner-error";
+        else
+            status[i] = !unique ? "owner-format" : !user ? "uid" : pid <= 1 ? "pid" :
+                        icd > 1 && icd != pid ? "pid-mismatch" : "owned";
+        shadows[i] = !shadow.isValid() ? '?' : shadow.value() ? '1' : '0';
+#endif
 #else
         printf("ICD_BUS %s pid=%u other=%d\n", name, pid, shadow.isValid() ? int(shadow.value()) : -1);
 #endif
@@ -456,8 +476,14 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
     printf("NETWORK phase=%s icd=%u names=4 other=0 wlancond=1\n", stage, icd);
 #endif
 #else
-    if (!ok || !wlan.isValid() || wlan.value())
+    if (!ok || !wlan.isValid() || wlan.value()) {
+#ifdef PR13_OVERLAY
+        printf("ICD owner-check legacy=%s api=%s context=%s manager=%s other=%c%c%c%c wlancond=%s\n",
+               status[0], status[1], status[2], status[3], shadows[0], shadows[1], shadows[2], shadows[3],
+               !wlan.isValid() ? "error" : wlan.value() ? "present" : "absent");
+#endif
         return 7;
+    }
     QDBusMessage query = QDBusMessage::createMethodCall(target, QLatin1String("/com/nokia/icd2"),
         QLatin1String("com.nokia.icd2"), QLatin1String("state_req"));
     QDBusMessage response = system.call(query, QDBus::Block, 1500);

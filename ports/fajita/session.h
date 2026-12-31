@@ -431,13 +431,38 @@ static int process_gone(int pid) {
 }
 #endif
 
+#ifdef PR13_OVERLAY
+extern const char *up_guest_program(const char *, int);
+extern int up_guest_mapping(const char *, const char *);
+
+/* The retained outer /proc descriptor and the worker's /proc use different
+ * PID numbers. Compare the actual root directory in the corresponding view. */
+static int up_guest_root(int base, int pid) {
+    char path[64];
+    struct stat observed, merged;
+    snprintf(path, sizeof path, "%s%d/root", base == AT_FDCWD ? "/proc/" : "", pid);
+    return !fstatat(base, path, &observed, 0) && !stat("/run/pr13/merged", &merged) &&
+           observed.st_dev == merged.st_dev && observed.st_ino == merged.st_ino;
+}
+#endif
+
 static void process_report(int pid, const char *role, const char *library) {
     char buf[140], exe[160] = {0};
     if (pid <= 1)
         return;
     snprintf(buf, sizeof buf, "/proc/%d/exe", pid);
-    if (readlink(buf, exe, sizeof exe - 1) < 0)
+    ssize_t length = readlink(buf, exe, sizeof exe - 1);
+    if (length <= 0 || length >= (ssize_t)sizeof exe - 1)
         return;
+    const char *program = exe;
+#ifdef PR13_OVERLAY
+    const char *guest = up_guest_program(exe, 1);
+    if (guest) {
+        if (!up_guest_root(AT_FDCWD, pid))
+            return;
+        program = guest;
+    }
+#endif
     /* /proc/PID/exe is root-owned for a non-dumpable daemon even
      * after it dropped privileges. Check all four credential fields. */
     snprintf(buf, sizeof buf, "/proc/%d/status", pid);
@@ -460,13 +485,22 @@ static void process_report(int pid, const char *role, const char *library) {
     if (!f)
         return;
     int qt = 0, specific = 0, cpu = 0;
+#ifdef PR13_OVERLAY
+    const int exact = !strcmp(library, PR13_OVERLAY_FIFO_LIBC) || !strncmp(library, "/usr/bin/", 9) ||
+                      !strcmp(role, "FeedbackWakeup");
+#endif
     while (fgets(line, sizeof line, f)) {
         qt |= strstr(line, "libQtGui.so") != NULL;
-        specific |= strstr(line, library) != NULL;
+#ifdef PR13_OVERLAY
+        if (exact)
+            specific |= up_guest_mapping(line, library);
+        else
+#endif
+            specific |= strstr(line, library) != NULL;
         cpu |= strstr(line, "qemu") != NULL;
     }
     fclose(f);
-    say("PROCESS %s %s pid=%d QtGui=%d %s=%d emulation=%d\n", role, exe, pid, qt, library, specific,
+    say("PROCESS %s %s pid=%d QtGui=%d %s=%d emulation=%d\n", role, program, pid, qt, library, specific,
         cpu);
     say("OWNER %s pid=%d uid=%d gid=%d\n", role, pid, uid, gid);
 }
@@ -529,6 +563,13 @@ static void report_history_clients(void) {
 #endif
 #endif
 #include "session_exit.h"
+#ifdef PR13_OVERLAY
+/* Read guest markers only after up_spawn has entered the retail PID view.
+ * The board keeps its own /var/run. Writes use pinned directory fds. */
+#define UP_GUEST(path) "/proc/1/root" path
+#else
+#define UP_GUEST(path) path
+#endif
 #ifdef WITH_MCOMPOSITOR
 #include "startup_session.h"
 #endif
@@ -544,14 +585,43 @@ static void report_history_clients(void) {
 #include "feedback.h"
 #endif
 
+#ifdef PR13_OVERLAY
+extern int up_bus_socket(const char *, unsigned, unsigned, unsigned, int, int, unsigned, unsigned);
+static int bus_listener(pid_t pid, const char *role, const char *path, const struct stat *st) {
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    if (strlen(path) >= sizeof address.sun_path)
+        return 0;
+    strcpy(address.sun_path, path);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0)
+        return 0;
+    struct ucred peer;
+    socklen_t size = sizeof peer;
+    int ok = !connect(fd, (struct sockaddr *)&address, sizeof address) &&
+             !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) && size == sizeof peer &&
+             up_bus_socket(path, st->st_mode, st->st_uid, st->st_gid, pid, peer.pid, peer.uid, peer.gid);
+    close(fd);
+    if (ok)
+        say("BUS_SOCKET %s %s mode=%o uid=%u gid=%u peer=%d peer_uid=%u peer_gid=%u\n",
+            role, path, st->st_mode, st->st_uid, st->st_gid, peer.pid, peer.uid, peer.gid);
+    return ok;
+}
+#endif
+
 /* Like group-dbus and xsession/dbus, keep both original daemons in the
  * foreground. The system daemon and GConf start before a session exists. */
-static int socket_ready(pid_t *pid, const char *role, const char *path) {
+static int socket_ready(pid_t *pid, const char *role, const char *path, int bus) {
+    (void)bus;
     struct stat st;
     for (int i = 0; i < 100 && *pid > 1; ++i) {
         child_status(pid, role);
-        if (*pid > 1 && !lstat(path, &st) && S_ISSOCK(st.st_mode) && st.st_uid == 1000) {
-            return 1;
+        if (*pid > 1 && !lstat(path, &st) && S_ISSOCK(st.st_mode)) {
+#ifdef PR13_OVERLAY
+            if (bus)
+                return bus_listener(*pid, role, path, &st);
+#endif
+            if (st.st_uid == 1000)
+                return 1;
         }
         usleep(20000);
     }
@@ -559,7 +629,7 @@ static int socket_ready(pid_t *pid, const char *role, const char *path) {
 }
 
 static int bus_ready(pid_t *pid, const char *role, const char *path) {
-    if (!socket_ready(pid, role, path))
+    if (!socket_ready(pid, role, path, 1))
         return 0;
     process_report(*pid, role, "libexpat.so");
     return 1;
@@ -708,10 +778,10 @@ static void start_view(void) {
     if (cache_ok) {
 #ifdef WITH_RETAIL_UI
         power_provider = launch("/tmp/power.log", (char *[]){"/bin/power-context", 0});
-        if (!socket_ready(&power_provider, "Power context", "/tmp/.bmesrv"))
+        if (!socket_ready(&power_provider, "Power context", "/tmp/.bmesrv", 0))
             return;
         battery_hal = launch(BATTERY_LOG, (char *[]){"/bin/battery-hal", NULL});
-        if (!socket_ready(&battery_hal, "battery-hal", BATTERY_SOCKET))
+        if (!socket_ready(&battery_hal, "battery-hal", BATTERY_SOCKET, 0))
             return;
         battery_addon = launch("/tmp/hald-addon-bme.log", (char *[]){BATTERY_ADDON, NULL});
 #else
@@ -951,6 +1021,18 @@ static void start_view(void) {
 #ifdef WITH_MCOMPOSITOR
     /* The M component cache needs the real PR1.3 theme socket before
      * prewarming. Limit write access to this RAM directory to startup. */
+#ifdef PR13_OVERLAY
+    int guest_run = up_open_run();
+    if (guest_run < 0)
+        return;
+    if (fchown(guest_run, 0, 1000) || fchmod(guest_run, 01770)) {
+        fchown(guest_run, 0, 0);
+        close(guest_run);
+        return;
+    }
+    start_indicator(guest_run);
+    theme_pid = mpi_pid > 1 ? up_graphics(UP_THEME) : 0;
+#else
     if (chown("/var/run", 0, 1000) || chmod("/var/run", 01770))
         return;
 #ifdef PR13_UPSTART
@@ -961,6 +1043,7 @@ static void start_view(void) {
 #else
     theme_pid = launch("/tmp/theme.log", (char *[]){"/usr/bin/mthemedaemon", NULL});
 #endif
+#endif
     struct stat service;
     int ready = 0;
     for (int i = 0; i < 60 && theme_pid > 0; ++i) {
@@ -968,13 +1051,19 @@ static void start_view(void) {
 #ifndef PR13_UPSTART
         child_status(&theme_pid, "mthemedaemon");
 #endif
-        if (!lstat("/var/run/m.mthemedaemon", &service) && S_ISSOCK(service.st_mode) &&
+        if (!lstat(UP_GUEST("/var/run/m.mthemedaemon"), &service) && S_ISSOCK(service.st_mode) &&
             service.st_uid == 1000) {
             ready = 1;
             break;
         }
     }
+#ifdef PR13_OVERLAY
+    int reset = fchmod(guest_run, 0755);
+    int owner = fchown(guest_run, 0, 0);
+    if (close(guest_run) || reset || owner)
+#else
     if (chmod("/var/run", 0755) || chown("/var/run", 0, 0))
+#endif
         return;
     say("THEME pid=%d ready=%d\n", theme_pid, ready);
     if (theme_pid <= 0 || !ready) {
@@ -1368,7 +1457,7 @@ static void check_view(void) {
 #if defined(PR13_SETUP) && defined(UI_CHECK)
     /* The short observer compares both orientation angles. Its five
      * seconds start when the compositor has a desktop to measure. */
-    if (!sensor_observer && !access("/var/run/boot-desktop-visible", F_OK))
+    if (!sensor_observer && !access(UP_GUEST("/var/run/boot-desktop-visible"), F_OK))
         start_sensor_check();
 #endif
     pid_t observing = sensor_observer;

@@ -607,7 +607,7 @@ SYSTEM_CLIENTS = {
 }
 
 
-def client_owners(text, roles):
+def client_owners(text, roles, *, overlay=False):
     owners = {}
     for role, (program, module) in roles.items():
         lines = re.findall(rf'^PROCESS {role} (.*)$', text, re.M)
@@ -615,6 +615,9 @@ def client_owners(text, roles):
                   role not in sensors.CLIENTS and role not in feedback.CLIENTS and
                   program != 'usr/bin/ngfd' and role not in
                   ('ScreenService', 'Store', 'Freedreno', 'AppGLHub', 'Policy', 'KeyService', 'PolicyContext'))
+        if overlay and program == feedback.CLIENTS['Feedback'][0]:
+            # The retail wakeup source links libQtGui.so.4 in this daemon.
+            gui = 1
         boosted_app = program in launcher.ALL_APPS
         executable = launcher.DAEMON if boosted_app else program
         parsed = re.fullmatch(rf'/{re.escape(executable)} pid=([1-9]\d*) QtGui={gui} '

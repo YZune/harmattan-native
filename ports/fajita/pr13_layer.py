@@ -11,6 +11,7 @@ from image import require, sha
 import linux739
 from core.pr13 import dbus_subtractive, exclusions, identities, overlay_jobs
 from tools.host import host_resources, host_work, retail_layer
+from tools.host.newc import Tree
 
 NAME = 'retail.z'
 PLAN = 'etc/pr13.pages'
@@ -25,9 +26,9 @@ GAME_DIRS = tuple(item.path for item in exclusions.OPTIONAL_GAMES)
 # and transport compression. Untrimmed images retain the original lock.
 TRIMMED = dict(trimmed_sha256='a4b3a792802849124926418adbb1b2ac0a5dcedab9ed7d738d14dcf4a0b689d1',
                raw_bytes=1_447_034_880, excluded_files=2607, excluded_bytes=780_185_999)
-SESSION_SHIM = b'#!/bin/sh\nexit 0\n'
-
-
+MACHINE_ID = 'var/lib/dbus/machine-id'
+MOUNTPOINTS = ('proc', 'sys', 'dev', 'dev/shm', 'run', 'tmp', 'home/user', 'bin', 'var/run/pulse',
+               'usr/lib/fajita-gl', 'usr/lib/fajita-app-gl', 'usr/lib/fajita-mpi')
 CSD_SCRIPT = 'usr/lib/csd/csd.sh'
 CSD_GPRS = 'etc/default/csd-gprs'
 CSD_GPRS_SHA256 = '4aff01f5a75779aeac0b49cacef29fb2b22fe96812bfb905e400b8a708ebdc91'
@@ -154,6 +155,76 @@ def _policy_files(retail):
     return jobs | accounts | bus | scripts | _offline_mce(retail)
 
 
+def _whiteouts():
+    return ('\n'.join(exclusions.whiteout_paths())+'\n').encode('ascii')
+
+
+def verify_original(rootfs, meta):
+    """Rebuild the file decisions from the locked ext4, independent of the boot archive."""
+    from core.pr13.retail import Retail
+    import upstart
+    retail = Retail(rootfs, PIN)
+    upstart.check_overlay_targets(retail)
+    files = _policy_files(retail)
+    entries = meta['entries']
+    for path, data in files.items():
+        require(entries.get(f'{BOARD_DIR}/{path}') ==
+                dict(mode='0o100755' if path == CSD_SCRIPT else '0o100644', size=len(data), sha256=sha(data)),
+                'unexpected PR1.3 board projection '+path)
+    return len(files)
+
+
+def _pulse_files(tree, reference):
+    import pulse_service as pulse
+    prefix = BOARD_DIR+'/'
+    tree.file(prefix+pulse.PROFILE, pulse.profile(True))
+    tree.file(prefix+pulse.SPEAKER, pulse.steps(reference))
+    tree.link(prefix+pulse.ROUTE, '/'+prefix+pulse.SPEAKER, relative=True)
+
+
+def _credential_links(tree):
+    for path in ('/usr/bin/aegis-session', dbus_subtractive.SYSTEM_INFO_HELPER):
+        tree.link(BOARD_DIR+path, '/'+BOARD_DIR+'/usr/bin/aegis-exec', relative=True)
+
+
+def _check_board(tree, run_id):
+    """Reject extra overrides, links, devices and unexpected directory modes."""
+    import desktop
+    import pulse_service
+    import upstart
+    _check_offline_mce(tree)
+    policy = Tree()
+    expected = Tree()
+    prefix = BOARD_DIR+'/'
+    for name, entry in tree.rows.items():
+        if entry.mode == 0o40755 or name.startswith(prefix+'etc/pulse/'):
+            continue
+        if name.startswith(prefix+'etc/') or name == prefix+CSD_SCRIPT:
+            mode = 0o755 if name == prefix+CSD_SCRIPT else 0o644
+            require(entry.mode == 0o100000 | mode, 'invalid PR1.3 board policy type '+name)
+            policy.file(name[len(prefix):], entry.data, mode)
+            expected.file(name, entry.data, mode)
+    require(sha(json.dumps(policy.manifest(), sort_keys=True).encode()) == POLICY_SHA256,
+            'wrong PR1.3 board policy files')
+    for path in MOUNTPOINTS:
+        expected.directory(prefix+path)
+    for path, data in upstart.setup_files('configured').items():
+        expected.file(prefix+path, data)
+    expected.file(prefix+MACHINE_ID, (sha(run_id.encode())[:32]+'\n').encode())
+    expected.file(prefix+desktop.MODEL, desktop.MODEL_VALUE)
+    _pulse_files(expected, tree.resolve(pulse_service.REFERENCE))
+    _credential_links(expected)
+    # The ARM ABI and executable header are checked in upstart.verify_overlay.
+    shim = prefix+'usr/bin/aegis-exec'
+    require(shim in tree.rows and all(value.encode() in tree.rows[shim].data for value in (
+        desktop.INFO_SOURCE, '/'+desktop.SYSINFO, dbus_subtractive.RETAIL_HELPER,
+        Path(dbus_subtractive.SYSTEM_INFO_HELPER).name, 'DBUS_STARTER_BUS_TYPE=system')),
+        'missing PR1.3 SystemInfo dispatch or retail fallback')
+    expected.file(shim, tree.rows[shim].data, 0o755)
+    actual = {name: row for name, row in tree.rows.items() if name == BOARD_DIR or name.startswith(prefix)}
+    require(actual == expected.rows, 'unexpected PR1.3 board overrides')
+
+
 def _layer_meta_path(source: Path) -> Path:
     return source.with_suffix(source.suffix + '.json')
 
@@ -235,35 +306,45 @@ def stage(source, folder, tree, *, meta_path: Path | None = None):
 
 def stage_overlay(source, folder, tree, retail, *, overlay_module: Path, offline: bool = True):
     """Stage a subtractive OverlayFS RAM root over the trimmed (or full) PR1.3 layer."""
+    import desktop
     import moduleinfo
+    import packages
+    import pulse_service
     require(offline is True, 'subtractive PR1.3 requires offline RAM')
-    require(overlay_module.is_file(), f'missing overlay.ko: {overlay_module}')
-    ko_bytes = overlay_module.read_bytes()
+    ko_bytes = packages.overlay_module(overlay_module)
     ko_info = moduleinfo.validate(OVERLAY_MODULE, ko_bytes, linux739.RELEASE)
     require(not ko_info.depends, f'overlay.ko must have no dependencies, found {ko_info.depends}')
     tree.file(OVERLAY_MODULE, ko_bytes, 0o644)
 
     layer_info = stage(source, folder, tree)
-    whiteouts = exclusions.whiteout_paths()
-    tree.file(WHITEOUTS, ('\n'.join(whiteouts) + '\n').encode('ascii'), 0o400)
+    whiteouts = _whiteouts()
+    tree.file(WHITEOUTS, whiteouts, 0o400)
 
-    dbus_files = _read_dbus_tree(retail)
-    overrides = dbus_subtractive.project_dbus_tree(dbus_files, offline=offline)
+    overrides = _policy_files(retail)
     tree.directory(BOARD_DIR, 0o755)
     for rel, content in sorted(overrides.items()):
-        tree.file(f'{BOARD_DIR}/{rel}', content, 0o644)
-    tree.file(f'{BOARD_DIR}/usr/bin/aegis-session', SESSION_SHIM, 0o755)
+        tree.file(f'{BOARD_DIR}/{rel}', content, 0o755 if rel == CSD_SCRIPT else 0o644)
+    _check_offline_mce(tree)
+    _pulse_files(tree, tree.resolve(pulse_service.REFERENCE))
+    _credential_links(tree)
+    tree.file(f'{BOARD_DIR}/{MACHINE_ID}', tree.resolve(MACHINE_ID))
+    # The retail SystemInfo process reads this one public key in its own
+    # /var. Neither the N9 CAL partition nor the board's /var is mounted.
+    require(desktop.MODEL in tree.rows and tree.rows[desktop.MODEL].mode == 0o100644 and
+            tree.resolve(desktop.MODEL) == desktop.MODEL_VALUE, 'wrong 6T SystemInfo cache')
+    tree.file(f'{BOARD_DIR}/{desktop.MODEL}', tree.resolve(desktop.MODEL))
 
     # Ensure standard runtime mountpoints exist inside the board lowerdir.
-    for d in ('proc', 'sys', 'dev', 'dev/shm', 'run', 'tmp', 'home/user', 'bin', 'usr/bin'):
+    for d in MOUNTPOINTS:
         tree.directory(f'{BOARD_DIR}/{d}', 0o755)
 
     overlay_meta = {
         'overlay_module_sha256': sha(ko_bytes),
-        'whiteouts': len(whiteouts),
-        'whiteouts_sha256': sha(('\n'.join(whiteouts) + '\n').encode('ascii')),
+        'whiteouts': whiteouts.count(b'\n'),
+        'whiteouts_sha256': sha(whiteouts),
         'dbus_translated': sum(1 for k in overrides if k.startswith(('etc/dbus-1/system.d/', 'etc/dbus-1/session.d/'))),
-        'dbus_overrides': len(overrides),
+        'dbus_overrides': sum(path.startswith('etc/dbus-1/') for path in overrides),
+        'upstart_overrides': len(overlay_jobs.INPUTS),
         'excluded_games': layer_info.get('excluded_games', []),
         'offline': offline,
     }
@@ -315,13 +396,15 @@ def check_mode(meta):
                 not {'page_count', 'excluded_games', 'excluded_files', 'excluded_bytes'}.intersection(layer),
                 'unexpected PR1.3 full layer metadata')
     if overlay is not None:
-        require(type(overlay.get('whiteouts')) is int and overlay['whiteouts'] > 0 and
-                type(overlay.get('dbus_translated')) is int and overlay['dbus_translated'] >= 0 and
-                type(overlay.get('dbus_overrides')) is int and overlay['dbus_overrides'] >= 4 and
-                isinstance(overlay.get('offline'), bool) and
-                isinstance(overlay.get('excluded_games'), list) and
-                all(re.fullmatch('[0-9a-f]{64}', overlay.get(k, ''))
-                    for k in ('overlay_module_sha256', 'whiteouts_sha256')),
+        import packages
+        require(type(overlay.get('whiteouts')) is int and overlay['whiteouts'] == len(exclusions.whiteout_paths()) and
+                overlay.get('whiteouts_sha256') == sha(_whiteouts()) and
+                overlay.get('overlay_module_sha256') == packages.OVERLAY_SHA256 and
+                type(overlay.get('upstart_overrides')) is int and overlay['upstart_overrides'] == len(overlay_jobs.INPUTS) and
+                type(overlay.get('dbus_translated')) is int and overlay['dbus_translated'] == DBUS_TRANSLATED and
+                type(overlay.get('dbus_overrides')) is int and overlay['dbus_overrides'] == DBUS_TRANSLATED+4 and
+                overlay.get('offline') is True and
+                overlay.get('excluded_games') == layer.get('excluded_games', []),
                 'invalid PR1.3 OverlayFS metadata')
     return layer
 
@@ -332,7 +415,8 @@ def verify(folder, tree, meta):
     require((PLAN in tree.rows) == present and
             ('bin/load-pack' in tree.rows and b'/etc/pr13.pages' in tree.resolve('bin/load-pack')) == present,
             'inconsistent PR1.3 layer loader')
-    require((WHITEOUTS in tree.rows) == overlay and (OVERLAY_MODULE in tree.rows) == overlay,
+    require((not overlay or present) and (WHITEOUTS in tree.rows) == overlay and
+            (BOARD_DIR in tree.rows) == overlay and (OVERLAY_MODULE in tree.rows) == overlay,
             'inconsistent PR1.3 OverlayFS artifacts')
     require(present or meta.get('probe') != 'media' or meta.get('pr13_media') is True,
             'media replay needs the original actions')
@@ -355,12 +439,11 @@ def verify(folder, tree, meta):
     if overlay:
         ov = meta['pr13_overlay']
         require(sha(tree.resolve(OVERLAY_MODULE)) == ov['overlay_module_sha256'] and
-                sha(tree.resolve(WHITEOUTS)) == ov['whiteouts_sha256'] and
-                b'PR13 overlay=1 ' in tree.resolve('bin/load-pack') and
-                f'{BOARD_DIR}/etc/dbus-1/system.conf' in tree.rows and
-                f'{BOARD_DIR}/etc/dbus-1/system-local.conf' in tree.rows and
-                f'{BOARD_DIR}/usr/bin/aegis-session' in tree.rows,
+                tree.rows[WHITEOUTS].mode == 0o100400 and tree.resolve(WHITEOUTS) == _whiteouts() and
+                b'/usr/lib/csd/csd.sh\0' in tree.resolve('init') and
+                b'PR13 overlay=1 ' in tree.resolve('bin/load-pack'),
                 'PR1.3 OverlayFS files or loader mismatch')
+        _check_board(tree, meta['run_id'])
 
 
 class Sender:

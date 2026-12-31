@@ -175,10 +175,7 @@ class SourceOnly(unittest.TestCase):
 
     def test_unrelated_elf_export_cannot_resolve_import_in_same_batch(self):
         from unittest.mock import patch
-        tree = image.Tree()
         arm = b'\x7fELF\x01\x01' + bytes(12) + b'\x28\x00'
-        tree.file('bin/app', arm)
-        tree.file('lib/other.so', arm)
 
         def symbols(cmd, *, input):
             self.assertEqual(cmd, ['llvm-readelf', '-l', '-d', '--dyn-syms', '-'])
@@ -187,12 +184,16 @@ class SourceOnly(unittest.TestCase):
                     'File: <stdin>(1)\n2: 0 0 FUNC GLOBAL DEFAULT 2 example@@ABI\n').encode()
 
         with patch.object(subprocess, 'check_output', side_effect=symbols):
-            needed = ''
-            with self.assertRaisesRegex(ValueError, 'missing 1 strong symbols'):
-                toolchain.check_elf(tree)
-            needed = '0x1 (NEEDED) Shared library: [other.so]\n'
-            self.assertEqual(toolchain.check_elf(tree)['bin/app'],
-                             dict(bits=32, objects=2, checked_strong_imports=1))
+            for name in ('bin/app', 'pr13-board/usr/bin/aegis-exec'):
+                tree = image.Tree()
+                tree.file(name, arm)
+                tree.file('lib/other.so', arm)
+                needed = ''
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'missing 1 strong symbols'):
+                    toolchain.check_elf(tree)
+                needed = '0x1 (NEEDED) Shared library: [other.so]\n'
+                self.assertEqual(toolchain.check_elf(tree)[name],
+                                 dict(bits=32, objects=2, checked_strong_imports=1))
 
     def test_compare_retail_rejects_invalid_source_and_changed_extraction(self):
         from unittest.mock import patch

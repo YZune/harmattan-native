@@ -18,6 +18,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <limits.h>
@@ -114,6 +115,30 @@ static long msec(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
+
+#if defined(PR13_OVERLAY) && defined(PR13_CELL_WAIT_MS)
+/* The guest cannot see this private RAM directory. */
+extern int scanout_cell_wait(int *, int64_t, int64_t, int64_t (*)(void),
+                             void (*)(int64_t, int64_t, int64_t, int));
+static void report_cell_wait(int64_t start, int64_t deadline, int64_t stamp, int allowed) {
+    /* Negative stamps are open errors or rejected metadata. Never expose
+     * file contents or credentials beyond the fixed monotonic clock fields. */
+    printf("CELL_WAIT start=%ld deadline=%ld check=%ld stamp=%ld root=%d allowed=%d\n",
+           (long)start, (long)deadline, msec(), (long)stamp, geteuid() == 0, allowed);
+}
+static int64_t observed_cell_wait(void) {
+    int fd = open("/run/pr13/cell-wait", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    struct stat st;
+    int64_t stamp;
+    int valid = !fstat(fd, &st) && S_ISREG(st.st_mode) && !st.st_uid && st.st_nlink == 1 &&
+                (st.st_mode & 07777) == 0600 && st.st_size == sizeof stamp &&
+                read(fd, &stamp, sizeof stamp) == sizeof stamp;
+    close(fd);
+    return valid ? stamp : -EBADMSG;
+}
+#endif
 
 #include "sysread.h"
 #ifndef WITH_RETAIL_UI
@@ -1128,6 +1153,9 @@ int main(int argc, char **argv) {
     close(marker);
     long start = msec(), next = 0, inspect_at = 0;
     long home_start = start;
+#if defined(PR13_OVERLAY) && defined(PR13_CELL_WAIT_MS)
+    int cell_wait = 0;
+#endif
 #ifdef PR13_FIRST_BOOT_EXTRA_MS
     /* Interactive panels wait for Home or the setup window. Charge
      * the extra first-boot sleep to group-desktop, before init-done clears
@@ -1504,7 +1532,12 @@ int main(int argc, char **argv) {
             /* Only a real VIDEO_END -> start-celluid can add the stock
              * no-modem wait. Never extend the session or replay clock. */
             && (now - home_start > home_timeout + PR13_CELL_WAIT_MS ||
+#ifdef PR13_OVERLAY
+                !scanout_cell_wait(&cell_wait, start, home_start + home_timeout,
+                                   observed_cell_wait, report_cell_wait))
+#else
                 access("/run/start-celluid", F_OK))
+#endif
 #endif
         ) {
             printf("Home timeout\n");

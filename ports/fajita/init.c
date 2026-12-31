@@ -72,7 +72,9 @@ static long ms(void) {
 static void say(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-#ifdef PR13_SETUP
+#ifdef PR13_OVERLAY
+    char tmp[8448]; /* Full retail job inventory plus control markers. */
+#elif defined(PR13_SETUP)
     char tmp[4352]; /* Full initctl list plus its two boundary lines. */
 #else
     char tmp[2304];
@@ -653,7 +655,11 @@ static int user_service(int argc, char **argv) {
         if (i == UP_TIMED && setenv("LD_PRELOAD", "/usr/lib/libfajita-time-device.so", 1))
             return 125;
         if (i == UP_CSD) {
+#ifdef PR13_OVERLAY
+            execl("/bin/sh", "sh", "-e", "/usr/lib/csd/csd.sh", "start", (char *)NULL);
+#else
             execl("/bin/sh", "sh", "-e", "/etc/init/csd.sh", "start", (char *)NULL);
+#endif
             return 127;
         }
         if (i == UP_SSC) {
@@ -971,10 +977,12 @@ int main(void) {
     say("CORE=%s\n", ok ? "PASS" : "FAIL");
 #ifdef WITH_RETAIL_UI
     session_environment();
-#ifndef PR13_OVERLAY
-    int bus = start_buses();
-    say("SESSION_BUS=%s\n", bus ? "PASS" : "FAIL");
 #endif
+    /* With the retail overlay, start_loaded_hardware gates all consumers
+     * on start_buses() after load-pack has published the guest root. */
+#ifndef PR13_OVERLAY
+#ifdef WITH_RETAIL_UI
+    int bus = start_buses();
 #else
     int bus = run("PR1.3 dbus-daemon",
                   (char *[]){"/bin/dbus-daemon", "--config-file=/etc/bus.conf", "--fork",
@@ -985,7 +993,9 @@ int main(void) {
                   (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
                              "org.freedesktop.DBus.ListNames", 0},
                   "org.freedesktop.DBus");
+#endif
     say("SESSION_BUS=%s\n", bus ? "PASS" : "FAIL");
+    ok &= bus;
 #endif
 
     int sampled = 0, button = -1;
@@ -1033,7 +1043,7 @@ int main(void) {
                 installed_power(P_OFF);
             }
 #endif
-            if (stop || !ok || !bus) {
+            if (stop || !ok) {
                 say("Early return: %s\n", stop ? "power guard" : "core services");
                 finish_at = ms() + 2600;
             }

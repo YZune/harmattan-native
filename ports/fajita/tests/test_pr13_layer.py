@@ -658,7 +658,76 @@ class Overlay(unittest.TestCase):
         self.assertEqual(defaults.count(b'=true'), 1)
         self.assertEqual(defaults.count(b'=false'), 5)
 
+    def test_original_projection_requires_exact_data_and_mode(self):
+        data = {'etc/passwd': b'user', board.CSD_SCRIPT: b'#!/bin/sh\n'}
+        t = Tree()
+        for path, raw in data.items():
+            t.file(board.BOARD_DIR+'/'+path, raw, 0o755 if path == board.CSD_SCRIPT else 0o644)
+        with patch('core.pr13.retail.Retail'), patch('upstart.check_overlay_targets'), \
+                patch.object(board, '_policy_files', return_value=data):
+            self.assertEqual(board.verify_original(None, dict(entries=t.manifest())), 2)
+            for key, bad in (('sha256', '0'*64), ('size', 8), ('mode', '0o100644')):
+                entries = t.manifest()
+                entries[board.BOARD_DIR+'/'+board.CSD_SCRIPT][key] = bad
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'projection'):
+                    board.verify_original(None, dict(entries=entries))
+
+    def test_boot_only_check_rejects_extra_file_changed_policy_or_seed(self):
+        import desktop
+        import pulse_service
+        import upstart
+        t = Tree()
+        policy = Tree()
+        prefix = board.BOARD_DIR+'/'
+        raw, expected = self.mce_fixture()
+        t.file(wcn_station.ORIGINAL, raw)
+        t.file(wcn_station.RADIOS, expected)
+        for name, raw, mode in [('etc/passwd', b'locked', 0o644), (board.CSD_SCRIPT, b'start', 0o755),
+                                (wcn_station.RADIOS, expected, 0o644),
+                                (board.CSD_GPRS, b'ENABLE=0\n', 0o644)]:
+            policy.file(name, raw, mode)
+            t.file(prefix+name, raw, mode)
+        digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
+        self.enterContext(patch.object(board, 'POLICY_SHA256', digest))
+        self.enterContext(patch.object(pulse_service, 'steps', return_value=b'steps'))
+        t.file(pulse_service.REFERENCE, b'volume')
+        board._pulse_files(t, b'volume')
+        for path in board.MOUNTPOINTS:
+            t.directory(prefix+path)
+        for name, raw in upstart.setup_files('configured').items():
+            t.file(prefix+name, raw)
+        t.file(prefix+board.MACHINE_ID, (sha(b'test')[:32]+'\n').encode())
+        t.file(prefix+desktop.MODEL, desktop.MODEL_VALUE)
+        board._credential_links(t)
+        self.assertEqual(t.rows[prefix+'usr/bin/aegis-dbus-launch'].data, b'aegis-exec')
+        shim = prefix+'usr/bin/aegis-exec'
+        tokens = [desktop.INFO_SOURCE, '/'+desktop.SYSINFO, '/usr/lib/dbus-1.0/dbus-daemon-launch-helper',
+                  'aegis-dbus-launch', 'DBUS_STARTER_BUS_TYPE=system']
+        adapter = ('\0'.join(tokens)+'\0').encode()
+        t.file(shim, adapter, 0o755)
+        board._check_board(t, 'test')
+        for token in tokens:
+            with self.subTest(token=token), patch.dict(t.rows):
+                del t.rows[shim]
+                t.file(shim, adapter.replace(token.encode(), b'other'), 0o755)
+                with self.assertRaisesRegex(ValueError, 'SystemInfo dispatch'):
+                    board._check_board(t, 'test')
+        with self.assertRaisesRegex(ValueError, 'overrides'):
+            board._check_board(t, 'other')
+        for path in ('etc/passwd', board.CSD_SCRIPT, board.CSD_GPRS, 'etc/default/csd-future',
+                     'usr/lib/csd/plugins/libcsd-gprs.so', 'usr/lib/csd/variant-settings/csd-gprs',
+                     desktop.MODEL, pulse_service.PROFILE, 'usr/bin/aegis-session',
+                     'usr/bin/aegis-dbus-launch', desktop.INFO_SERVICE, desktop.SYSINFO,
+                     'usr/lib/dbus-1.0/dbus-daemon-launch-helper',
+                     'etc/init/extra.conf', 'usr/bin/extra'):
+            with self.subTest(path=path), patch.dict(t.rows):
+                t.rows.pop(prefix+path, None)
+                t.file(prefix+path, b'changed')
+                with self.assertRaises(ValueError):
+                    board._check_board(t, 'test')
+
     def test_overlay_metadata_and_receipt(self):
+        import packages
         raw, wire, digest = example()
         with tempfile.TemporaryDirectory() as tmp:
             packed = Path(tmp)/'trimmed.z'
@@ -675,11 +744,12 @@ class Overlay(unittest.TestCase):
             whiteouts = board.exclusions.whiteout_paths()
             count = len(whiteouts)
             value['pr13_overlay'] = dict(
-                overlay_module_sha256='1'*64,
+                overlay_module_sha256=packages.OVERLAY_SHA256,
+                upstart_overrides=len(board.overlay_jobs.INPUTS),
                 whiteouts=count,
                 whiteouts_sha256=sha(('\n'.join(whiteouts)+'\n').encode('ascii')),
-                dbus_translated=37,
-                dbus_overrides=41,
+                dbus_translated=board.DBUS_TRANSLATED,
+                dbus_overrides=board.DBUS_TRANSLATED+4,
                 excluded_games=sorted(board.GAME_DIRS),
                 offline=True,
             )
@@ -709,10 +779,12 @@ class Overlay(unittest.TestCase):
             ):
                 with self.assertRaises(ValueError):
                     board.receipt(bad, value)
-            bad_value = dict(value)
-            bad_value['pr13_overlay'] = dict(value['pr13_overlay'], whiteouts=0)
-            with self.assertRaises(ValueError):
-                board.check_mode(bad_value)
+            for key, bad in dict(whiteouts=count-1, whiteouts_sha256='0'*64, offline=False,
+                                 upstart_overrides=0, dbus_overrides=40, dbus_translated=36,
+                                 overlay_module_sha256='0'*64, excluded_games=[]).items():
+                bad_value = dict(value, pr13_overlay=value['pr13_overlay'] | {key: bad})
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    board.check_mode(bad_value)
 
     def test_pack_trimmed_round_trip_with_e2fsprogs(self):
         try:

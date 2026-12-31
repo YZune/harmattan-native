@@ -93,8 +93,17 @@ static int up_capacity_files(int cpu) {
 #endif
 
 #ifdef PR13_OVERLAY
-static int up_bind_rw(const char *src, const char *dst) {
-    return !mount(src, dst, NULL, MS_BIND, NULL);
+static int up_bind_runtime(const char *src, const char *dst) {
+    return !mount(src, dst, NULL, MS_BIND, NULL) &&
+           !mount(NULL, dst, NULL, MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL);
+}
+
+static int up_bind_helper(const char *src, const char *dst) {
+    struct stat st;
+    if (lstat(src, &st) || !S_ISREG(st.st_mode))
+        return 0;
+    int fd = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0755);
+    return fd >= 0 && !close(fd) && up_bind(src, dst);
 }
 
 /* /etc/gconf/2/path names one writable XML store. Change only the five
@@ -137,23 +146,28 @@ static int up_mce_store(void) {
 
 static int up_overlay_chroot(void) {
     const char *root = "/run/pr13/merged";
-    if (!up_bind_rw("/run", "/run/pr13/merged/run") ||
-        !up_bind_rw("/tmp", "/run/pr13/merged/tmp") ||
-        !up_bind_rw("/home/user", "/run/pr13/merged/home/user"))
+    /* The board lower layer supplies /home and /run mountpoints absent
+     * from the locked rootfs. Retain both the RAM session filesystem for
+     * SmartSearch and the distinct MyDocs media volume.
+     * The supervisor exchanges readiness files and sockets in /run.
+     * A nonrecursive bind omits the lower disk and the input submount.
+     * Cover the empty disk mountpoint and restore only the poll subtree. */
+    if (!up_bind_runtime("/run", "/run/pr13/merged/run") ||
+        mount("tmpfs", "/run/pr13/merged/run/pr13", "tmpfs",
+              MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, "mode=0000,size=4k") ||
+        !up_bind_runtime("/run/up-input", "/run/pr13/merged/run/up-input") ||
+        !up_bind_runtime("/tmp", "/run/pr13/merged/tmp") ||
+        !up_bind_runtime("/home", "/run/pr13/merged/home") ||
+        !up_bind_runtime("/home/user/MyDocs", "/run/pr13/merged/home/user/MyDocs") ||
+        !up_bind_runtime("/var/run/dbus", "/run/pr13/merged/var/run/dbus") ||
+        !up_bind_runtime("/var/run/pulse", "/run/pr13/merged/var/run/pulse"))
         return 0;
-    /* Bind board supervisor helpers needed by existing Upstart hooks/probes. */
-    const char *helpers[] = {"/init", "/bin/bus-check", "/bin/xbridge", NULL};
-    for (int i = 0; helpers[i]; ++i) {
-        if (!access(helpers[i], F_OK)) {
-            char dst[128];
-            snprintf(dst, sizeof dst, "%s%s", root, helpers[i]);
-            int fd = open(dst, O_WRONLY | O_CREAT | O_CLOEXEC, 0755);
-            if (fd >= 0)
-                close(fd);
-            if (!up_bind(helpers[i], dst))
-                return 0;
-        }
-    }
+    /* The host checks the locked retail parent directories. No retail
+     * job has started yet. An unexpected existing target stops the handoff. */
+    static const struct { const char *src, *dst; } files[] = {PR13_OVERLAY_BINDS};
+    for (size_t i = 0; i < sizeof files / sizeof *files; ++i)
+        if (!up_bind_helper(files[i].src, files[i].dst))
+            return 0;
     if (mount("proc", "/run/pr13/merged/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) ||
         mount("tmpfs", "/run/pr13/merged/sys", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "size=4k") ||
         mkdir("/run/pr13/merged/sys/class", 0755) ||
@@ -172,11 +186,15 @@ static int up_overlay_chroot(void) {
         mkdir("/run/pr13/merged/dev/shm", 01777) ||
         mkdir("/run/pr13/merged/dev/input", 0755) ||
         mknod("/run/pr13/merged/dev/fb0", S_IFREG | 0600, 0) ||
-        !up_bind_rw("/dev/shm", "/run/pr13/merged/dev/shm"))
+        !up_bind_runtime("/dev/shm", "/run/pr13/merged/dev/shm"))
         return 0;
     if (chdir(root) || chroot(".") || chdir("/") || !up_gconf_database() || !up_mce_store())
         return 0;
-    return 1;
+    /* Keep launcher locks private to the guest, just like its theme socket. */
+    return !mknod("/var/run/applauncherd.lock", S_IFREG | 0600, 0) &&
+           !chown("/var/run/applauncherd.lock", 1000, 1000) &&
+           !mkdir("/var/run/single-instance-locks", 0700) &&
+           !chown("/var/run/single-instance-locks", 1000, 1000);
 }
 #endif
 
@@ -281,7 +299,24 @@ int up_ctl(const char *what, char *const argv[], char *buf, size_t size, int *ch
 
 /* /proc enumeration and the synchronous Rust observer share this ABI. */
 struct up_owner { int outer, inner; };
-struct up_snapshot { struct up_owner rows[UP_COUNT+1]; };
+#ifdef PR13_OVERLAY
+struct up_issue { size_t slot; const char *reason; };
+void up_owner_issue(const char *phase, struct up_issue issue) {
+    const char *job = issue.slot < UP_COUNT ? up_names[issue.slot] :
+                      issue.slot == UP_COUNT ? "init" : !strcmp(phase, "device") ? "devices" : phase;
+    say("UP %s-check=%s reason=%s\n", phase, job, issue.reason);
+}
+#endif
+struct up_snapshot {
+    struct up_owner rows[UP_COUNT+1];
+#ifdef PR13_OVERLAY
+    struct up_issue issue;
+    struct up_owner watcher_parent;
+#endif
+};
+#ifdef PR13_OVERLAY
+extern int up_session_complete(struct up_snapshot *);
+#endif
 #ifdef WCN739_DAILY
 _Static_assert(UP_COUNT == 38 && UP_WLAN+1 == UP_COUNT, "Daily Upstart PID table size");
 #else
@@ -289,6 +324,9 @@ _Static_assert(UP_COUNT == 37 && UP_ICD+1 == UP_COUNT, "Upstart PID table size")
 #endif
 static pid_t up_owners[UP_COUNT];
 static struct up_snapshot up_live;
+#ifdef PR13_OVERLAY
+#include "upstart_bus.h"
+#endif
 extern int up_boot(void), up_desktop(void), up_mode(void), up_sensors(void), up_session(void), up_shutdown(int);
 extern int up_fifo_reader(const void *, size_t);
 extern int up_bus_slot(const void *, size_t);
@@ -460,12 +498,16 @@ void up_player(const struct up_snapshot *s) {
     char input[64];
     struct stat pipe, actual;
     snprintf(input, sizeof input, "/proc/%d/fd/0", reader);
-    if (!lstat("/var/run/upstart.fifo", &pipe) && S_ISFIFO(pipe.st_mode) && !pipe.st_uid &&
+    if (!lstat(UP_GUEST("/var/run/upstart.fifo"), &pipe) && S_ISFIFO(pipe.st_mode) && !pipe.st_uid &&
         pipe.st_gid == 1000 && (pipe.st_mode & 07777) == 0620 && !stat(input, &actual) &&
         pipe.st_dev == actual.st_dev && pipe.st_ino == actual.st_ino)
         mpi_reader = reader;
     say("FIFO reader=%d pipe=%d\n", reader, mpi_reader == reader);
+#ifdef PR13_OVERLAY
+    process_report(reader, "StartupFifo", PR13_OVERLAY_FIFO_LIBC);
+#else
     process_report(reader, "StartupFifo", "libc.so.6");
+#endif
     const struct up_owner *p = &s->rows[UP_PLAYER];
     say("DESK player outer=%d inner=%d parent=%d\n", p->outer, p->inner, up_pid);
 }
@@ -491,13 +533,26 @@ int up_scan(struct up_snapshot *s) {
         char path[64], exe[160];
         snprintf(path, sizeof path, "%d/exe", pid);
         ssize_t n = readlinkat(base, path, exe, sizeof exe - 1);
-        if (n <= 0)
+        if (n <= 0 || n >= (ssize_t)sizeof exe - 1)
             continue;
         exe[n] = 0;
+#ifdef PR13_OVERLAY
+        const char *program = up_guest_program(exe, 0);
+        if (!program)
+            continue;
+#else
+        const char *program = exe;
+#endif
         for (int i = 0; i <= UP_COUNT; ++i) {
-            if (strcmp(exe, i == UP_COUNT ? "/sbin/init" : up_programs[i]))
+            if (strcmp(program, i == UP_COUNT ? "/sbin/init" : up_programs[i]))
                 continue;
-            if (i == UP_FIFO || !strcmp(exe, "/bin/dbus-daemon")) {
+#ifdef PR13_OVERLAY
+            if (!up_guest_root(base, pid)) {
+                s->issue = (struct up_issue){i, "guest-root"};
+                return closedir(dir), 0;
+            }
+#endif
+            if (i == UP_FIFO || i == 0 || i == 2) {
                 char cmd[256];
                 snprintf(path, sizeof path, "%d/cmdline", pid);
                 int fd = openat(base, path, O_RDONLY|O_CLOEXEC);
@@ -509,23 +564,39 @@ int up_scan(struct up_snapshot *s) {
                         break;
                 } else {
                     i = n > 0 ? up_bus_slot(cmd, n) : -1;
-                    if (i < 0)
+                    if (i < 0) {
+#ifdef PR13_OVERLAY
+                        s->issue = (struct up_issue){0, "bus-arguments"};
+#endif
                         return closedir(dir), 0;
+                    }
                 }
             }
             snprintf(path, sizeof path, "%d/status", pid);
             int fd = openat(base, path, O_RDONLY|O_CLOEXEC);
-            if (fd < 0)
+            if (fd < 0) {
+#ifdef PR13_OVERLAY
+                s->issue = (struct up_issue){i, "status-open"};
+#endif
                 continue;
+            }
             char data[4096];
             n = read(fd, data, sizeof data);
             close(fd);
+#ifdef PR13_OVERLAY
+            if (n <= 0)
+                s->issue = (struct up_issue){i, "status-read"};
+#endif
             ok = n > 0 && up_record(s, i, pid, up_pid, data, n, launcher_pid);
             break;
         }
     }
     closedir(dir);
+#ifdef PR13_OVERLAY
+    return ok && up_session_complete(s);
+#else
     return ok;
+#endif
 }
 
 #ifdef PR13_SETUP
@@ -586,23 +657,23 @@ static void up_setup_report(void) {
             say("SETUP %s=%s\n", files[i], stamp);
     }
     char limit[32], used[32], watch[32], system[32];
-#define APP_MEMORY "/syspart/system/applications/standby/"
+#define APP_MEMORY UP_GUEST("/syspart/system/applications/standby/")
     int ready = !get(APP_MEMORY "memory.limit_in_bytes", limit, sizeof limit) &&
                 !get(APP_MEMORY "memory.memsw.usage_in_bytes", used, sizeof used);
     say("SETUP memory=%s used=%s watch=%s system=%s\n", ready ? limit : "-", ready ? used : "-",
         get(APP_MEMORY "registered", watch, sizeof watch) ? "-" : watch,
-        get("/syspart/registered", system, sizeof system) ? "-" : system);
+        get(UP_GUEST("/syspart/registered"), system, sizeof system) ? "-" : system);
 #undef APP_MEMORY
-    say("SETUP marker=%d\n", !access("/var/run/suw-started", F_OK));
+    say("SETUP marker=%d\n", !access(UP_GUEST("/var/run/suw-started"), F_OK));
     extern int up_boot_state(const char *, const char *, int);
     char count[96] = {0}, id[64] = {0};
-    get("/var/local/bootcount", count, sizeof count);
-    get("/var/local/uniq_id", id, sizeof id);
-    say("SETUP boot-complete=%d\n", up_boot_state(count, id, !access("/var/run/first-boot", F_OK)));
+    get(UP_GUEST("/var/local/bootcount"), count, sizeof count);
+    get(UP_GUEST("/var/local/uniq_id"), id, sizeof id);
+    say("SETUP boot-complete=%d\n", up_boot_state(count, id, !access(UP_GUEST("/var/run/first-boot"), F_OK)));
     char signal[32];
     say("SETUP boot desktop=%d tutorial=%d cherry=%d operator=%d launcher=%s\n",
-        !access("/var/run/boot-desktop-visible", F_OK), !access("/var/mstartup/swipe-tutorial-done", F_OK),
-        !access("/var/run/cherry-started", F_OK), !access("/usr/bin/operator-startup", X_OK),
+        !access(UP_GUEST("/var/run/boot-desktop-visible"), F_OK), !access(UP_GUEST("/var/mstartup/swipe-tutorial-done"), F_OK),
+        !access(UP_GUEST("/var/run/cherry-started"), F_OK), !access(UP_GUEST("/usr/bin/operator-startup"), X_OK),
         get("/run/up-signal-10", signal, sizeof signal) ? "-" : signal);
     /* Observe the real process behind invoker and D-Bus activation as
      * well as the job wrapper visible to initctl. */
@@ -613,7 +684,11 @@ static void up_setup_report(void) {
         {"/usr/bin/ovi-startup", "Cherry", "libphoneactivation.so"},
         {"/usr/bin/swipe-tutorial", "Tutorial", "libQtDeclarative.so"},
         {"/usr/bin/msyncd", "Sync", "libQtCore.so.4"},
+#ifdef PR13_OVERLAY
+        {"/usr/bin/invoker", "Invoker", PR13_OVERLAY_FIFO_LIBC},
+#else
         {"/usr/bin/invoker", "Invoker", "libc.so.6"},
+#endif
         {"/usr/bin/conndlgs", "Dialogs", "libQtGui.so.4"},
         {"/usr/bin/mission-control", "MissionLauncher", "libdbus-1.so"},
         {"/usr/lib/telepathy/mission-control-5", "Mission", "libmissioncontrol-server"},
@@ -635,26 +710,46 @@ static void up_setup_report(void) {
             continue;
         char path[64], exe[160] = {0};
         snprintf(path, sizeof path, "/proc/%d/exe", pid);
-        if (readlink(path, exe, sizeof exe - 1) < 0)
+        ssize_t n = readlink(path, exe, sizeof exe - 1);
+        if (n <= 0 || n >= (ssize_t)sizeof exe - 1)
             continue;
-        if (!strcmp(exe, LAUNCHER)) {
+#ifdef PR13_OVERLAY
+        /* The worker sees the merged prefix. Match the process root and
+         * the running inode before attributing a session activation. */
+        const char *program = up_guest_program(exe, 0);
+        struct stat actual, expected;
+        if (!program || !up_guest_root(AT_FDCWD, pid) || stat(path, &actual) ||
+            lstat(exe, &expected) || !S_ISREG(expected.st_mode) ||
+            actual.st_dev != expected.st_dev || actual.st_ino != expected.st_ino)
+            continue;
+#else
+        const char *program = exe;
+#endif
+        if (!strcmp(program, LAUNCHER)) {
             snprintf(path, sizeof path, "/proc/%d/maps", pid);
             FILE *maps = fopen(path, "r");
             if (maps) {
                 char line[256];
                 while (fgets(line, sizeof line, maps)) {
+#ifdef PR13_OVERLAY
+                    int dialogs = up_guest_mapping(line, "/usr/bin/conndlgs");
+                    int life = up_guest_mapping(line, "/usr/bin/applifed.x");
+#else
                     if (!strstr(line, " r-xp "))
                         continue;
-                    if (strstr(line, " /usr/bin/conndlgs\n"))
+                    int dialogs = strstr(line, " /usr/bin/conndlgs\n") != NULL;
+                    int life = strstr(line, " /usr/bin/applifed.x\n") != NULL;
+#endif
+                    if (dialogs)
                         process_report(pid, "Dialogs", "/usr/bin/conndlgs");
-                    if (strstr(line, " /usr/bin/applifed.x\n"))
+                    if (life)
                         process_report(pid, "ApplicationLife", "/usr/bin/applifed.x");
                 }
                 fclose(maps);
             }
         }
         for (unsigned i = 0; i < sizeof apps / sizeof *apps; ++i) {
-            if (strcmp(exe, apps[i].exe))
+            if (strcmp(program, apps[i].exe))
                 continue;
             if (!strcmp(apps[i].role, "Mapper"))
                 up_activation_owner(pid, &mapper_fd, apps[i].role, apps[i].module);
@@ -672,6 +767,10 @@ static void up_setup_report(void) {
 #endif
 
 void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
+#ifdef PR13_OVERLAY
+    if (!strcmp(phase, "buses") && !up_bus_first.outer)
+        up_bus_first = s->rows[2];
+#endif
     if (!strcmp(phase, "session")) {
         up_live = *s;
         /* The one-shot player has left by the time a desktop can reattach. */
@@ -884,14 +983,34 @@ static int up_output(const char *path, int target) {
     return 1;
 }
 
+static int up_publication_read(const char *path, char *buf, size_t size) {
+#ifdef PR13_OVERLAY
+    /* The original job opens both daemon FDs and writes the export as
+     * root in shared /tmp. Read once, retaining the LF for validation. */
+    extern int up_publication_line(char *, size_t);
+    struct stat st;
+    int fd = up_owned_log(path, 0, &st);
+    if (fd < 0)
+        return -1;
+    ssize_t n = st.st_size > 0 && (size_t)st.st_size < size ? read(fd, buf, size) : -1;
+    close(fd);
+    return n > 0 && n == st.st_size && up_publication_line(buf, (size_t)n) ? 0 : -1;
+#else
+    return get(path, buf, size);
+#endif
+}
+
 static int up_published(pid_t pid) {
     char number[32], address[128], published[192];
-    if (get("/tmp/dbus-info-pid", number, sizeof number) ||
-        get("/tmp/dbus-info-address", address, sizeof address) ||
-        get("/tmp/session_bus_address.user", published, sizeof published) ||
+    if (up_publication_read("/tmp/dbus-info-pid", number, sizeof number) ||
+        up_publication_read("/tmp/dbus-info-address", address, sizeof address) ||
+        up_publication_read("/tmp/session_bus_address.user", published, sizeof published) ||
         !up_session_info(pid, number, address, published) ||
         setenv("DBUS_SESSION_BUS_ADDRESS", address, 1) || setenv("DBUS_SESSION_BUS_PID", number, 1))
         return 0;
+#ifdef PR13_OVERLAY
+    up_bus_authenticated = pid;
+#endif
     say("SESSION published=%d address=1\n", pid);
     return 1;
 }
@@ -909,6 +1028,11 @@ static int up_spawn(void) {
     if (mkdir("/run/up-input", 0755) || !up_share_tree("/run/up-input") ||
         (mkdir("/dev/shm", 01777) && errno != EEXIST) || chmod("/dev/shm", 01777))
         return 0;
+#ifdef PR13_OVERLAY
+    /* The board mixer and the guest PulseAudio daemon use this one directory. */
+    if (mkdir("/var/run/pulse", 0755) || chown("/var/run/pulse", 1002, 1002))
+        return 0;
+#endif
 #ifdef PR13_MEDIA
     if (!up_share_tree("/usr") || !up_share_tree("/etc"))
         return 0;

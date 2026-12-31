@@ -44,50 +44,6 @@ import wcn739
 
 
 class RamKernel(unittest.TestCase):
-    def test_overlay_module_is_pinned_independently_of_the_manifest(self):
-        from test_display import fake_tree
-        import ams641rw
-        import pr13_layer
-        original, panel = fake_tree(), fake_tree(ams641rw.PANEL)
-        lock = dict(vmlinuz=sha(b'kernel'), dtb=sha(original), modules={}, panel_state={},
-                    ams641rw=dict(dtb_sha256=sha(panel), sha256=sha(b'panel'), state_sha256=sha(b'state')),
-                    hardware=dict(modules={'algif_hash.ko': sha(b'hash')}, vibra=dict(sha256=sha(b'vibra'))),
-                    **{'uinput.ko': sha(b'input')})
-        tree = Tree()
-        for name, data in [('uinput', b'input'), ('algif_hash', b'hash'), ('fajita_panel_state', b'state'),
-                           ('fajita_ams641rw', b'panel'), ('fajita_vibra', b'vibra')]:
-            tree.file(name+'.ko', data, 0o600)
-
-        def check(**changes):
-            options = dict(desktop=True, haptics=True, bt_stack=True, overlay=True) | changes
-            packages.verify_payload(tree, lock, b'kernel', panel, False, True, True, True, **options)
-
-        with self.assertRaisesRegex(ValueError, 'OverlayFS kernel'):
-            check()
-        self.enterContext(patch.dict(llvm739.OFFLINE, vmlinuz=lock['vmlinuz']))
-        self.enterContext(patch.object(packages, 'OVERLAY_SHA256', sha(b'module')))
-        with self.assertRaisesRegex(ValueError, 'unexpected modules'):
-            check()
-        tree.file(pr13_layer.OVERLAY_MODULE, b'module')
-        check()
-        for change in (dict(overlay=False), dict(bluetooth=True), dict(haptics=False),
-                       dict(bt_stack=False), dict(resident=True), dict(daily_board=True)):
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                check(**change)
-        del tree.rows[pr13_layer.OVERLAY_MODULE]
-        tree.file(pr13_layer.OVERLAY_MODULE, b'changed')
-        with self.assertRaisesRegex(ValueError, 'changed kernel module'):
-            check()
-
-    def test_overlay_kernel_export_and_init_order(self):
-        for flag in ('wcn_739', 'wcn_settings', 'rmnet'):
-            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, 'offline kernel'):
-                build_linux739.build(SimpleNamespace(overlay=True, **{flag: True}))
-        mode = board.mode_for(linux739.RELEASE, self.info, ams=True, panel_state=True, overlay=True)
-        init = [path for stage, path, _ in board.load_plan(mode) if stage == 'init']
-        self.assertEqual(init, ['fajita_ams641rw.ko', 'modules/overlay.ko', 'gpi.ko', 'rmi_core.ko',
-                                'rmi_i2c.ko', 'bq27xxx_battery.ko', 'bq27xxx_battery_i2c.ko'])
-
     def test_only_transfer_can_overlap_panel_observation(self):
         bus = 'SESSION_BUS=PASS\nPOWER ok\n'
         ready = 'PACK ready\nUI_CHECK isolated=1\n'
@@ -269,6 +225,90 @@ class RamKernel(unittest.TestCase):
                     actual = layout.call_args.kwargs
                     self.assertEqual((actual['cell'], actual['setup']),
                                      (expected, 'configured' if expected else None))
+            # The same offline bundle can run the historical mount experiment
+            # or a full guest. Only the latter takes configured Upstart.
+            (self.packages/'overlay.ko').write_bytes(b'module')
+            self.enterContext(patch.object(packages, 'OVERLAY_SIZE', len(b'module')))
+            self.enterContext(patch.object(packages, 'OVERLAY_SHA256', sha(b'module')))
+            for i, (options, expected) in enumerate((
+                    ([], (True, 'configured', True)),
+                    (['--pr13-layer', 'retail.z'], (False, None, False)),
+                    (['--pr13-layer', 'retail.z', '--pr13-overlay'], (True, 'configured', False)),
+                    (['--pr13-layer', 'retail.z', '--pr13-overlay', '--pr13-upstart',
+                      '--overlay-module', str(self.packages/'overlay.ko')], (True, 'configured', False)))):
+                layout.reset_mock()
+                with self.subTest(options=options), self.assertRaises(LayoutSeen):
+                    build.main([*flags, '--out', str(root/f'panel-{i}'), '--offline', *options])
+                layout.assert_called_once()
+                actual = layout.call_args.kwargs
+                self.assertEqual((actual['cell'], actual['setup'], actual['local_actions']), expected)
+            for data in (b'other!', b'short'):
+                (self.packages/'overlay.ko').write_bytes(data)
+                layout.reset_mock()
+                with self.assertRaisesRegex(ValueError, 'overlay.ko'):
+                    build.main([*flags, '--out', str(root/'tampered'), '--offline',
+                                '--pr13-layer', 'retail.z', '--pr13-overlay'])
+                layout.assert_not_called()
+
+    def test_overlay_kernel_export_and_init_order(self):
+        for flag in ('wcn_739', 'wcn_settings', 'rmnet'):
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, 'offline kernel'):
+                build_linux739.build(SimpleNamespace(overlay=True, **{flag: True}))
+        mode = board.mode_for(linux739.RELEASE, self.info, ams=True, panel_state=True, overlay=True)
+        init = [path for stage, path, _ in board.load_plan(mode) if stage == 'init']
+        self.assertEqual(init, ['fajita_ams641rw.ko', 'modules/overlay.ko', 'gpi.ko', 'rmi_core.ko',
+                                'rmi_i2c.ko', 'bq27xxx_battery.ko', 'bq27xxx_battery_i2c.ko'])
+
+    def test_overlay_requires_an_explicit_isolated_offline_panel(self):
+        options = dict(pr13_layer=Path('retail.z'), pr13_overlay=True, offline=True)
+        linux739._check_build_args(self.build_args(**options))
+        for change in (dict(pr13_layer=None), dict(offline=False), dict(pr13_media=True),
+                       dict(pr13_overlay=False, overlay_module=Path('overlay.ko')),
+                       dict(pr13_setup='fresh'), dict(pr13_bluetooth=True), dict(wcn_739='daily'),
+                       dict(probe='media'), dict(replay_739='media'), dict(ui_check=True), dict(retina=True),
+                       dict(resident=True, rehearse_rom=True), dict(storage_survey=True, boot_audit=True),
+                       dict(camera=Path('camera')), dict(companion=True), dict(performance=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                linux739._check_build_args(self.build_args(**(options | change)))
+        for change in (dict(pr13_layer={}), dict(upstart='networks', pr13_setup='configured', feedback=True),
+                       dict(pr13_layer={}, upstart='networks', kernel_release=linux739.LEGACY_RELEASE)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'OverlayFS'):
+                linux739.check_mode(self.meta | dict(pr13_overlay={}) | change, self.pins)
+
+    def test_overlay_module_is_pinned_independently_of_the_manifest(self):
+        from test_display import fake_tree
+        import ams641rw
+        import pr13_layer
+        original, panel = fake_tree(), fake_tree(ams641rw.PANEL)
+        lock = dict(vmlinuz=sha(b'kernel'), dtb=sha(original), modules={}, panel_state={},
+                    ams641rw=dict(dtb_sha256=sha(panel), sha256=sha(b'panel'), state_sha256=sha(b'state')),
+                    hardware=dict(modules={'algif_hash.ko': sha(b'hash')}, vibra=dict(sha256=sha(b'vibra'))),
+                    **{'uinput.ko': sha(b'input')})
+        tree = Tree()
+        for name, data in [('uinput', b'input'), ('algif_hash', b'hash'), ('fajita_panel_state', b'state'),
+                           ('fajita_ams641rw', b'panel'), ('fajita_vibra', b'vibra')]:
+            tree.file(name+'.ko', data, 0o600)
+
+        def check(**changes):
+            options = dict(desktop=True, haptics=True, bt_stack=True, overlay=True) | changes
+            packages.verify_payload(tree, lock, b'kernel', panel, False, True, True, True, **options)
+
+        with self.assertRaisesRegex(ValueError, 'OverlayFS kernel'):
+            check()
+        self.enterContext(patch.dict(llvm739.OFFLINE, vmlinuz=lock['vmlinuz']))
+        self.enterContext(patch.object(packages, 'OVERLAY_SHA256', sha(b'module')))
+        with self.assertRaisesRegex(ValueError, 'unexpected modules'):
+            check()
+        tree.file(pr13_layer.OVERLAY_MODULE, b'module')
+        check()
+        for change in (dict(overlay=False), dict(bluetooth=True), dict(haptics=False),
+                       dict(bt_stack=False), dict(resident=True), dict(daily_board=True)):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check(**change)
+        del tree.rows[pr13_layer.OVERLAY_MODULE]
+        tree.file(pr13_layer.OVERLAY_MODULE, b'changed')
+        with self.assertRaisesRegex(ValueError, 'changed kernel module'):
+            check()
 
     def test_named_replay_expands_to_the_existing_739_flags(self):
         base = ['--rootfs', 'original', '--packages', str(self.packages), '--out', 'new',
