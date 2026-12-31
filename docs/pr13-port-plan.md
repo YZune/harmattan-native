@@ -4,7 +4,15 @@
 
 **Goal.** Start from the complete, locked Nokia N9 retail filesystem. Keep original applications, services, plugins, registrations and triggers wherever possible. Record each device-specific exception. Check normal boot, on-demand activation, first use and recovery separately.
 
-**Progress on the 6T.** [Phase 1](../ports/fajita/pr13-audit.md) compared five builds with the retail inventory. [Phase 2](../ports/fajita/pr13-layer.md) tested a read-only copy of the complete filesystem and three media actions. Ordinary RAM images still package selected files. [Phase 3](../ports/fajita/upstart.md) brought the original startup sequence to both offline and daily RAM desktops. The [paired daily boot](../STATUS.md#daily-ram-boot-on-30-december) reached `INIT_DONE` with a SIM. New resident candidates and [core replays](../ports/fajita/gles.md#grouped-739-diagnostics) share the configured startup chain. The paired 6T passed the [full offline L4 batch](../STATUS.md#configured-replays-on-31-december) on `b63354528ad0`. Track installed versions and isolated diagnostics separately. The per-profile audit and integration of the three handlers into ordinary images remain open.
+**Progress on the 6T.** The five [Phase 1](../ports/fajita/pr13-audit.md) samples are a historical baseline. Phase 2A compares declarations and first gaps by profile for 108 default keys and 18 targets. Other jobs, plugins and dynamic dependencies still need individual decisions. Keep the [complete read-only layer](../ports/fajita/pr13-layer.md) from 2B as the original file and metadata reference. Phase 2C now packages three media actions and their dependencies directly in the ordinary desktop. The first two Phase 4 entries reuse the same packaging path. The table below counts static lookup only. All profiles retain the original association tables.
+
+| Ordinary offline desktop | Default keys with no target (of 108) | Missing targets (of 18) |
+|---|---:|---:|
+| Phase 1 baseline | 60 | 9 |
+| Gallery, audio and playlists | 12 | 6 |
+| Contact card and message display added | 7 | 4 |
+
+The [Phase 3](../ports/fajita/upstart.md) retail sequence runs in ordinary offline and daily RAM, new resident candidates and [core replays](../ports/fajita/gles.md#grouped-739-diagnostics). The [paired daily boot](../STATUS.md#daily-ram-boot-on-30-december) reached `INIT_DONE` with a SIM. Later offline Desktop, Interaction and Apps captures recorded both startup signals, session bus activation and shutdown of Mapper and Tracker Store. The first requester and recovery after service failure need separate checks. The [full offline L4 pass](../STATUS.md#configured-replays-on-31-december) on `b63354528ad0` applies only to that candidate. Track installed versions and isolated diagnostics separately.
 
 ## How to validate each change
 
@@ -13,9 +21,9 @@ Use [targeted checks](../ports/fajita/gles.md#targeted-acceptance) for increment
 | Change | Start with | Evidence needed for the change |
 |---|---|---|
 | 2A, host-only inventory | L1 tests and matching archives | Positive and missing-dependency cases, per-profile differences and the first broken link |
-| 2C, media actions | Three static associations and Apps | Open gallery, audio and playlist from their real callers in an ordinary image. Check cold and warm activation, selected content, queue and return |
+| 2C, media actions | Three static routes and `--impact media` | Open gallery, audio and playlist from their real callers in an ordinary image. Check cold and warm activation, selected content, queue and return |
 | 3, service activation | `--impact session`, `mapper` or `tracker` as applicable | Record the first requester, sole supervisor, bus owner and actual consumers. Test first use, stop and recovery under the affected startup configuration |
-| 4, contacts and messages | `--impact contacts` | Follow synthetic records across the relevant clients and check IDs, updates and return |
+| 4, contacts and messages | `--impact local-actions` for the two defaults, `--impact contacts` for the models | Follow synthetic records across the relevant clients and check IDs, updates and return |
 
 **Commit once the affected checks pass.** Record the tested revision, scope, results, reused evidence, failures and remaining checks with “L4 pending”. No separate approval is needed to defer L4 on these commits. Examples of milestones include bringing all three media actions into ordinary images and switching a complete group of session services to retail startup. Freeze all changes since the last full pass together. Run the 22 RAM checks once, including the eight core runs, plus separate Power and affected app and hardware checks. Do not combine results across candidates. Keep the existing L4 rules for global infrastructure changes and uncertain scope.
 
@@ -49,6 +57,8 @@ Start with Gallery, audio and playlists. Keep the original applications and icon
 
 **Static criterion.** Restore all three targets and actual dependencies with the retail association tables unchanged. With only this batch, unresolved default keys should fall from 60 to 12 and missing targets from nine to six. This measures lookup only. Then test cold activation and reuse of a running process, unique bus owner, foreground window, selected item, play order, return to Home and reopen. Preserve wrong-handler, blank-view and wrong-queue failures.
 
+**Decision for this batch.** The retail services and applications were already present. Reuse the selection from the read-only experiment and place ten files and one relative link directly at their original paths. This avoids transferring and mounting about 1.08 GB of additional payload per boot. The first media-only Chinese offline boot image was 60,317,696 bytes, only 182,304 below the limit. This decision covers these files alone. Check the tightest boot and extension budgets before choosing a layout for the next group. For the [two local actions](../ports/fajita/pr13-audit.md#local-number-and-message-id), the ordinary offline desktop adds four original files (2,615 bytes). Daily already includes the Messaging service and adds three (2,479 bytes). The command-line client is confined to the two diagnostic cases.
+
 ## Phase 3 · Restore retail startup
 
 1. **Trace events first.** Reconstruct `group-system`, `group-dbus`, `group-dsme`, `group-mce`, `group-x` and X-session dependencies on the host. Resolve dynamic shell commands, environment and runlevels. Follow `XSESSION_DEFAULT_STARTING` through `INIT_DONE`. Track first run, device lock, no SIM and dormant conditions separately. Distinguish the first missing prerequisite from downstream timeouts.
@@ -58,6 +68,10 @@ Start with Gallery, audio and playlists. Keep the original applications and icon
 The [6T network group](../ports/fajita/upstart.md#from-device_lock_done-to-networks_started) preserves the retail `DEVICE_LOCK_DONE → group-networks → NETWORKS_STARTED` chain. Check BlueZ controller power independently of ICD2 connectivity. The [first-use experiment](../ports/fajita/upstart.md#from-networks_started-to-network_apps_started) runs the original checker before the keyboard and Home. A fresh user awaits the wizard. A configured RAM session follows `MSTARTUP_DONE → group-nw-apps → NETWORK_APPS_STARTED`. Check each application independently. The [desktop handoff](../ports/fajita/upstart.md#from-network_apps_started-to-base_boot_done) follows the operator and connection dialog events through Cherry and the swipe tutorial. Only the original `BASE_BOOT_DONE` join releases the launcher on ordinary RAM desktops. The [final group](../ports/fajita/upstart.md#from-base_boot_done-to-init_done) runs the original loader on the empty retail apps directory. Require its exit result, `EXT_APPS_STARTED`, the level 2 system signal, `INIT_DONE` and the RAM boot counter.
 
 ## Phase 4 · Restore complete user flows
+
+**1 January 2027 · Two local defaults.** On the paired 6T, source `035f4d8e170b` reached `INIT_DONE` with the configured offline session. The retail client opened a saved contact from a synthetic `tel:` string and selected an unread message by its Tracker event ID. Both apps reused their prestarted processes. The original Inbox button committed the read. The same Messaging process sent `groupsUpdatedFull`, the subscribed model changed from one unread to zero and Tracker confirmed the event. All nine frames and both Home returns passed. No dialing, sending or personal data was involved.
+
+Check the [remaining action routes](../ports/fajita/pr13-audit.md#local-number-and-message-id) against their actual callers. The search chooser needs its provider descriptors. The video keys need a separate player and protocol plugins. The local result does not establish email, vCard handling, all URI schemes, service recovery or full L4 acceptance.
 
 | Batch | Initial trace | Evidence |
 |---|---|---|

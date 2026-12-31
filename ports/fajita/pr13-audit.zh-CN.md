@@ -10,6 +10,45 @@
 
 核对核心回放与同一源码的普通离线桌面时，在基线命令中加 `--same-startup`。监督方式、首启分支、无线配置、板级任务及辅助文件、预启动配置、总线激活文件和双总线策略出现差异时也会失败。先看 `startup-delta.tsv` 再判断两份构建能否互相对照。对有意不同的配置省略 `--same-startup`，保留启动差异供分析。运行时归属另验。
 
+### 从默认动作追到提供方
+
+[原版声明](../../core/pr13/action_routes.py)给出 108 个去重键、18 个目标的预期路径。即使镜像缺少入口，`action-routes.tsv` 仍按配置列出方法、显式服务名、XML 接口与插件、会话总线激活候选、程序以及 `first_gap` 和全部 `gaps`。方法前缀不一定是总线名。例如日历有两个总线候选，只有 Calendar 的 XML 声明了对应接口。候选列表不能证明实际接收方。
+
+`projected` 表示已核对该路径上可识别的声明、文件字节、会话策略、以 1000:1000 且无补充组访问文件的模式位和标准目录中的直接 ELF 库。缺项记为 `gap`。原件自身缺失、命令无法解析或候选不唯一时查 `retail_unresolved`，无其他缺口时状态为 `unresolved`。这项检查不模拟目录权限、ACL、动态加载、运行时挂载或应用选路。
+
+带 `--baseline` 时，已通过的路径退回缺失或待判定会写入 `summary.json` 的 `action_regressions` 并返回失败。带 `pr13_media=true` 的镜像必须通过三个媒体入口，含原版关联表、客户端、播放列表提取器、libmagic 数据及相对链接。可加 `--require-media` 把要求扩展至基线以外的所有镜像，含只读层实验。
+
+**第一批媒体接入后的普通离线镜像。** 12 个目标通过静态核对。剩余 6 个目标涉及 12 个键，按下一次验证所需的证据分组。
+
+| 目标 | 键数 | 除入口文件外的发现和下一步 |
+|---|---:|---|
+| opencontactcardforphonenumber | 4 | 已找到 Contacts 提供方。用合成联系人检查指定号码、复用与返回，分别核查四种触发，禁止真实拨号和发送 |
+| showmessage | 1 | 同一个 messaging-ui 程序还需 `com.nokia.Messaging` 的激活文件及持名权限。用本地消息 ID 核对 `MessagingIf.showMessage` |
+| videosheetplayerinterface | 4 | 独立的 VideoSheetPlayer 程序和进程内播放后端需另验 |
+| morpheus、ovistoreclient | 2 | 缺两个程序，商店另缺激活与权限。区分本地处理和远端可用性 |
+| web-search-generic | 1 | 缺入口文件。原版先选声明的浏览器服务，再考虑 Exec |
+
+### 本地号码和指定消息
+
+从[原版声明](../../core/pr13/local_actions.py)和 `action-routes.tsv` 的 `mime_keys`、`app_service`、`rule`、`clients` 复核入口。带 `pr13_local_actions=true` 的构建强制检查两项，加 `--require-local-actions` 可覆盖具名基线以外的所有构建。两项共有 5 个默认键和 9 个候选 MIME 键。额外的两个 WTAI 键、即时消息和 MMS 只出现在候选中。
+
+| 原版入口 | 原版客户端的选路 | 需要区分的证据 |
+|---|---|---|
+| `opencontactcardforphonenumber` | `lca-tool --string` 识别合成号码。Contacts XML 对应 `ContactsInterface.openContactCardForPhoneNumber` | 已预启动的通讯录属主、服务属主与名片窗口须一致。核对唯一合成记录及画面 |
+| `showmessage` | `lca-tool --tracker` 按 `message:<id>` 识别一条合成入站短信，经 `MessagingIf.showMessage` 打开 | 触发前核对未读事件 ID。对照应用名、服务名、窗口和 `groupsUpdatedFull` 或 `groupsUpdated` 的精确会话 ID 与发送者，独立回读同一事件的已读状态 |
+
+[打包](local_actions.py)保留两个隐藏入口和完整 `highlight1.xml`。后者同时声明邮件、HTTP、FTP、Feed、SIP 和 Ovi Music 高亮，未实测的触发类型单列。原件已有 `tracker1.xml` 和通讯录插件。离线版还需原版 `com.nokia.messaging.service`。日常版已含此文件，保持既有总线规则。两个名称都可启动 messaging-ui，只有 `com.nokia.Messaging` 声明 `MessagingIf`。离线会话把该接口的方法限制在根路径的 `showMessage`，同时允许 applifed 在根路径发送不带接口的小写 `ping`。原版总线的接口拒绝规则也会匹配省略接口的调用。保留应用原有的 `MApplicationIf` 和日常版策略，不引入 Telepathy 短信客户端、系统总线发送权限或无线授权。
+
+**查询与激活。** 首次配对诊断中，纯数字打开了原版的未知联系人临时名片。原版通讯录方法先判断前缀，再按号码查找。通过 `--string` 传入固定的合成 `tel:` 文本，确认唯一默认入口后才触发，不派发 URI。补回第二份服务声明还恢复了 `nokia.conf` 中优先级为 2 的信息预启动。交接前后都应检查两个名称由同一进程持有，任何额外派发单列。
+
+**2027 年 1 月 1 日，再接入两个目标。** 源码指纹 `035f4d8e170b` 的 18 个目标中，14 个通过静态检查，仍有 7 个默认键缺少 4 个目标。中文离线、日常 RAM、日常常驻 USB 演练启动包依次为 60,321,792、59,789,312、59,928,576 字节。三份均通过原件核对，没有改写默认键，也没有丢失已能解析的路径。离线启动包只剩 178,208 字节余量。下一批接入前先实测压缩后的启动包与扩展包。
+
+配对离线回放按未读事件 ID 打开含两条消息的会话。此前诊断确认，会话页已显示时该事件仍可能未读。原版收件箱按钮会调用 `GroupModel::markAsReadGroup`。回放沿用 History 的按钮位置与时机，核对更新后的列表，将通知与预启动进程对应，再从 Tracker 读回同一事件，最后清理。本批日常和常驻包仅在主机验证。
+
+**网页搜索。** 五份原版搜索描述都声明了 `com.nokia.browser`，Exec 命令列出的 `/usr/bin/browser` 在零售原件中也不存在。显式声明服务且未指定方法时，原版 libcontentaction 优先选择服务，在 `/org/maemo/m` 上调用 `MApplicationIf.launch`。审计保留 `desktop_exec`，实际检查服务启动 grob 的命令。浏览器会从引擎列表排除通用入口，离线验证还需百度、必应、Google 和 Yandex 四个原版提供方入口及图标。先停在选择页，未验证任何提供方的联网请求。
+
+**视频链接。** 四个 RTSP 和 MMS 流媒体键都选中同一隐藏入口，经 invoker 直接执行。入口文件、videosheetplayer 和样式表共 187,237 字节，未计压缩。24 个直接库依赖均已打包。启用前还需核对启动许可、应用名 `com.nokia.maemo.videosheetplayer` 和进程内的 `mafw_in_process_gst_renderer`。本地 AVI 默认交给 Video Suite。本批还缺 MMS 源及 ASF 解封装插件，共 173,220 字节。候选 RTSP/RTP 插件和库未压缩约 608 KB。这些依赖清单仍不完整。文本与协议分类应和流媒体播放分别验证。
+
 ### 启动信号和会话服务激活
 
 按镜像及首启分支查 `handoffs.tsv` 或 `summary.json` 的 `handoffs`。加 `--require-handoffs` 后，除具名基线外，每份镜像的四项都须达到 `projected`，只核对实包文件。`gap` 列出未通过的检查，`legacy` 代表旧启动路径，`partial-upstart` 代表没有首启链的会话，`isolated` 代表未启用 Upstart 的隔离诊断。分别记录这些配置。`--same-startup` 也会比较旧版二进制标记。

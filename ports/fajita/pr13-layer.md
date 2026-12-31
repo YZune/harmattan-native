@@ -8,6 +8,16 @@ On 2026-12-29 the paired 6T mounted the complete 4 GiB retail ext4 read-only wit
 
 All retail files arrive in the read-only layer. Reviewed bindings determine which paths desktop processes see. Mounting whole directories over the drivers, startup scripts or bus policies would break the current boot prerequisites. Extend coverage by original provider and its related actions, reviewing exceptions and observing actual calls each time.
 
+## Three actions in the ordinary desktop
+
+Offline and daily RAM, new resident candidates and configured replays share the [packaging rules](media_pack.py). The read-only experiment below uses the same retail declarations and selection. The boot archive contains three hidden entries, two XML files, two MServiceFw plugins, the Tracker playlist extractor, `/etc/magic` and `magic.mgc` at their retail paths, plus the original relative link. The ten files total 1,896,069 bytes. The manifest records `pr13_media=true`. Check paths, modes, original digests and the link target. This avoids transferring the entire filesystem or mounting files at session startup. The boot archive retains its existing ownership and timestamp rules. Use the read-only layer as the full metadata reference.
+
+On its own, `--offline --replay-739 media` takes the configured PR1.3 startup path and requires `INIT_DONE`. Only this check and the isolated media replay below add the 52,904-byte retail `lca-tool` and disposable test playlist. Run content actions as the session user. In addition to the Gallery checks below, match the sole Music launch for the first track to the service owner. Record bus requests, foreground windows and files opened by the player separately. This cannot identify every internal plugin call. See [targeted acceptance](gles.md#targeted-acceptance) and the [route audit](pr13-audit.md).
+
+**Media replay on 1 January 2027.** Source fingerprint `b568c155df16`, Linux 7.3.9. Chinese offline, English offline, Chinese daily RAM and a daily resident USB rehearsal passed the original-file and declaration checks. Missing default keys fell from 60 to 12 and missing targets from nine to six. Boot sizes were 60,317,696, 58,159,104, 59,817,984 and 59,932,672 bytes respectively. Daily and resident checks were host-only. Rechecked the five actions, cold activation and window traces of two earlier isolated captures for comparison only.
+
+The paired offline replay boot image was 60,362,752 bytes. Independent cold comparison and A/B return checks passed. After 36 services and `INIT_DONE`, all five default actions, 15 frames and five swipe returns passed. Gallery reached the foreground in 329,734 and 205,450 microseconds from the two triggers, reusing one process and window. One Music process accepted a single track, a playlist and the same track again. The player opened 1 → 3 → 4 → 1. These results cover the samples and automated readbacks only. Human visibility, touch, listening and other formats remain open. L4 is pending. A separate batch stopped after AppGL with Motion built but never booted.
+
 ## Capacity and cost
 
 | Measurement | Result |
@@ -36,7 +46,7 @@ The following host estimates use each regular inode's first sorted path and zlib
 ## Build, transport and rollback
 
 1. Use the [locked inputs](../../docs/guest-inputs.md). The variables below refer to the retail ext4, a retained private evidence folder and a new replay build directory. Work from the repository root. Allow the [usual build space](../../docs/build-from-scratch.md) plus at least 1.25 GiB per independent payload.
-2. Append `--pr13-layer "$PRIVATE/retail.z"` to the [paired](README.md) offline 7.3.9 desktop build. Use the ordinary 120-second desktop to mount only. Add `--pr13-media` for manual media bindings. For the automated case use `--replay-739 media` which enables the bindings and isolated fixtures. Use a fresh folder per build. Keep radios, installed images, recovery, other diagnostics and companion sessions separate.
+2. Append `--pr13-layer "$PRIVATE/retail.z"` to the [paired](README.md) offline 7.3.9 desktop build. Use the ordinary 120-second desktop to mount only. Add `--pr13-media` for manual media bindings. For the isolated replay keep `--pr13-layer` and add `--replay-739 media` to enable bindings and fixtures. Use a fresh folder per build. Keep radios, installed images, recovery, other diagnostics and companion sessions separate.
 3. Verify the boot image, hardware pack, layer and original independently. Retain the verified model, pairing, USB identity and A/B expectations. Add `pr13_sha256` with the layer's SHA-256 to the private per-image profile. The automated replay also needs `ui_check` and the single-use `--ui-check-once` request. Perform the paired checks with `status` under the build directory. Stop on any unexpected state, keep all requests, receipts and failures and never reuse a request.
 4. Use the last two commands below after normal return to verify the automatic replay and inventory. Omit the media probe for manual builds. Use the previous image and matching profile for an ordinary paired session. The layer, bindings and fixtures disappear at the end of the RAM session. No phone partition writes are required.
 
@@ -68,7 +78,7 @@ On a fresh temporary user volume the original lca-tool queries and triggers defa
 
 ### Checking coverage
 
-Manual builds bind ten read-only files. Automated replay adds the original lca-tool for eleven. Create the database's relative link only after mounting its target. Checks prevent dangling archive links, masking existing files and USB-specified mount destinations. Count the actual desktop sources separately from the complete backing image.
+Manual layer builds bind ten read-only files. Automated replay adds the original lca-tool for eleven. Create the database's relative link only after mounting its target. Checks prevent dangling archive links, masking existing files and USB-specified mount destinations. Count the actual desktop sources separately from the complete backing image.
 
 The replay's `coverage-media.tsv` partitions 51,885 original paths into 9,472 existing inputs, 11 bindings, 1,550 other matching desktop paths and 40,852 available only in the private layer. Existing inputs include relocated files. Other matching paths include directories, links and replacements. Inspect the `desktop` and `targets` columns for each path. The 682 selected retail ELF files have no unresolved static shared library dependencies. Cross-check actions, service names and dependencies in `actions.tsv`, `activation.tsv` and `needed.tsv`.
 

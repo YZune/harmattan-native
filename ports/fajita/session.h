@@ -94,7 +94,7 @@ static pid_t cellular_pid;
 #endif
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_MEDIA) || defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_CAMERA) || defined(PROBE_TERMINAL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_LOCAL_ACTIONS) || defined(PROBE_MEDIA) || defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_CAMERA) || defined(PROBE_TERMINAL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -221,6 +221,8 @@ static void session_client(const char *path) {
     if ((!strcmp(path, "/usr/bin/contactsd")
 #ifdef PROBE_HISTORY
          || !strcmp(path, "/bin/history-check")
+#elif defined(PROBE_LOCAL_ACTIONS)
+         || !strcmp(path, "/bin/local-actions")
 #endif
         ) &&
         (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-contactsd.so", 1)))
@@ -486,6 +488,14 @@ static int boosted(const char *app, const char *role, const char *library) {
     return pid;
 }
 #endif
+#if defined(PROBE_HISTORY) || defined(PROBE_LOCAL_ACTIONS)
+static void report_message_store(int messages) {
+    if (messages > 1) {
+        boosted_module(messages, "/usr/bin/messaging-ui", "MessageStore", "libqsparqltrackerdirect.so");
+        boosted_module(messages, "/usr/bin/messaging-ui", "MessageContacts", "libqtcontacts_tracker.so");
+    }
+}
+#endif
 #if defined(DESKTOP_CHECK) || defined(PROBE_PHONE) || defined(PROBE_HISTORY)
 #include "phone_threads.h"
 static void report_phone(int pid) {
@@ -510,10 +520,7 @@ static void report_history_clients(void) {
         boosted_module(phone, "/usr/bin/call-history", "CallStore", "libqsparqltrackerdirect.so");
         boosted_module(phone, "/usr/bin/call-history", "CallContacts", "libqtcontacts_tracker.so");
     }
-    if (messages > 1) {
-        boosted_module(messages, "/usr/bin/messaging-ui", "MessageStore", "libqsparqltrackerdirect.so");
-        boosted_module(messages, "/usr/bin/messaging-ui", "MessageContacts", "libqtcontacts_tracker.so");
-    }
+    report_message_store(messages);
 #elif defined(PROBE_PHONE)
     boosted("/usr/bin/messaging-ui", "Recipients", "librecipients-editor2.so.1");
 #endif
@@ -1967,6 +1974,16 @@ static void check_view(void) {
         process_report(history_check, "HistoryContacts", "libqtcontacts_tracker.so");
         process_report(history_check, "HistoryOwner", "libfajita-contactsd.so");
 #endif
+#elif defined(PROBE_LOCAL_ACTIONS)
+        int messages = boosted("/usr/bin/messaging-ui", "Messages", "libmessagingwidgets0.so");
+        if (messages > 1)
+            boosted_module(messages, "/usr/bin/messaging-ui", "MessageHistory", "libcommhistory.so.0");
+        report_message_store(messages);
+        boosted("/usr/bin/contacts", "AddressBook", "libqtcontacts_tracker.so");
+        process_report(local_actions, "LocalWriter", "libcommhistory.so.0");
+        process_report(local_actions, "LocalStore", "libqsparqltrackerdirect.so");
+        process_report(local_actions, "LocalContacts", "libqtcontacts_tracker.so");
+        process_report(local_actions, "LocalOwner", "libfajita-contactsd.so");
 #elif defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
         boosted("/usr/bin/notes", "ProbeNotes", "libminputcontext");
 #ifdef PROBE_INTERACTION

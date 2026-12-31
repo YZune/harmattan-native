@@ -981,6 +981,21 @@ class RamKernel(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'non-desktop'):
             verify._check_manifest(self.meta | dict(hardware=info), b'', lock)
 
+    def test_direct_media_requires_a_configured_desktop_and_keeps_archived_panels(self):
+        panel = self.meta | dict(upstart='networks', pr13_setup='configured', feedback=True)
+        linux739.check_mode(panel, self.pins)
+        linux739.check_mode(panel | dict(pr13_media=True), self.pins)
+        linux739.check_mode(panel | dict(pr13_media=True, pr13_local_actions=True), self.pins)
+        for changed in (dict(pr13_local_actions=True), dict(pr13_media=True, pr13_local_actions=1),
+                        dict(mode='ui-check', probe='local_actions', pr13_media=True)):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, 'local actions'):
+                linux739.check_mode(panel | changed, self.pins)
+        for changed in (dict(pr13_media=1), dict(pr13_media=False), dict(pr13_media=True, pr13_layer={}),
+                        dict(pr13_media=True, pr13_setup='fresh'), dict(pr13_media=True, upstart='hal'),
+                        dict(mode='ui-check', probe='media')):
+            with self.subTest(changed=changed), self.assertRaisesRegex(ValueError, 'packed media'):
+                linux739.check_mode(panel | changed, self.pins)
+
     def test_manifest_rejections_are_explicit(self):
         # Keep the large negative matrix focused on expected failure classes.
         for meta in (

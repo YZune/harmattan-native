@@ -3,6 +3,15 @@
 static void launch_check(void) {
     static long cursor;
     static const char *const events[] = {
+#ifdef PROBE_LOCAL_ACTIONS
+        "LAUNCH reap=# peer=# code=#", "LAUNCH signal=# peer=# code=#",
+        "LOCAL highlight=# ui=#", "LOCAL messaging=# ui=#",
+        "LOCAL opencontactcardforphonenumber=# service=# ui=#",
+        "LOCAL showmessage=# previous=# group=#",
+        "LOCAL signal=# group=# sender=# uid=#",
+        "LOCAL tracker=# read=# previous=# model=#",
+        "LOCAL read=# service=# ui=# sender=#",
+#endif
 #if defined(PR13_UPSTART) && defined(PROBE_MEDIA)
         "GALLERY invoke=# peer=# code=# ms=#", "GALLERY name=# peer=# code=# ms=#",
         "GALLERY reap=# peer=# code=# ms=#", "GALLERY signal=# peer=# code=# ms=#",

@@ -139,8 +139,38 @@ class Acceptance(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'coverage'):
                     jobs.checked_plan(plan | dict(topics=[]))
 
+    def test_media_uses_the_configured_desktop_without_repeating_apps(self):
+        plan = jobs.plan('targeted', impact=['media', 'player'], cases=['media'])
+        self.assertEqual(plan['runs'], ['01-media', '02-apps'])
+        self.assertEqual(set(plan['sessions'].values()), {'configured-ram'})
+        self.assertEqual(plan['unmeasured_cases'], ['media'])
+        self.assertNotIn('media', jobs.plan('full')['topics'])
+        base = dict(mode='ui-check', chinese=True, hardware=dict(wifi=False, seconds=150), probe='media',
+                    upstart='networks', pr13_setup='configured')
+        packed = base | dict(pr13_media=True)
+        jobs.check_session(packed, 'media')
+        for invalid in (base, packed | dict(pr13_layer={}), packed | dict(pr13_setup='fresh'),
+                        packed | dict(upstart='cell'), packed | dict(pr13_media=1)):
+            with self.subTest(meta=invalid), self.assertRaises(ValueError):
+                jobs.check_session(invalid, 'media')
+
+    def test_local_content_actions_are_only_configured_consumers(self):
+        plan = jobs.plan('targeted', impact=['local-actions', 'contacts'], cases=['apps', 'local_actions'])
+        self.assertEqual(plan['runs'], ['01-local_actions', '02-desktop', '03-history', '04-apps'])
+        self.assertEqual(plan['sessions']['01-local_actions'], 'configured-ram')
+        self.assertEqual(plan['sessions']['03-history'], 'isolated-ram')
+        self.assertNotIn('local_actions', jobs.plan('full')['topics'])
+        meta = dict(mode='ui-check', chinese=True, hardware=dict(wifi=False, seconds=150),
+                    probe='local_actions', upstart='networks', pr13_setup='configured',
+                    pr13_local_actions=True, pr13_media=True)
+        jobs.check_session(meta, 'local_actions')
+        for delta in (dict(pr13_media=False), dict(pr13_local_actions=1), dict(pr13_layer={}),
+                      dict(pr13_setup='fresh'), dict(upstart='cell'), dict(probe='history')):
+            with self.subTest(changed=delta), self.assertRaises(ValueError):
+                jobs.check_session(meta | delta, 'local_actions')
+
     def test_invalid_selection_never_invokes_driver(self):
-        for cases in ([], ['power'], ['media'], ['camera'], ['../desktop'], [''], ['unknown'], 'apps'):
+        for cases in ([], ['power'], ['camera'], ['../desktop'], [''], ['unknown'], 'apps'):
             with self.subTest(cases=cases), self.assertRaises(ValueError):
                 jobs.plan('targeted', cases=cases)
         for stage in ('quick', 'graphics', 'core', 'full', 'power'):

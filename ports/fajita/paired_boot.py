@@ -761,7 +761,11 @@ def replay_arguments(meta, build, capture, rootfs, expected, *, compare=False):
             'worker comparisons require a separate --compare-gles AppGL run')
     require(expected in retail_ui.REPLAY_739 and retail_ui.replay_case(meta) == expected,
             'different 7.3.9 replay or diagnostic')
-    if expected in retail_ui.CORE_REPLAYS:
+    if expected == 'media':
+        require(('pr13_layer' in meta) != (meta.get('pr13_media') is True), 'expected one media source')
+    if expected == 'local_actions':
+        require(retail_ui.action_inputs(meta), 'expected packaged local actions')
+    if retail_ui.core_replay(meta):
         upstart.check_mode(meta)
     probe = meta.get('probe')
     argv = [str(build), '--capture', str(capture), '--rootfs', str(rootfs),
@@ -777,7 +781,7 @@ def replay_arguments(meta, build, capture, rootfs, expected, *, compare=False):
     return argv
 
 
-def replay_summary(case, result):
+def replay_summary(case, result, *, layer=False):
     """Summarise the offline verifier's completed checks without private IDs."""
     ui = result['retail_ui']
     timing = result['hardware']['presentation']
@@ -786,7 +790,9 @@ def replay_summary(case, result):
     probe = retail_ui.REPLAY_739[case].get('probe')
     require(returned['slots_unchanged'] and ui.get('diagnostic') == probe,
             'missing paired return or mismatched diagnostic')
-    kind = 'diagnostic only' if probe and case not in retail_ui.CORE_REPLAYS else 'replay'
+    require(not layer or case == 'media', 'unexpected layer replay')
+    configured = case in retail_ui.CONFIGURED_REPLAYS and not layer
+    kind = 'diagnostic only' if probe and not configured else 'replay'
     if probe == 'appgl' and 'trial_ms' in ui.get('appgl', {}):
         kind = 'development comparison only (current/reference/current ms ' + str(ui['appgl']['trial_ms']) + ')'
     members = probe_groups.GROUPS.get(probe)
@@ -794,7 +800,7 @@ def replay_summary(case, result):
             'missing or mismatched diagnostic members')
     if members:
         kind += ' (' + ', '.join(members) + ')'
-    if case in retail_ui.CORE_REPLAYS:
+    if configured:
         chain = ui.get('upstart', {})
         require(chain.get('setup', {}).get('branch') == 'configured' and
                 chain.get('setup', {}).get('completed') is True and
@@ -999,7 +1005,7 @@ def main(argv=None):
             if args.replay_739:
                 # Reopen the image and capture using exactly the offline CLI's
                 # hardware, rendering, original-file and paired-return gates.
-                print(replay_summary(args.replay_739, verify.main(verification)))
+                print(replay_summary(args.replay_739, verify.main(verification), layer='pr13_layer' in meta))
 
 
 if __name__ == '__main__':

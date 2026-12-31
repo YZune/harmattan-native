@@ -13,6 +13,88 @@ import message_bus as bus
 
 
 class MessageBus(unittest.TestCase):
+    def test_only_local_show_message_is_added_offline(self):
+        configured = dict(extended=True, cell=True, setup='configured')
+        before = build.session_bus(True, True, **configured)
+        after = build.session_bus(True, True, local_actions=True, **configured)
+        old = ET.fromstring(before).find('policy')
+        policy = ET.fromstring(after).find('policy')
+        names = [rule.get('own') for rule in policy.findall('allow[@own]')]
+        self.assertCountEqual(names, [rule.get('own') for rule in old.findall('allow[@own]')] +
+                              ['com.nokia.Messaging'])
+        self.assertFalse(set(names) & {'org.freedesktop.Telepathy.Client.Messaging', 'com.nokia.Messaging.Context'})
+        # Last matching send rule wins. Both UI names can have the same owner.
+        rules = [rule for rule in policy if any(k.startswith('send_') for k in rule.attrib)]
+        for path, interface, member, kind, expected in (
+                ('/', None, 'ping', 'method_call', 'allow'),
+                ('/other', None, 'ping', 'method_call', 'deny'),
+                ('/', None, 'Ping', 'method_call', 'deny'),
+                ('/', None, 'showMessage', 'method_call', 'deny'),
+                ('/', None, 'sendMessage', 'method_call', 'deny'),
+                ('/', 'com.nokia.MessagingIf', 'showMessage', 'method_call', 'allow'),
+                ('/other', 'com.nokia.MessagingIf', 'showMessage', 'method_call', 'deny'),
+                ('/', 'com.nokia.MessagingIf', 'sendMessage', 'method_call', 'deny'),
+                ('/', 'com.nokia.MessagingIf', 'sendVCardSMS', 'method_call', 'deny'),
+                ('/', 'com.nokia.MessagingIf', 'changed', 'signal', 'allow'),
+                ('/org/maemo/m', 'com.nokia.MApplicationIf', 'launch', 'method_call', 'allow'),
+                ('/', 'org.freedesktop.DBus.Introspectable', 'Introspect', 'method_call', 'allow')):
+            message = dict(send_destination='com.nokia.Messaging', send_interface=interface,
+                           send_path=path, send_member=member, send_type=kind)
+            # In the retail daemon a missing interface matches an interface
+            # constraint on deny rules only. applifed omits it for ping.
+            matches = [rule.tag for rule in rules if all(
+                v in ('*', message.get(k)) or (k == 'send_interface' and interface is None and rule.tag == 'deny')
+                for k, v in rule.items())]
+            self.assertEqual(matches[-1], expected, message)
+        self.assertEqual({r.get('send_destination') for r in rules}, {'*', 'com.nokia.Messaging'})
+        daily = configured | dict(settings=True, phone=True)
+        self.assertEqual(build.session_bus(True, True, **daily),
+                         build.session_bus(True, True, local_actions=True, **daily))
+        for change in (dict(setup='fresh'), dict(phone=True), dict(settings=True), dict(extended=False)):
+            with self.assertRaises(ValueError):
+                build.session_bus(True, True, local_actions=True, **(configured | change))
+
+    def test_messaging_activation_uses_one_service_and_keeps_telepathy_daily(self):
+        from core.pr13 import local_actions as local, media_actions as media
+        for daily in (False, True):
+            tree, sources = image.Tree(), {}
+            meta = dict(sources=sources)
+            pins = {}
+            for path in bus.SMS:
+                data = (f'Name={local.MESSAGING}\nInterface=com.nokia.MessagingIf\n'.encode()
+                        if path == local.MESSAGING_SERVICE else f'Name={bus.SMS_NAMES[0]}\n'.encode())
+                pins[path] = image.sha(data)
+                if daily:
+                    tree.file(path, data)
+                    sources[path] = dict(source='/'+path, sha256=pins[path])
+            with patch.dict(bus.SMS, pins):
+                bus.verify_messaging(tree, meta, daily=daily)
+                if not daily:
+                    path = local.MESSAGING_SERVICE
+                    tree.file(path, f'Name={local.MESSAGING}\nInterface=com.nokia.MessagingIf\n'.encode())
+                    sources[path] = dict(source='/'+path, sha256=pins[path])
+                    with self.assertRaises(ValueError):
+                        bus.verify_messaging(tree, meta, daily=False)
+                meta['pr13_local_actions'] = True
+                service = local.SERVICES[local.CONTACTS][1]
+                tree.file(service, f'Name={local.CONTACTS}\nInterface={local.CONTACTS}Interface\n'.encode())
+                for name in local.APP_NAMES.values():
+                    tree.file(media.BUS+name+'.service', f'Name={name}\n'.encode())
+                bus.verify_messaging(tree, meta, daily=daily)
+                with self.assertRaises(ValueError):
+                    bus.verify_messaging(tree, meta, daily=not daily)
+                other = media.BUS+'unexpected.service'
+                for entry in ('Name = '+local.CONTACTS, 'Name='+local.MESSAGING, 'Name=com.nokia.messaging-ui',
+                              'Interface = com.nokia.MessagingIf', 'Name='+bus.SMS_NAMES[0],
+                              'Name=com.nokia.Messaging.Context'):
+                    tree.file(other, entry.encode())
+                    with self.assertRaisesRegex(ValueError, 'ambiguous session activation'):
+                        bus.verify_messaging(tree, meta, daily=daily)
+                    del tree.rows[other]
+                del sources[local.MESSAGING_SERVICE]
+                with self.assertRaises(ValueError):
+                    bus.verify_messaging(tree, meta, daily=daily)
+
     def test_retail_system_transport_and_policy(self):
         original = b'''<busconfig>
           <type>system</type><user>messagebus</user><servicehelper>/example/helper</servicehelper>

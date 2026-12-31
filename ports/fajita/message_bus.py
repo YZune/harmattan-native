@@ -14,7 +14,7 @@ import feedback
 import sensors
 import sysuid
 import xsession
-from core.pr13 import audio, session_services, upstart as original_jobs
+from core.pr13 import audio, local_actions as local, media_actions as media, session_services, upstart as original_jobs
 from image import require, sha
 
 SYSTEM = 'etc/dbus-1/system.conf'
@@ -65,15 +65,34 @@ PHONE = {
 }
 
 
-SMS_NAMES = ('org.freedesktop.Telepathy.Client.Messaging', 'com.nokia.Messaging', 'com.nokia.Messaging.Context')
+LOCAL_NAMES = (local.MESSAGING,)
+SMS_CLIENT = 'org.freedesktop.Telepathy.Client.Messaging'
+SMS_CONTEXT = local.MESSAGING+'.Context'
+SMS_NAMES = (SMS_CLIENT, *LOCAL_NAMES, SMS_CONTEXT)
+SMS_SERVICE = media.BUS+SMS_CLIENT+'.service'
 SMS = {
     'usr/share/telepathy/clients/Messaging.client':
         '36f9fec52f1e5f6fe549c7a9bb9ae38b57b5b49ee66b00a25c8ed3940febbaa3',
-    'usr/share/dbus-1/services/org.freedesktop.Telepathy.Client.Messaging.service':
+    SMS_SERVICE:
         'd28e22b1cab0dcd93f9a1dc4f138ca79a435cdec773eff2f6315c1e6ebf9bc29',
-    'usr/share/dbus-1/services/com.nokia.messaging.service':
-        '5be00009561571437510173fb3511cb38dba5ef01495f336717d436a00928a2c',
+    local.MESSAGING_SERVICE: local.INPUTS[local.MESSAGING_SERVICE],
 }
+
+
+def local_policy(data):
+    # The two names share an owner. Scope the deny to MessagingIf calls so
+    # MApplicationIf, introspection, replies and signals keep their policy.
+    interface, _, member = local.ACTIONS[local.MESSAGE][1].rpartition('.')
+    call = f'send_destination="{local.MESSAGING}" send_type="method_call"'
+    scope = f'{call} send_interface="{interface}"'
+    anchor = b'    <allow send_destination="*"/>'
+    require(data.count(anchor) == 1, 'unexpected session send policy')
+    # The PR1.3 daemon matches an interface deny even if the call omits
+    # its interface. applifed prestarts this service with lowercase ping.
+    rules = (f'\n    <deny {scope}/>'
+             f'\n    <allow {scope} send_path="/" send_member="{member}"/>'
+             f'\n    <allow {call} send_path="/" send_member="ping"/>')
+    return data.replace(anchor, anchor+rules.encode())
 
 
 def select_phone(retail, *, daily=False):
@@ -277,11 +296,7 @@ def verify(tree, meta):
         require((entry in tree.rows) == phone, 'wrong call adapter '+entry)
     require(('usr/lib/libfajita-call-pixmap.so' in tree.rows) ==
             ((meta.get('hardware') or {}).get('wcn739') in ('incoming', 'daily')), 'wrong CallUi raster adapter')
-    for path, pin in SMS.items():
-        require((path in tree.rows) == (mobile and phone), 'wrong Messaging activation '+path)
-        if mobile and phone:
-            require(meta['sources'].get(path) == dict(source='/'+path, sha256=pin) and
-                    sha(tree.resolve(path)) == pin, 'changed original Messaging input '+path)
+    verify_messaging(tree, meta, daily=mobile and phone)
     if phone:
         for path, pin in PHONE.items():
             require(meta['sources'].get(path) == dict(source='/'+path, sha256=pin) and
@@ -327,6 +342,35 @@ def verify(tree, meta):
         verify_session_services(tree, meta)
 
 
+def verify_activations(tree, expected, field='Name'):
+    declarations = [path for path in tree.rows if path.startswith(media.BUS) and path.endswith('.service')]
+    for name, service in expected.items():
+        rule = re.compile(rb'(?m)^[ \t]*'+field.encode()+rb'[ \t]*=[ \t]*'+re.escape(name.encode())+rb'[ \t\r]*$')
+        matches = [path for path in declarations if rule.search(tree.resolve(path))]
+        require(matches == ([service] if service else []), 'ambiguous session activation '+name)
+
+
+def verify_messaging(tree, meta, *, daily):
+    packed = meta.get('pr13_local_actions') is True
+    sources = meta.get('sources', {})
+    for path, pin in SMS.items():
+        enabled = daily or (packed and path == local.MESSAGING_SERVICE)
+        require((path in tree.rows) == enabled, 'wrong Messaging activation '+path)
+        if packed:
+            require((path in sources) == enabled and (not enabled or tree.rows[path].mode == 0o100644),
+                    'wrong Messaging source or mode '+path)
+        if enabled:
+            require(sources.get(path) == dict(source='/'+path, sha256=pin) and
+                    sha(tree.resolve(path)) == pin, 'changed original Messaging input '+path)
+    if packed:
+        names = {name: service for name, (_, service) in local.SERVICES.items()}
+        names.update({name: media.BUS+name+'.service' for name in local.APP_NAMES.values()})
+        names.update({SMS_CLIENT: SMS_SERVICE if daily else None, SMS_CONTEXT: None})
+        verify_activations(tree, names)
+        verify_activations(tree, {method.rpartition('.')[0]: names[name]
+                                  for name, method, _, _ in local.ACTIONS.values()}, 'Interface')
+
+
 def verify_session_services(tree, meta):
     init = tree.resolve('init')
     require(not any(token in init for token in (b'/tmp/mapper.log', b'/tmp/store.log', b'PR1.3 service mapper')),
@@ -335,12 +379,8 @@ def verify_session_services(tree, meta):
         require(tree.rows[path].mode == (0o100644 if path.endswith('.service') else 0o100755) and
                 meta['sources'].get(path) == dict(source='/'+path, sha256=digest) and
                 sha(tree.resolve(path)) == digest, 'changed PR1.3 session input '+path)
-    declarations = [path for path in tree.rows
-                    if path.startswith('usr/share/dbus-1/services/') and path.endswith('.service')]
-    for name, (service, program) in session_services.SERVICES.items():
-        rule = re.compile(rb'(?m)^[ \t]*Name[ \t]*=[ \t]*'+re.escape(name.encode())+rb'[ \t\r]*$')
-        require([path for path in declarations if rule.search(tree.resolve(path))] == [service],
-                'ambiguous session activation '+name)
+    verify_activations(tree, {name: service for name, (service, _) in session_services.SERVICES.items()})
+    for _, program in session_services.SERVICES.values():
         require(('/'+program+'\0').encode() in init, 'missing session process observer '+program)
 
 

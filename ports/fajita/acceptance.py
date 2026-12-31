@@ -20,10 +20,10 @@ from image import file_sha, require, sha
 
 
 def expected_session(case):
-    from retail_ui import CORE_REPLAYS
+    from retail_ui import CONFIGURED_REPLAYS
     if case == 'power':
         return 'configured-usb-power'
-    return 'configured-ram' if case in CORE_REPLAYS else 'isolated-ram'
+    return 'configured-ram' if case in CONFIGURED_REPLAYS else 'isolated-ram'
 
 
 def plan(stage, extra=0, *, cases=None, impact=None, version=replay_plan.VERSION):
@@ -244,6 +244,7 @@ def check_session(meta, case):
                 hw['rom']['source'] == 'usb', 'expected the USB Power rehearsal')
     else:
         require(retail_ui.replay_case(meta) == case and not hw.get('resident') and
+                retail_ui.action_inputs(meta) and
                 not {'performance', 'power_check', 'gles_reference', 'pr13_layer'}.intersection(meta),
                 'wrong 7.3.9 RAM replay')
     if expected_session(case) == 'isolated-ram':
@@ -270,7 +271,7 @@ def review_run(folder, case, identity, rootfs, *, observations=None):
         try:
             result = verify.main(args)
         except REVIEW_ERRORS:
-            if observations is not None and case in retail_ui.CORE_REPLAYS:
+            if observations is not None and case in retail_ui.CONFIGURED_REPLAYS:
                 try:
                     observations['startup_only'] = startup_observation(folder, rootfs, digest)
                 except REVIEW_ERRORS as exc:

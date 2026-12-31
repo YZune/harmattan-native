@@ -17,6 +17,9 @@ static int tracker_client(void) {
 #ifdef PROBE_HISTORY
     if (running("/bin/history-check"))
         return 1;
+#elif defined(PROBE_LOCAL_ACTIONS)
+    if (running("/bin/local-actions"))
+        return 1;
 #endif
     return running("/usr/bin/contactsd");
 }

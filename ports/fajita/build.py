@@ -43,7 +43,10 @@ from core.pr13.retail import Retail
 from toolchain import build_tools, check_elf, SRC
 
 
-def session_bus(sound, retail=False, *, extended=False, settings=False, phone=False, cell=False, game=True, terminal=True, setup=None):
+def session_bus(sound, retail=False, *, extended=False, settings=False, phone=False, cell=False,
+                game=True, terminal=True, setup=None, local_actions=False):
+    require(not local_actions or (retail and extended and cell and setup == 'configured' and phone == settings),
+            'local actions require a configured desktop')
     data = (SRC/'session.conf').read_bytes()
     if sound and not retail:
         anchor = b'    <allow own="org.harmattan.Fajita.Power"/>'
@@ -69,13 +72,15 @@ def session_bus(sound, retail=False, *, extended=False, settings=False, phone=Fa
             names += message_bus.PHONE_NAMES
             if settings:
                 names += message_bus.SMS_NAMES
+        elif local_actions:
+            names += message_bus.LOCAL_NAMES
         if settings:
             names += ('com.nokia.conndlgs.launch', 'com.nokia.internetsettings')
         data = data.replace(anchor, anchor + b''.join(
             f'\n    <allow own="{name}"/>'.encode() for name in dict.fromkeys(names)))
         for name in message_bus.SYSTEM_NAMES:
             data = data.replace(f'    <allow own="{name}"/>\n'.encode(), b'')
-    return data
+    return message_bus.local_policy(data) if local_actions and not phone else data
 
 
 def context_provider(wifi, compositor=False):
@@ -92,7 +97,8 @@ def context_provider(wifi, compositor=False):
     return data
 
 
-def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False, settings=False, phone=False, cell=False, setup=None):
+def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False, settings=False,
+           phone=False, cell=False, setup=None, local_actions=False):
     for name in ('dev', 'sys', 'proc', 'config', 'bin', 'lib', 'etc', 'home/user',
                  'home/user/.config', 'home/user/.cache', 'home/user/.gconf',
                  'home/user/.local/share/applications', 'var/lib/xkb', 'var/run',
@@ -119,7 +125,8 @@ def layout(tree, run_id, chinese=False, sound=False, retail=False, *, web=False,
               b'<prefer><family>Nokia Pure Text</family>'+fallback+
               b'</prefer></alias></fontconfig>\n')
     tree.file(message_bus.SESSION if retail else 'etc/bus.conf',
-              session_bus(sound, retail, extended=retail, settings=settings, phone=phone, cell=cell, setup=setup))
+              session_bus(sound, retail, extended=retail, settings=settings, phone=phone, cell=cell,
+                          setup=setup, local_actions=local_actions))
     tree.link('bin/sh', '/bin/busybox')
     tree.link('etc/localtime', '/usr/share/zoneinfo/Asia/Shanghai')
 
@@ -274,13 +281,16 @@ def assemble(args, stack):
     setup = getattr(args, 'pr13_setup', None)
     # The system owns the retail job graph. The outer loader owns ROM,
     # the paired transport, power actions and the optional session deadline.
+    layer = getattr(args, 'pr13_layer', None)
+    require(not getattr(args, 'pr13_media', False) or layer, '--pr13-media requires --pr13-layer')
     case = retail_ui.replay_case(vars(args), arguments=True)
     core_replay = (not (power_check or performance or resident_mode) and (ui_check or probe is not None)
-                   and case in retail_ui.CORE_REPLAYS)
+                   and case in retail_ui.CONFIGURED_REPLAYS and not layer)
     require(not core_replay or not wcn, 'core replays require the offline desktop')
     system_desktop = linux739.ram_desktop(args) or resident_mode or core_replay
     offline = system_desktop and not wcn
     daily = wcn == 'daily'
+    packed_actions = offline or daily
     wireless = (system_desktop and interactive) or daily
     boot_jobs = boot_jobs or offline or wireless
     if offline or daily:
@@ -310,11 +320,9 @@ def assemble(args, stack):
                          companion and not resident_mode, ui_check and not (power_check or core_replay),
                          getattr(args, 'camera', None), getattr(args, 'install_plan', None))),
                 '--pr13-upstart requires a desktop, offline replay or dedicated 300 s online panel')
-    layer = getattr(args, 'pr13_layer', None)
-    media = getattr(args, 'pr13_media', False) or probe == 'media'
-    require(not media or layer, 'media projection requires --pr13-layer')
     if layer:
         import pr13_layer
+        media = getattr(args, 'pr13_media', False) or probe == 'media'
         require(args.offline and retail_mode and args.panel_usb and not any((
             resident_mode, args.storage_survey, companion, performance, manual_feedback, ui_check, retina,
             probe not in (None, 'media'), wcn, getattr(args, 'camera', None), getattr(args, 'install_plan', None))),
@@ -608,7 +616,9 @@ def assemble(args, stack):
         storage = resident.mydocs_evidence(*data_source, companion_id,
                                            release=release, lock=lock, station=daily)
     init_flags = mode_init_flags(release, bool(gles), data_check, storage)
-    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn in wcn739.DATA, settings=interactive or wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET, cell=boot_jobs, setup=setup)
+    layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn in wcn739.DATA,
+           settings=interactive or wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET,
+           cell=boot_jobs, setup=setup, local_actions=packed_actions)
     if install:
         tree.file('etc/install', commission.encode(install), 0o600)
     if rescue or install:
@@ -726,6 +736,11 @@ def assemble(args, stack):
             tree.file('var/run/applauncherd.lock', b'', 0o600)
             tree.directory('var/run/single-instance-locks', 0o700)
             compositor.install(tree, gles, scratch)
+        if packed_actions:
+            import local_actions
+            import media_pack
+            media_pack.select(retail, tree, probe=probe in ('media', 'local_actions'))
+            local_actions.select(retail, tree, daily=daily)
         defer_photo = boot_jobs and (haptics or bool(bt_modules))
         retail.install(tree, late=retail_ui.desktop_files(daily_zh=wireless and args.chinese,
                                                           upstart_feedback=defer_photo, setup=setup)
@@ -758,6 +773,8 @@ def assemble(args, stack):
             if boot_jobs:
                 upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True, fifo=True, cell=boot_jobs, hal=boot_jobs, wireless=wireless,
                                 modem=wcn == 'online' or daily, networks=bool(bt_modules), bluetooth=bluetooth, setup=setup)
+                if packed_actions:
+                    init_flags = (*init_flags, upstart.messaging_standby(tree, setup))
             if probe == 'media':
                 tree.file('etc/MediaTest.m3u', desktop.MEDIA_LIST)
             if resident_mode:
@@ -929,6 +946,9 @@ def assemble(args, stack):
             report['upstart'] = family+('-graphics' if graphics_recovery else '-recovery' if policy_recovery else '')
     if layer:
         report['pr13_layer'] = layer_info
+    if packed_actions:
+        report['pr13_media'] = True
+        report['pr13_local_actions'] = True
     report['kernel_release'] = release
     if getattr(args, 'linux_739_source', None):
         report['kernel_source'] = args.linux_739_source

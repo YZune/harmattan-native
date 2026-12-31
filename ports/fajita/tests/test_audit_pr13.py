@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import audit_pr13 as audit
+from core.pr13 import action_routes, local_actions as local, media_actions as media, session_services
 
 
 def file(data=b'a', mode=0o644):
@@ -195,7 +196,8 @@ class HandoffTest(unittest.TestCase):
         before = (*self.image[:3], self.facts | dict(pr13_setup=None))
         with patch.object(audit, 'desktop', side_effect=[before, self.image]*3), \
                 patch.object(audit, 'scan', return_value=(self.retail, self.stock, {}, 0)), \
-                patch.object(audit, 'inventory', return_value=dict(retail_entries=1)), \
+                patch.object(audit, 'inventory', return_value=dict(retail_entries=1,
+                             action_routes=dict(before={}, after={}))), \
                 patch.object(audit, 'compare_defaults', return_value={}), \
                 patch.object(audit, 'compare_startup', return_value={}), patch('builtins.print'):
             audit.main(args+['--out', str(self.out/'ok')])
@@ -210,6 +212,328 @@ class HandoffTest(unittest.TestCase):
             for extra in (['other=c'], ['after=a', 'after=b']):
                 with self.assertRaisesRegex(ValueError, 'one capture'):
                     audit.main(args+['--out', str(self.out/'bad')]+[f'--capture={item}' for item in extra])
+
+
+class ActionRoutesTest(unittest.TestCase):
+    def setUp(self):
+        self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.gallery = 'galleryserviceaction.desktop'
+        self.playlist = 'musicsuiteplaylistinterface.desktop'
+        self.plugin = media.PLUGINS+'lib'+media.GALLERY+'.so'
+        self.bus = 'etc/dbus-1/session.conf'
+        self.texts = {media.CACHE: 'cache', media.DEFAULTS: '',
+                      session_services.MAPPER_SERVICE: 'Name=com.nokia.MServiceFw\nExec=/usr/bin/mservicemapper'}
+        for target, (service, method, count) in media.ACTIONS.items():
+            self.texts[media.DEFAULTS] += ''.join(f'{target}/{i}={target}\n' for i in range(count))
+            name = '' if service == media.GALLERY else 'X-Maemo-Service='+service+'\n'
+            self.texts[media.APPS+target] = name+'X-Maemo-Method='+method+'\nNotShowIn=X-MeeGo;'
+            program, bus = media.SERVICES[service]
+            self.texts[media.BUS+bus] = f'Name={service}\nExec=/usr/bin/invoker /usr/bin/{program}'
+            self.texts[media.PLUGINS+service+'.xml'] = (
+                f'<xml><name>{service}</name><filepath>/{media.PLUGINS}lib{service}.so</filepath>'
+                f'<interface><name>{method.rpartition(".")[0]}</name></interface></xml>')
+        self.retail = dict.fromkeys((*media.mounts(True), session_services.MAPPER, 'usr/bin/invoker',
+                                    'usr/bin/gallery', 'usr/bin/music-suite', 'usr/share/mime/mime.cache',
+                                    'usr/lib/libcontentaction.so.0'), file(mode=0o755))
+        self.retail.update({path: file(text.encode()) for path, text in self.texts.items()})
+        self.retail[media.ALIAS] = link('../file/magic.mgc')
+        self.data = self.texts | {self.bus:
+            '<busconfig><servicedir>/usr/share/dbus-1/services</servicedir><policy context="default">'
+            '<allow user="user"/><allow send_destination="*"/><allow own="com.nokia.MServiceFw"/>'+
+            ''.join(f'<allow own="{s}"/>' for s in media.SERVICES)+'</policy></busconfig>'}
+        self.files = self.retail | {'lib/libtest.so': file()}
+        self.files['lib/libcontentaction.so.0'] = self.files.pop('usr/lib/libcontentaction.so.0')
+        self.image = (self.files, {}, self.data, dict(pr13_media=True, probe='media'))
+        self.needed = {self.plugin: ['libtest.so']}
+
+    def rows(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        return audit.default_routes(directory, self.retail, self.texts, self.needed, {'new': self.image})['new']
+
+    def test_compare_missing_bound_and_packed(self):
+        paths = media.mounts(True)
+        old = ({p: f for p, f in self.files.items() if p not in paths and p != media.ALIAS},
+               {}, {p: v for p, v in self.data.items() if p not in paths}, {})
+        layer = (*[d.copy() for d in old[:3]], dict(layer=dict(media=list(paths)), probe='media'))
+        audit.project_layer(self.retail, self.texts, self.needed, layer)
+        rows = audit.default_routes(self.out, self.retail, self.texts, self.needed,
+                                    {'old': old, 'layer': layer, 'packed': self.image})
+        for label, source in [('old', 'absent'), ('layer', 'read-only-bind'), ('packed', 'packaged')]:
+            self.assertEqual({r['source'] for r in rows[label].values()}, {source})
+            self.assertEqual({r['state'] for r in rows[label].values()}, {'gap' if label == 'old' else 'projected'})
+        gallery = rows['old'][self.gallery]
+        self.assertEqual(gallery['first_gap'], 'target:'+media.APPS+self.gallery)
+        self.assertIn('plugin:'+self.plugin, gallery['gaps'])
+        self.assertEqual(gallery['match'], 'mservice')
+        self.assertEqual(len(read_rows(self.out, 'action-routes')), 9)
+
+    def test_missing_media_inputs_report_the_first_broken_edge(self):
+        for path, kind in (
+                (media.APPS+self.gallery, 'target'), (media.CACHE, 'table'),
+                (media.PLUGINS+media.GALLERY+'.xml', 'xml'), (self.plugin, 'plugin'),
+                (session_services.MAPPER, 'program'), ('usr/bin/invoker', 'program'),
+                ('usr/bin/gallery', 'program'), (media.TOOL, 'client'), (media.MAGIC, 'runtime'),
+                (media.EXTRACTOR, 'runtime'), (media.ALIAS, 'link')):
+            with self.subTest(path=path), patch.dict(self.files):
+                del self.files[path]
+                target = self.playlist if kind in ('link', 'runtime') else self.gallery
+                self.assertEqual(self.rows()[target]['first_gap'], kind+':'+path)
+        del self.files['lib/libtest.so']
+        self.assertEqual(self.rows()[self.gallery]['first_gap'], 'needed:'+self.plugin+':libtest.so')
+        del self.files['lib/libcontentaction.so.0']
+        self.assertEqual(self.rows()[self.gallery]['first_gap'], 'client:usr/lib/libcontentaction.so.0')
+
+    def test_rewritten_registration_permissions_and_alias(self):
+        activation = media.BUS+media.SERVICES[media.GALLERY][1]
+        for key, value, expected in (
+                (media.DEFAULTS, self.data[media.DEFAULTS].replace(self.gallery+'/0=', 'other='),
+                 'trigger:'+self.gallery+'/0'),
+                (self.bus, self.data[self.bus].replace(media.GALLERY, 'other'), 'policy:'+media.GALLERY),
+                (self.bus, self.data[self.bus].replace('services', 'elsewhere'), 'directory:com.nokia.MServiceFw'),
+                (activation, self.data[activation]+' --other', 'activation:'+activation),
+                (media.BUS+'duplicate.service', self.data[activation], 'activation:'+media.GALLERY)):
+            with self.subTest(key=key), patch.dict(self.data, {key: value}):
+                self.assertEqual(self.rows()[self.gallery]['first_gap'], expected)
+        self.files[media.ALIAS] = link('/'+media.MAGIC)
+        self.files['usr/bin/gallery'] = file(mode=0o644)
+        rows = self.rows()
+        self.assertEqual(rows[self.gallery]['first_gap'], 'mode:usr/bin/gallery')
+        self.assertEqual(rows[self.playlist]['first_gap'], 'link:'+media.ALIAS)
+
+    def test_session_file_modes_use_the_applicable_class(self):
+        self.files['usr/bin/gallery'] = file(mode=0o700)
+        self.files[self.plugin] = file(mode=0o600)
+        self.assertEqual(self.rows()[self.gallery]['first_gap'], 'mode:'+self.plugin)
+        self.files[self.plugin].gid = 1000
+        self.files[self.plugin].mode = 0o100640
+        self.assertEqual(self.rows()[self.gallery]['first_gap'], 'mode:usr/bin/gallery')
+        self.files['usr/bin/gallery'].uid = 1000
+        self.assertEqual(self.rows()[self.gallery]['state'], 'projected')
+        self.files['usr/bin/gallery'].mode = 0o100455
+        self.assertEqual(self.rows()[self.gallery]['first_gap'], 'mode:usr/bin/gallery')
+        self.files['lib/libtest.so'] = file(mode=0o600)
+        self.assertEqual(self.rows()[self.gallery]['first_gap'], 'needed:'+self.plugin+':libtest.so')
+
+    def test_exec_must_identify_the_program(self):
+        path = media.APPS+'custom.desktop'
+        self.texts[media.DEFAULTS] += 'application/sample=custom.desktop\n'
+        self.data[media.DEFAULTS] = self.texts[media.DEFAULTS]
+        for command in ('', 'relative', 'relative /usr/bin/gallery', 'invoker --type=m'):
+            with self.subTest(command=command):
+                self.data[path] = self.texts[path] = 'Exec='+command
+                self.files[path] = self.retail[path] = file(self.texts[path].encode())
+                row = self.rows()['custom.desktop']
+                self.assertEqual(row['state'], 'unresolved')
+                self.assertIn('exec:'+path, row['retail_unresolved'])
+
+    def test_service_launch_keeps_the_desktop_exec_but_checks_the_activation_programs(self):
+        name = 'web-search-generic.desktop'
+        path = media.APPS+name
+        service = media.BUS+'com.nokia.browser.service'
+        self.texts[media.DEFAULTS] += 'x-maemo-urischeme/x-web-search='+name+'\n'
+        self.data[media.DEFAULTS] = self.texts[media.DEFAULTS]
+        self.data[self.bus] = self.data[self.bus].replace('</policy>', '<allow own="com.nokia.browser"/></policy>')
+        entry = 'Type=Application\nX-Maemo-Service=com.nokia.browser\nExec=/usr/bin/browser\n'
+        command = 'Name=com.nokia.browser\nExec=/usr/bin/invoker --type=m /usr/bin/grob -prestart'
+        for source, text in ((path, entry), (service, command)):
+            self.data[source] = self.texts[source] = text
+            self.files[source] = self.retail[source] = file(text.encode())
+        self.files['usr/bin/grob'] = self.retail['usr/bin/grob'] = file(mode=0o755)
+        audit.default_routes(self.out, self.retail, self.texts, self.needed, {'new': self.image})
+        row, = [r for r in read_rows(self.out, 'action-routes') if r['target'] == name]
+        self.assertEqual(row['desktop_exec'], '/usr/bin/browser')
+        self.assertEqual(row['programs'], 'usr/bin/invoker|usr/bin/grob')
+        self.assertEqual((row['state'], row['retail_unresolved']), ('projected', ''))
+        for program in ('usr/bin/invoker', 'usr/bin/grob'):
+            with self.subTest(program=program), patch.dict(self.files):
+                del self.files[program]
+                self.assertEqual(self.rows()[name]['first_gap'], 'program:'+program)
+        with patch.dict(self.data, {service: command.replace('grob', 'browser')}):
+            self.assertEqual(self.rows()[name]['first_gap'], 'activation:'+service)
+        for field in ('X-Maemo-Method=com.nokia.browser.open', 'X-Maemo-Method=', 'X-Osso-Service=other'):
+            with self.subTest(field=field):
+                self.data[path] = self.texts[path] = entry+field
+                self.files[path] = self.retail[path] = file(self.texts[path].encode())
+                self.assertEqual(self.rows()[name]['retail_unresolved'], 'usr/bin/browser')
+
+    def test_bus_interface_is_distinct_from_a_bus_name_and_ambiguous_candidates_are_retained(self):
+        name = 'show.desktop'
+        self.texts[media.APPS+name] = 'X-Maemo-Method=example.MessagingIf.show'
+        service = media.BUS+'message.service'
+        self.texts[service] = 'Name=example.Messaging\nInterface=example.MessagingIf\nExec=/usr/bin/example'
+        row = dict(action_routes.declarations(self.texts, [name]))[name]
+        self.assertEqual((row.match, row.service), ('bus-interface', 'example.Messaging'))
+        self.texts[media.BUS+'other.service'] = self.texts[service].replace('Messaging\n', 'Other\n')
+        row = dict(action_routes.declarations(self.texts, [name]))[name]
+        self.assertEqual((row.match, row.service, row.candidates),
+                         ('ambiguous', '', ('example.Messaging', 'example.Other')))
+        self.texts[media.DEFAULTS] += 'x/search=search.desktop\n'
+        self.texts[media.APPS+'search.desktop'] = 'Exec=/usr/bin/browser'
+        self.retail[media.APPS+'search.desktop'] = file(b'Exec=/usr/bin/browser')
+        search = self.rows()['search.desktop']
+        self.assertEqual(search['retail_unresolved'], 'usr/bin/browser')
+        self.assertNotIn('program:usr/bin/browser', search['gaps'])
+
+    def test_required_actions_ignore_only_named_reference_and_preserve_summary(self):
+        old = (*self.image[:3], {})
+        args = ['--rootfs', 'rootfs', '--image', 'before=a', '--image', 'after=b', '--baseline', 'before']
+        for mode, target in [('media', self.gallery), ('local_actions', local.MESSAGE)]:
+            marker = 'pr13_'+mode
+            flag = '--require-'+mode.replace('_', '-')
+            routes = dict(before={}, after=self.rows() | {t: dict(state='projected') for t in local.ACTIONS})
+            candidate = (*old[:3], self.image[3] | {marker: True})
+            with self.subTest(mode=mode), patch.object(audit, 'desktop', side_effect=[old]*5+[candidate]), \
+                    patch.object(audit, 'scan', return_value=(self.retail, self.texts, {}, 0)), \
+                    patch.object(audit, 'inventory', return_value=dict(retail_entries=1, action_routes=routes)), \
+                    patch.object(audit, 'handoffs', return_value=dict(before={}, after={})), \
+                    patch.object(audit, 'compare_defaults', return_value={}), \
+                    patch.object(audit, 'compare_startup', return_value={}), patch('builtins.print'):
+                audit.main(args+[flag, '--out', str(self.out/(mode+'-ok'))])
+                del routes['after'][target]
+                for case, options in [('required', [flag]), ('automatic', [])]:
+                    out = self.out/(mode+'-'+case)
+                    with self.assertRaisesRegex(ValueError, 'incomplete .* routes for after'):
+                        audit.main(args+options+['--out', str(out)])
+                    self.assertTrue((out/'summary.json').is_file())
+
+    def test_baseline_rejects_regressions_past_the_desktop_entry(self):
+        old = (*self.image[:3], {})
+        args = ['--rootfs', 'rootfs', '--image', 'before=a', '--image', 'after=b', '--baseline', 'before']
+        before = {'existing.desktop': dict(state='projected'), 'missing.desktop': dict(state='gap')}
+        routes = dict(before=before, after=before.copy())
+        with patch.object(audit, 'desktop', return_value=old), \
+                patch.object(audit, 'scan', return_value=(self.retail, self.texts, {}, 0)), \
+                patch.object(audit, 'inventory', return_value=dict(retail_entries=1, action_routes=routes)), \
+                patch.object(audit, 'handoffs', return_value=dict(before={}, after={})), \
+                patch.object(audit, 'compare_defaults', return_value={}), \
+                patch.object(audit, 'compare_startup', return_value={}), patch('builtins.print'):
+            audit.main(args+['--out', str(self.out/'same')])
+            for state in ('gap', 'unresolved'):
+                routes['after']['existing.desktop'] = dict(state=state)
+                routes['after']['missing.desktop'] = dict(state='projected')
+                with self.assertRaisesRegex(ValueError, 'action regression'):
+                    audit.main(args+['--out', str(self.out/state)])
+                result = json.loads((self.out/state/'summary.json').read_bytes())
+                self.assertEqual(result['action_regressions'], {'after': ['existing.desktop']})
+
+
+class LocalActionsTest(unittest.TestCase):
+    def setUp(self):
+        self.bus = 'etc/dbus-1/session.conf'
+        self.sms = local.SERVICES[local.MESSAGING][1]
+        self.inbox = media.BUS+'com.nokia.messaging-ui.service'
+        self.texts = {
+            media.DEFAULTS: '', media.CACHE: '',
+            session_services.MAPPER_SERVICE: 'Name=com.nokia.MServiceFw\nExec=/usr/bin/mservicemapper',
+            session_services.STORE_SERVICE: 'Name=org.freedesktop.Tracker1\nExec=/usr/lib/tracker/tracker-store',
+            local.XML: f'<service><name>{local.CONTACTS}</name><filepath>/{local.PLUGIN}</filepath>'
+                       '<interface><name>com.nokia.maemo.meegotouch.ContactsInterface</name></interface></service>',
+        }
+        apps = []
+        for target, (name, method, defaults, mimes) in local.ACTIONS.items():
+            program, service = local.SERVICES[name]
+            apps.append(program)
+            alias = local.APP_NAMES[target]
+            self.texts[media.DEFAULTS] += ''.join(f'{key}={target}\n' for key in sorted(defaults))
+            self.texts[media.CACHE] += ''.join(f'{key}={target};\n' for key in sorted(mimes))
+            self.texts[media.APPS+target] = ('NotShowIn=X-MeeGo;\nX-Maemo-Method='+method+
+                                          '\nMimeType='+';'.join(sorted(mimes))+';')
+            command = f'Exec=/usr/bin/invoker --type=m /{program} -prestart'
+            self.texts[service] = f'Name={name}\nInterface={method.rpartition(".")[0]}\n'+command
+            self.texts[media.BUS+alias+'.service'] = f'Name={alias}\nInterface=com.nokia.MApplicationIf\n'+command
+            self.texts[media.APPS+Path(program).name+'.desktop'] = 'X-Maemo-Service='+alias
+        self.retail = {path: file(text.encode()) for path, text in self.texts.items()}
+        for path in (*apps, 'usr/bin/invoker', media.TOOL, session_services.MAPPER, session_services.STORE):
+            self.retail[path] = file(mode=0o755)
+        for path in (local.PLUGIN, local.TRACKER, local.HIGHLIGHT, 'usr/share/mime/mime.cache'):
+            self.retail[path] = file()
+        self.files = self.retail.copy()
+        for lib in ('libcontentaction.so.0', 'libmaemomeegotouchcontactsinterface.so.1', 'libmessagingif0.so.0',
+                    'libcommhistory.so.0'):
+            self.files['lib/'+lib] = self.retail['usr/lib/'+lib] = file(lib.encode())
+        names = ('com.nokia.MServiceFw', 'org.freedesktop.Tracker1', *local.SERVICES, *local.APP_NAMES.values())
+        self.policy = ('<busconfig><servicedir>/usr/share/dbus-1/services</servicedir><policy context="default">'
+                       '<allow user="user"/><allow send_destination="*"/>'+
+                       ''.join(f'<allow own="{name}"/>' for name in names))
+        call = 'send_destination="com.nokia.Messaging" send_type="method_call"'
+        scope = call+' send_interface="com.nokia.MessagingIf"'
+        self.deny = f'<deny {scope}/>'
+        self.allow = f'<allow {scope} send_path="/" send_member="showMessage"/>'
+        self.ping = f'<allow {call} send_path="/" send_member="ping"/>'
+        self.data = self.texts | {self.bus: self.policy+self.deny+self.allow+self.ping+'</policy></busconfig>'}
+        self.facts = dict(pr13_local_actions=True, radio='offline', probe='local_actions')
+
+    def rows(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        image = (self.files, {}, self.data, self.facts)
+        return audit.default_routes(directory, self.retail, self.texts, {}, {'candidate': image})['candidate']
+
+    def test_defaults_and_cached_triggers_have_different_scopes(self):
+        rows = self.rows()
+        for target, counts in ((local.CONTACT, (4, 6)), (local.MESSAGE, (1, 3))):
+            row = rows[target]
+            self.assertEqual(row['state'], 'projected', row)
+            self.assertEqual((len(row['keys'].split('|')), len(row['mime_keys'].split('|'))), counts)
+            self.assertNotEqual(row['service'], row['app_service'])
+            for field, path, kind in (('keys', media.DEFAULTS, 'trigger'), ('mime_keys', media.CACHE, 'mime')):
+                for key in row[field].split('|'):
+                    with self.subTest(key=key), patch.dict(self.data, {path: self.data[path].replace(key+'=', 'wrong=')}):
+                        self.assertEqual(self.rows()[target]['first_gap'], kind+':'+key)
+        self.assertEqual(rows[local.MESSAGE]['match'], 'bus-interface')
+        self.assertEqual(rows[local.CONTACT]['match'], 'mservice')
+
+    def test_daily_already_has_messaging_activation_but_still_needs_both_targets(self):
+        self.facts = dict(radio='daily')
+        self.data[self.bus] = self.policy+'<allow own="com.nokia.Messaging.Context"/></policy></busconfig>'
+        self.files['usr/share/telepathy/clients/Messaging.client'] = file()
+        del self.files[media.TOOL]
+        self.assertEqual({row['state'] for row in self.rows().values()}, {'projected'})
+        for target in local.ACTIONS:
+            del self.files[media.APPS+target]
+        self.assertEqual(self.rows()[local.MESSAGE]['gaps'], 'target:'+media.APPS+local.MESSAGE)
+        self.assertEqual(self.rows()[local.CONTACT]['gaps'], 'target:'+media.APPS+local.CONTACT)
+
+    def test_conflicting_or_missing_registration_cannot_fall_back_to_the_same_program(self):
+        for path, value, target in (
+                (self.sms, self.data[self.inbox], local.MESSAGE),
+                (self.sms, self.data[self.sms].replace('MessagingIf', 'MApplicationIf'), local.MESSAGE),
+                (self.inbox, self.data[self.sms], local.MESSAGE),
+                (media.BUS+'dup.service', self.data[self.sms].replace('Name=com.nokia.Messaging', 'Name=other'),
+                 local.MESSAGE),
+                (media.BUS+'dup.service', 'Name=com.nokia.Messaging\nExec=/usr/bin/other', local.MESSAGE),
+                (media.PLUGINS+'other.xml', self.data[local.XML], local.CONTACT),
+                (local.XML, self.data[local.XML].replace('ContactsInterface', 'Other'), local.CONTACT)):
+            with self.subTest(path=path), patch.dict(self.data, {path: value}):
+                self.assertEqual(self.rows()[target]['state'], 'gap')
+
+    def test_per_target_inputs_and_actual_client_modes(self):
+        for target, paths in (
+                (local.CONTACT, (local.HIGHLIGHT, local.PLUGIN, 'lib/libmaemomeegotouchcontactsinterface.so.1')),
+                (local.MESSAGE, (local.TRACKER, session_services.STORE, self.inbox, 'lib/libmessagingif0.so.0',
+                                 'lib/libcommhistory.so.0'))):
+            for path in paths:
+                with self.subTest(path=path), patch.dict(self.files, {path: file(b'wrong')}):
+                    rows = self.rows()
+                    self.assertEqual(rows[target]['state'], 'gap')
+                    self.assertEqual(rows[next(t for t in rows if t != target)]['state'], 'projected')
+        for path in (session_services.MAPPER, media.TOOL, 'usr/bin/invoker', 'lib/libcontentaction.so.0'):
+            with self.subTest(path=path), patch.dict(self.files, {path: file(mode=0o700)}):
+                self.assertEqual({row['state'] for row in self.rows().values()}, {'gap'})
+
+    def test_offline_scope_and_rule_order(self):
+        allowed = self.deny+self.allow+self.ping
+        for rules in ('', self.allow+self.deny+self.ping, self.deny+self.allow,
+                      allowed.replace('showMessage', 'other'), allowed.replace('ping', 'Ping'),
+                      allowed.replace('send_path="/"', '', 1), allowed.replace('send_member="ping"', ''),
+                      allowed.replace(self.ping, self.ping.replace('send_path="/"', 'send_path="/other"')),
+                      allowed.replace(self.ping, self.allow.replace('showMessage', 'ping')),
+                      allowed+'<allow send_destination="*"/>',
+                      allowed+'<allow own="com.nokia.Messaging.Context"/>',
+                      allowed+'<allow own="org.freedesktop.Telepathy.Client.Messaging"/>'):
+            with self.subTest(rules=rules), patch.dict(self.data, {self.bus: self.policy+rules+'</policy></busconfig>'}):
+                self.assertEqual(self.rows()[local.MESSAGE]['state'], 'gap')
+        self.files['usr/share/telepathy/clients/Messaging.client'] = file()
+        self.assertEqual(self.rows()[local.MESSAGE]['first_gap'], 'transport:'+local.MESSAGING)
 
 
 class InventoryTest(unittest.TestCase):
@@ -361,6 +685,30 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(audit.values('Name[en]=alias\r\nName = test.name\r\nExec=/bin/run\r\n', 'Name'),
                          ['test.name'])
         self.assertEqual(audit.values('Name=\nExec=/bin/run\n', 'Name'), [])
+
+    def test_messaging_override_belongs_only_to_the_new_standby_queue(self):
+        import upstart
+        path, override = local.MESSAGING_SERVICE, upstart.MESSAGING_RAM
+        command = '/usr/bin/invoker --type=m /usr/bin/messaging-ui -prestart'
+        original = 'Name=com.nokia.Messaging\nExec='+command+'\n'
+        stock = {path: original}
+        current = stock | {override: original.replace('--type=m', '--type=m --respawn 0')}
+
+        def check(folder, data, **facts):
+            files = {p: file(v.encode()) for p, v in data.items()}
+            return audit.activation_overrides(folder, stock, {'offline': (files, {}, data, facts)})
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(local.INPUTS, {path: audit.sha(original.encode())}):
+            out = Path(tmp)
+            (out/'archive').mkdir()
+            self.assertEqual(check(out/'archive', stock), {})
+            self.assertEqual(check(out, current, pr13_local_actions=True), {'offline': 1})
+            row, = read_rows(out, 'activation-overrides')
+            self.assertEqual(row['retail_exec'], command)
+            self.assertEqual(row['effective_exec'].replace(' --respawn 0', ''), command)
+            self.assertRaises(ValueError, check, out, current)
+            for invalid in (stock, current | {path: current[override]}, current | {override: original}):
+                self.assertRaises(ValueError, check, out, invalid, pr13_local_actions=True)
 
     def test_independent_views_of_moved_elf_hidden_action_and_bus(self):
         table = 'usr/share/applications/'

@@ -33,19 +33,12 @@ def stage(source, folder, tree):
 
 
 def bindings(tree, retail, probe):
-    from core.pr13 import media_actions as actions
-
-    class Descriptors(dict):
-        def __missing__(self, key):
-            self[key] = retail.read('cat /'+key)
-            return self[key]
-
-    paths = actions.projection(Descriptors(), lambda p: p in retail.origins or p in tree.rows, probe=probe)
-    require(paths == actions.mounts(probe), 'media selection differs from compile-time binds')
+    import media_pack
+    from core.pr13.media_actions import ALIAS
+    paths = media_pack.paths(retail, lambda p: p in retail.origins or p in tree.rows, probe=probe)
     for path in paths:
-        require(path not in tree.rows and retail.resolve('/'+path)[0] == '/'+path, 'unexpected media collision')
-    require(retail.resolve('/'+actions.ALIAS)[0] == '/'+actions.MAGIC and
-            actions.ALIAS not in tree.rows, 'unexpected magic database link')
+        require(path not in tree.rows, 'unexpected media collision')
+    require(ALIAS not in tree.rows, 'unexpected magic database link')
     tree.directory('usr/share/file')
     tree.directory('usr/share/misc')
     return list(paths)
@@ -56,7 +49,7 @@ def check_mode(meta):
     hw = meta.get('hardware') or {}
     from core.pr13.media_actions import mounts
     probe = meta.get('probe') == 'media'
-    require(isinstance(layer, dict) and (not probe or 'media' in layer) and
+    require('pr13_media' not in meta and isinstance(layer, dict) and (not probe or 'media' in layer) and
             ('media' not in layer or layer['media'] == list(mounts(probe))) and
             meta.get('mode') == ('ui-check' if probe else 'panel') and
             (probe or 'probe' not in meta) and meta.get('kernel_release') == linux739.RELEASE and
@@ -80,7 +73,8 @@ def verify(folder, tree, meta):
     require((PLAN in tree.rows) == present and
             ('bin/load-pack' in tree.rows and b'/etc/pr13.pages' in tree.resolve('bin/load-pack')) == present,
             'inconsistent PR1.3 layer loader')
-    require(present or meta.get('probe') != 'media', 'media replay needs the retail layer')
+    require(present or meta.get('probe') != 'media' or meta.get('pr13_media') is True,
+            'media replay needs the original actions')
     if present:
         layer = check_mode(meta)
         with (folder/NAME).open('rb') as stream:
@@ -128,7 +122,8 @@ class Sender:
 def receipt(text, meta):
     rows = re.findall(r'^PR13 (.*)$', text, re.M)
     if 'pr13_layer' not in meta:
-        require(not rows and meta.get('probe') != 'media', 'unexpected retail layer')
+        require(not rows and (meta.get('probe') != 'media' or meta.get('pr13_media') is True),
+                'unexpected retail layer')
         return
     info = check_mode(meta)
     require(len(rows) > 1 and re.fullmatch(r'loader_kib=[1-9]\d*', rows[1]), 'missing loader memory reading')

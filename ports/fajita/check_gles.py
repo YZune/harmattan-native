@@ -124,13 +124,13 @@ def replay_plan(through, *, cases=None, impact=None):
     import probe_groups
     from itertools import groupby
 
-    from retail_ui import CORE_REPLAYS
+    from retail_ui import CONFIGURED_REPLAYS
     cases = replay_cases(through, cases=cases, impact=impact)
     print(f'Linux 7.3.9 RAM checklist ({len(cases)} boots). No device access.')
-    core = list(dict.fromkeys(c for c in cases if c in CORE_REPLAYS))
+    core = list(dict.fromkeys(c for c in cases if c in CONFIGURED_REPLAYS))
     if core:
         print('Offline configured Upstart through INIT_DONE: '+', '.join(core)+'.')
-        if set(cases) - CORE_REPLAYS:
+        if set(cases) - CONFIGURED_REPLAYS:
             print('Other cases are isolated diagnostics.')
     else:
         print('Isolated diagnostics only.')

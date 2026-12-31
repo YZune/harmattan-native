@@ -23,7 +23,7 @@ from image import require, sha
 
 CHECK_SECONDS = 150
 PROBES = ('wallpaper', 'phone', 'history', 'search', 'feeds', 'office', 'video', 'accounts', 'mail', 'sync', 'share', 'transfer', 'appgl', 'terminal', 'angrybirds', 'camera', 'maps', 'drive', 'maps_clean', 'drive_clean', 'keyboard', 'feedback', 'launch', 'lock', 'clock', 'density', 'raster')
-PROBES += tuple(probe_groups.GROUPS) + probe_groups.OFFLINE_ICD + ('media',)
+PROBES += tuple(probe_groups.GROUPS) + probe_groups.OFFLINE_ICD + ('media', 'local_actions')
 # The same selectors drive the image builder and the paired 7.3.9 launcher.
 # Settings is the original UI check without an additional manifest selector.
 REPLAY_739 = {
@@ -35,6 +35,16 @@ REPLAY_739 = {
     **{name: {'probe': name} for name in PROBES},
 }
 CORE_REPLAYS = frozenset(('motion', 'interaction', 'settings', 'desktop', 'apps'))
+# The consumer checks are additional to the eight core runs. The older
+# read-only media layer never used the configured desktop.
+CONFIGURED_REPLAYS = CORE_REPLAYS | {'media', 'local_actions'}
+
+
+def action_inputs(meta):
+    probe = meta.get('probe')
+    return (probe not in ('media', 'local_actions') or
+            ('pr13_layer' not in meta and meta.get('pr13_media') is True and
+             (probe != 'local_actions' or meta.get('pr13_local_actions') is True)))
 
 
 def replay_case(fields, *, arguments=False):
@@ -46,7 +56,8 @@ def replay_case(fields, *, arguments=False):
 
 def core_replay(meta):
     return (meta.get('mode') == 'ui-check' and not meta.get('power_check') and
-            not meta.get('performance') and replay_case(meta) in CORE_REPLAYS)
+            not meta.get('performance') and replay_case(meta) in CONFIGURED_REPLAYS and
+            action_inputs(meta))
 
 
 def configured_replay(meta):

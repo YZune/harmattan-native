@@ -1,6 +1,11 @@
 /* Board PID 1 owns deployment, power actions and any session deadline.
  * All D-Bus peers share the original init's PID namespace. Only the board
  * session worker retains the hardware mounts and the outer proc descriptor. */
+#if defined(PR13_MESSAGING_BIND) && (!defined(PR13_UPSTART) || !defined(PR13_SETUP) || \
+    defined(PR13_FRESH) || defined(PR13_PENDING) || defined(PR13_LAYER_SECONDS) || \
+    !(defined(PR13_OFFLINE_DESKTOP) || defined(WCN739_DAILY)))
+#error Messaging standby requires a configured offline or daily desktop
+#endif
 #ifdef PR13_UPSTART
 #if !defined(FAJITA_LINUX_739) || defined(WITH_WIFI)
 #error Upstart requires the 7.3.9 desktop
@@ -17,7 +22,8 @@
 #error Only the online status panel can pair Upstart with a powered modem
 #endif
 #elif defined(PR13_OFFLINE_DESKTOP)
-#if (defined(PROBE_NAME) && !defined(PROBE_INTERACTION)) || !defined(PR13_SETUP) || \
+#if (defined(PROBE_NAME) && !defined(PROBE_INTERACTION) && !defined(PROBE_MEDIA) && !defined(PROBE_LOCAL_ACTIONS)) || \
+    defined(PR13_LAYER_SECONDS) || defined(PR13_MEDIA) || !defined(PR13_SETUP) || \
     !defined(PR13_NETWORKS) || defined(PR13_BLUETOOTH) || defined(PR13_FRESH) || defined(PR13_PENDING)
 #error Offline Upstart desktop requires the configured session and no radio controller
 #endif
@@ -37,8 +43,8 @@ static int up_bind(const char *src, const char *dst) {
            !mount(NULL, dst, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL);
 }
 
-/* One-way propagation for the accelerometer interval and, for media
- * only, the original read-only entry points. */
+/* One-way propagation for the accelerometer interval. Only the separate
+ * retail layer experiment also propagates read-only media mounts. */
 static int up_share_tree(const char *dir) {
     return !mount(dir, dir, NULL, MS_BIND, NULL) && !mount(NULL, dir, NULL, MS_SHARED, NULL);
 }
@@ -103,6 +109,9 @@ static int up_child(void *unused) {
 #if defined(PR13_SETUP) && !defined(PR13_FRESH) && !defined(PR13_PENDING)
         !up_bind("/etc/board-browser.service", "/usr/share/dbus-1/services/com.nokia.browser.service") ||
         !up_bind("/etc/board-prestart.conf", "/etc/prestart/nokia.conf") ||
+#ifdef PR13_MESSAGING_BIND
+        !up_bind(PR13_MESSAGING_BIND) ||
+#endif
 #ifdef WCN739_DAILY
         !up_bind("/etc/board-mission.service", "/usr/share/dbus-1/services/org.freedesktop.Telepathy.MissionControl5.service") ||
 #endif

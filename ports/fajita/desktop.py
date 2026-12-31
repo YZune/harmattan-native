@@ -5,7 +5,9 @@ import re
 import stat
 
 from image import require, sha
-from core.pr13 import session_services
+from core.pr13 import local_actions as local, media_actions, session_services
+import local_actions
+import media_pack
 import video
 import accounts
 import mail
@@ -27,15 +29,15 @@ ACTION_DATA = {
         '730f4369e9eb35a04db02186e8b8884e8dab934712b7965a6ce8365cd2039125',
     'usr/share/office-tools/data/link.pdf':
         'ffae9b69bd8dacdb8168f032356291a1734c8ba7aced23d26bf0fec474f34cf7',
-    'usr/lib/maemo-meegotouch-services/com.nokia.maemo.meegotouch.Contacts.xml':
+    local.XML:
         '0bb426bf446d1b367c16118f6e788c2005e159b2950c965be036d22375366aa0',
     'usr/lib/maemo-meegotouch-services/com.nokia.maemo.meegotouch.ContentSearch.xml':
         '70e89d60f56a2f06f9155cdc7586afd8c56fdd099fd678dd60df468ca29255a4',
-    'usr/share/contentaction/tracker1.xml':
+    local.TRACKER:
         'b9acfa4e7cd8505d35b6bf548e74e89fa41cfec53e91ebafb4c3c704d8062bd2',
-    'usr/share/applications/defaults.list':
+    media_actions.DEFAULTS:
         '526a6e5d257574ab0e3b580df995d56a1fd63fb92b481552d1b3a9f6ee5d3e7d',
-    'usr/share/applications/mimeinfo.cache':
+    media_actions.CACHE:
         'a9b0197e04da54f96c997f42040d19c17dfc60dca4b6e328fa7900b50005aa09',
     'usr/share/applications/opencontactcard.desktop':
         'db1070d2487052a0beb18495a0b168222fd1ef930956935ca76b083be7d6d599',
@@ -155,7 +157,7 @@ PINS = {
         '3492caa33c6d82ea14dfb90b2c2dbcd3357a6574c8d62a416247a78e783ee8d9',
     'usr/bin/feedreader':
         '565e19f73fa9f45f082d2832e5cd4aef8bf4127ee8276b9922ba0695417fac0d',
-    'usr/lib/maemo-meegotouch-services/libcom.nokia.maemo.meegotouch.Contacts.so':
+    local.PLUGIN:
         'd507b881fd24a35f6490eadf2b7941c0479cfe6abab43fd5d9b11d7d35e5fcb2',
     'usr/lib/maemo-meegotouch-services/libcom.nokia.maemo.meegotouch.ContentSearch.so':
         '2d05fb3ce708ca7b2f1d5ab73af114acc9ce4d0522d43d45c6c78e57aa61e035',
@@ -395,6 +397,8 @@ SEARCH_LIBS = {
 
 
 def verify(tree, meta):
+    media_pack.verify(tree, meta)
+    local_actions.verify(tree, meta)
     enabled = (meta.get('hardware') or {}).get('desktop', False)
     for_desktop = (*PINS, INDICATOR, PLAYBACK, MODEL, INFO_ORIGINAL, INFO_SERVICE, *SHORTCUTS)
     require(all((name in tree.rows) == enabled for name in for_desktop),
@@ -403,7 +407,8 @@ def verify(tree, meta):
         return
     media = meta.get('probe') == 'media'
     require(('etc/MediaTest.m3u' in tree.rows) == media and
-            (not media or (tree.resolve('etc/MediaTest.m3u') == MEDIA_LIST and 'pr13_layer' in meta)),
+            (not media or (tree.resolve('etc/MediaTest.m3u') == MEDIA_LIST and
+                           ('pr13_layer' in meta or 'pr13_media' in meta))),
             'unexpected local media fixtures')
     music = bool(meta.get('apps_check'))
     require(tree.resolve(MODEL) == MODEL_VALUE, 'unexpected system information cache')
@@ -435,10 +440,13 @@ def verify(tree, meta):
         origin = '/usr/'+name+'.1037.0' if name in TRACKER_LIBS else '/'+name
         require(meta['sources'].get(name) == dict(source=origin, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed original desktop input '+name)
+    tracker = PINS.keys() | TRACKER_DATA.keys()
+    if 'pr13_media' in meta:
+        tracker.add(media_actions.EXTRACTOR)
     for prefix in ('usr/share/dbus-1/services/org.freedesktop.Tracker1',
                    'usr/lib/tracker-0.10/extract-modules/', 'usr/share/tracker/miners/'):
         require({n for n in tree.rows if n.startswith(prefix)} ==
-                {n for n in PINS | TRACKER_DATA if n.startswith(prefix)}, 'unexpected Tracker component')
+                {n for n in tracker if n.startswith(prefix)}, 'unexpected Tracker component')
     if meta['chinese']:
         recipients = 'usr/share/l10n/meegotouch/recipientedit_zh.qm'
         require(recipients in meta['sources'] and sha(tree.resolve(recipients)) ==

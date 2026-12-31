@@ -10,6 +10,45 @@ To gate a change, add `--baseline before` to a run with `--image before="$BEFORE
 
 When comparing a core replay with the ordinary offline desktop from the same tree, add `--same-startup` to the baseline command. It also rejects differences in supervisor, setup branch, radio profile, board jobs and helpers, prestart settings, bus activation files and both bus policies. Inspect `startup-delta.tsv` before treating two builds as equivalent. For intentionally different configurations, omit `--same-startup` to keep those differences informational. Check runtime ownership separately.
 
+### From default actions to providers
+
+[Retail declarations](../../core/pr13/action_routes.py) give the expected routes for 108 distinct keys and 18 targets. Even for a missing entry, `action-routes.tsv` lists the method, explicit service, XML interface and plugin, session bus candidates, programs, `first_gap` and all `gaps` by profile. A method prefix may differ from the bus name. For example, Calendar has two bus candidates and only Calendar declares the matching XML interface. Candidates alone cannot identify the actual receiver.
+
+`projected` covers recognized declarations, file bytes, session policy, mode bits for 1000:1000 with no supplementary groups and direct ELF libraries in the standard directories. A missing input gives `gap`. Inspect `retail_unresolved` for an absent original, an unrecognized command or ambiguous candidates. With no other gap these give `unresolved`. Directory access, ACLs, dynamic loading, runtime mounts and application choices require separate evidence.
+
+With `--baseline`, a previously projected route that becomes missing or unresolved appears in `summary.json` under `action_regressions` and fails the comparison. Images with `pr13_media=true` must pass all three media routes including original associations, clients, playlist extractor, libmagic data and relative link. Add `--require-media` to extend this to all images except the baseline, including the read-only experiment.
+
+**Ordinary offline image after the first media batch.** Twelve targets passed the static checks. Six targets covering twelve keys remain. Group them by the evidence needed next.
+
+| Target | Keys | Findings beyond the missing entry and next check |
+|---|---:|---|
+| opencontactcardforphonenumber | 4 | Contacts provider present. Check a synthetic number, reuse and return for each trigger without dialing or sending |
+| showmessage | 1 | The same messaging-ui program needs activation and ownership for `com.nokia.Messaging`. Check `MessagingIf.showMessage` with a local message ID |
+| videosheetplayerinterface | 4 | The separate VideoSheetPlayer executable and its in-process renderer need their own checks |
+| morpheus and ovistoreclient | 2 | Both programs missing. Store also lacks activation and ownership. Separate local behavior and remote availability |
+| web-search-generic | 1 | Missing desktop entry. PR1.3 chooses the declared browser service before considering Exec |
+
+### Local number and message ID
+
+Read the [retail declarations](../../core/pr13/local_actions.py) alongside `mime_keys`, `app_service`, `rule` and `clients` in `action-routes.tsv`. Builds marked `pr13_local_actions=true` must pass both routes. Use `--require-local-actions` to cover every build except the named baseline. Five default keys and nine candidate MIME keys point to these two entries. Two WTAI keys, instant messages and MMS appear only among the candidates.
+
+| Retail action | Client route | Evidence to distinguish |
+|---|---|---|
+| `opencontactcardforphonenumber` | `lca-tool --string` recognizes a synthetic number. The Contacts XML points to `ContactsInterface.openContactCardForPhoneNumber` | Match the standby Contacts owner, service owner and card window. Check the unique synthetic record and rendered content |
+| `showmessage` | `lca-tool --tracker` identifies a synthetic incoming SMS by `message:<id>` and requests `MessagingIf.showMessage` | Verify the unread event ID first. Match the application name, service name, window and sender of the precise `groupsUpdatedFull` or `groupsUpdated` group update. Independently read back the same event as read |
+
+[Packaging](local_actions.py) retains both hidden entries and the complete `highlight1.xml`. The latter also declares email, HTTP, FTP, feed, SIP and Ovi Music highlights. Track untested types separately. The existing files include `tracker1.xml` and the Contacts plugin. Offline images also need the retail `com.nokia.messaging.service`. Daily images already include it and retain their existing bus rules. Both names can start messaging-ui. Only `com.nokia.Messaging` declares `MessagingIf`. The offline session restricts calls on that interface to `showMessage` at `/` and permits the lowercase `ping` at `/` that applifed sends without an interface. The retail bus also applies an interface deny to calls with no interface. Keep `MApplicationIf` and the daily policy intact. No SMS Telepathy client, system bus send permissions or radio grants are added.
+
+**Lookup and activation.** In the first paired diagnostic a bare number opened the stock temporary card for an unknown contact. The retail Contacts method checks the prefix before starting a phone-number lookup. Pass a fixed synthetic `tel:` string to `--string` and require the exact default before triggering it. Do not dispatch a URI. Restoring the second service descriptor also restores the priority-two Messaging prestart in `nokia.conf`. Match both aliases to the same process before and after the handoff. Record any extra dispatch separately.
+
+**1 January 2027 · Two more targets.** With source `035f4d8e170b`, 14 of 18 targets passed the static checks. Seven default keys still lack four targets. The Chinese offline, daily RAM and daily resident USB rehearsal builds were 60,321,792, 59,789,312 and 59,928,576 bytes respectively. All three passed the original-file checks with no changed default keys or lost routes. The offline image has only 178,208 bytes of boot headroom. Measure the compressed image and extension before enabling another group.
+
+The paired offline replay opened the two-message conversation by unread event ID. An earlier diagnostic confirmed the event could still be unread while that page was visible. The retail Inbox button calls `GroupModel::markAsReadGroup`. The replay uses the History button coordinates and timing, checks the updated inbox, matches the notification to the prestarted process and reads the same event back from Tracker before cleanup. Daily and resident checks in this batch were host-only.
+
+**Web search.** The five original search entries declare `com.nokia.browser` and an Exec command naming `/usr/bin/browser`, absent even from the retail filesystem. For an explicit service with no method, retail libcontentaction selects the service first and uses `MApplicationIf.launch` at `/org/maemo/m`. The audit retains `desktop_exec` but checks the active service command, which launches grob. The browser excludes the generic entry from its engine list. A useful offline test needs the other four original provider entries (Baidu, Bing, Google and Yandex) and their icons. Stop at the chooser. No provider request has been tested.
+
+**Video links.** All four RTSP and MMS stream keys select the same hidden direct command through invoker. Its desktop file, videosheetplayer and stylesheet total 187,237 uncompressed bytes. The 24 direct library dependencies are already packaged. Check launcher admission, the application name `com.nokia.maemo.videosheetplayer` and its `mafw_in_process_gst_renderer` before enabling it. A local AVI defaults to Video Suite. The sample currently lacks the MMS source and ASF demuxer (173,220 bytes together). Candidate RTSP/RTP plugins and libraries add about 608 KB before compression. These are partial dependency lists. Test string and scheme classification separately from stream playback.
+
 ### Startup signals and session activation
 
 Read `handoffs.tsv` or `summary.json` → `handoffs` by image and setup branch. `--require-handoffs` requires all four rows to be `projected` for every image except the named baseline. This checks the files in the image. A `gap` lists the failed checks. `legacy` records the former launcher, `partial-upstart` a session without the setup chain and `isolated` a diagnostic without Upstart. Keep these profiles separate. `--same-startup` also compares the old binary markers.

@@ -485,7 +485,8 @@ class FirstUse(unittest.TestCase):
                     kernel_release='7.3.9-sdm845', feedback=True, chinese=True,
                     hardware=dict(wifi=False, desktop=True, mcompositor=True, retail_ui=True, seconds=150))
         for fields in ({}, dict(motion_check=True), dict(desktop_check=True), dict(apps_check=True),
-                       dict(probe='interaction')):
+                       dict(probe='interaction'), dict(probe='media', pr13_media=True),
+                       dict(probe='local_actions', pr13_media=True, pr13_local_actions=True)):
             valid = base | fields
             board.check_mode(valid)
             self.assertTrue(board.offline_desktop(valid))
@@ -495,10 +496,76 @@ class FirstUse(unittest.TestCase):
                            dict(pr13_layer={}), dict(performance=True), dict(power_check=True), dict(retina=True)):
                 with self.subTest(fields=fields, change=change), self.assertRaises(ValueError):
                     board.check_mode(valid | change)
-        for probe in ('keyboard', 'history', 'raster', 'services'):
+        for probe in ('keyboard', 'history', 'raster', 'services', 'media', 'local_actions'):
             self.assertFalse(retail_ui.core_replay(base | dict(probe=probe)))
             with self.assertRaises(ValueError):
                 board.check_mode(base | dict(probe=probe))
+
+    def test_messaging_standby_is_only_bound_with_packed_actions(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from core.pr13 import local_actions as local
+        path = local.MESSAGING_SERVICE
+        ram = board.MESSAGING_RAM
+        service = (b'Name=com.nokia.Messaging\nInterface=com.nokia.MessagingIf\n'
+                   b'Exec=/usr/bin/invoker --type=m /usr/bin/messaging-ui -prestart\n')
+        self.enterContext(patch.dict(local.INPUTS, {path: board.sha(service)}))
+        tree = Tree()
+        tree.file(path, service)
+        tree.file('init', b'init', 0o755)
+        archive = dict(upstart='networks', mode='panel', pr13_setup='configured', feedback=True,
+                       kernel_release=meta()['kernel_release'], hardware=meta()['hardware'])
+        daily = archive | dict(hardware=archive['hardware'] | dict(wcn739='daily'))
+        # A historical daily image already had the activation, without a bind.
+        board.verify_messaging_standby(tree, daily)
+        packed = archive | dict(pr13_media=True, pr13_local_actions=True)
+        board.check_mode(packed)
+        with self.assertRaises(ValueError):
+            board.verify_messaging_standby(tree, packed)
+        for setup in (None, 'fresh', 'tutorial', 'cherry'):
+            self.assertRaises(ValueError, board.messaging_standby, tree, setup)
+        flag = board.messaging_standby(tree, 'configured')
+        self.assertEqual(flag, f'-DPR13_MESSAGING_BIND="/{ram}","/{path}"')
+        self.assertEqual(tree.resolve(path), service)
+        self.assertEqual(tree.resolve(ram), service.replace(b'--type=m', b'--type=m --respawn 0'))
+        for missing in (ram, path):
+            tree.rows['init'] = replace(tree.rows['init'], data=('/'+missing+'\0').encode())
+            self.assertRaises(ValueError, board.verify_messaging_standby, tree, packed)
+        tree.rows['init'] = replace(tree.rows['init'], data=f'/{ram}\0/{path}\0'.encode())
+        board.verify_messaging_standby(tree, packed)
+        board.verify_messaging_standby(tree, packed | dict(hardware=daily['hardware']))
+        for wrong in (daily, archive, packed | dict(pr13_local_actions=1), packed | dict(pr13_media=False),
+                      packed | dict(upstart=board.NETWORK_MODEM), packed | dict(pr13_setup='tutorial'),
+                      packed | dict(hardware=dict(wcn739='station')), packed | dict(pr13_layer={})):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                board.verify_messaging_standby(tree, wrong)
+        for name in (path, ram):
+            entry = tree.rows.pop(name)
+            self.assertRaises(ValueError, board.verify_messaging_standby, tree, packed)
+            for changed in (replace(entry, mode=0o100755),
+                            replace(entry, data=entry.data.replace(b'MessagingIf', b'MApplicationIf')),
+                            replace(entry, data=entry.data.replace(b'-prestart', b'--delay 0'))):
+                tree.rows[name] = changed
+                self.assertRaises(ValueError, board.verify_messaging_standby, tree, packed)
+            tree.rows[name] = entry
+
+    def test_media_mount_receipts_are_specific_to_the_retail_layer(self):
+        import retail_ui
+        packed = meta() | dict(upstart='networks', probe='media', pr13_setup='configured',
+                               pr13_media=True, trace_version=2, feedback=True, chinese=True)
+        packed['hardware'].update(seconds=150, retail_ui=True)
+        layered = meta() | dict(upstart='hal', probe='media', pr13_layer={})
+        for image, binds, allowance in ((packed, False, 30), (layered, True, 0)):
+            board.check_mode(image)
+            self.assertIs(board.media_binds(image), binds)
+            self.assertEqual(retail_ui.boot_allowance(image), allowance)
+        for change in (dict(pr13_media=False), dict(pr13_media=1), dict(trace_version=1),
+                       dict(feedback=False), dict(pr13_layer={}), dict(upstart='hal')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                board.check_mode(packed | change)
+        # The archived isolated lifecycle still needs the explicit ro=1 receipt.
+        with self.assertRaises(ValueError):
+            board.receipt(example(False, media=False), meta() | dict(probe='media', pr13_layer={}))
 
     def test_replay_uses_the_guest_clock_and_separate_startup_budget(self):
         import retail_ui
@@ -1048,6 +1115,11 @@ class FirstUse(unittest.TestCase):
         self.assertEqual(board.browser_activation(browser).replace(b' --respawn 0', b''), browser)
         with self.assertRaises(ValueError):
             board.browser_activation(browser.replace(b'-prestart', b''))
+        from core.pr13.local_actions import MESSAGING_SERVICE
+        messaging = retail.read('cat /'+MESSAGING_SERVICE).encode()
+        self.assertEqual(board.messaging_activation(messaging), messaging.replace(b'--type=m', b'--type=m --respawn 0'))
+        with self.assertRaises(ValueError):
+            board.messaging_activation(retail.read('cat /usr/share/dbus-1/services/com.nokia.messaging-ui.service').encode())
         prestart = retail.read('cat /'+board.PRESTART).encode()
         trimmed = board.standby_entries(prestart)
         self.assertEqual(trimmed.splitlines(), [s for s in prestart.splitlines() if b'name="camera-ui"' not in s])

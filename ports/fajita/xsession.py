@@ -6,6 +6,7 @@ import stat
 
 import probe_groups
 from image import require, sha
+from shared import cross
 
 PINS = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['xsession']
 LATE = {p: dict(size=v['size'], sha256=v['sha256']) for p, v in PINS.items()
@@ -14,6 +15,7 @@ ADAPTER = 'usr/lib/libfajita-contactsd.so'
 CHECK = 'bin/session-check'
 SLIDE = 'usr/lib/libfajita-slide-check.so'
 HISTORY_CHECK = 'bin/history-check'
+ACTION_CHECK = 'bin/local-actions'
 FEEDS_CHECK = 'bin/feeds-check'
 FEED_UTILITY = 'usr/bin/feed-utility'
 FEED_UTILITY_SHA = '5402c8c70e8bae96d4ddb90352736e4063f80b48907fefb68d8d5e74143ee049'
@@ -90,7 +92,53 @@ def verify_search(tree, meta, late):
                 'wrong search index reader')
 
 
+def verify_local_actions(tree, meta, late):
+    enabled = meta.get('probe') == 'local_actions'
+    init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
+    require(ACTION_CHECK not in late and (ACTION_CHECK in tree.rows) ==
+            (b'/bin/local-actions' in init) == (b'/bin/local-actions' in tree.resolve(ADAPTER)) ==
+            (b'/run/local-contact' in init) == (b'LOCAL showmessage=' in init) ==
+            (b'LOCAL highlight=' in init) == (b'LOCAL messaging=' in init) ==
+            (b'/run/local-contact' in bridge) == (b'/run/local-message' in bridge) ==
+            (b'/run/local-%s' in bridge) ==
+            (b'WM local=' in bridge) == enabled, 'misplaced local action writer or replay')
+    if not enabled:
+        return
+    writer = tree.resolve(ACTION_CHECK)
+    # The pinned linker and compiler each emit their revision URL in
+    # .comment. Ignore at most one complete NUL-delimited record of each
+    # kind. Keep the URL forbidden when used on its own or in other text.
+    for note in (cross.CLANG, cross.CLANG.replace('clang version ', 'Linker: LLD ', 1)):
+        writer = writer.replace(b'\0'+note.encode()+b'\0', b'\0', 1)
+    required = (
+        b'getuid', b'geteuid', b'getgid', b'getegid', b'getgroups', b'statfs', b'unsetenv',
+        b'libQtContacts.so.1', b'QContactManager11saveContact', b'QContactManager13removeContact',
+        b'nco:PersonContact', b'nco:nameGiven', b'nco:phoneNumber', b'tracker:id', b'2025550146\0',
+        b'libcommhistory.so.0', b'EventModel8addEvent', b'GroupModel8addGroup', b'GroupModel12deleteGroups',
+        b'GroupModel9getGroups', b'GroupModel5group', b'Group14unreadMessages', b'Group11lastEventId',
+        b'com.nokia.commhistory', b'/CommHistoryModel', b'eventsAdded', b'groupsAdded', b'groupsDeleted',
+        b'groupsUpdatedFull', b'groupsUpdated\0', b'com.nokia.contacts', b'com.nokia.maemo.meegotouch.Contacts',
+        b'com.nokia.Messaging', b'com.nokia.messaging-ui', b'12serviceOwner', b'10servicePid', b'10serviceUid',
+        b'/usr/bin/tracker-sparql', b'nmo:SMSMessage', b'nmo:isRead', b'nmo:isSent false',
+        b'conversation:%', b'message:%1\0', b'tel:%1\0', b'/usr/bin/lca-tool', b'--string', b'--tracker',
+        b'--printdefault', b'--triggerdefault', b'opencontactcardforphonenumber\0', b'showmessage\0',
+        b'/run/local-card', b'/run/local-message', b'/run/local-opened', b'/run/local-updated', b'LOCAL read=',
+        b'LOCAL highlight=', b'LOCAL messaging=', b'LOCAL signal=', b'LOCAL tracker=',
+    )
+    forbidden = (
+        b'--update', b'libtelepathy', b'dbus_connection_send', b'libsqlite3', b'markAsRead',
+        b'modifyEvent', b'modifyGroup', b'--file', b'--scheme', b'--trigger\0', b'--triggerdesktop',
+        b'--setmimedefault', b'openContactCardForPhoneNumber', b'showMessage', b'/usr/bin/invoker',
+        b'/usr/bin/messaging-ui', b'/usr/bin/contacts', b'callto:', b'sms:', b'wtai:', b'/run/history-',
+        b'http:', b'https:', b'mailto:',
+    )
+    require(tree.rows[ACTION_CHECK].mode == 0o100755 and all(word in writer for word in required)
+            and b'tel:' not in writer.replace(b'tel:%1\0', b'') and not any(word in writer for word in forbidden),
+            'wrong local action data path')
+
+
 def verify_history(tree, meta, late):
+    verify_local_actions(tree, meta, late)
     enabled = meta.get('probe') == 'history'
     init = tree.resolve('init')
     bridge = tree.resolve('bin/xbridge')
@@ -190,7 +238,7 @@ def check_search_peer(text, *, query):
             'wrong SmartSearch listener, index or client connection')
 
 
-def check_runtime(text, *, replay, history=False):
+def check_runtime(text, *, replay, history=False, local_actions=False):
     records = re.findall(r'^XSESSION (.*)$', text, re.M)
     proof = len(records) == 1 and re.fullmatch(r'ready=1 mute=([01]) imports=0 recover=1 text=7 media=2', records[0])
     require(proof and not re.search(r'^EXIT (?:ohm-session-agent|contactsd|commhistoryd|clipboard|smartsearch|feedengine)=', text, re.M),
@@ -203,5 +251,11 @@ def check_runtime(text, *, replay, history=False):
             bool(re.search(r'^WM history=', text, re.M)) == history and
             bool(re.search(r'^(?:PROCESS|OWNER) History(?:Writer|Store|Contacts|Owner) ', text, re.M)) == history,
             'incomplete history replay or unexpected history writer')
+    require(not (local_actions and (replay or history)) and
+            re.findall(r'^EXIT local-actions=(.*)$', text, re.M) == (['0'] if local_actions else []) and
+            bool(re.search(r'^WM local=', text, re.M)) == local_actions and
+            bool(re.search(r'^LOCAL ', text, re.M)) == local_actions and
+            bool(re.search(r'^(?:PROCESS|OWNER) Local(?:Writer|Store|Contacts|Owner) ', text, re.M)) == local_actions,
+            'incomplete local actions or unexpected local writer')
     return dict(mute=bool(int(proof[1])), active_imports=0, observer_filters=4,
                 clipboard_replay=replay, birthday_replay=replay)

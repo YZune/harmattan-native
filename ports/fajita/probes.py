@@ -27,6 +27,7 @@ from image import require, sha
 CASES = {
     'media': (92500, 'photo photo_home next_photo next_home audio audio_home list_first list_second '
               'list_home audio_again final_home', 5, ('gallery', 'music-suite')),
+    'local_actions': (47600, 'card contact_home opened updated final_home', 2, ()),
     'camera': (44700, 'camera_prompt viewfinder viewfinder_again shutter final_home', 1, ('camera-ui',)),
     'video': (54000, 'videos playing_a playing_b final_home', 1, ('video-suite',)),
     'mail': (47000, 'mail mail_accounts final_home', 1, ('fenix', 'accounts-ui')),
@@ -354,6 +355,16 @@ HISTORY_CLIENTS = {
     'HistoryStore': (ui.xsession.HISTORY_CHECK, 'libqsparqltrackerdirect.so'),
     'History': ui.xsession.PROCESSES['History'],
 }
+LOCAL_CLIENTS = {
+    'AddressBook': desk.CLIENTS['AddressBook'],
+    **{key: HISTORY_CLIENTS[key] for key in ('Messages', 'MessageStore', 'MessageHistory',
+                                            'MessageContacts', 'History')},
+    **{'Local'+key: (ui.xsession.ACTION_CHECK, HISTORY_CLIENTS['History'+key][1])
+       for key in ('Writer', 'Store', 'Contacts', 'Owner')},
+}
+# Reviewed Mira card and synthetic phone number, including the entire body
+# below the live status bar. Bare digits instead open a temporary save form.
+LOCAL_CARD = 'a8cc30f571be3b69c9893556ff05f7c6a4608bb76ff7ced780d017d2d4209fb8'
 HISTORY = {
     'recent': '2714a45b968582ae165f62e77b26233113f7bb27f822eba12cd37fb8b42a8788',
     'call': '05378ec6a17efaeaa9b134e5505f2322fedb514a796ebd43daab036b8dfa057d',
@@ -386,6 +397,66 @@ def check_history(text):
             len(re.findall(r'^FRONT messaging-ui ', text, re.M)) == 1,
             'wrong history window owner or repeated Messaging activation')
     return dict(calls=1, groups=1, messages=3, renames=2, unread=[1, 0], cleared=True)
+
+
+def check_local_actions(text, card_body):
+    """Join both service aliases and the read signal to the actual UI clients."""
+    def actor(role, *labels):
+        app = LOCAL_CLIENTS[role][0]
+        slot = ui.launcher.ALL_APPS.index(app)+1
+        pids = re.findall(rf'^OWNER {role} pid=([1-9]\d*) uid=1000 gid=1000$', text, re.M)
+        boosts = list(re.finditer(rf'^BOOST app={slot} pid=(\d+)$', text, re.M))
+        require(len(pids) == len(boosts) == 1 and int(pids[0]) > 1 and boosts[0][1] == pids[0],
+                'wrong local action booster '+role)
+        name = app.rsplit('/', 1)[1]
+        fronts = list(re.finditer(rf'^FRONT {name} id=([1-9a-f][0-9a-f]*)$', text, re.M))
+        require(len(fronts) == 1, 'wrong foreground activation '+name)
+        positions = [fronts[0].start()]
+        for label in labels:
+            shots = list(re.finditer(rf'^UI_TEST image=\d+ label={label} front={name} window=([1-9a-f][0-9a-f]*) ',
+                                     text, re.M))
+            require(len(shots) == 1 and fronts[0][1] == shots[0][1] and
+                    positions[-1] < shots[0].start(), 'wrong foreground action '+label)
+            positions.append(shots[0].start())
+        return pids[0], boosts[0].start(), *positions
+
+    events = list(re.finditer(r'^LOCAL (.*)$', text, re.M))
+
+    def receipt(index, pattern, stage):
+        require(index < len(events), 'missing '+stage)
+        row = re.fullmatch(pattern, events[index][1])
+        require(row, 'wrong '+stage)
+        return row
+
+    card = receipt(0, r'highlight=([1-9]\d*) ui=([1-9]\d*)', 'contact highlight')
+    book = card[2]
+    receipt(1, f'opencontactcardforphonenumber={card[1]} service={book} ui={book}', 'contact card action or owner')
+    require(card_body == LOCAL_CARD, 'wrong PR1.3 contact card body')
+    view = receipt(2, r'messaging=([1-9]\d*) ui=\1', 'Messaging standby owner')[1]
+    sms = receipt(3, r'showmessage=([1-9]\d*) previous=([1-9]\d*) group=([1-9]\d*)', 'SMS default action')
+    require(sms[1] != sms[2], 'reused SMS event')
+    receipt(4, f'tracker={sms[1]} read=1 previous=1 model=1', 'SMS Tracker readback or model')
+    signal = receipt(5, rf'signal=([12]) group={sms[3]} sender={view} uid=1000', 'SMS group notification')
+    receipt(6, f'read={sms[1]} service={view} ui={view} sender={view}', 'SMS read acknowledgement')
+    require(len(events) == 7, 'extra local action receipt')
+    contacts, book_start, card_front, card_shot = actor('AddressBook', 'card')
+    require(contacts == book, 'wrong Contacts standby owner')
+    owner, view_start, sms_front, sms_shot, inbox_shot = actor('Messages', 'opened', 'updated')
+    windows = list(re.finditer(r'^WM local=(.*)$', text, re.M))
+    require(owner == view != book and [row[1] for row in windows] ==
+            [f'card pid={book}', f'opened pid={view}', f'updated pid={view}'], 'wrong local action windows')
+    # The action client and the booster append to the same numeric log.
+    # X readbacks are collected separately, so compare them across dwells.
+    early = text.find(' label=early front=home ')
+    home = text.find(' label=contact_home front=home ')
+    require(0 <= text.find('WM replay_after=INIT_DONE\n') < early < events[0].start() < card_front and
+            max(book_start, view_start) < events[0].start() and
+            card_shot < windows[0].start() < home and card_front < events[1].start() < home and
+            home < events[2].start() < events[3].start() < sms_front < sms_shot < events[4].start() and
+            sms_shot < windows[1].start() < inbox_shot < windows[2].start(), 'wrong local action or standby order')
+    require(re.findall(r'^EXIT local-actions=(.*)$', text, re.M) == ['0'], 'missing local action cleanup')
+    return dict(contact=True, messages=2, unread=[1, 0], cleared=True,
+                notification='groupsUpdatedFull' if signal[1] == '2' else 'groupsUpdated')
 
 
 def check_recipients(rgb):
@@ -549,6 +620,20 @@ def check_follow(name, text):
                 'missing or mistimed diagnostic inspection ' + case)
 
 
+def check_music_dispatch(text, pid):
+    """Match the one Music booster to the first song, before playlist reuse."""
+    slot = ui.launcher.ALL_APPS.index('usr/bin/music-suite')+1
+    launches = list(re.finditer(rf'^BOOST app={slot} pid=(\d+)$', text, re.M))
+    start = text.find('\nMEDIA action=2\n')
+    photo = text.find('\nWM media=next_photo ')
+    audio = text.find(f'\nWM media=audio pid={pid}\n')
+    # PID 1 collects the booster log after the synchronous lca-tool calls.
+    # This orders the observations, not the D-Bus method's internal steps.
+    require(len(launches) == 1 and launches[0][1] == pid and
+            0 <= photo < start < launches[0].start() < audio,
+            'wrong Music dispatch or owner for first song')
+
+
 def check_session(session, text, meta, *, phone_trace=None):
     game = meta.get('angry_birds', False)
     terminal = 'meego_terminal' in meta
@@ -619,6 +704,10 @@ def check_session(session, text, meta, *, phone_trace=None):
     elif name == 'search':
         roles.update(SEARCH_ROLES)
         clients.update(SEARCH_CLIENTS)
+    elif name == 'local_actions':
+        require(ui.configured_replay(meta), 'local actions require the configured desktop')
+        roles.update(card='contacts', opened='messaging-ui', updated='messaging-ui')
+        clients.update(LOCAL_CLIENTS)
     elif name == 'history':
         for role, keys in HISTORY_ROLES.items():
             roles.update(dict.fromkeys(keys.split(), HISTORY_CLIENTS[role][0].split('/')[-1]))
@@ -652,10 +741,10 @@ def check_session(session, text, meta, *, phone_trace=None):
         activation = pr13_layer.gallery_dispatch(text, traced=meta.get('upstart') in upstart.FIFO_MODES)
     launches = launcher['launches']
     if meta.get('pr13_setup'):
-        require(name in ('feedback', 'interaction') and meta['pr13_setup'] == 'configured',
+        require((name == 'feedback' or ui.configured_replay(meta)) and meta['pr13_setup'] == 'configured',
                 'unexpected first-use replay')
         # Separate the original standby queue from the user launch sequence.
-        dispatch = (*ui.launcher.CONFIGURED_START, *dispatch)
+        dispatch = (*ui.launcher.configured_start(meta), *dispatch)
         require(launcher['requests'] == len(dispatch), 'wrong first-use invoker count')
     if name == 'wallpaper':
         # DCP may boost an additional settings page in a separate process.
@@ -777,7 +866,10 @@ def check_session(session, text, meta, *, phone_trace=None):
         elif name == 'media' and key not in home:
             import pr13_layer
             pr13_layer.check_frame(key, rgb)
-        elif name == 'history' and key not in home:
+        elif name == 'local_actions' and key == 'card':
+            # Check the entire body with the owner records after the last frame.
+            pass
+        elif name in ('history', 'local_actions') and key not in home:
             check_history_frame(key, rgb)
         elif roles[key] == 'clock':
             check_clock(key, rgb)
@@ -802,6 +894,8 @@ def check_session(session, text, meta, *, phone_trace=None):
         result['capture'] = capture
     if name == 'media':
         result['media'] = pr13_layer.check_actions(text)
+        if ui.configured_replay(meta):
+            check_music_dispatch(text, result['media']['owners']['Music'])
         if activation:
             result['media']['gallery'] = activation
     if name in probe_groups.OFFLINE_ICD:
@@ -845,6 +939,8 @@ def check_session(session, text, meta, *, phone_trace=None):
         result['search'] = check_search(text)
     if name == 'history':
         result['history'] = check_history(text)
+    if name == 'local_actions':
+        result['local_actions'] = check_local_actions(text, frames['card']['body'])
     if 'clock' in checks:
         require(frames['alarm']['body'] == frames['save_released']['body'],
                 'alarm sheet changed after moving off Save')

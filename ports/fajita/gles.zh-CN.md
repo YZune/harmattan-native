@@ -218,7 +218,11 @@ python3.12 -B ports/fajita/acceptance.py plan --stage targeted --cases desktop i
 python3.12 -B ports/fajita/acceptance.py plan --stage targeted --impact tracker --cases history --out "$BATCH"
 ```
 
-[影响范围建议](replay_plan.py)用于选择首批场景。`session` 选 Desktop、Interaction、Apps，`phone` 选 Desktop、History、Navigation/Comms。可在 `--impact` 后列出多个范围，另用 `--cases` 追加具名场景。建议项在前，同名场景只保留首次出现的位置。组合专项与单项冷启动视为不同场景。特殊包另走 [Power](#单独演练-power)、[相机](desktop.zh-CN.md)及[只读层媒体](pr13-layer.zh-CN.md)流程。
+[影响范围建议](replay_plan.py)用于选择首批场景。`session` 选 Desktop、Interaction、Apps，`phone` 选 Desktop、History、Navigation/Comms。可在 `--impact` 后列出多个范围，另用 `--cases` 追加具名场景。建议项在前，同名场景只保留首次出现的位置。组合专项与单项冷启动视为不同场景。
+
+`--impact media` 在已配置的离线 RAM 桌面上选取 Media 和 Apps。Media 通过原版内容动作打开两张照片、单曲和相对路径 M3U，最后再次打开单曲。Apps 独立检查启动器与播放器。里程碑批次单列 `--cases media`，再跑同一候选的 `full`，其中已含 Apps 和四轮连续 Desktop，最后单独演练 Power。Media 不占原有 22 轮中的任何一轮。特殊包另走 [Power](#单独演练-power)、[相机](desktop.zh-CN.md)及[只读层实验](pr13-layer.zh-CN.md)流程。
+
+`--impact local-actions` 依次选择 Local Actions、Desktop 和 History。Local Actions 在已配置的离线桌面内由普通用户使用原版 `lca-tool`，用 `--string` 传入固定的 `tel:` 文本打开已有联系人，回到桌面，再按事件 ID 打开一条本地未读消息。检查两组总线名、进程、窗口、消息发送者标识、Tracker 读回和画面。数据只在临时用户目录生成。Desktop 检查预启动和普通入口。History 保留独立的来电、联系人改名和消息生命周期场景。两批一起验证时用 `--impact local-actions media`，五个专项各运行一次。完整验收另行安排，专项不会启动其他场景。
 
 对照 `runs`、`sessions` 和 `topics`，确认共享服务有已配置 RAM 下的消费者。场景清单无法证明首次请求者身份和客户端恢复情况。`estimated_device_seconds` 按 12 月 31 日的配对返回耗时估算，不含构建、主机检查和额外轮次。有未测时长的场景时总计为 null。估时不影响任何超时阈值。
 

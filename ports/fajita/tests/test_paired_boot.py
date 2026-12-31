@@ -168,6 +168,37 @@ class Pairing(unittest.TestCase):
                 check(meta | dict(motion_check=True, upstart='networks', pr13_setup='configured',
                                   trace_version=2, feedback=True), 'motion')
 
+    def test_local_actions_need_the_configured_desktop_and_both_sets_of_inputs(self):
+        meta, _ = self.ram_replay()
+        meta.update(probe='local_actions', pr13_local_actions=True, pr13_media=True, upstart='networks',
+                    pr13_setup='configured', feedback=True, trace_version=2)
+        paths = (Path('run'), Path('run/status'), Path('retail'), 'local_actions')
+        self.assertEqual(pb.replay_arguments(meta, *paths)[-2:], ['--probe', 'local_actions'])
+        for delta in (dict(pr13_local_actions=False), dict(pr13_media=1), dict(pr13_layer={}),
+                      dict(upstart='cell'), dict(pr13_setup='fresh')):
+            with self.subTest(changed=delta), self.assertRaises(ValueError):
+                pb.replay_arguments(meta | delta, *paths)
+
+    def test_media_replay_is_either_configured_or_a_separate_layer_experiment(self):
+        meta, _ = self.ram_replay()
+        meta.update(probe='media')
+        paths = (Path('run'), Path('run/status'), Path('retail'))
+        packed = meta | dict(pr13_media=True, upstart='networks', pr13_setup='configured',
+                             feedback=True, trace_version=2)
+        self.assertEqual(pb.replay_arguments(packed, *paths, 'media')[-2:], ['--probe', 'media'])
+        for invalid in (meta, packed | dict(pr13_layer={}), packed | dict(upstart='cell'),
+                        packed | dict(pr13_setup='fresh')):
+            with self.assertRaises(ValueError):
+                pb.replay_arguments(invalid, *paths, 'media')
+        ui = dict(frames=15, compositor=dict(renderer='FD630'), diagnostic='media')
+        result = dict(retail_ui=ui, hardware=dict(presentation=dict(scanout=dict(readbacks=16, flips=1000))),
+                      paired_return=dict(slots_unchanged=True, elapsed=180))
+        self.assertIn('diagnostic only', pb.replay_summary('media', result, layer=True))
+        with self.assertRaisesRegex(ValueError, 'configured Upstart'):
+            pb.replay_summary('media', result)
+        ui['upstart'] = self.configured()
+        self.assertIn('configured Upstart through INIT_DONE', pb.replay_summary('media', result))
+
     def test_comparison_requires_explicit_pairing_and_capture_flags(self):
         meta, _ = self.ram_replay()
         regular = meta | dict(probe='appgl')

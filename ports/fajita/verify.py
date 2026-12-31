@@ -395,7 +395,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
                 session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings') or extra.get('wcn739') in ('mobile', 'daily'),
                             game=game, terminal='meego_terminal' in meta, phone=extra.get('wcn739') in wcn739.HANDSET,
-                            cell=meta.get('upstart') in upstart.CELL_MODES, setup=meta.get('pr13_setup')) and
+                            cell=meta.get('upstart') in upstart.CELL_MODES, setup=meta.get('pr13_setup'),
+                            local_actions=meta.get('pr13_local_actions', False)) and
                 (tree.resolve(provider) if provider in tree.rows else None) ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
                                                         or hardware.connection_mode(extra)),
@@ -1447,7 +1448,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             result['retail_ui']['upstart'] = upstart_info
         retail_ui.xsession.check_search_peer(text, query=meta.get('probe') == 'search')
         result['retail_ui']['xsession'] = retail_ui.xsession.check_runtime(
-            text, replay=bool(meta.get('desktop_check')), history=meta.get('probe') == 'history')
+            text, replay=bool(meta.get('desktop_check')), history=meta.get('probe') == 'history',
+            local_actions=meta.get('probe') == 'local_actions')
         if haptics:
             result['retail_ui']['feedback'] = retail_ui.feedback.check_runtime(
                 text, sound=upstart.supervised_audio(meta), manual=meta.get('feedback_test', False), desktop=meta.get('feedback', False),

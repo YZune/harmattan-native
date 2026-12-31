@@ -22,7 +22,7 @@ import resident_xz
 import verify
 import wcn739
 from core.pr13.retail import Retail, read_originals
-from core.pr13 import session_services, upstart as original
+from core.pr13 import action_routes, local_actions as local, media_actions as media, session_services, upstart as original
 from tools.host.checks import require, sha
 from tools.host.elf import elf_reports
 
@@ -282,6 +282,11 @@ def desktop(folder, rootfs):
         text[path] = tree.resolve(path).decode()
     if 'pr13_layer' in meta:
         facts['layer'] = meta['pr13_layer']
+    for key in ('pr13_media', 'pr13_local_actions'):
+        if key in meta:
+            facts[key] = meta[key]
+    if meta.get('probe') in ('media', 'local_actions'):
+        facts['probe'] = meta['probe']
     return files, sources, text, facts
 
 
@@ -425,13 +430,20 @@ def activation_overrides(out, texts, images):
     from core.pr13.first_use import ACTIVATION
     import upstart
     rows = []
-    for label, (files, _, data, _) in images.items():
-        for path, override in ((upstart.BROWSER, upstart.BROWSER_RAM), (ACTIVATION, upstart.MISSION_RAM)):
+    for label, (files, _, data, facts) in images.items():
+        require((upstart.MESSAGING_RAM in files) == (facts.get('pr13_local_actions') is True),
+                'wrong Messaging override profile')
+        for path, override in ((upstart.BROWSER, upstart.BROWSER_RAM), (ACTIVATION, upstart.MISSION_RAM),
+                               (local.MESSAGING_SERVICE, upstart.MESSAGING_RAM)):
             if override not in files:
                 continue
             require(path in texts and path in data and override in data and
                     values(texts[path], 'Name') == values(data[override], 'Name'),
                     'unexpected activation replacement '+path)
+            if override == upstart.MESSAGING_RAM:
+                require(texts[path] == data[path] and
+                        upstart.messaging_activation(texts[path].encode()) == data[override].encode(),
+                        'wrong effective Messaging activation')
             rows.append([label, path, override, join(values(texts[path], 'Name')),
                          join(values(texts[path], 'Exec')), join(values(data[override], 'Exec'))])
     table(out, 'activation-overrides', ['profile', 'path', 'override', 'name', 'retail_exec', 'effective_exec'], rows)
@@ -480,6 +492,30 @@ def signal_policy(bus, member):
     return (bus.find("policy[@context='default']/allow[@user='root']") is not None and
             default[-1:] == [('deny', dict(send_type='signal', send_interface=target['send_interface']))] and
             root == [('deny', dict(send_type='signal')), ('allow', target)])
+
+
+def session_policy(session, name, *, local_message=False):
+    """Match the 6T's narrow session policy, not arbitrary D-Bus configurations."""
+    default = session.find("policy[@context='default']")
+    if (default is None or default.find("allow[@user='user']") is None or
+            default.find("allow[@send_destination='*']") is None or
+            len(session.findall(f"policy[@context='default']/allow[@own='{name}']")) != 1 or
+            session.find(".//allow[@own='*']") is not None or
+            any(rule.get('own') in (name, '*') for rule in session.iter('deny'))):
+        return False
+    if local_message:
+        # The two services have one executable. A destination-only deny
+        # would also interfere with the application's ordinary interface.
+        interface, _, member = local.ACTIONS[local.MESSAGE][1].rpartition('.')
+        call = dict(send_destination=name, send_type='method_call')
+        scope = call | dict(send_interface=interface)
+        rules = [(policy is default, rule.tag, rule.attrib) for policy in session.findall('policy')
+                 for rule in policy if any(k.startswith('send_') for k in rule.attrib)]
+        # applifed sends a lowercase ping to / without an interface.
+        return rules == [(True, 'allow', dict(send_destination='*')), (True, 'deny', scope),
+                         (True, 'allow', scope | dict(send_path='/', send_member=member)),
+                         (True, 'allow', call | dict(send_path='/', send_member='ping'))]
+    return not any(rule.get('send_destination') in (name, '*') for rule in session.iter('deny'))
 
 
 def static_handoffs(retail, texts, desktop):
@@ -555,12 +591,7 @@ def static_handoffs(retail, texts, desktop):
                 'unexpected retail activation '+name)
         paths = current.get(name, [])
         providers = [value for p in paths for value in values(data[p], 'Exec')]
-        policy = (session.find("policy[@context='default']/allow[@user='user']") is not None and
-                  session.find("policy[@context='default']/allow[@send_destination='*']") is not None and
-                  len(session.findall(f"policy[@context='default']/allow[@own='{name}']")) == 1 and
-                  session.find(".//allow[@own='*']") is None and
-                  not any(rule.get(k) in (name, '*') for rule in session.iter('deny')
-                          for k in ('own', 'send_destination')))
+        policy = session_policy(session, name)
         manual = ['init:'+log] if log in facts['manual_launch_markers'] else []
         binary = re.compile(r'(?<![\w.-])'+re.escape(posixpath.basename(command))+r'(?![\w.-])')
         destination = re.compile(r'(?<![\w.-])'+re.escape(name)+r'(?![\w.-])')
@@ -772,14 +803,185 @@ def index_components(out, retail, texts, images, status):
                 activation=activation(out, texts, images))
 
 
-def dependencies(out, retail, needed, images, originals):
-    def lookup(fs, soname):
-        for prefix in ('lib/', 'usr/lib/'):
-            path = resolve(fs, prefix+soname)
-            if path:
-                return path
-        return ''
+def lookup(fs, soname):
+    return resolve(fs, 'lib/'+soname) or resolve(fs, 'usr/lib/'+soname) or ''
 
+
+def session_access(entry, *, execute=False):
+    """Mode of the resolved file for the 1000:1000 client with no supplementary groups."""
+    shift = 6 if entry.uid == 1000 else 3 if entry.gid == 1000 else 0
+    required = 5 if execute else 4
+    return (entry.mode >> shift) & required == required
+
+
+def default_routes(out, retail, texts, needed, images):
+    """Trace the original declarations even when a missing desktop file hides the next gap."""
+    import message_bus
+
+    def triggers(table):
+        keys = defaultdict(list)
+        for key, targets in sorted(table.items()):
+            for target in targets:
+                keys[target].append(key)
+        return keys
+
+    defaults, cache = associations(texts[media.DEFAULTS]), associations(texts[media.CACHE])
+    keys, mimes = triggers(defaults), triggers(cache)
+    routes = dict(action_routes.declarations(texts, keys))
+    stock = bus_names(texts, 'session')
+    profiles = {}
+    for label, (files, _, data, facts) in images.items():
+        actual = associations(data.get(media.DEFAULTS, ''))
+        actual_cache = associations(data.get(media.CACHE, ''))
+        session = ET.fromstring(data['etc/dbus-1/session.conf'])
+        current, opposite = bus_names(data, 'session'), bus_names(data, 'system')
+        providers = action_routes.plugins(data)
+        bound = facts.get('layer', {}).get('media', ())
+        profiles[label] = {}
+        for target, route in routes.items():
+            path = media.APPS+target
+            gaps = ['trigger:'+key for key in keys[target] if defaults[key] != actual.get(key)]
+            unknown, programs, clients = [], [], []
+            rule = ''
+
+            def check_file(kind, source, *, dest=None, executable=False):
+                ref = resolve(retail, source)
+                found = resolve(files, source if dest is None else dest)
+                if not ref:
+                    unknown.append(source)
+                elif (not found or files[found].digest != retail[ref].digest or
+                      (ref in texts and data.get(found) != texts[ref])):
+                    gaps.append(kind+':'+source)
+                elif not session_access(files[found], execute=executable):
+                    gaps.append('mode:'+source)
+                else:
+                    for lib in needed.get(ref, ()):
+                        provider = lookup(files, lib)
+                        if not provider or not session_access(files[provider]):
+                            gaps.append('needed:'+ref+':'+lib)
+
+            def command_paths(source, command):
+                paths = action_routes.executables(command)
+                if not paths:
+                    unknown.append('exec:'+source)
+                for program in paths:
+                    if program not in programs:
+                        programs.append(program)
+                        check_file('program', program, executable=True)
+
+            def client(soname):
+                clients.append(soname)
+                check_file('client', 'usr/lib/'+soname, dest=lookup(files, soname))
+
+            def activation(name):
+                paths = stock.get(name, [])
+                if len(paths) != 1:
+                    unknown.append(name)
+                    return
+                source, = paths
+                if current.get(name) != paths or opposite.get(name):
+                    gaps.append('activation:'+name)
+                check_file('activation', source)
+                if [e.text for e in session.findall('servicedir')] != ['/'+media.BUS.rstrip('/')]:
+                    gaps.append('directory:'+name)
+                limited = name == local.MESSAGING and facts.get('radio', 'offline') == 'offline'
+                if not session_policy(session, name, local_message=limited):
+                    gaps.append('policy:'+name)
+                if limited:
+                    remote = set(message_bus.SMS_NAMES) - {name}
+                    if ((message_bus.SMS.keys() - {source}) & files.keys() or current.keys() & remote or
+                            any(rule.get('own') in remote for rule in session.iter('allow'))):
+                        gaps.append('transport:'+name)
+                commands = values(texts[source], 'Exec')
+                if len(commands) != 1:
+                    unknown.append('exec:'+source)
+                else:
+                    command_paths(source, commands[0])
+
+            check_file('target', path)
+            if route.match in ('unknown', 'ambiguous'):
+                unknown.append(route.match)
+            if target in media.ACTIONS:
+                name, method, count = media.ACTIONS[target]
+                if (route.service, route.method, len(keys[target])) != (name, method, count) or not route.xml:
+                    unknown.append('media-declaration')
+            if target in local.ACTIONS:
+                name, method, expected_keys, expected_mimes = local.ACTIONS[target]
+                interface = method.rpartition('.')[0]
+                program, service = local.SERVICES[name]
+                xml, plugin = (local.XML, local.PLUGIN) if target == local.CONTACT else ('', '')
+                if ((route.service, route.method, route.xml, route.plugin) != (name, method, xml, plugin) or
+                        set(keys[target]) != expected_keys or set(mimes[target]) != expected_mimes or
+                        stock.get(name) != [service] or values(texts[service], 'Interface') != [interface]):
+                    unknown.append('local-declaration')
+                gaps.extend('mime:'+key for key in mimes[target] if cache[key] != actual_cache.get(key))
+                registered = [p for p, text in data.items() if descriptor(p) == 'session-bus'
+                              and interface in values(text, 'Interface')]
+                if registered != [service]:
+                    gaps.append('interface:'+interface)
+                matches = [p for p, (owner, _, names) in providers.items() if owner == name or interface in names]
+                if matches != ([xml] if xml else []):
+                    gaps.append('provider:'+interface)
+                rule = local.HIGHLIGHT if target == local.CONTACT else local.TRACKER
+                check_file('rule', rule)
+            if target in media.ACTIONS or target in local.ACTIONS:
+                for table_path in (media.DEFAULTS, media.CACHE, 'usr/share/mime/mime.cache'):
+                    check_file('table', table_path)
+                client('libcontentaction.so.0')
+                if facts.get('probe') in ('media', 'local_actions'):
+                    check_file('client', media.TOOL, executable=True)
+            if route.xml or target in local.ACTIONS:
+                activation('com.nokia.MServiceFw')
+            if route.xml:
+                check_file('xml', route.xml)
+                check_file('plugin', route.plugin)
+            if route.service:
+                activation(route.service)
+            if target in local.ACTIONS:
+                # The UI entry uses the same executable and a different bus name.
+                # It cannot stand in for the hidden content action.
+                activation(local.APP_NAMES[target])
+                check_file('application', media.APPS+posixpath.basename(program)+'.desktop')
+                if target == local.CONTACT:
+                    client('libmaemomeegotouchcontactsinterface.so.1')
+                else:
+                    client('libmessagingif0.so.0')
+                    client('libcommhistory.so.0')
+                    activation('org.freedesktop.Tracker1')
+            if route.command is not None:
+                # PR1.3 libcontentaction checks X-Maemo-Service before Exec.
+                # For a plain service launch the program comes from activation().
+                entry = media.properties(texts[path])
+                service_launch = (route.match == 'explicit' and entry.get('Type') == 'Application' and
+                                  'X-Maemo-Method' not in entry and 'X-Osso-Service' not in entry)
+                if not service_launch:
+                    command_paths(path, route.command)
+            if target == 'musicsuiteplaylistinterface.desktop':
+                for source in sorted(media.RUNTIME):
+                    check_file('runtime', source)
+                if (media.ALIAS not in retail or media.ALIAS not in files or
+                        files[media.ALIAS].link != retail[media.ALIAS].link or
+                        resolve(files, media.ALIAS) != media.MAGIC):
+                    gaps.append('link:'+media.ALIAS)
+            profiles[label][target] = dict(
+                keys=join(keys[target]), mime_keys=join(mimes[target]), resolved=resolve(files, path) or '',
+                app_service=local.APP_NAMES.get(target, ''), rule=rule, clients=join(clients),
+                source='read-only-bind' if path in bound else 'packaged' if path in files else 'absent',
+                method=route.method, match=route.match, service=route.service, candidates=join(route.candidates),
+                xml=route.xml, plugin=route.plugin, activation=join(stock.get(route.service, ())),
+                desktop_exec=route.command or '', programs=join(programs), retail_unresolved=join(unknown),
+                first_gap=gaps[0] if gaps else '', gaps=join(gaps),
+                state='gap' if gaps else 'unresolved' if unknown else 'projected')
+    fields = ['keys', 'resolved', 'source', 'method', 'match', 'service', 'candidates', 'xml', 'plugin',
+              'activation', 'programs', 'retail_unresolved', 'first_gap', 'gaps', 'state',
+              'mime_keys', 'app_service', 'rule', 'clients', 'desktop_exec']
+    table(out, 'action-routes', ['profile', 'target', *fields],
+          ([label, target, *(row[f] for f in fields)] for label, profile in profiles.items()
+           for target, row in profile.items()))
+    return profiles
+
+
+def dependencies(out, retail, needed, images, originals):
     # This is a name inventory on the two standard PR1.3 paths, not a
     # dynamic linker. A private search path or a preloaded ABI can differ.
     all_sets = [retail, *(files for files, *_ in images.values())]
@@ -797,13 +999,12 @@ def dependencies(out, retail, needed, images, originals):
 
 def project_layer(retail, texts, needed, image):
     """Only bind-mounted files join the predicted desktop namespace."""
-    from core.pr13 import media_actions as media
     files, sources, data, facts = image
     settings = facts.get('layer', {})
     bindings = settings.get('media', [])
     if not bindings:
         return
-    paths = media.projection(texts, lambda p: resolve(files, p) is not None, probe='usr/bin/lca-tool' in bindings)
+    paths = media.projection(texts, lambda p: resolve(files, p) is not None, probe=media.TOOL in bindings)
     require(tuple(bindings) == paths, 'incomplete media mounts')
     policy = ET.fromstring(data['etc/dbus-1/session.conf'])
     owners = {node.get('own') for node in policy.iter('allow')}
@@ -842,7 +1043,7 @@ def project_layer(retail, texts, needed, image):
     require(resolve(files, media.ALIAS) == media.MAGIC, 'wrong libmagic target')
     for path in paths:
         for name in needed.get(path, ()):
-            require(any(resolve(files, d+name) for d in ('lib/', 'usr/lib/')), 'missing media library '+name)
+            require(lookup(files, name), 'missing media library '+name)
     after = misses()
     require(before - after == approved and not after - before, 'unexpected default association delta')
     facts['media_projection'] = dict(before=totals(before), after=totals(after), mounts=len(paths))
@@ -937,6 +1138,7 @@ def inventory(out, retail, texts, needed, unique, images):
     table(out, 'directories', ['directory', 'regular', 'elf', 'bytes', *images], groups)
     results.update(index_components(out, retail, texts, images, status))
     results['dependencies'] = dependencies(out, retail, needed, images, originals)
+    results['action_routes'] = default_routes(out, retail, texts, needed, images)
     return results
 
 
@@ -948,6 +1150,10 @@ def main(argv=None):
                     help='recheck a paired capture against its verified desktop and one-use request')
     ap.add_argument('--require-handoffs', action='store_true',
                     help='require both projected startup signals and both session services outside the baseline')
+    ap.add_argument('--require-media', action='store_true',
+                    help='require all three static media routes outside the baseline')
+    ap.add_argument('--require-local-actions', action='store_true',
+                    help='require both static phone-number and message routes outside the baseline')
     ap.add_argument('--baseline', metavar='LABEL', help='reject new default association gaps against this image')
     ap.add_argument('--same-startup', action='store_true',
                     help='require the same startup files and profile as --baseline')
@@ -979,12 +1185,25 @@ def main(argv=None):
         results['baseline'] = args.baseline
         results['defaults_delta'] = compare_defaults(args.out, texts, images, args.baseline)
         results['startup_delta'] = compare_startup(args.out, images, args.baseline)
+        routes = results['action_routes']
+        projected = {target for target, row in routes[args.baseline].items() if row['state'] == 'projected'}
+        results['action_regressions'] = {
+            label: sorted(target for target in projected if profile.get(target, {}).get('state') != 'projected')
+            for label, profile in routes.items() if label != args.baseline}
     if sizes is not None:
         require(sum(r['bytes'] for r in sizes.values()) == results['inode_bytes'], 'incorrect storage groups')
         results['storage_groups'] = sizes
     results['retail_sha256'] = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_rootfs']
     (args.out/'summary.json').write_text(json.dumps(results, ensure_ascii=False, indent=2, sort_keys=True)+'\n')
     for label, rows in results['handoffs'].items():
+        if images[label][3].get('pr13_media') or (args.require_media and label != args.baseline):
+            routes = results['action_routes'][label]
+            require(all(routes.get(name, {}).get('state') == 'projected' for name in media.ACTIONS),
+                    'incomplete media routes for '+label+', see action-routes.tsv')
+        if images[label][3].get('pr13_local_actions') or (args.require_local_actions and label != args.baseline):
+            routes = results['action_routes'][label]
+            require(all(routes.get(name, {}).get('state') == 'projected' for name in local.ACTIONS),
+                    'incomplete local action routes for '+label+', see action-routes.tsv')
         if label in captures:
             require(all(row['capture'] == 'verified' for row in rows.values()),
                     'capture not verified for '+label+', see handoffs.tsv')
@@ -992,6 +1211,8 @@ def main(argv=None):
             require(all(row['state'] == 'projected' for row in rows.values()),
                     'incomplete handoffs for '+label+', see handoffs.tsv')
     require(not results.get('defaults_delta', {}).get('new'), 'new default association gaps, see defaults-delta.tsv')
+    require(not any(results.get('action_regressions', {}).values()),
+            'default action regression, see action-routes.tsv')
     require(not args.same_startup or not results['startup_delta'],
             'different startup configuration or files, see startup-delta.tsv')
     print('Compared', results['retail_entries'], 'retail paths with', ', '.join(images))

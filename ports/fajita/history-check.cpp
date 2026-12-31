@@ -1,4 +1,4 @@
-/* Only in --probe history. Original Qt Contacts and CommHistory models
+/* Offline history and local_actions replays. Original Qt Contacts and CommHistory models
  * in the session tmpfs. No channel, account or send request. */
 #include <QCoreApplication>
 #include <QDBusConnection>
@@ -24,7 +24,7 @@ static const char interface[] = "com.nokia.commhistory";
 
 /* A second bus connection receives the stock queued notifications. Only
  * accept the library's unique sender and the ID it just allocated. */
-static bool payload(DBusMessage *message, int id, int type) {
+static bool payload(DBusMessage *message, int id, int type, bool idsOnly = false) {
     DBusMessageIter arg, array, item;
     if (id <= 0 || !dbus_message_iter_init(message, &arg))
         return false;
@@ -34,7 +34,7 @@ static bool payload(DBusMessage *message, int id, int type) {
     if (dbus_message_iter_get_arg_type(&arg) != DBUS_TYPE_ARRAY)
         return false;
     dbus_message_iter_recurse(&arg, &array);
-    if (!strcmp(dbus_message_get_member(message), "groupsDeleted")) {
+    if (idsOnly || !strcmp(dbus_message_get_member(message), "groupsDeleted")) {
         if (dbus_message_iter_get_arg_type(&array) != DBUS_TYPE_INT32)
             return false;
         dbus_message_iter_get_basic(&array, &actual);
@@ -189,6 +189,9 @@ static bool summary(GroupModel &groups, int group, int last, int total, int unre
     return false;
 }
 
+#ifdef PROBE_LOCAL_ACTIONS
+#include "local-actions.h"
+#else
 static int replay(DBusConnection *listener) {
     if (!captured("/run/history-recent", 35000) || !empty() || !count(contactNumber(), 0))
         return 3;
@@ -259,6 +262,7 @@ static int replay(DBusConnection *listener) {
         return 11;
     return 0;
 }
+#endif
 
 int main(int argc, char **argv) {
     const long tmpfsMagic = 0x01021994;

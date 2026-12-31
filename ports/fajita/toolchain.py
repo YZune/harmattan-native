@@ -232,9 +232,11 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         require((launcher.POSITION_FACTORY in tree.resolve(launcher.ADAPTER)) == positioning,
                 'unexpected Qt default positioning adapter')
         import xsession
+        writers = [f for f in flags if f in ('-DPROBE_HISTORY=1', '-DPROBE_LOCAL_ACTIONS=1')]
+        require(len(writers) <= 1, 'mixed session writers')
         compile_one(xsession.ADAPTER, *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                     '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
-                    '-Wl,-soname,libfajita-contactsd.so', *[f for f in flags if f == '-DPROBE_HISTORY=1'],
+                    '-Wl,-soname,libfajita-contactsd.so', *writers,
                     SRC/'contactsd-compat.c',
                     *libraries('lib/libcreds.so.2', 'lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         from device_mode import ADAPTERS
@@ -493,11 +495,13 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         if '-DPROBE_SEARCH=1' in flags:
             compile_one(xsession.SEARCH_CHECK, *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                         SRC/'search-check.c', *libraries('lib/libsqlite3.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
-        if '-DPROBE_HISTORY=1' in flags:
+        if writers:
+            actions = '-DPROBE_LOCAL_ACTIONS=1' in writers
             obj = qt_object(touch_sysroot, 'history-check', '-fno-pie', '-fno-use-cxa-atexit', '-D_GNU_SOURCE',
-                            '-isystem', inc/'dbus-1.0', '-isystem', inc/'qt4/QtMobility',
+                            *writers, '-isystem', inc/'dbus-1.0', '-isystem', inc/'qt4/QtMobility',
                             '-isystem', inc/'qt4/QtContacts')
-            compile_one(xsession.HISTORY_CHECK, *arm32, obj,
+            policy = [rust_library(scratch, 'local_actions', target=EGL_TARGET)] if actions else []
+            compile_one(xsession.ACTION_CHECK if actions else xsession.HISTORY_CHECK, *arm32, obj, *policy,
                         *libraries('lib/libcommhistory.so.0', 'lib/libQtContacts.so.1',
                                    'lib/libdbus-1.so.3', 'lib/libQtDBus.so.4',
                                    'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))

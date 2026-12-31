@@ -23,6 +23,11 @@ EXTRACTOR = 'usr/lib/tracker-0.10/extract-modules/libextract-playlist.so'
 MAGIC = 'usr/share/file/magic.mgc'
 ALIAS = 'usr/share/misc/magic.mgc'
 RUNTIME = frozenset((EXTRACTOR, MAGIC, 'etc/magic'))
+TOOL = 'usr/bin/lca-tool'
+# Digest of sorted "path sha256\n" rows from the locked ext4. Keep the
+# replay-only command separate from the files used by real applications.
+FILES_SHA256 = '5df112ff06ad75c0b4a745944e839d5dfafe2318f0024b9044701108d3bed337'
+TOOL_SHA256 = '1902d3a2620d49ba1177fdbbf924ee68db612cd2efc5920ca0bc05deffb721fc'
 ACTIONS = {
     'galleryserviceaction.desktop': (GALLERY, GALLERY+'.showMediaInFullScreen', 15),
     'musicsuiteinterface.desktop': (MUSIC, PREFIX+'MusicSuiteInterface.play', 27),
@@ -53,7 +58,7 @@ def projection(texts, available, *, probe):
         if service not in SERVICES:
             continue
         require(ACTIONS.get(entry) == (service, method, amount) and
-                'X-MeeGo' in data['NotShowIn'].split(';'), 'unreviewed retail media entry '+entry)
+                'X-MeeGo' in data.get('NotShowIn', '').split(';'), 'unreviewed retail media entry '+entry)
         selected.add(path)
     require(selected == RUNTIME | {APPS+name for name in ACTIONS}, 'incomplete media action selection')
     for service, (application, activation) in SERVICES.items():
@@ -74,7 +79,7 @@ def projection(texts, available, *, probe):
                  BUS+'com.nokia.mservicefw.service'):
         require(available(path), 'missing media dependency '+path)
     if probe:
-        selected.add('usr/bin/lca-tool')
+        selected.add(TOOL)
     return tuple(sorted(selected))
 
 
@@ -83,5 +88,5 @@ def mounts(probe):
     for service in SERVICES:
         paths.update((PLUGINS+service+'.xml', PLUGINS+'lib'+service+'.so'))
     if probe:
-        paths.add('usr/bin/lca-tool')
+        paths.add(TOOL)
     return tuple(sorted(paths))

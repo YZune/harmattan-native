@@ -7,11 +7,15 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import audit_pr13 as audit
+from image import Tree, sha
+import media_pack
 import pr13_layer as board
 from tools.host import retail_layer as layer
 from core.pr13 import media_actions as media
@@ -120,6 +124,17 @@ class Pages(unittest.TestCase):
                 board.check_mode(value | {'pr13_layer': layer | {'media': paths}})
         with self.assertRaises(ValueError):
             board.check_mode(value | {'probe': 'video'})
+        with self.assertRaises(ValueError):
+            board.check_mode(value | dict(pr13_media=True))
+
+    def test_direct_media_never_accepts_a_layer_transfer(self):
+        packed = dict(probe='media', pr13_media=True)
+        self.assertIsNone(board.receipt('PACK ready\n', packed))
+        for line in ('mounted=11', 'request=1', 'loader_kib=400000'):
+            with self.assertRaises(ValueError):
+                board.receipt('PR13 '+line+'\n', packed)
+        with self.assertRaises(ValueError):
+            board.receipt('', dict(probe='media'))
 
     def test_receipt_requires_success_in_order(self):
         value = meta(b'x')
@@ -256,6 +271,91 @@ class Projection(unittest.TestCase):
 
     def project(self, needed=None):
         audit.project_layer(self.retail, self.text, needed or {}, self.image)
+
+    def pack(self, probe=False):
+        tree, sources = Tree(), {}
+
+        def include(path, *, executable):
+            name = path[1:]
+            tree.file(name, name.encode(), 0o755 if executable else 0o644)
+            sources[name] = dict(source=path, sha256=sha(name.encode()))
+
+        retail = SimpleNamespace(index=self.files, include=include,
+                                 read=lambda cmd: self.text[cmd.removeprefix('cat /')],
+                                 resolve=lambda path: ('/'+media.MAGIC if path == '/'+media.ALIAS else path,))
+        media_pack.select(retail, tree, probe=probe)
+        rows = ''.join(name+' '+sha(name.encode())+'\n' for name in media.mounts(False))
+        self.enterContext(patch.multiple(media, FILES_SHA256=sha(rows.encode()), TOOL_SHA256=sha(media.TOOL.encode())))
+        meta = dict(pr13_media=True, sources=sources)
+        if probe:
+            meta['probe'] = 'media'
+        return tree, meta
+
+    def test_packed_files_match_the_layer_and_keep_the_replay_command_separate(self):
+        for probe in (False, True):
+            tree, value = self.pack(probe)
+            self.assertEqual(set(value['sources']), set(media.mounts(probe)))
+            self.assertEqual(tree.rows[media.ALIAS].data, b'../file/magic.mgc')
+            self.assertEqual(tree.resolve(media.ALIAS), tree.resolve(media.MAGIC))
+            media_pack.verify(tree, value)
+            for path in (*media.mounts(probe), media.ALIAS):
+                with self.subTest(path=path):
+                    old = tree.rows.pop(path)
+                    with self.assertRaises(ValueError):
+                        media_pack.verify(tree, value)
+                    tree.rows[path] = old
+            with self.assertRaises(ValueError):
+                media_pack.verify(tree, value | dict(probe=None if probe else 'media'))
+
+    def test_packed_media_cannot_be_hidden_by_dropping_the_marker(self):
+        tree, value = self.pack()
+        media_pack.verify(Tree(), {})
+        media_pack.verify(Tree(), dict(pr13_layer={}, probe='media'))
+        with self.assertRaises(ValueError):
+            media_pack.verify(tree, {})
+        with self.assertRaises(ValueError):
+            media_pack.verify(tree, value | dict(pr13_layer={}))
+        with self.assertRaises(ValueError):
+            media_pack.verify(tree, value | dict(pr13_media=1))
+
+    def test_local_action_replay_shares_the_original_command(self):
+        tree, value = self.pack(True)
+        value.update(probe='local_actions', pr13_local_actions=True)
+        media_pack.verify(tree, value)
+        self.assertNotIn('etc/MediaTest.m3u', tree.rows)
+        with self.assertRaises(ValueError):
+            media_pack.verify(tree, value | dict(probe=None))
+        del tree.rows[media.TOOL]
+        with self.assertRaises(ValueError):
+            media_pack.verify(tree, value)
+
+    def test_packed_database_requires_original_file_and_relative_link(self):
+        tree, value = self.pack()
+        link = tree.rows.pop(media.ALIAS)
+        tree.link(media.ALIAS, '/'+media.MAGIC)
+        with self.assertRaisesRegex(ValueError, 'lookup path'):
+            media_pack.verify(tree, value)
+        tree.rows[media.ALIAS] = link
+        del tree.rows[media.MAGIC]
+        tree.file(media.MAGIC, b'other')
+        value['sources'][media.MAGIC]['sha256'] = sha(b'other')
+        with self.assertRaisesRegex(ValueError, 'changed PR1.3 media'):
+            media_pack.verify(tree, value)
+
+    def test_packed_media_rejects_existing_destinations_and_missing_activation(self):
+        self.files[media.ALIAS] = audit.File(0o100644)
+        with self.assertRaisesRegex(ValueError, 'duplicate media input'):
+            self.pack()
+        del self.files[media.ALIAS]
+        del self.files[media.BUS+media.SERVICES[media.MUSIC][1]]
+        with self.assertRaisesRegex(ValueError, 'activation'):
+            self.pack()
+
+    def test_media_handlers_must_stay_hidden(self):
+        path = media.APPS+'galleryserviceaction.desktop'
+        self.text[path] = self.text[path].replace('NotShowIn=X-MeeGo;\n', '')
+        with self.assertRaisesRegex(ValueError, 'unreviewed retail media entry'):
+            self.pack()
 
     def test_complete_and_unchanged(self):
         self.project()

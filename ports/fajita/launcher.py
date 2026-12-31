@@ -12,8 +12,8 @@ SETUP_APPS = tuple('usr/lib/AccountSetup/bin/'+name for name in (
     'caldavplugin', 'emailplugin', 'facebookplugin', 'flickrplugin', 'genericplugin', 'googleplugin',
     'mfeplugin', 'oviplugin', 'sipplugin', 'skypeplugin', 'twitterplugin', 'youtubeplugin'))
 ALL_APPS = APPS + SETUP_APPS
-# The first two invokers are network applications. The next five are
-# the original standby queue after the board's camera exclusion.
+# The first two invokers are network applications. The remaining entries
+# follow nokia.conf after the board's camera exclusion.
 CONFIGURED_START = ('conndlgs', 'applifed.x', 'call-history', 'fenix', 'contacts', 'organiser', 'grob')
 LAST_STANDBY = 'BOOST app='+str(APPS.index('usr/bin/'+CONFIGURED_START[-1])+1)+' pid='
 HISTORY_APPS = ('usr/bin/call-history', 'usr/bin/messaging-ui')
@@ -232,6 +232,29 @@ def verify(tree, meta):
             'missing PR1.3 dispatch or unexpected bridge activation')
 
 
+def configured_start(meta):
+    # Restoring com.nokia.Messaging lets applifed prestart Messaging at
+    # priority 2. Earlier offline images only had com.nokia.messaging-ui.
+    if meta.get('pr13_local_actions') is True:
+        return (*CONFIGURED_START[:3], 'messaging-ui', *CONFIGURED_START[3:])
+    return CONFIGURED_START
+
+
+def check_standby_exits(text, launcher_pid, apps):
+    # Switching out of boot mode retires unused boosters. Distinguish
+    # those from a dispatched client dying and being replaced by applifed.
+    home = text.find(' label=final_home front=home ')
+    exits = list(re.finditer(r'^LAUNCH (reap|signal)=([1-9]\d*) peer=([1-9]\d*) code=(\d+)$', text, re.M))
+    require(home >= 0 and exits and len(exits) == len(re.findall(r'^LAUNCH ', text, re.M)),
+            'missing or malformed standby exit observation')
+    for event in exits:
+        kind, pid, peer, code = event.groups()
+        require(peer == launcher_pid and pid not in ('1', peer), 'wrong launcher for standby exit')
+        require((kind, code) in (('reap', '0'), ('signal', '15')) and
+                (pid not in apps or event.start() > home),
+                'unexpected standby exit '+apps.get(pid, 'booster')+' '+kind+'='+code)
+
+
 def check_runtime(text, meta):
     import retail_ui
     replay = meta['mode'] == 'ui-check'
@@ -283,10 +306,12 @@ def check_runtime(text, meta):
                     re.search(r'^SETUP nw-'+name+r'=\d+\.\d+ '+str(peers[workers[0]])+' 0$', text, re.M) and
                     f'OWNER {role} pid={workers[0]} uid=1000 gid=1000' in text.splitlines(),
                     'wrong waiting invoker or booster '+role)
-    configured = tuple('usr/bin/'+app for app in CONFIGURED_START)
+    configured = tuple('usr/bin/'+app for app in configured_start(meta))
     launches = tuple(apps.values())
     if retail_ui.configured_replay(meta):
         require(launches[:len(configured)] == configured, 'wrong configured startup dispatch')
+    if meta.get('probe') == 'local_actions':
+        check_standby_exits(text, started[0], apps)
     if meta.get('motion_check'):
         # On the configured desktop Contacts already has its one booster.
         # Require the same PID on screen and only Calculator and Clock cold.
@@ -296,7 +321,8 @@ def check_runtime(text, meta):
     else:
         require(not re.search(r'^(?:EGL splash|WM fade=)', text, re.M), 'unexpected splash diagnostics')
     for pid, app in apps.items():
-        lookup = meta.get('probe') == 'history' and app in HISTORY_APPS
+        lookup = ((meta.get('probe') == 'history' and app in HISTORY_APPS) or
+                  (meta.get('probe') == 'local_actions' and app == 'usr/bin/messaging-ui'))
         if app == 'usr/bin/contacts' or lookup or pid in metadata:
             require(metadata.get(pid) == {('owner', 1), ('tracker', 1), ('tracker', 2)},
                     'no verified PR1.3 Contacts store access for '+app)
@@ -307,7 +333,7 @@ def check_runtime(text, meta):
         require(not invokers and not apps and not re.search(r'^BOOSTED ', text, re.M),
                 'unexpected direct-launch invoker dispatch')
     elif meta.get('power_check') and meta.get('pr13_setup') == 'configured':
-        # The configured desktop starts both network jobs and the five
+        # The configured desktop starts both network jobs and the selected
         # stock standby apps. The power menu itself must launch nothing.
         require(sorted(launches) == sorted(configured) and
                 not re.search(r'^BOOSTED ', text, re.M), 'unexpected Power standby dispatch')

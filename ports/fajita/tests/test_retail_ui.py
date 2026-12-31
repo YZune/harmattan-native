@@ -94,6 +94,17 @@ class RetailUI(unittest.TestCase):
                     launcher.verify(tree, {})
                 del tree.rows[name]
 
+    def test_standby_client_survives_until_the_last_return(self):
+        retired = 'LAUNCH signal=44 peer=42 code=15\n'
+        home = 'UI_TEST image=8 label=final_home front=home window=111\n'
+        stop = 'LAUNCH signal=51 peer=42 code=15\n'
+        clients = {'51': 'usr/bin/fenix'}
+        launcher.check_standby_exits(retired+home+stop, '42', clients)
+        for bad in (home, retired, retired+stop+home, retired+home+stop.replace('peer=42', 'peer=6'),
+                    retired+stop.replace('code=15', 'code=9')+home,
+                    retired+home+stop.replace('signal', 'reap'), retired+home+'LAUNCH invalid\n'):
+            self.assertRaises(ValueError, launcher.check_standby_exits, bad, '42', clients)
+
     def test_stock_booster(self):
         startup = 'THEME pid=39 ready=1\nLAUNCHER pid=42 ready=1\n'
         service = ('PROCESS Theme /usr/bin/mthemedaemon pid=39 QtGui=1 libQtSvg.so.4=1 emulation=0\n'
@@ -129,6 +140,15 @@ class RetailUI(unittest.TestCase):
         launches += ('BOOST owner=1 pid=52\nBOOST tracker=1 pid=52\nBOOST tracker=2 pid=52\n'
                      'BOOSTED MotionContacts /usr/bin/contacts pid=52\n')
         self.assertEqual(launcher.check_runtime(launches, motion)['requests'], 9)
+        packed = dict(motion, pr13_media=True, pr13_local_actions=True)
+        messaging = 'BOOST invoker=290 pid=90\nBOOST app=11 pid=90\n'
+        standby = launches.replace('BOOST invoker=251', messaging+'BOOST invoker=251')
+        self.assertEqual(launcher.check_runtime(standby, packed)['requests'], 10)
+        self.assertRaises(ValueError, launcher.check_runtime, standby, motion)
+        self.assertRaises(ValueError, launcher.check_runtime, launches, packed)
+        self.assertRaises(ValueError, launcher.check_runtime, launches+messaging, packed)
+        self.assertRaises(ValueError, launcher.check_runtime,
+                          standby+'BOOST invoker=292 pid=92\nBOOST app=19 pid=92\n', packed)
         for invalid in (launches.replace('app=19', 'app=1'), launches.replace('contacts pid=52', 'contacts pid=56'),
                         launches+'BOOST invoker=270 pid=70\nBOOST app=6 pid=70\n'):
             with self.assertRaises(ValueError):

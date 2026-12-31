@@ -24,6 +24,8 @@ IMPACTS = {
     'contacts': ('desktop', 'history'),
     'phone': ('desktop', 'history', 'navigation_comms'),
     'player': ('apps',),
+    'media': ('media', 'apps'),
+    'local-actions': ('local_actions', 'desktop', 'history'),
     'keyboard': ('desktop', 'interaction', 'apps'),
     'settings': ('settings', 'wallpaper'),
     'window-handoff': ('apps', 'wallpaper', 'history'),
@@ -68,7 +70,7 @@ def replay_cases(through='full', *, cases=None, impact=None, version=VERSION):
                 raise ValueError('unknown impact area')
             selected.extend(IMPACTS[area])
         for case in cases or ():
-            if case not in REPLAY_739 or case in ('camera', 'media'):
+            if case not in REPLAY_739 or case == 'camera':
                 raise ValueError('expected an ordinary offline RAM case, use separate Power, camera or layer checks')
             selected.append(case)
         return tuple(dict.fromkeys(selected))

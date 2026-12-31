@@ -26,6 +26,7 @@ ALLOWED_META = frozenset((
     'card_worker', 'screen_dma', 'maintenance', 'mydocs', 'rescue_copy', 'parallel_xz',
     'panel_driver', 'panel_cycle', 'live_session', 'driver_cycle', 'companion', 'pr13_layer', 'upstart', 'pr13_setup',
     'companion_touch', 'companion_id', 'module_trials', 'trace_version', 'feedback_test',
+    'pr13_media', 'pr13_local_actions',
     'feedback', 'retina', 'bilinear', 'probe', 'gles_reference', 'appgl_pixels', 'appgl_images',
     'appgl_uniforms', 'appgl_bindings', 'appgl_protocol', 'appgl_ownership',
     'desktop_check', 'apps_check', 'motion_check', 'power_check', 'performance', 'threads',
@@ -326,6 +327,13 @@ def storage_board(meta):
 def check_mode(meta, pins):
     """Apply the same release and strict 7.3.9 whitelist on both sides of the image."""
     release = release_of(meta)
+    if 'pr13_local_actions' in meta or meta.get('probe') == 'local_actions':
+        require(meta.get('pr13_local_actions') is True and meta.get('pr13_media') is True,
+                'local actions require the configured content actions')
+    if 'pr13_media' in meta or (meta.get('probe') == 'media' and 'pr13_layer' not in meta):
+        require(meta.get('pr13_media') is True and release == RELEASE and 'pr13_layer' not in meta and
+                meta.get('upstart') == 'networks' and meta.get('pr13_setup') == 'configured' and
+                meta.get('feedback') is True, 'packed media requires the configured PR1.3 desktop')
     if 'scanout_targets' in meta:
         require(release == RELEASE and type(meta['scanout_targets']) is int and meta['scanout_targets'] == 3
                 and meta.get('frame_slots') == 2 and meta.get('page_flip') is True, 'invalid direct scanout')

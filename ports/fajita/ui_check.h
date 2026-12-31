@@ -19,7 +19,7 @@ static int check_scaling(void) {
 #include "volume_keys.h"
 
 #if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
-    defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || defined(PROBE_TERMINAL) || \
+    defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || defined(PROBE_TERMINAL) || defined(PROBE_LOCAL_ACTIONS) || \
     defined(PROBE_MEDIA) || defined(PROBE_OFFICE) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_FEEDS) || defined(PROBE_HISTORY) || defined(PROBE_DENSITY) || defined(PROBE_RASTER)
 #include "ui_owner.h"
 #endif
@@ -374,6 +374,16 @@ static void ui_save(const char *label) {
     if (front == SEARCH_APP || front == CALC || front == CONTACTS_APP)
         printf("WM search=%s pid=%lu\n", label, owner_pid(win[front]));
 #endif
+#ifdef PROBE_LOCAL_ACTIONS
+    if (front == CONTACTS_APP || front == MESSAGING_APP) {
+        printf("WM local=%s pid=%lu\n", label, owner_pid(win[front]));
+        char path[64];
+        snprintf(path, sizeof path, "/run/local-%s", label);
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd < 0 || close(fd))
+            printf("UI_TEST failed=local-marker\n");
+    }
+#endif
 #ifdef PROBE_HISTORY
     if (front == PHONE_APP || front == MESSAGING_APP) {
         unsigned long pid = owner_pid(win[front]);
@@ -454,8 +464,8 @@ enum test_action { IMAGE,
 #ifdef MOTION_CHECK
                    PINCH, RETRACT,
 #endif
-#ifdef PROBE_MEDIA
-                   MEDIA,
+#if defined(PROBE_MEDIA) || defined(PROBE_LOCAL_ACTIONS)
+                   DEFAULT_ACTION,
 #endif
 };
 struct test_step {
@@ -1416,12 +1426,12 @@ static void ui_check(long now) {
             printf("UI_TEST failed=volume-key\n");
         break;
 #endif
-#ifdef PROBE_MEDIA
-    case MEDIA: {
+#if defined(PROBE_MEDIA) || defined(PROBE_LOCAL_ACTIONS)
+    case DEFAULT_ACTION: {
         expected = (enum role)op->dx;
         int fd = open(op->label, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
         if (fd < 0)
-            printf("UI_TEST failed=media-marker\n");
+            printf("UI_TEST failed=action-marker\n");
         else
             close(fd);
         break;

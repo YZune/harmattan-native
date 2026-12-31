@@ -8,7 +8,7 @@ import stat
 from image import require, sha
 import linux739
 import startup_audio
-from core.pr13 import audio, desktop_boot as boot, upstart as original
+from core.pr13 import audio, desktop_boot as boot, local_actions as local, upstart as original
 
 SERVICES = {
     'gconfd': ('GConf', '/usr/lib/gconf2/gconfd-2'),
@@ -484,6 +484,7 @@ PRESTART = 'etc/prestart/nokia.conf'
 PRESTART_RAM = 'etc/board-prestart.conf'
 BROWSER = 'usr/share/dbus-1/services/com.nokia.browser.service'
 BROWSER_RAM = 'etc/board-browser.service'
+MESSAGING_RAM = 'etc/board-messaging.service'
 MISSION_RAM = 'etc/board-mission.service'
 
 
@@ -495,12 +496,30 @@ def mission_activation(source):
     return source.replace(b'Exec=', b'Exec=/bin/busybox env LD_PRELOAD=/usr/lib/libfajita-call-mc.so ')
 
 
+def standby_activation(source, program):
+    # The retail invoker's delay applies to the next M booster. Use the
+    # stock boot delay without keeping the launcher in boot mode.
+    command = f'Exec=/usr/bin/invoker --type=m /{program} -prestart'.encode()
+    require(source.count(command) == 1, 'unexpected standby command '+program)
+    return source.replace(command, command.replace(b'--type=m', b'--type=m --respawn 0'))
+
+
 def browser_activation(source):
-    # The last standby request otherwise delays the next foreground
-    # M booster by another three seconds. Use the stock boot delay.
-    command = b'Exec=/usr/bin/invoker --type=m /usr/bin/grob -prestart'
-    require(source.count(command) == 1, 'unexpected browser standby command')
-    return source.replace(b'--type=m', b'--type=m --respawn 0')
+    return standby_activation(source, 'usr/bin/grob')
+
+
+def messaging_activation(source):
+    require(sha(source) == local.INPUTS[local.MESSAGING_SERVICE], 'unexpected Messaging activation')
+    return standby_activation(source, local.SERVICES[local.MESSAGING][0])
+
+
+def messaging_standby(tree, setup):
+    # The restored com.nokia.Messaging prestart adds a three-second wait
+    # ahead of Fenix. Keep the original service and bind only in the guest.
+    require(setup == 'configured' and local.MESSAGING_SERVICE in tree.rows and
+            tree.rows[local.MESSAGING_SERVICE].mode == 0o100644, 'wrong Messaging standby input')
+    tree.file(MESSAGING_RAM, messaging_activation(tree.resolve(local.MESSAGING_SERVICE)))
+    return f'-DPR13_MESSAGING_BIND="/{MESSAGING_RAM}","/{local.MESSAGING_SERVICE}"'
 
 
 def standby_entries(source):
@@ -1120,7 +1139,35 @@ def feedback_pack(meta):
             (meta.get('upstart') == 'hal' and meta.get('probe') == 'feedback'))
 
 
+def media_binds(meta):
+    """Only the isolated layer replay propagates mounts into the guest."""
+    return meta.get('probe') == 'media' and 'pr13_layer' in meta
+
+
+def messaging_binds(meta):
+    if 'pr13_local_actions' not in meta:
+        return False
+    require(meta['pr13_local_actions'] is True and meta.get('pr13_media') is True and
+            meta.get('pr13_setup') == 'configured' and 'pr13_layer' not in meta and
+            (offline_desktop(meta) or daily_desktop(meta)), 'wrong Messaging standby profile')
+    return True
+
+
+def verify_messaging_standby(tree, meta):
+    enabled = messaging_binds(meta)
+    init = tree.resolve('init')
+    require((MESSAGING_RAM in tree.rows) == enabled and
+            all((('/'+path+'\0').encode() in init) == enabled for path in (MESSAGING_RAM, local.MESSAGING_SERVICE)),
+            'inconsistent Messaging standby bind')
+    if enabled:
+        require(local.MESSAGING_SERVICE in tree.rows and tree.rows[local.MESSAGING_SERVICE].mode == 0o100644 and
+                tree.rows[MESSAGING_RAM].mode == 0o100644 and
+                tree.resolve(MESSAGING_RAM) == messaging_activation(tree.resolve(local.MESSAGING_SERVICE)),
+                'wrong Messaging standby activation')
+
+
 def check_mode(meta):
+    messaging_binds(meta)
     hw = meta.get('hardware') or {}
     generation = meta.get('upstart')
     if hw.get('resident'):
@@ -1209,10 +1256,13 @@ def check_mode(meta):
 
 def verify(tree, meta):
     import retail_ui
+    verify_messaging_standby(tree, meta)
     enabled = 'upstart' in meta
     if enabled:
         require((b'WM replay_after=INIT_DONE' in tree.resolve('bin/xbridge')) == retail_ui.core_replay(meta),
                 'wrong replay startup gate')
+        require((b'UP media=%zu ro=1' in tree.resolve('init')) == media_binds(meta),
+                'wrong Upstart media mount checks')
         if retail_ui.configured_replay(meta):
             music = retail_ui.replay_case(meta) == 'apps'
             require(('bin/music-audio' in tree.rows) == music and
@@ -2644,7 +2694,7 @@ def receipt(text, meta):
     stop = 'xomap stop/waiting' if desktop else 'xsession stop/waiting'
     for phase in blocks:
         current = owners | replacements if phase == 'final' else owners
-        if phase == ('welcome' if shell else 'session' if desktop else 'home') and meta.get('probe') == 'media':
+        if phase == ('welcome' if shell else 'session' if desktop else 'home') and media_binds(meta):
             from core.pr13.media_actions import mounts
             expected.append(f'UP media={len(mounts(True))} ro=1')
         if phase in counts:
@@ -2788,7 +2838,7 @@ def receipt(text, meta):
     order = [text.find(point) for point in points]
     require(min(order) >= 0 and order == sorted(order), 'wrong Upstart handoff order')
     result = dict(guest_pid=1, services=list(owners), jobs_stopped=len(owners)+len(groups),
-                  clipboard_recovery=meta.get('probe') == 'history', media_binds=meta.get('probe') == 'media')
+                  clipboard_recovery=meta.get('probe') == 'history', media_binds=media_binds(meta))
     preview = daily and resident_desktop(meta)
     if hal:
         modem = daily or meta['upstart'] in MODEM_MODES

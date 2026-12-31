@@ -135,9 +135,11 @@ int sysinfo(struct sysinfo *info) {
     return rc;
 }
 #endif
-#if defined(PR13_UPSTART) && defined(PROBE_MEDIA)
+#if defined(PR13_UPSTART) && (defined(PROBE_MEDIA) || defined(PROBE_LOCAL_ACTIONS))
 #include <sys/wait.h>
+#ifdef PROBE_MEDIA
 #include "gallery_trace.h"
+#define trace_reap gallery_trace
 static pid_t gallery_peer;
 extern int gallery_route(const void *, size_t);
 
@@ -153,6 +155,20 @@ static void gallery_invocation(void) {
     int route = n > 0 && n < (ssize_t)sizeof args ? gallery_route(args, n) : 0;
     gallery_trace("invoke", getpid(), gallery_peer, route);
 }
+#else
+/* The local replay joins these statuses to BOOST app records by PID.
+ * Keep the session writer's LOCAL records separate. */
+static void trace_reap(const char *event, int pid, int peer, int code) {
+    int fd = open("/tmp/boost-check", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
+    if (fd >= 0) {
+        char b[96];
+        int n = snprintf(b, sizeof b, "LAUNCH %s=%d peer=%d code=%d\n", event, pid, peer, code);
+        if (n > 0 && n < (int)sizeof b)
+            write(fd, b, n);
+        close(fd);
+    }
+}
+#endif
 
 /* Observe the launcher's own reap, including deaths before the first
  * D-Bus connection. Do not consume a child or change its wait status. */
@@ -161,15 +177,21 @@ __attribute__((constructor)) static void gallery_wait_init(void) {
     retail_waitpid = dlsym(RTLD_NEXT, "waitpid");
 }
 pid_t waitpid(pid_t child, int *status, int flags) {
+#ifdef PROBE_LOCAL_ACTIONS
+    if (!retail_waitpid) {
+        errno = ENOSYS;
+        return -1;
+    }
+#endif
     int local = 0;
     int *result = status ? status : &local;
     pid_t reaped = retail_waitpid(child, result, flags);
     int saved = errno;
     if (reaped > 1 && !application) {
         if (WIFEXITED(*result))
-            gallery_trace("reap", reaped, getpid(), WEXITSTATUS(*result));
+            trace_reap("reap", reaped, getpid(), WEXITSTATUS(*result));
         else if (WIFSIGNALED(*result))
-            gallery_trace("signal", reaped, getpid(), WTERMSIG(*result));
+            trace_reap("signal", reaped, getpid(), WTERMSIG(*result));
     }
     errno = saved;
     return reaped;
