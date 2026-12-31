@@ -6,6 +6,19 @@
 
 **Progress on the 6T.** [Phase 1](../ports/fajita/pr13-audit.md) compared five builds with the retail inventory. [Phase 2](../ports/fajita/pr13-layer.md) tested a read-only copy of the complete filesystem and three media actions. Ordinary RAM images still package selected files. [Phase 3](../ports/fajita/upstart.md) brought the original startup sequence to both offline and daily RAM desktops. The [paired daily boot](../STATUS.md#daily-ram-boot-on-30-december) reached `INIT_DONE` with a SIM. New resident candidates and [core replays](../ports/fajita/gles.md#grouped-739-diagnostics) share the configured startup chain. The paired 6T passed the [full offline L4 batch](../STATUS.md#configured-replays-on-31-december) on `b63354528ad0`. Track installed versions and isolated diagnostics separately. The per-profile audit and integration of the three handlers into ordinary images remain open.
 
+## How to validate each change
+
+Use [targeted checks](../ports/fajita/gles.md#targeted-acceptance) for incremental porting on the 6T. Trace the retail trigger through the provider to the original client. Pick the smallest [validation level](../ports/fajita/README.md#validation-levels-and-evidence-reuse) covering the change and add every affected path. The initial checks below help find failures early.
+
+| Change | Start with | Evidence needed for the change |
+|---|---|---|
+| 2A, host-only inventory | L1 tests and matching archives | Positive and missing-dependency cases, per-profile differences and the first broken link |
+| 2C, media actions | Three static associations and Apps | Open gallery, audio and playlist from their real callers in an ordinary image. Check cold and warm activation, selected content, queue and return |
+| 3, service activation | `--impact session`, `mapper` or `tracker` as applicable | Record the first requester, sole supervisor, bus owner and actual consumers. Test first use, stop and recovery under the affected startup configuration |
+| 4, contacts and messages | `--impact contacts` | Follow synthetic records across the relevant clients and check IDs, updates and return |
+
+**Commit once the affected checks pass.** Record the tested revision, scope, results, reused evidence, failures and remaining checks with “L4 pending”. No separate approval is needed to defer L4 on these commits. Examples of milestones include bringing all three media actions into ordinary images and switching a complete group of session services to retail startup. Freeze all changes since the last full pass together. Run the 22 RAM checks once, including the eight core runs, plus separate Power and affected app and hardware checks. Do not combine results across candidates. Keep the existing L4 rules for global infrastructure changes and uncertain scope.
+
 ## Phase 2 · Coverage and capacity
 
 ### 2A · Derive differences from the full inventory

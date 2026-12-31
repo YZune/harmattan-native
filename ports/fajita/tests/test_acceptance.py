@@ -1,5 +1,7 @@
 """Host storage invariants for a serial batch, including unsuccessful runs."""
 import argparse
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -39,7 +41,7 @@ class Acceptance(unittest.TestCase):
         self.enterContext(patch.object(jobs, '__file__', str(port/'acceptance.py')))
         return port
 
-    def test_candidate_tracks_working_sources_but_excludes_tests_and_docs(self):
+    def test_candidate_includes_compiled_clients_but_excludes_host_tests_and_docs(self):
         port = self.candidate_checkout()
         initial = jobs.candidate()
         (port/'README.md').touch()
@@ -54,12 +56,22 @@ class Acceptance(unittest.TestCase):
         self.assertNotEqual(edited['source'], added['source'])
         self.assertNotEqual(edited['verifier'], added['verifier'])
         self.assertEqual(edited['builder'], initial['builder'])
+        self.assertEqual(edited['native_sources'], added['native_sources'])
+        for name in ('appgl.c', 'egl_image_test.c', 'game_audio.c'):
+            (port/'tests'/name).touch()
+            updated = jobs.candidate()
+            self.assertNotEqual(updated['source'], edited['source'])
+            self.assertNotEqual(updated['native_sources'], edited['native_sources'])
+            edited = updated
 
     def test_matrix_includes_consecutive_desktops_and_separate_power(self):
         runs = jobs.plan('full')['runs']
         self.assertEqual(len(runs), 23)
         self.assertEqual(runs[-1], '23-power')
-        self.assertEqual([int(n[:2]) for n in runs if n.endswith('-desktop')], [11, 12, 13, 14])
+        self.assertEqual(runs[10:17], ['11-apps', '12-wallpaper', '13-history', '14-desktop',
+                                      '15-desktop', '16-desktop', '17-desktop'])
+        self.assertEqual(jobs.plan('full')['estimated_device_seconds'], 3768)
+        self.assertEqual(jobs.plan('full')['retained_mib'], 8832)
         for stage, expected in [('quick', 2), ('graphics', 4), ('power', 1)]:
             self.assertEqual(len(jobs.plan(stage)['runs']), expected)
             self.assertEqual(jobs.plan(stage, 3)['retained_mib'], (expected+3)*384)
@@ -67,7 +79,7 @@ class Acceptance(unittest.TestCase):
     def test_sessions_and_order_are_part_of_batch_review(self):
         self.candidate_checkout()
         self.assertEqual(jobs.plan('core')['runs'], ['01-motion', '02-interaction', '03-settings',
-                         '04-desktop', '05-desktop', '06-desktop', '07-desktop', '08-apps'])
+                         '04-apps', '05-desktop', '06-desktop', '07-desktop', '08-desktop'])
         sessions = list(jobs.plan('full')['sessions'].values())
         self.assertEqual(sessions.count('configured-ram'), 8)
         self.assertEqual(sessions.count('isolated-ram'), 14)
@@ -75,7 +87,7 @@ class Acceptance(unittest.TestCase):
         self.out.mkdir()
         plan = jobs.plan('quick') | dict(candidate={}, started=100)
         jobs.record(self.out/'plan.json', plan)
-        jobs.record(self.out/'exit.json', dict(driver_status=0))
+        jobs.record(self.out/'exit.json', dict(driver_status=0, plan_sha256=jobs.file_sha(self.out/'plan.json')))
         for name in plan['runs']:
             (self.out/name).mkdir()
         with self.assertRaisesRegex(ValueError, 'stage'):
@@ -91,6 +103,144 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(report['runs']['01-appgl']['status'], 'failed')
         self.assertEqual(report['runs']['02-motion']['status'], 'untested')
         self.assertEqual(report['runs']['02-motion']['expected_session'], 'configured-ram')
+
+    def test_targeted_plan_and_cli_preserve_session_scope_and_budget(self):
+        with redirect_stdout(io.StringIO()) as out, patch.object(jobs.host_resources, 'check_space') as check:
+            jobs.main(['plan', '--stage', 'targeted', '--cases', 'desktop', 'interaction', 'apps'])
+        check.assert_not_called()
+        target = json.loads(out.getvalue())
+        self.assertEqual(target, jobs.plan('targeted', impact=['session']) | dict(impact=[]))
+        self.assertEqual(target['runs'], ['01-desktop', '02-interaction', '03-apps'])
+        self.assertEqual(set(target['sessions'].values()), {'configured-ram'})
+        self.assertEqual(target['topics'], ['desktop', 'lock', 'launch', 'clock', 'keyboard', 'apps'])
+        self.assertEqual((target['retained_mib'], target['estimated_device_seconds']), (1152, 606))
+        self.assertFalse(self.out.exists())
+        with redirect_stdout(io.StringIO()) as out, patch.object(jobs.host_resources, 'check_space') as check:
+            jobs.main(['plan', '--impact', 'contacts', 'phone', '--cases', 'apps', '--extra', '1',
+                       '--out', str(self.out)])
+        check.assert_called_once()
+        mixed = json.loads(out.getvalue())
+        self.assertEqual(mixed['cases'], ['desktop', 'history', 'navigation_comms', 'apps'])
+        self.assertEqual(mixed['sessions']['02-history'], 'isolated-ram')
+        self.assertEqual(mixed['retained_mib'], 5 * 384)
+        # Suggestions can evolve after a capture. Always use the recorded expansion.
+        with patch.dict(jobs.replay_plan.IMPACTS, phone=('motion',)):
+            self.assertEqual(jobs.checked_plan(mixed)['runs'], mixed['runs'])
+        single = jobs.plan('targeted', cases=['phone'])
+        self.assertEqual(single['unmeasured_cases'], ['phone'])
+        self.assertIsNone(single['estimated_device_seconds'])
+
+    def test_presets_use_only_replayable_cases_and_unchanged_scope(self):
+        for name, cases in jobs.replay_plan.IMPACTS.items():
+            with self.subTest(name=name):
+                plan = jobs.plan('targeted', impact=[name])
+                self.assertEqual(jobs.checked_plan(plan)['cases'], list(cases))
+                self.assertEqual(plan['impact'], [name])
+                with self.assertRaisesRegex(ValueError, 'coverage'):
+                    jobs.checked_plan(plan | dict(topics=[]))
+
+    def test_invalid_selection_never_invokes_driver(self):
+        for cases in ([], ['power'], ['media'], ['camera'], ['../desktop'], [''], ['unknown'], 'apps'):
+            with self.subTest(cases=cases), self.assertRaises(ValueError):
+                jobs.plan('targeted', cases=cases)
+        for stage in ('quick', 'graphics', 'core', 'full', 'power'):
+            with self.assertRaises(ValueError):
+                jobs.plan(stage, cases=['motion'])
+        with patch.object(jobs, 'batch') as start, redirect_stderr(io.StringIO()):
+            for options in (['--stage', 'full', '--cases', 'apps'], ['--only', '01-appgl'],
+                            ['--impact', 'unknown'], ['--cases']):
+                with self.assertRaises(SystemExit):
+                    jobs.main(['run', '--out', str(self.out), *options, '--', 'driver'])
+            start.assert_not_called()
+
+    def test_targeted_driver_and_review_bind_frozen_selection(self):
+        self.candidate_checkout()
+        driver = """
+import json, os
+from pathlib import Path
+out = Path(os.environ['HARMATTAN_BATCH'])
+plan = json.loads((out/'plan.json').read_bytes())
+assert plan['runs'] == ['01-desktop', '02-history']
+for run in plan['runs']:
+    (out/run).mkdir()
+"""
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(jobs.main(['run', '--impact', 'contacts', '--out', str(self.out),
+                                        '--', sys.executable, '-B', '-c', driver]), 0)
+        budget = json.loads((self.out/'plan.json').read_bytes())
+        first = dict(image='a', started=budget['started'], elapsed=60)
+        second = dict(image='b', started=first['started'] + 70, elapsed=60)
+        with patch.object(jobs, 'review_run', side_effect=[first, second]) as check:
+            report = jobs.review(self.out, None, stage='targeted', cases=['desktop', 'history'])
+            self.assertTrue(report['replays_complete'])
+            self.assertFalse(report['full_matrix_complete'])
+            self.assertEqual([call.args[1] for call in check.call_args_list], ['desktop', 'history'])
+        for kw in (dict(stage='full'), dict(cases=['history', 'desktop']), dict(impact=['mapper'])):
+            with self.assertRaisesRegex(ValueError, 'requested'):
+                jobs.review(self.out, None, **kw)
+        # Even a self-consistent shorter plan must disagree with the original exit receipt.
+        budget.update(jobs.plan('targeted', cases=['desktop']))
+        (self.out/'plan.json').write_text(json.dumps(budget))
+        with self.assertRaisesRegex(ValueError, 'changed batch plan'):
+            jobs.review(self.out, None)
+
+    def test_versioned_review_preserves_original_order_and_diagnostic_scope(self):
+        self.candidate_checkout()
+        for stage in ('full', 'core'):
+            for version in (1, 2):
+                root = self.out/f'{stage}-{version}'
+                root.mkdir(parents=True)
+                budget = jobs.plan(stage, version=version) | dict(candidate={}, started=1)
+                if version == 1:
+                    for key in ('checklist_version', 'topics', 'estimated_device_seconds', 'unmeasured_cases'):
+                        del budget[key]
+                    self.assertEqual(budget['runs'][10 if stage == 'full' else 3],
+                                     '11-desktop' if stage == 'full' else '04-desktop')
+                jobs.record(root/'plan.json', budget)
+                receipt = dict(driver_status=0)
+                if version == 2:
+                    receipt.update(plan_sha256=jobs.file_sha(root/'plan.json'))
+                jobs.record(root/'exit.json', receipt)
+                rows = []
+                for i, name in enumerate(budget['runs']):
+                    (root/name).mkdir()
+                    rows.append(dict(image=name, started=i*5+2, elapsed=5))
+                with patch.object(jobs, 'review_run', side_effect=rows):
+                    report = jobs.review(root, None)
+                self.assertEqual(report['checklist_version'], version)
+                self.assertTrue(report['replays_complete'])
+                self.assertEqual(report['full_matrix_complete'], stage == 'full')
+                (root/'exit.json').unlink()
+                with patch.object(jobs, 'review_run', side_effect=rows):
+                    self.assertFalse(jobs.review(root, None)['replays_complete'])
+                with self.assertRaisesRegex(ValueError, 'distinct recorded'):
+                    jobs.review(root, None, only=['../01-appgl'])
+                with patch.object(jobs, 'review_run', return_value=rows[-1]) as check:
+                    single = jobs.review(root, None, only=budget['runs'][-1:])
+                    check.assert_called_once()
+                    self.assertTrue(single['recheck_complete'])
+                    self.assertFalse(single['full_matrix_complete'] or single['replays_complete'])
+
+    def test_unrequested_lookahead_and_incomplete_returns_never_pass(self):
+        self.candidate_checkout()
+        self.out.mkdir()
+        budget = jobs.plan('targeted', cases=['apps', 'desktop', 'settings', 'history']) | dict(candidate={}, started=1)
+        jobs.record(self.out/'plan.json', budget)
+        jobs.record(self.out/'exit.json', dict(driver_status=1, plan_sha256=jobs.file_sha(self.out/'plan.json')))
+        prepared, incomplete, untested, broken = [self.out/n for n in budget['runs']]
+        for folder in (prepared, incomplete, broken):
+            folder.mkdir()
+        jobs.record(prepared/'manifest.json', {})
+        jobs.record(prepared/'candidate.json', dict(candidate={}, case='apps',
+                                                    manifest=jobs.file_sha(prepared/'manifest.json')))
+        (incomplete/'ui-check-requested').touch()
+        report = jobs.review(self.out, None)
+        self.assertEqual([r['status'] for r in report['runs'].values()],
+                         ['prepared', 'incomplete', 'untested', 'failed'])
+        self.assertFalse(report['replays_complete'] or report['driver_completed'])
+        (prepared/'status').mkdir()
+        (prepared/'status/request.json').touch()
+        self.assertEqual(jobs.review(self.out, None)['runs']['01-apps']['status'], 'incomplete')
 
     def test_review_binds_the_image_and_rechecks_the_capture(self):
         import paired_boot
@@ -187,7 +337,8 @@ raise SystemExit(9)
 """
         self.assertEqual(jobs.batch(self.out, jobs.plan('full'), [sys.executable, '-B', '-c', code]), 9)
         self.assertEqual({p.name for p in self.out.iterdir()}, {'request.json', 'plan.json', 'exit.json'})
-        self.assertEqual(json.loads((self.out/'exit.json').read_text()), {'driver_status': 9})
+        self.assertEqual(json.loads((self.out/'exit.json').read_text()),
+                         dict(driver_status=9, plan_sha256=jobs.file_sha(self.out/'plan.json')))
         self.assertFalse(self.registry.exists())
 
     def test_crashed_batch_recovers_inside_out_without_consuming_a_second_request(self):

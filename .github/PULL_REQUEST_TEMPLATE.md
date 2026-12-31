@@ -12,6 +12,7 @@ Give the revision, environment, commands, results and validation level. Mark che
 
 - Host tests and replay / 主机测试与离线回放
 - Paired device checks / 配对真机检查
+- For incremental 6T ports, affected consumers, targeted results and pending milestone L4 checks / 6T 减法式适配请注明受影响的消费者、专项结果和里程碑 L4 待验项
 - Hands-on observations / 人工体验
 - Failures, skips and remaining checks / 失败、跳过与待验项
 
