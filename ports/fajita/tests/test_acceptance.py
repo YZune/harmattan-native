@@ -1,6 +1,7 @@
 """Host storage invariants for a serial batch, including unsuccessful runs."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -24,6 +25,36 @@ class Acceptance(unittest.TestCase):
         self.free.free = 32 << 30
         self.out = self.root/'out'
 
+    def candidate_checkout(self):
+        # Exercise the real Git inventory even when running from a source archive.
+        root = self.root/'checkout'
+        port = root/'ports/fajita'
+        port.mkdir(parents=True)
+        for name in ('build.py', 'verify.py'):
+            (port/name).write_text(f'# {name}\n')
+        self.enterContext(patch.dict(os.environ, {k: v for k, v in os.environ.items()
+                                                  if not k.startswith('GIT_')}, clear=True))
+        subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+        subprocess.run(['git', 'add', '--', 'ports'], cwd=root, check=True)
+        self.enterContext(patch.object(jobs, '__file__', str(port/'acceptance.py')))
+        return port
+
+    def test_candidate_tracks_working_sources_but_excludes_tests_and_docs(self):
+        port = self.candidate_checkout()
+        initial = jobs.candidate()
+        (port/'README.md').touch()
+        (port/'tests').mkdir()
+        (port/'tests/test_build.py').touch()
+        self.assertEqual(jobs.candidate(), initial)
+        (port/'adapter.rs').touch()
+        added = jobs.candidate()
+        self.assertNotEqual(added['source'], initial['source'])
+        (port/'verify.py').write_text('# changed\n')
+        edited = jobs.candidate()
+        self.assertNotEqual(edited['source'], added['source'])
+        self.assertNotEqual(edited['verifier'], added['verifier'])
+        self.assertEqual(edited['builder'], initial['builder'])
+
     def test_matrix_includes_consecutive_desktops_and_separate_power(self):
         runs = jobs.plan('full')['runs']
         self.assertEqual(len(runs), 23)
@@ -34,6 +65,7 @@ class Acceptance(unittest.TestCase):
             self.assertEqual(jobs.plan(stage, 3)['retained_mib'], (expected+3)*384)
 
     def test_sessions_and_order_are_part_of_batch_review(self):
+        self.candidate_checkout()
         self.assertEqual(jobs.plan('core')['runs'], ['01-motion', '02-interaction', '03-settings',
                          '04-desktop', '05-desktop', '06-desktop', '07-desktop', '08-apps'])
         sessions = list(jobs.plan('full')['sessions'].values())
@@ -125,6 +157,7 @@ class Acceptance(unittest.TestCase):
             command.assert_not_called()
 
     def test_excess_retention_records_the_driver_result_and_preserves_evidence(self):
+        self.candidate_checkout()
         budget = jobs.plan('quick') | dict(retained_mib=1)
         capture = self.out/'capture'
 
@@ -140,6 +173,7 @@ class Acceptance(unittest.TestCase):
         self.assertTrue(capture.is_file())
 
     def test_failed_batch_keeps_requests_but_no_cold_cache_or_comparisons(self):
+        self.candidate_checkout()
         code = """
 from pathlib import Path
 import os
