@@ -640,6 +640,13 @@ class RetailUI(unittest.TestCase):
         probe = (b'com.nokia.SystemInfo GetConfigValue GetConfigKeys /component/product-name '
                  b'SYSTEM_INFO /usr/bin/sysinfo_service')
         ui.verify_system_info(probe, b'')
+        guest = probe+b'\0/run/pr13/merged/usr/bin/sysinfo_service\0SYSTEM_INFO_ERROR step='
+        ui.verify_system_info(guest, b'', overlay=True)
+        with self.assertRaisesRegex(ValueError, 'namespace'):
+            ui.verify_system_info(guest, b'')
+        for bad in (probe, guest.replace(b'/run/pr13/merged', b'/tmp'), guest.replace(b'_ERROR', b'')):
+            with self.assertRaisesRegex(ValueError, 'namespace'):
+                ui.verify_system_info(bad, b'', overlay=True)
         for bad in (b'GetConfigKeys', b'/component/product-name', b'sysinfo_service'):
             self.assertRaises(ValueError, ui.verify_system_info, probe.replace(bad, b''), b'')
         for bad in (b'/proc/device-tree/model', b'_ZN10QtMobility17QSystemDeviceInfo5modelEv',

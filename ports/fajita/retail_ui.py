@@ -317,11 +317,13 @@ def verify_home_cache(module):
             'Home image cache must not change the viewport')
 
 
-def verify_system_info(probe, adapter):
+def verify_system_info(probe, adapter, *, overlay=False):
     require(all(symbol in probe for symbol in (
         b'com.nokia.SystemInfo', b'GetConfigValue', b'GetConfigKeys',
         b'/component/product-name', b'SYSTEM_INFO /usr/bin/sysinfo_service')),
         'missing SystemInfo service check')
+    require((b'/run/pr13/merged/usr/bin/sysinfo_service\0' in probe) == overlay and
+            (b'SYSTEM_INFO_ERROR step=' in probe) == overlay, 'wrong SystemInfo observer namespace')
     require(b'QSystemDeviceInfo' not in adapter and b'/proc/device-tree' not in adapter,
             'Settings must use the original QtSystemInfo methods')
 
@@ -404,7 +406,7 @@ def verify(tree, meta):
     probe = tree.resolve('bin/power-context')
     settings = tree.resolve('usr/lib/libfajita-dcp.so')
     verify_battery(probe, settings)
-    verify_system_info(probe, settings)
+    verify_system_info(probe, settings, overlay='pr13_overlay' in meta)
     require(set(PINS) | set(LATE) | {EXTENSION} <= meta['sources'].keys(),
             'missing original Settings or screen lock records')
     for name, digest in PINS.items():

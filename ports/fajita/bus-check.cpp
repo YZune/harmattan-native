@@ -188,10 +188,25 @@ static int hal_services(const char *phase) {
     uint pids[4];
     for (int i = 0; i < 4; ++i) {
         QDBusReply<QString> owner = info->serviceOwner(QLatin1String(names[i]));
-        if (!owner.isValid() || info->serviceUid(owner.value()).value() != 1000 ||
-            (pids[i] = info->servicePid(owner.value()).value()) <= 1 ||
-            info->serviceOwner(QLatin1String(names[i])).value() != owner.value())
+        const char *failure = NULL;
+        if (!owner.isValid())
+            failure = "owner-unavailable";
+        else if (info->serviceUid(owner.value()).value() != 1000)
+            failure = "uid";
+        else if ((pids[i] = info->servicePid(owner.value()).value()) <= 1)
+            failure = "pid";
+        else {
+            QDBusReply<QString> current = info->serviceOwner(QLatin1String(names[i]));
+            if (current.value() != owner.value())
+                failure = current.isValid() ? "owner-changed" : "owner-recheck";
+        }
+        if (failure) {
+#ifdef PR13_OVERLAY
+            static const char *const roles[] = {"csd-sim", "ssc-modem", "phone-ssc", "mce"};
+            printf("HAL owner-check=%s reason=%s\n", roles[i], failure);
+#endif
             return 35;
+        }
     }
     QDBusReply<bool> net = info->isServiceRegistered(QLatin1String("com.nokia.csd.CSNet"));
 #if defined(WCN739_ONLINE) || defined(WCN739_DAILY)

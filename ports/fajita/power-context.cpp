@@ -128,6 +128,22 @@ class Power : public QObject {
 };
 
 #ifdef WITH_MCOMPOSITOR
+static bool info_failure(const char *step, const QDBusError &error = QDBusError()) {
+#ifdef PR13_OVERLAY
+    /* Qt 4 maps several spawn failures to the same error type. Do not
+     * include the reply payload, an arbitrary error string or a bus ID. */
+    printf("SYSTEM_INFO_ERROR step=%s type=%d permissions=%d child_exit=%d exec_failed=%d\n",
+           step, int(error.type()),
+           error.name() == QLatin1String("org.freedesktop.DBus.Error.Spawn.PermissionsInvalid"),
+           error.name() == QLatin1String("org.freedesktop.DBus.Error.Spawn.ChildExited"),
+           error.name() == QLatin1String("org.freedesktop.DBus.Error.Spawn.ExecFailed"));
+#else
+    (void)step;
+    (void)error;
+#endif
+    return false;
+}
+
 /* Only the one-shot subscriber runs this check. QtSystemInfo reads the
  * same single public key from PR1.3 sysinfo_service on the private bus. */
 static bool check_board() {
@@ -136,7 +152,7 @@ static bool check_board() {
     const QString product = QLatin1String("/component/product-name");
     QDBusConnection bus = QDBusConnection::systemBus();
     if (!bus.interface())
-        return false;
+        return info_failure("system-bus", bus.lastError());
     QDBusMessage request = QDBusMessage::createMethodCall(service, path, service,
                                                          QLatin1String("GetConfigValue"));
     request << product;
@@ -146,17 +162,29 @@ static bool check_board() {
                                  QLatin1String("GetConfigKeys")), QDBus::Block, 1500);
     QDBusReply<QStringList> keys = list;
     QDBusReply<QString> owner = bus.interface()->serviceOwner(service);
-    if (!model.isValid() || model.value() != QByteArray("OnePlus 6T") ||
-        !keys.isValid() || keys.value() != (QStringList() << product) ||
-        !owner.isValid() || !owner.value().startsWith(QLatin1Char(':')) ||
+    if (!model.isValid())
+        return info_failure("GetConfigValue", model.error());
+    if (model.value() != QByteArray("OnePlus 6T"))
+        return info_failure("model");
+    if (!keys.isValid() || keys.value() != (QStringList() << product))
+        return info_failure("GetConfigKeys", keys.error());
+    if (!owner.isValid() || !owner.value().startsWith(QLatin1Char(':')) ||
         response.service() != owner.value() || list.service() != owner.value())
-        return false;
+        return info_failure("owner", owner.error());
     QDBusReply<uint> pid = bus.interface()->servicePid(owner.value());
     QDBusReply<uint> uid = bus.interface()->serviceUid(owner.value());
-    if (!pid.isValid() || pid.value() < 2 || !uid.isValid() || uid.value() != 1000 ||
-        QFile::symLinkTarget(QString::fromLatin1("/proc/%1/exe").arg(pid.value())) !=
-            QLatin1String("/usr/bin/sysinfo_service"))
-        return false;
+    if (!pid.isValid() || pid.value() < 2)
+        return info_failure("pid", pid.error());
+    if (!uid.isValid() || uid.value() != 1000)
+        return info_failure("uid", uid.error());
+    /* The observer stays outside the retail root, in the same PID view. */
+#ifdef PR13_OVERLAY
+    const QLatin1String program("/run/pr13/merged/usr/bin/sysinfo_service");
+#else
+    const QLatin1String program("/usr/bin/sysinfo_service");
+#endif
+    if (QFile::symLinkTarget(QString::fromLatin1("/proc/%1/exe").arg(pid.value())) != program)
+        return info_failure("program");
     printf("SYSTEM_INFO /usr/bin/sysinfo_service pid=%u uid=%u keys=1 model_bytes=%d\n",
            pid.value(), uid.value(), model.value().size());
     return true;

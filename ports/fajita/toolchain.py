@@ -133,7 +133,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
         return obj
 
     if context_sysroot:
-        opts = [x for x in flags if x in ('-DWITH_WIFI=1', '-DWITH_MCOMPOSITOR=1')]
+        opts = [x for x in flags if x in ('-DWITH_WIFI=1', '-DWITH_MCOMPOSITOR=1', '-DPR13_OVERLAY=1')]
         power = ['lib/libbmeipc.so.0', 'lib/libqmsystem2.so.1'] if '-DWITH_MCOMPOSITOR=1' in opts else []
         obj = qt_object(context_sysroot, 'power-context', '-fno-pie', '-fno-use-cxa-atexit', *opts)
         compile_one('bin/power-context', *arm32, obj,
@@ -455,7 +455,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             bus_flags.append('-DPR13_UPSTART=1')
             if {'-DPR13_SETUP=1', '-DDESKTOP_CHECK=1', '-DPR13_OFFLINE_DESKTOP=1'} <= set(flags):
                 bus_flags.append('-DSESSION_RESOLVE=1')
-            bus_flags.extend(f for f in flags if f in ('-DPR13_NETWORKS=1', '-DPR13_BLUETOOTH=1', '-DPR13_OFFLINE_DESKTOP=1', '-DPR13_SETUP=1', '-DPR13_FRESH=1'))
+            bus_flags.extend(f for f in flags if f in ('-DPR13_NETWORKS=1', '-DPR13_BLUETOOTH=1',
+                                                       '-DPR13_OFFLINE_DESKTOP=1', '-DPR13_SETUP=1',
+                                                       '-DPR13_FRESH=1', '-DPR13_OVERLAY=1'))
             if wireless:
                 bus_flags.append('-DPR13_LIVE_ICD=1')
             if daily:
