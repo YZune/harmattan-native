@@ -31,7 +31,7 @@ class Acceptance(unittest.TestCase):
         self.assertEqual([int(n[:2]) for n in runs if n.endswith('-desktop')], [11, 12, 13, 14])
         for stage, expected in [('quick', 2), ('graphics', 4), ('power', 1)]:
             self.assertEqual(len(jobs.plan(stage)['runs']), expected)
-            self.assertEqual(jobs.plan(stage, 3)['retained_mib'], (expected+3)*320)
+            self.assertEqual(jobs.plan(stage, 3)['retained_mib'], (expected+3)*384)
 
     def test_low_resource_cache_budget_is_also_used_in_the_plan(self):
         for value in (0, 32, 1024):
@@ -47,10 +47,26 @@ class Acceptance(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'low space'):
                 jobs.batch(self.out, jobs.plan('full'), ['driver'])
             self.assertFalse(self.out.exists())
+            self.free.free = 32 << 30
             self.out.mkdir()
             with self.assertRaises(FileExistsError):
                 jobs.batch(self.out, jobs.plan('quick'), ['driver'])
             command.assert_not_called()
+
+    def test_excess_retention_records_the_driver_result_and_preserves_evidence(self):
+        budget = jobs.plan('quick') | dict(retained_mib=1)
+        capture = self.out/'capture'
+
+        def driver(*args, **kwargs):
+            capture.write_bytes(b'x'*(2 << 20))
+            return 0
+
+        with patch.object(host_work, 'execute', driver), self.assertRaisesRegex(ValueError, 'retention'):
+            jobs.batch(self.out, budget, ['driver'])
+        result = json.loads((self.out/'exit.json').read_bytes())
+        self.assertEqual(result['driver_status'], 0)
+        self.assertGreater(result['retention_overrun_bytes'], 1 << 20)
+        self.assertTrue(capture.is_file())
 
     def test_failed_batch_keeps_requests_but_no_cold_cache_or_comparisons(self):
         code = """
@@ -197,7 +213,8 @@ with host_work.session(root, 'batch') as batch:
             args = self.replay()
             args.replay_739 = None
             args.wcn_739 = 'voice' if index else None
-            args.out = root/f'batch-{index//4}'/f'run-{index}'
+            base = self.root/'local' if index % 2 else root
+            args.out = base/f'batch-{index//4}'/f'run-{index}'
             args.run_id = f'fixed-{index}' if index % 2 else None
             with jobs.image_output(args) as build:
                 build.out.mkdir()
@@ -215,6 +232,27 @@ with host_work.session(root, 'batch') as batch:
         self.assertEqual((len(packs), len(boots)), (5, 52))
         self.assertEqual(len(list(objects.iterdir())), 52*2+5)
         self.assertFalse(self.registry.exists())
+
+    def test_local_store_uses_its_own_volume_and_finds_the_legacy_sibling(self):
+        from image import sha
+        args = self.replay()
+        args.out = self.root/'local/task/batch/first'
+        args.image_store = args.out.parent/jobs.image_store.DIRECTORY
+        primary = self.root/'artifacts'/jobs.image_store.DIRECTORY
+        self.assertEqual(jobs.image_store.default_store(args.out), primary)
+        with patch.object(jobs.host_resources, 'volume') as volume:
+            volume.side_effect = lambda p: other if p == primary else args.out.parent
+            other = volume.return_value
+            other.stat.return_value.st_dev = -1
+            args.out.parent.mkdir(parents=True)
+            self.assertEqual(jobs.image_store.default_store(args.out), self.root/'local'/jobs.image_store.DIRECTORY)
+        with jobs.image_output(args) as build:
+            self.assembled(build)
+            meta = dict(sha256=sha(b'boot'), hardware=dict(sha256=sha(b'pack')))
+            (build.out/'manifest.json').write_text(json.dumps(meta))
+        (args.out/'hardware.gz').unlink()
+        self.assertEqual(jobs.image_store.recover(args.out, restore=True), 1)
+        self.assertEqual((args.out/'hardware.gz').read_bytes(), b'pack')
 
     def test_resident_generated_envelopes_share_storage_but_keys_remain_private(self):
         from image import sha

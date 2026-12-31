@@ -1461,7 +1461,7 @@ class RamKernel(unittest.TestCase):
                 patch.dict(os.environ, {'SDM_SOURCE': str(missing),
                                         'LINUX_INPUTS': str(missing)}), \
                 patch.object(sys, 'argv', ['build_linux739.py', *base]):
-            disk.return_value.free = 8 << 30
+            disk.return_value.free = (build_linux739.host_resources.RESERVE+7) << 30
             build_linux739.main()
             build_call.assert_called_once()
             args = build_call.call_args.args[0]

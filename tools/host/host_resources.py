@@ -23,7 +23,7 @@ TOOLS = 4 if sys.platform == 'darwin' else 5
 KERNEL = 4
 DESKTOP = 6
 REPEAT = 1
-RESERVE = 1
+RESERVE = 8
 
 
 def cache_mib(*, comparison=False):
@@ -145,19 +145,21 @@ def _pending(records, rows, *, measure=()):
         for key in children.get(parent, ()):
             entry = records[key]
             claim = Counter(entry['bytes'])
-            # Fresh outputs under artifacts have already consumed part of the
+            # Fresh outputs under either root have already consumed part of the
             # estimate. Existing caches and unrelated files earn no credit.
             if entry['fresh']:
                 path = Path(entry['path'])
                 device = entry['device']
-                if rows and path.is_relative_to(artifacts.root()):
-                    prefix = path.relative_to(artifacts.root()).as_posix()+'/'
+                if rows and (batch := artifacts.batch_key(path)):
+                    prefix = path.relative_to(artifacts.root().parent).as_posix()+'/'
                     written = sum(v[2] for k, v in rows.items() if k.startswith(prefix))
                     credit = min(written, entry['output'])
-                    claim['artifacts'] -= credit
+                    retained = min(credit, entry.get('retained', entry['output']))
+                    claim['artifacts'] -= retained
+                    claim['batch:'+batch] -= retained
                     claim[device] -= credit
                 elif device in measure and path.is_dir():
-                    # Outside artifacts only scan a fresh output if the original
+                    # Outside managed roots only scan a fresh output if the original
                     # estimate would now reject a build on this volume.
                     written = artifacts.used(artifacts.inventory(base=path, device=int(device)))
                     claim[device] -= min(written, entry['output'])
@@ -167,12 +169,47 @@ def _pending(records, rows, *, measure=()):
     return group(None)
 
 
-def _admit(out, gib, cache, extra, *, store=None, clean=False):
+def _catalog_stamp():
+    path = artifacts.state()/artifacts.CATALOG
+    if path.exists():
+        info = host_work.private(path, directory=False)
+        return [info.st_dev, info.st_ino, info.st_ctime_ns]
+
+
+def _covered(records, token, amounts, cache):
+    """Reuse only capacity already paid for by a live, serial batch.
+
+    Scan its fresh subtree to subtract consumed bytes. Concurrent requests,
+    changes to the catalog or any increase in a claim need a full inventory.
+    """
+    if not token:
+        return None
+    parent = records[token]
+    base = Path(parent['path'])
+    if 'catalog' not in parent or not base.is_dir() or not artifacts.managed(base):
+        return None
+    rows = artifacts.inventory(base=base, skip=artifacts.active_work())
+    if artifacts.used(rows) > parent['retained']:
+        raise ValueError('batch retention estimate exceeded, evidence kept. Review the plan and --extra.')
+    if (len(records) != 1 or parent['catalog'] != _catalog_stamp()
+            or (cache is not None and not cache.resolve().is_relative_to(base))):
+        return None
+    prefix = base.relative_to(artifacts.root().parent).as_posix()+'/'
+    scoped = {prefix+key: row for key, row in rows.items()}
+    if amounts <= _pending(records, scoped):
+        return scoped
+
+
+def _admit(out, gib, cache, extra, *, store=None, clean=False, retained=None):
     """Combine allocations per filesystem and check the retained artifact total."""
     records = _reservations(clean=clean)
     amounts = Counter()
     volumes = {}
     out = out.resolve()
+    supervised = retained is not None
+    retained = gib if retained is None else retained
+    if not 0 <= retained <= gib:
+        raise ValueError('invalid retained output estimate')
     for name, path, budget in [('output', out, gib), ('cache', cache, extra)]:
         if path is None or not budget:
             continue
@@ -187,15 +224,24 @@ def _admit(out, gib, cache, extra, *, store=None, clean=False):
         if amount < 0:
             raise ValueError('negative space estimate')
         amounts[device] += amount
-        if path.is_relative_to(artifacts.root()) or (
-                path == out and store is not None and store.resolve().is_relative_to(artifacts.root())):
-            amounts['artifacts'] += amount
+        batch = artifacts.batch_key(path)
+        if name == 'output' and not batch and store is not None:
+            batch = artifacts.batch_key(store.resolve())
+        if batch:
+            charge = math.ceil(retained*GIB) if name == 'output' else amount
+            amounts['artifacts'] += charge
+            amounts['batch:'+batch] += charge
     token = os.environ.get(PARENT)
     if token not in records or not out.is_relative_to(records[token]['path']):
         token = None
     entry = dict(path=str(out), parent=token, bytes=amounts, fresh=not out.exists(),
-                 device=str(volume(out).stat().st_dev), output=math.ceil(gib*GIB))
-    rows = artifacts.inventory() if amounts['artifacts'] else {}
+                 device=str(volume(out).stat().st_dev), output=math.ceil(gib*GIB), retained=math.ceil(retained*GIB))
+    if supervised and entry['fresh'] and artifacts.managed(out):
+        entry['catalog'] = _catalog_stamp()
+    rows = _covered(records, token, amounts, cache) if amounts['artifacts'] else None
+    full_check = amounts['artifacts'] and rows is None
+    if full_check:
+        rows = artifacts.inventory(skip=artifacts.active_work())
     records['request'] = entry
     pending = _pending(records, rows)
     tight = {dev for dev, (_, free) in volumes.items() if free < pending[dev] + RESERVE*GIB}
@@ -206,23 +252,24 @@ def _admit(out, gib, cache, extra, *, store=None, clean=False):
             raise ValueError(f'low space for {name}: {free/GIB:.2f} GiB free, allow '
                              f'{pending[device]/GIB:.2f} GiB including other builds '
                              f'plus {RESERVE} GiB reserve. Choose a larger volume or reuse verified inputs.')
-    if amounts['artifacts']:
-        limit, _ = artifacts.read_catalog()
-        artifacts.check_limit(artifacts.used(rows), limit, pending['artifacts'])
+    if full_check:
+        catalog = artifacts.read_catalog()
+        artifacts.check_limit(artifacts.used(rows), catalog.limit_gib, pending['artifacts'])
+        artifacts.check_batches(rows, catalog, pending)
     return entry
 
 
-def check_space(out, gib, cache=None, extra=0):
+def check_space(out, gib, cache=None, extra=0, *, retained=None):
     """Read-only estimate, including reservations already held by builders."""
     with host_work.registry():
-        _admit(out, gib, cache, extra)
+        _admit(out, gib, cache, extra, retained=retained)
 
 
 @contextmanager
-def reserve_space(out, gib, cache=None, extra=0, *, store=None):
+def reserve_space(out, gib, cache=None, extra=0, *, store=None, retained=None):
     """Atomically admit a build. Pass the yielded environment to supervised children."""
     with host_work.registry():
-        entry = _admit(out, gib, cache, extra, store=store, clean=True)
+        entry = _admit(out, gib, cache, extra, store=store, clean=True, retained=retained)
         path = artifacts.state(create=True)/('space-'+secrets.token_hex(16))
         stream = open(path, 'x', opener=lambda name, flags: os.open(name, flags, 0o600))
         try:
@@ -253,12 +300,12 @@ def report(out, cache=None):
           f'compiler jobs: {host.jobs()}')
     print(f'Workspace free: {free/GIB:.1f} GiB. Keep {RESERVE} GiB in reserve per volume.')
     with host_work.registry():
-        rows = artifacts.inventory()
+        rows = artifacts.inventory(skip=artifacts.active_work())
         pending = _pending(_reservations(), rows)
-        limit, _ = artifacts.read_catalog()
+        catalog = artifacts.read_catalog()
     print(f'Workspace reserved: {pending[str(target.stat().st_dev)]/GIB:.2f} GiB. '
-          f'artifacts: {artifacts.used(rows)/GIB:.2f} GiB retained + '
-          f'{pending["artifacts"]/GIB:.2f} GiB reserved, limit {limit} GiB.')
+          f'artifacts + local: {artifacts.used(rows)/GIB:.2f} GiB retained + '
+          f'{pending["artifacts"]/GIB:.2f} GiB reserved, limit {catalog.limit_gib} GiB.')
     if cache is not None:
         source = volume(cache)
         where = 'same volume' if source.stat().st_dev == target.stat().st_dev else 'separate volume'

@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -84,11 +85,71 @@ class Storage(unittest.TestCase):
         (self.base/'alias').symlink_to(other)
         rows = artifacts.inventory()
         self.assertEqual(artifacts.used(rows), path.stat().st_blocks*512)
-        self.assertEqual(set(rows), {'run'})
+        self.assertEqual(set(rows), {'artifacts/run'})
         for bad in (other, self.base/'alias', self.root):
             with self.assertRaises(ValueError):
                 artifacts.retain(bad, 'outside tree')
         self.assertFalse(artifacts.state().exists())
+
+    def test_legacy_entries_and_local_history_are_migrated_once_without_renaming_evidence(self):
+        self.enterContext(patch.object(artifacts, 'LARGE', 4096))
+        self.enterContext(patch.object(artifacts, 'GIB', 1024))
+        old = self.write('case/first')
+        row = artifacts.inventory(base=self.base)['case']
+        catalog = artifacts.state(create=True)/artifacts.CATALOG
+        catalog.write_text(json.dumps(dict(limit_gib=64, entries={'case': row+['existing evidence']})))
+        catalog.chmod(0o600)
+        local = self.root/'local'
+        new = self.write(local/'case/first')
+        with self.assertRaisesRegex(ValueError, 'batch budget'):
+            scratch.check()
+        artifacts.retain(local, 'Historical runs')
+        self.assertEqual(artifacts.read_catalog().entries['artifacts/case'], row+['existing evidence'])
+        scratch.check()
+        with self.assertRaisesRegex(ValueError, 'already recorded'):
+            artifacts.retain(local, 'Second bulk exemption')
+        self.write(local/'case/second', 4096)
+        artifacts.retain(local/'case', 'Failed replay')
+        with self.assertRaisesRegex(ValueError, 'batch budget'):
+            scratch.check()
+        self.assertTrue(new.exists() and old.exists())
+
+    def test_local_growth_cannot_hide_behind_the_shared_image_store(self):
+        self.enterContext(patch.object(artifacts, 'LARGE', 4096))
+        obj = self.write('.harmattan-images/pack')
+        run = self.root/'local'/'task'/'try1'
+        run.mkdir(parents=True)
+        (run/'hardware.gz').hardlink_to(obj)
+        self.assertEqual(set(artifacts.inventory()), {'local/task/try1'})
+        with self.assertRaisesRegex(ValueError, 'local/task'):
+            scratch.check()
+        artifacts.retain(run, 'Hardware run')
+        scratch.check()
+        (self.base/'task').mkdir()
+        (self.base/'task'/'hardware.gz').hardlink_to(obj)
+        self.assertEqual(artifacts.used(artifacts.inventory()), obj.stat().st_blocks*512)
+        self.write(run/'new/child')
+        with self.assertRaisesRegex(ValueError, 'local/task'):
+            scratch.check()
+
+    def test_admission_combines_both_roots_and_parallel_attempts_of_one_task(self):
+        local = self.root/'local'
+        self.write(local/'task/history')
+        artifacts.retain(local, 'Retain failure evidence', limit_gib=16)
+        with resources.reserve_space(self.base/'another', 10):
+            with self.assertRaisesRegex(ValueError, 'artifacts budget'):
+                resources.check_space(local/'task/next', 6)
+        with resources.reserve_space(local/'task/first', 10, retained=8) as env:
+            with patch.dict(os.environ, env):
+                resources.check_space(local/'task/first/nested', 8)
+            resources.check_space(local/'different/next', 4)
+            with self.assertRaisesRegex(ValueError, 'batch budget'):
+                resources.check_space(local/'task/retry', 4)
+            resources.check_space(local/'task/retry', 3)
+        with self.assertRaisesRegex(ValueError, 'artifacts budget'):
+            with resources.reserve_space(self.root/'outside', 16, store=local/'store'):
+                self.fail('external image store bypassed quota')
+        self.assertFalse((local/'task/first').exists())
 
     def test_active_scratch_exemption_requires_a_real_lease(self):
         self.base.mkdir()
@@ -120,8 +181,35 @@ class Storage(unittest.TestCase):
         with patch.object(artifacts, 'GIB', 8192), self.assertRaisesRegex(ValueError, 'artifacts budget'):
             scratch.check()
 
+    def test_only_a_prepaid_serial_child_can_skip_scanning_unrelated_history(self):
+        batch = self.root/'local/task/runs'
+        with resources.reserve_space(batch, 6, retained=4) as env, patch.dict(os.environ, env):
+            self.write(batch/'first/boot.img')
+            with patch.object(artifacts, 'inventory', wraps=artifacts.inventory) as scan:
+                resources.check_space(batch/'second', 1)
+                self.assertEqual(scan.call_count, 1)
+                self.assertEqual(scan.call_args.kwargs['base'], batch)
+                resources.check_space(batch/'large', 4)
+                self.assertNotIn('base', scan.call_args.kwargs)
+            self.disk.free = (resources.RESERVE+4) << 30
+            with self.assertRaisesRegex(ValueError, 'low space'):
+                resources.check_space(batch/'second', 1)
+            self.disk.free = 64 << 30
+            artifacts.retain(self.write('separate/boot.img').parent, 'New cap', limit_gib=3)
+            with self.assertRaisesRegex(ValueError, 'artifacts budget'):
+                resources.check_space(batch/'second', 1)
+
+    def test_overrun_stops_next_build_before_another_ticket_and_keeps_the_failure(self):
+        batch = self.root/'local/task/runs'
+        with resources.reserve_space(batch, 1, retained=4096/resources.GIB) as env, patch.dict(os.environ, env):
+            old = self.write(batch/'first/boot.img')
+            with self.assertRaisesRegex(ValueError, 'batch retention'):
+                resources.check_space(batch/'second', 0.5)
+            self.assertTrue(old.exists())
+            self.assertFalse((batch/'second').exists())
+
     def test_nested_supervisors_and_concurrent_siblings_share_only_the_covered_estimate(self):
-        self.disk.free = 4 << 30
+        self.disk.free = (resources.RESERVE+3) << 30
         out = self.base/'batch'
         with resources.reserve_space(out, 3) as env, patch.dict(os.environ, env):
             with resources.reserve_space(out/'one', 1, out/'cache', 1):
@@ -142,13 +230,13 @@ class Storage(unittest.TestCase):
         capacity = 2 - old/resources.GIB
         with resources.reserve_space(out, capacity) as env, patch.dict(os.environ, env):
             current = self.write('new/first/result')
-            self.disk.free = 3*resources.GIB - old - current.stat().st_blocks*512
+            self.disk.free = (resources.RESERVE+2)*resources.GIB - old - current.stat().st_blocks*512
             resources.check_space(out/'second', 1)
             with self.assertRaisesRegex(ValueError, 'low space'):
                 resources.check_space(self.base/'outside', 0.01)
 
     def test_supervised_desktop_reuses_reserved_bytes_on_a_tight_external_volume(self):
-        self.disk.free = 7 << 30
+        self.disk.free = (resources.RESERVE+6) << 30
         out = self.root/'extracted'/'desktop'
         with resources.reserve_space(out, 6) as env, patch.dict(os.environ, env):
             out.mkdir(parents=True)
@@ -180,7 +268,7 @@ class Storage(unittest.TestCase):
             device = 2 if path == cache else 1
             return SimpleNamespace(stat=lambda: SimpleNamespace(st_dev=device))
 
-        self.disk.free = 3 << 30
+        self.disk.free = (resources.RESERVE+2) << 30
         with patch.object(resources, 'volume', side_effect=mock_volume), resources.reserve_space(out, 1, cache, 2):
             resources.check_space(self.root/'other', 1)
             with self.assertRaisesRegex(ValueError, 'low space for cache'):
@@ -197,7 +285,7 @@ with host_resources.reserve_space(root/'worker', 0.25):
     sys.stdin.readline()
     os._exit(9)
 """
-        self.disk.free = int(1.5*resources.GIB)
+        self.disk.free = int((resources.RESERVE+0.5)*resources.GIB)
         with subprocess.Popen([sys.executable, '-B', '-c', code, str(self.root)], cwd=ROOT,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as worker:
             self.assertEqual(worker.stdout.readline().strip(), 'ready')

@@ -67,7 +67,9 @@ To enforce cleanup and the staged source check on every commit in this checkout,
 
 ### Record retained builds
 
-The read-only `scratch.py check` and Git index check also inspect `artifacts/`, including fixed paths created by older scripts. They reject a total over the checkout limit (32 GiB initially) or at least 64 MiB of unregistered growth under any one top-level entry. The scan counts allocated file blocks once per inode, skips symbolic links and excludes live registered scratch directories. Filesystem clones can share blocks, so the estimate can exceed physical usage.
+The read-only `scratch.py check` and Git index check inspect both `artifacts/` and `local/`, including fixed paths created by older scripts. They reject a combined total over the checkout limit (32 GiB initially) or at least 64 MiB of unregistered growth under any one top-level entry. The scan counts allocated file blocks once per inode, skips symbolic links and excludes live registered scratch directories. Filesystem clones can share blocks, so the estimate can exceed physical usage.
+
+Keep all attempts for one task under the same top-level directory, such as `local/BATCH/`. Its cumulative limit is 12 GiB including retries and failures. Registration never resets the budget. The shared image store counts towards the combined total. The scanner visits stores last so hard-linked files count once across both roots. Admission also includes concurrent reservations. The usage report lists batches at 80% or more.
 
 Inspect the reported entries and follow the [retention rules](../ports/fajita/README.md#validation-levels-and-evidence-reuse). Replace `BATCH` with the reviewed directory and give the reason for keeping its current contents. An image receipt alone does not explain why a build should be retained.
 
@@ -77,7 +79,7 @@ python3.12 -B scripts/scratch.py retain artifacts/BATCH --reason "Keep the paire
 python3.12 -B scripts/scratch.py check
 ```
 
-When migrating an existing checkout, review `usage` first. Only the initial inventory accepts `retain artifacts --reason TEXT`. Later registrations cover individual entries. The private `.harmattan-storage/` catalog records directory identity, allocated bytes and the reason. New subdirectories and additional bytes in old directories count again. To set a fixed local limit, add `--limit-gib N` to a reviewed registration. Registration alone leaves the limit unchanged. Neither the gate nor `clean` deletes retained artifacts.
+When migrating an existing checkout, review `usage` first. Only the initial inventory of each root accepts `retain artifacts --reason TEXT` or `retain local --reason TEXT`. A checkout with an older catalog keeps its existing reasons. Review and register `local` once before any new local batch. The initial snapshot freezes oversized historical batches at their current size. Later registrations cover individual entries. The private `.harmattan-storage/` catalog records directory identity, allocated bytes and the reason. New subdirectories and additional bytes in old directories count again. To set a fixed local limit, add `--limit-gib N` to a reviewed registration. Registration alone leaves the limit unchanged. Neither the gate nor `clean` deletes retained artifacts.
 
 ## Reproduce the public checks
 

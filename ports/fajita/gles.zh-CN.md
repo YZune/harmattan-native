@@ -189,8 +189,10 @@ AppGL 会注入工作进程故障，Feedback 需要额外硬件输入，密度�
 ```sh
 python3.12 -B "$P/acceptance.py" plan --stage full --out "$BATCH"
 python3.12 -B "$P/acceptance.py" run --stage full --out "$BATCH" -- sh -e "$DRIVER"
-python3.12 -B scripts/scratch.py check
+python3.12 -B scripts/scratch.py usage
 ```
+
+每轮为镜像和采集记录预留 384 MiB，另计一次构建的 512 MiB 和缓存预算，卷上还要留出 8 GiB。完整 23 轮的证据预算为 8.625 GiB。`artifacts/` 或 `local/` 同一一级任务目录下的重试也累计计入 12 GiB 上限。串行子任务可使用管理器已预约的额度。脚本退出后，管理器核算实际留存量。超出计划时在 `exit.json` 记录超额情况，保留证据并报告失败。复核结果、登记留存理由后执行 `scripts/scratch.py check`。
 
 管理器只执行一次脚本。脚本读取 `$HARMATTAN_BATCH/plan.json`，把每份新建的 `RUN`、配对配置和日志放在 `$HARMATTAN_BATCH` 下。使用缓存分块压缩的具名回放传入 `--build-cache "$HARMATTAN_CACHE"`。一次性文件放入 `$HARMATTAN_SCRATCH`。发生失败或手机状态异常时停止。管理器本身不会请求或重试启动。缺少 `exit.json` 表示批次未完整结束。脚本退出码不能单独证明验收通过。
 
@@ -200,7 +202,7 @@ python3.12 -B scripts/scratch.py check
 
 ### 复用镜像并限制缓存容量
 
-所有留存的 6T 构建都使用私有 SHA-256 镜像库，包括普通桌面、无线电诊断、具名回放、常驻演练、生成的独立启动候选和使用 `--run-id` 的离线副本。`artifacts/` 下的不同批次共用 `artifacts/.harmattan-images/`。其他位置默认使用输出目录旁的 `.harmattan-images/`，快速入门使用工作目录下的同名库。用 `--image-store DIR` 指定同一卷上的私有库时，恢复命令也要加上 `--store DIR`。将各轮的 `image-set.json`、对象库及独立备份和证据一起保留。核对批次后[登记留存理由](../../docs/development.zh-CN.md#登记构建留存理由)。
+所有留存的 6T 构建都使用私有 SHA-256 镜像库，包括普通桌面、无线电诊断、具名回放、常驻演练、生成的独立启动候选和使用 `--run-id` 的离线副本。同卷的 `artifacts/` 和 `local/` 共用 `artifacts/.harmattan-images/`。若 `local/` 位于另一个卷，使用 `local/.harmattan-images/`。恢复时仍会查找原先的分批镜像库。其他位置默认使用输出目录旁的 `.harmattan-images/`，快速入门使用工作目录下的同名库。用 `--image-store DIR` 指定同一卷上的私有库时，恢复命令也要加上 `--store DIR`。将各轮的 `image-set.json`、对象库及独立备份和证据一起保留。核对批次后[登记留存理由](../../docs/development.zh-CN.md#登记构建留存理由)。
 
 构建器先核对新生成的内容，再复用已封存的启动镜像或硬件包。运行目录中的文件使用只读硬链接，禁止修改权限或原地编辑。单独移除运行目录仍会保留库内对象。配对资料、密钥文件、采集记录和真实分区备份独立于镜像库。受管临时会话中的构建共用单独的临时库，随会话一并回收。`--compare-with` 冷重建跳过两种对象库。匹配时可使用独立克隆，并与新数据逐字节核对。差异副本保留供排查。
 
