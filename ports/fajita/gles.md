@@ -113,7 +113,7 @@ The [card snapshot test](tests/card_wire.c) needs System V shared memory. A host
 
 Use the same case name for the build and paired commands below. Each command here prints a checklist without touching the device.
 
-The 22 runs include eight offline configured Upstart runs. Use `motion`, `interaction`, `settings`, four consecutive `desktop` runs and `apps` in checklist order. Supply the verified Bluetooth bundle as for the offline desktop and pin `"upstart": "networks"` in the private profile. Keep radios off. Require the original jobs, both buses, service owners, launcher release, `INIT_DONE` and clean shutdown in addition to all existing gesture, timing and pixel checks. Record the remaining 14 runs as diagnostics. Run Power separately. An offline recheck of a previous launcher cannot qualify the new chain. The bridge, outer watchdog and paired receiver reserve an additional 30 seconds for startup on these cases, or 45 seconds for Settings. Settings also waits for the original launcher to dispatch the last standby request. Its first tap follows 8,650 ms into the script and the image is still due at 11,300 ms. The 150-second script setting, Home watchdog, gesture intervals and frame thresholds are unchanged.
+The 22 runs include eight offline configured Upstart runs. The current order is `motion`, `interaction`, `settings`, `apps`, then four consecutive `desktop` runs. Supply the verified Bluetooth bundle as for the offline desktop and pin `"upstart": "networks"` in the private profile. Keep radios off. Require the original jobs, both buses, service owners, launcher release, `INIT_DONE` and clean shutdown in addition to all existing gesture, timing and pixel checks. Record the remaining 14 runs as diagnostics. Run Power separately. An offline recheck of a previous launcher cannot qualify the new chain. The bridge, outer watchdog and paired receiver reserve an additional 30 seconds for startup on these cases, or 45 seconds for Settings. Settings also waits for the original launcher to dispatch the last standby request. Its first tap follows 8,650 ms into the script and the image is still due at 11,300 ms. The 150-second script setting, Home watchdog, gesture intervals and frame thresholds are unchanged.
 
 For Motion, Desktop and Apps, exclude only whole seconds observed between panel Home and `INIT_DONE` from the 60-second first clock sample budget. Cap that wait at 30 seconds. Require the two launcher samples to be 90–150 seconds apart and their interval to match the device trace to within one second. Check the clock pixels in both images. Check the first input and readback timestamps against the guest’s `INIT_DONE`. The original launcher starts two network applications and five standby apps. Motion reuses Contacts and cold-starts Calculator and Clock.
 
@@ -126,14 +126,15 @@ python3.12 -B ports/fajita/check_gles.py --plan-739 core
 python3.12 -B ports/fajita/check_gles.py --plan-739
 ```
 
-| Through | Cases in order | Cumulative RAM boots |
+| Plan | Cases in order | RAM boots |
 | --- | --- | ---: |
+| `targeted` | Affected consumers from `--impact` and named cases from `--cases` | As selected |
 | `quick` | AppGL, Motion | 2 |
 | `graphics` | Add Raster and Retina | 4 |
 | `core` | Only the configured RAM runs in checklist order | 8 |
 | `full` (default) | Finish all 25 diagnostic topics and seven complete replays, including four consecutive Desktop runs | 22 |
 
-For development, stop at the first stage that answers the question. For a shared change, freeze the candidate and run the full list once, followed by [Power](#separate-power-rehearsal). The first two stages are prefixes of that list. Keep each image, profile, one-use request and capture separate. While one run is on the phone, build and check the next image in a fresh directory. Stop on failure. If the runtime, inputs, capture or scenario change, rerun affected cases under the [validation rules](README.md#validation-levels-and-evidence-reuse). A development comparison never replaces AppGL.
+Use [targeted acceptance](#targeted-acceptance) during incremental porting. Select a single plan. `quick` and `graphics` are prefixes of the full checklist. At the milestone, freeze the candidate and run the full list once with a separate [Power rehearsal](#separate-power-rehearsal). Version 2 brings Apps, Wallpaper and History forward to runs 11–13 so their failures surface before Desktop 14–17. The reviewer keeps the original order for unversioned archives, including the 31 December result below. Keep each image, profile, one-use request and capture separate. While one run is on the phone, build and check the next image in a fresh directory. Stop on failure. If the runtime, inputs, capture or scenario change, rerun affected cases under the [validation rules](README.md#validation-levels-and-evidence-reuse). A development comparison never replaces AppGL.
 
 The five [fixed groups](probe_groups.py) in the full list share initial Home, unlock and pan observations. They retain separate frame, process and transition checks for each topic.
 
@@ -207,9 +208,48 @@ The first two groups were measured at `e4d23c8` against individual runs at `d6d1
 
 The two groups captured 32 images. All 51 original observations mapped to the expected foreground client and lock state. The groups shared 20 repeated startup observations and one Calculator launch image, and added two Home confirmations. Sync, Share, Transfer and all three Calculator states matched the individual captures pixel for pixel below the status bar. Tests compare the input sequence, coordinates and relative timing against the [individual scripts](probe_steps.h).
 
+## Targeted acceptance
+
+Use the [impact rules](README.md#commits-and-milestones-for-incremental-pr13-porting) to choose original clients. During development, start with one to three cases that can expose the change. Add all affected consumers, lifecycle, recovery and hardware checks before signing off that scope. The following commands only list cases. An explicit `--out` also checks available space for a new private batch.
+
+```sh
+python3.12 -B ports/fajita/check_gles.py --plan-739 targeted --impact phone
+python3.12 -B ports/fajita/acceptance.py plan --stage targeted --cases desktop interaction apps
+python3.12 -B ports/fajita/acceptance.py plan --stage targeted --impact tracker --cases history --out "$BATCH"
+```
+
+[Impact suggestions](replay_plan.py) are starting points. `session` selects Desktop, Interaction and Apps. `phone` selects Desktop, History and Navigation/Comms. Combine names after `--impact` and add explicit names after `--cases`. The planner keeps the first occurrence of each case, with suggestions first. A group and an individual cold start are different cases. Use the separate [Power](#separate-power-rehearsal), [camera](desktop.md) and [read-only media](pr13-layer.md) procedures for their special packages.
+
+Read `runs`, `sessions` and `topics` together. Check that a shared service has a consumer in configured RAM. A topic list cannot show who requested activation or whether a client recovered. `estimated_device_seconds` uses the 31 December paired return times and excludes builds, host checks and extra runs. It is null for any unmeasured case. Estimates never set timeouts.
+
+### Run on the paired 6T
+
+The [foreground driver](replay_driver.py) reads the frozen plan from [acceptance.py](acceptance.py). Follow the [physical device precautions](README.md#physical-device-precautions) and use the [verified build inputs](#build-one-739-ram-image). Set `P=ports/fajita`, `BATCH` to a new private directory and `FASTBOOT` to the executable path. Set `PHONE` to a private JSON file with exactly the independently verified `model`, `serial_sha256`, `panel_usb_id` and `ab` fields. Keep it out of Git.
+
+**The following command requests temporary offline boots.** The Tracker example runs Desktop, Apps, Search and History in order. For a milestone replace the entire selection with `--stage full` in both plan and run. The driver verifies each build, pins the image and payload in a fresh profile, checks the phone and makes one request. Once the request is recorded, one worker prepares at most the next image and checks the current one with `--compare-with`. Both the paired return and the offline work must succeed before the next preflight. Stop on failure and keep all evidence.
+
+```sh
+python3.12 -B "$P/acceptance.py" run --stage targeted --impact tracker --cases history --out "$BATCH" -- \
+  python3.12 -B "$P/replay_driver.py" --paired-offline --phone "$PHONE" --fastboot "$FASTBOOT" \
+  --linux-739 "$D/k739/bundle" --rootfs "$ROOTFS" --packages "$D/packages" --hardware "$D/hw-cache" \
+  --power-context "$D/headers" --touch-context "$D/headers" \
+  --mcompositor "$D/mesa/install/usr" --xorg-inputs "$DUMMY_INPUTS"
+```
+
+Review the original directory offline, even if the driver stopped. Use a fresh output filename for each review.
+
+```sh
+python3.12 -B "$P/acceptance.py" review --stage targeted --out "$BATCH" --rootfs "$ROOTFS" > "$BATCH/review.json"
+python3.12 -B "$P/acceptance.py" review --out "$BATCH" --rootfs "$ROOTFS" --only 01-desktop > "$BATCH/desktop-recheck.json"
+```
+
+- `review` reads the recorded selection. Repeat the selectors to require the same ordered cases. New exit receipts bind the original plan digest. Compare actual images, inputs, capture logic and scenarios before reusing any result. The native source digest includes the AppGL, EGLImage and audio test clients. It cannot establish binary identity alone.
+- `prepared` marks a recorded build without a ticket or capture. `incomplete` means a spent ticket or request lacks a return. `failed` includes verification errors. Missing runs remain `untested`. Only a clean driver exit and every selected run passing can yield `replays_complete`.
+- `--only` accepts one or more exact run names. It rechecks just those archives and returns success for `recheck_complete` alone, even when the original batch stopped. It never gives batch credit. Only a complete `full` review can set `full_matrix_complete`. L4 also requires independent comparisons and all affected checks. Preserve original verdicts and never combine batches.
+
 ## Manage replay storage
 
-Run [acceptance.py](acceptance.py) in the foreground from a Git checkout. Both `run` and `review` use Git to list tracked files and untracked sources for the candidate fingerprint. Set `BATCH` to a new private directory and `DRIVER` to your local script. Both commands check space for every planned run, one build at a time. The full plan includes the four consecutive Desktop boots and separate Power rehearsal. Choose `quick`, `graphics`, `core` or `power` for a smaller scope. Include extra retained runs with `--extra N`.
+Run [acceptance.py](acceptance.py) in the foreground from a Git checkout. Both `run` and `review` use Git to fingerprint the working sources, including untracked files. Use the [paired driver](#run-on-the-paired-6t) above or set `DRIVER` to a local script that reads the recorded plan. Always use a fresh private `BATCH`. Use `plan --out` to check space in advance. `run` reserves space for the batch, one build at a time. For a milestone, select `full` once, including four consecutive Desktop boots and the separate Power rehearsal. Smaller scopes include [targeted](#targeted-acceptance), `quick`, `graphics`, `core` and `power`. Budget extra retained runs with `--extra N`.
 
 ```sh
 python3.12 -B "$P/acceptance.py" plan --stage full --out "$BATCH"

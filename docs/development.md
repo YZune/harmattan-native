@@ -118,10 +118,15 @@ To publish after merging, choose **Deploy from a branch** in [GitHub Pages setti
 
 ```sh
 python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_drive.py' -v
-python3.12 -B ports/fajita/check_gles.py --plan-739
+python3.12 -B ports/fajita/check_gles.py --plan-739 targeted --impact phone
+python3.12 -B ports/fajita/acceptance.py plan --stage targeted --impact phone
 ```
 
-Replace `test_drive.py` with the relevant [test module](architecture.md#find-the-right-change). The second command lists device checks without contacting a phone. [Extended graphics tests](../ports/fajita/gles.md#edit-and-check) additionally need the `aarch64-unknown-linux-musl` and `armv7-unknown-linux-gnueabihf` Rust targets. Run `python3.14 -B scripts/doctor.py graphics` to check for both target libraries. [X11 stress tests](../ports/fajita/README.md#validation) have separate dependencies.
+Replace `test_drive.py` with the relevant [test module](architecture.md#find-the-right-change). These two plans list suggested checks, startup modes, estimated time and storage without contacting a phone. Choose the [affected paths](pr13-port-plan.md#how-to-validate-each-change) and use [offline review](../ports/fajita/gles.md#targeted-acceptance) with `--only` to diagnose a recorded run before another boot.
+
+During a milestone batch keep the candidate unchanged. You can use a separate Git worktree for the next dependency audit or test design. Check the frozen files, local edits, tools and inputs explicitly. A fresh checkout omits uncommitted changes. Share the storage budget across worktrees, keep one foreground device session and serialize builds on constrained hosts. Without isolation, limit other work to reading the frozen sources.
+
+[Extended graphics tests](../ports/fajita/gles.md#edit-and-check) additionally need the `aarch64-unknown-linux-musl` and `armv7-unknown-linux-gnueabihf` Rust targets. Run `python3.14 -B scripts/doctor.py graphics` to check for both target libraries. [X11 stress tests](../ports/fajita/README.md#validation) have separate dependencies.
 
 ### Linux USB selection fixture
 

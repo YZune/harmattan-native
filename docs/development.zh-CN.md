@@ -118,10 +118,15 @@ python3.14 -B scripts/check-public-tree.py --index
 
 ```sh
 python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_drive.py' -v
-python3.12 -B ports/fajita/check_gles.py --plan-739
+python3.12 -B ports/fajita/check_gles.py --plan-739 targeted --impact phone
+python3.12 -B ports/fajita/acceptance.py plan --stage targeted --impact phone
 ```
 
-将 `test_drive.py` 换为相关的[测试模块](architecture.zh-CN.md#如何定位修改点)。第二条命令仅列出真机检查计划，不接触手机。[扩展图形测试](../ports/fajita/gles.zh-CN.md#日常修改与检查)另需 Rust 的 `aarch64-unknown-linux-musl` 和 `armv7-unknown-linux-gnueabihf` 目标库。用 `python3.14 -B scripts/doctor.py graphics` 检查这两个目标库。[X11 压力测试](../ports/fajita/README.zh-CN.md#验证)另有依赖。
+将 `test_drive.py` 换为相关的[测试模块](architecture.zh-CN.md#如何定位修改点)。后两条命令只列出建议场景、启动方式、预计用时和空间预算，不接触手机。按[影响范围](pr13-port-plan.zh-CN.md#每次改动如何验收)补齐检查。定位失败时，先用 `--only` [离线复核](../ports/fajita/gles.zh-CN.md#专项验收)对应轮次，再决定是否需要重新启动。
+
+里程碑验收期间保持候选不变。可在另一棵 Git 工作树中继续下一项的依赖审计或测试设计。单独核对冻结的文件、本地修改、工具和输入，新检出的工作树不包含未提交变更。两处共享存储预算，手机只留一个前台会话，资源紧张时串行构建。无法隔离时只做不修改冻结源码的阅读工作。
+
+[扩展图形测试](../ports/fajita/gles.zh-CN.md#日常修改与检查)另需 Rust 的 `aarch64-unknown-linux-musl` 和 `armv7-unknown-linux-gnueabihf` 目标库。用 `python3.14 -B scripts/doctor.py graphics` 检查这两个目标库。[X11 压力测试](../ports/fajita/README.zh-CN.md#验证)另有依赖。
 
 ### Linux USB 串口选择样例
 

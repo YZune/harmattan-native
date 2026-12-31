@@ -132,6 +132,19 @@ class CheckGles(unittest.TestCase):
         cases = [k for k in retail_ui.REPLAY_739 if k not in probe_groups.GROUPS and k not in separate]
         self.assertCountEqual(topics, cases + ['desktop'] * 3)
 
+    def test_targeted_preview_uses_the_batch_selection_without_running(self):
+        with redirect_stdout(io.StringIO()) as out:
+            checks.main(['--plan-739', 'targeted', '--impact', 'mapper', '--cases', 'history'])
+        self.assertEqual(re.findall(r'--replay-739 (\w+)', out.getvalue()), ['desktop', 'apps', 'history'])
+        self.assertIn('618 s', out.getvalue())
+        self.assertIn('L4 pending', out.getvalue())
+        with redirect_stderr(io.StringIO()):
+            for args in (['--cases', 'motion'], ['--plan-739', 'targeted'],
+                         ['--plan-739', 'full', '--impact', 'player']):
+                with self.assertRaises(SystemExit):
+                    checks.main(args)
+        self.run_process.assert_not_called()
+
     def test_development_plans_are_prefixes(self):
         full = checks.replay_cases()
         self.assertEqual(full[:4], ('appgl', 'motion', 'raster', 'retina'))

@@ -28,6 +28,8 @@ python3.12 -B scripts/check-public-tree.py --index
 - 列出[验证级别](ports/fajita/README.zh-CN.md#分级验证与证据复用)、主机和工具版本、执行命令、失败、跳过项及待验范围。区分主机测试、归档复验、新的配对真机测试和人工体验。没有硬件时直接注明。维护者评审补丁后，在合入前完成要求的真机检查。不得降低验收阈值。
 - 引入外部代码时注明来源和适用许可。只提交有权按相应文件许可贡献的内容。遵循[分发范围](LEGAL.zh-CN.md)和[私下报告流程](SECURITY.zh-CN.md)。工具生成的代码与手写代码都要认真审阅。
 
+[6T 的 PR1.3 减法式适配](docs/pr13-port-plan.zh-CN.md#每次改动如何验收)允许受影响的专项通过后先提交。记录本次覆盖范围和里程碑 L4 待验项，评审和合入要求保持不变。
+
 ## 从提案到合入
 
 1. 认领[路线图任务](ROADMAP.zh-CN.md)时，先按编号搜索已有讨论，回复说明计划。还没有讨论时，可填写[提案表单](https://github.com/YZune/harmattan-native/issues/new?template=proposal.yml)。附上相关工作链接，便于评审者协调有重叠的改动。
