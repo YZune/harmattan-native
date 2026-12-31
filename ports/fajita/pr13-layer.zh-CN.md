@@ -10,15 +10,49 @@
 
 Rust 分页加载器（`retail_layer/lib.rs`）支持任意 `1..=1024` 个 4 MiB 页。启用 `--pr13-overlay`（需 `build_linux739.py --overlay` 导出的 `overlay.ko`，或通过 `--overlay-module PATH` 指定）后，`load-pack` 将只读 loop ext4 挂载到 `/run/pr13/lower`，将板级覆盖层 `/pr13-board`（含转换后的 D-Bus 策略、`aegis-exec`/`aegis-session` 垫片及由 `/etc/pr13.whiteouts` 生成的字符设备 `0/0` whiteout）作为上层只读 lowerdir，再叠挂有界 512 MiB 易失 tmpfs upperdir 到 `/run/pr13/merged`，逐项校验所有屏蔽路径均返回 `ENOENT` 且 `defaults.list` 可读，并输出 `PR13 overlay=1 pages=... whiteouts=... merged=1 ...`。`up_child()` 中原版 `/sbin/init --verbose` 通过 `chroot` 进入 `/run/pr13/merged`。
 
-离线 D-Bus 适配保留原版激活目录、系统总线账户（`messagebus`）、认证与启动助手。原版 77 个配置中有 37 个需要转换 Aegis 规则。保留原有拒绝规则，仅按实际调用方的 Unix 身份授权已适配的例外。两份主配置均有调整，最后加载两份强制本地策略。账户适配保留全部 39 个用户和 67 个组，锁定密码登录，只把桌面用户和 PulseAudio 的身份映射到板级 ID。静态核对无法证明实际获得总线名称的是哪个进程。
+离线 D-Bus 适配保留原版激活目录、系统总线账户（`messagebus`）和认证方式。原版 77 个配置中有 43 个策略文件需要转换 Aegis 规则或调整 Unix 身份。保留原有拒绝规则，仅按实际调用方的 Unix 身份授权已适配的例外。计入两份主配置和最后加载的两份强制本地策略，93 个投影文件中有 47 个与 D-Bus 有关。账户适配保留全部 39 个用户和 67 个组，锁定密码登录，只把桌面用户和 PulseAudio 的身份映射到板级 ID。
 
-**2027 年 1 月 1 日配对 RAM 挂载。** 使用整合中的开发镜像（源码指纹 `d458137533ec`），手机用 38,027 毫秒将 345 页原版文件系统只读挂载，在合并根逐项核实了全部 80 个登记的屏蔽路径。两条总线均有应答。随后 ContextKit、GConf 写入和显示交接失败，没有桌面帧。设备已返回 fastboot，A/B 状态不变。此处只确认传输和挂载，L4 待验。
+### 2027 年 1 月 1 日配对离线 RAM 检查
+
+**第十六版（`11204a557f70`）首次同时核实了提前采集的等待记录、连续的启动 PCM 和反馈唤醒模块归属。** 工作进程在 84,271 毫秒记下等待，早于原定的 91,404 毫秒截止时间。首次排空 PCM 缓冲区时记录到 104,448 帧，`gaps=0 interrupted=0`。`FeedbackWakeup` 插件由受监督的 `meegofeedbackd` 进程加载，UID 和 GID 均为 1000。未请求振动。
+
+第十四版写入等待记录比截止晚 2,580 毫秒。第十五版（`44ba43b3971d`）在较早一次轮询中记录了等待，首次报告 `MODE desktop=ready`。第十五、十六版的 120 秒普通离线面板会话都以状态码 0 结束，分别记录到 223 和 221 次更新。原版 `mcompositor` 加载了 Nokia Swipe。首次使用和离线 HAL 检查通过。ICD2 在断开状态下持有四个名称。BlueZ 无适配器，未开启无线。
+
+两次会话的[定向审计](audit_pr13.py)均核实了 36 个受监督进程在内外 PID 命名空间中的身份和两条总线各 14 个名称的归属。每次均有 9 份清单，每份 92 项任务。最终快照中 68 项为 `start/running`，其中 45 项有主进程 PID。会话与最终快照中均有主进程的 39 项任务均未更换 PID。关机后所有任务均为 `stop/waiting`，会话已清理，Mapper 和 TrackerStore 均已退出。
+
+**验收仍待完成。** [合成器检查](compositor.py)要求观测到至少 10 次缓冲区交换。第十五版最后一次采样为 `swaps=10`，第十六版为 `swaps=3`。第十六版的观测值未达到门槛，无法据此推定整个会话的帧数。第十五版音频计量为 `interrupted=1`，也未记录反馈唤醒模块映射。
+
+冻结的 `verify.py --capture` 因缺少旧板级任务的 `CELL` 记录而拒绝了两份报告。另行[核对播放器](startup_audio.py)也发现三项未满足旧判据。退出用时分别为 26,131 和 26,077 毫秒，超过 17,500 毫秒上限。两版均记录了六个纹理，旧判据要求三个。两版的 `MPI stop` 均记录在转入 `NULL` 之后，旧判据要求在转换前。
+
+Tracker 停止任务的退出码、`boot-complete` 和启动信号来源仍未核实。光照为 0 勒克斯时，光线探针缺少 Qt 时间戳，以状态码 7 退出。[普通离线面板](verify.py)要求 `frames.json` 为空。未保留截图，未记录手动触摸。屏幕可见性、听感、在线网络和 L4 均未验证。
+
+16 个版本均只读挂载 345 页原版文件系统，核实了 80 个屏蔽路径，返回后 A/B 状态未变。全部 130 份列表均与任务清单一致。前 14 版均未通过定向会话审计。
+
+#### 之前的定位结果和保留的板级改动
+
+| 项目 | 按测试顺序排列的源码指纹 | 实测依据 |
+| --- | --- | --- |
+| GConf | `d458137533ec`、`3d10b89381be`、`ecf5bb61b296` | 写入失败，原版 BusyBox 也不支持尝试使用的 `stat -c`。板级在 RAM 内将已有的五个数据库节点交给会话用户后，中文和区域设置写入成功，日期和拼音设置回读正确。 |
+| SystemInfo | `ecf5bb61b296`、`91b045d892e5` | `GetConfigValue` 报错 `Spawn.PermissionsInvalid`。[分派器](../../core/pr13/exclusions.py)仅以会话用户身份运行原版 `com.nokia.SystemInfo`，其余请求交给原版助手。服务声明和方法调用规则未变。机型和 ContextKit 电量检查通过。 |
+| CSD | `c727de378ac3`、`3cf6a740820b`、`8388c5d7892e` | CSD 已写入 PID，但未持有 SIM 总线名称。`dbus_connection_unregister_object_path` 断言与内核缺少 `AF_PHONET` 时 GPRS 初始化失败的路径吻合。仅将 `/etc/default/csd-gprs` 的 `ENABLE` 改为 0，保留其他插件默认设置，SIM 名称归属检查通过。 |
+| MCE | `8388c5d7892e`、`7b9c19331cd0` | 无线状态回读为 0。板级应用离线默认配置，并在 RAM 内将空的 `/var/lib/mce` 交给原版插件。状态文件交由原版插件自行创建。仅总开关开启，回读为 1。 |
+| TouchSense | `4a75c7fc6deb`、`ca78900296c0` | 缺少 `/component/product` 键导致 FIFO 未能创建。[原版任务](../../core/pr13/overlay_jobs.py)改为核对已有的 RM-696 参数链接。FIFO 和反馈后端名称归属检查通过，未请求振动。 |
+| 播放器 | `efceb114f9b5`、`03dc9012d8f8` | 对资源回调，[OHM 例外](../../core/pr13/exclusions.py)仅允许 `user` 对 `/org/maemo/resource/client0` 调用 `org.maemo.resource.client.grant`。播放器加载了 XImage、Xvid、MP3 和 PulseAudio 模块，播放到流末尾。FIFO 读取进程加载了原版 libc。 |
+| ICD2 | `41e532685277`、`14c84e93e1b2` | [此次权限调整](../../core/pr13/exclusions.py)仅将 `org.freedesktop.NetworkManager` 的持有权限从 root 转给插件用户。第十四版首次确认同一进程同时持有此名称及 `com.nokia.icd`、`com.nokia.icd2`、`com.nokia.icd2.context`，会话总线无重名。 |
+
+### 构建离线面板镜像
 
 ```sh
 python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/retail-trimmed.z"
 ```
 
-## 结论与边界
+按[6T 离线构建说明](README.zh-CN.md#离线构建)准备配对面板镜像，附加 `--offline --pr13-layer "$PRIVATE/retail-trimmed.z" --pr13-overlay`。用锁定的内核和 `--bluetooth --overlay` 构建，单独锁定原内核包旁的额外模块。此路径仅用于已配置的离线 RAM，不给无线硬件或控制器上电。每次使用新的构建目录和一次性配对配置。
+
+原版 init 直接读取合并后的 `/etc/init`。镜像不生成合成的 `etc/board-jobs` 任务树，也不打包按动作选取的文件集。原版 147 项任务中，[登记表](../../core/pr13/exclusions.py)排除 55 项。保留的 92 项中，52 项逐字节保留，40 项有[登记改动](../../core/pr13/overlay_jobs.py)。单独的 `/etc/init.conf` 保留所有未屏蔽路径的强制检查。硬件访问沿用已有的 6T 适配组件，仅绑定指定运行目录和经过核验的板级文件。
+
+会话助手核对原版总线任务发布的地址和 PID 后才导出，不模拟 Nokia LSM。电量插件可发布来自 6T 提供方的只读状态，仍屏蔽 N9 充电守护进程。校验时传入锁定的原盘，重新生成板级文件并检查每个目标路径。构建、挂载、进入桌面三项分别记录证据。
+
+## 早期只读实验与边界
 
 2026-12-29，用已配对的 6T 和锁定的 Linux 7.3.9 完成只读承载实验。设备能挂载完整的 4 GiB 零售 ext4，保留原版文件数据、目录、链接、属主、模式、时间戳和扩展属性。现有 6T PID 1、硬件扩展、临时用户目录和原版 mcompositor 桌面继续工作。没有切换系统根目录，没有启动零售 Upstart 或批量启动原版硬件服务。普通桌面不带这个载荷。
 

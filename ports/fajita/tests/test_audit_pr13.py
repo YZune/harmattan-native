@@ -100,6 +100,210 @@ class OverlaySnapshots(unittest.TestCase):
             audit.overlay_job_snapshots(self.block(self.rows))
 
 
+class OverlayJobReceipt(unittest.TestCase):
+    """Offline process and consumer joins with made-up namespace IDs."""
+
+    @classmethod
+    def setUpClass(cls):
+        import bluetooth739
+        import feedback
+        import message_bus
+        import upstart as u
+        from core.pr13 import audio, first_use
+
+        services = u.AUDIO_JOBS | u.FEEDBACK | u.NETWORK_JOBS
+        pid = {n: i for i, n in enumerate(services, 100)}
+        cls.owners = {n: (i+900, i) for n, i in pid.items()}
+        names = sorted(p[len('etc/init/'):-len('.conf')] for p in audit.review_queues()
+                       if p not in exclusions.whiteout_paths())
+        # Init's outer PID intentionally coincides with a different inner PID.
+        data = ['synthetic\n']
+
+        def emit(*lines):
+            data.extend(line+'\n' for line in lines)
+
+        def proc(role, path, module, inner, uid=1000, gid=None):
+            emit(f'PROCESS {role} {path} pid={inner} QtGui=0 {module}=1 emulation=0',
+                 f'OWNER {role} pid={inner} uid={uid} gid={uid if gid is None else gid}')
+
+        def control(phase, *out):
+            data.append(OverlaySnapshots.block(out, phase))
+
+        def snapshot(phase, jobs=(), extra=(), groups=()):
+            emit(f'UP init={phase} outer=101 inner=1 parent=1')
+            states = dict.fromkeys(names, 'stop/waiting')
+            for job in jobs:
+                outer, inner = cls.owners[job]
+                emit(f'UP owner={phase} job={job} outer={outer} inner={inner} parent=101')
+                states[job] = f'start/running, process {inner}'
+            states.update({k: f'start/running, process {p}' for k, p in extra})
+            states.update(dict.fromkeys(groups, 'start/running'))
+            control(phase, *(n+' '+s for n, s in states.items()))
+
+        def reply(label, result):
+            emit('[OK] '+label+' rc=0', str(result))
+
+        modules = audit._overlay_modules()
+        ids = {'SystemBus': (30007, 30015), 'StartupFifo': (0,), 'SoundServer': (1002,)}
+        proc('Upstart', '/run/pr13/merged/sbin/init', 'libnih.so.1', 101, 0)
+        proc('UpstartBus', '/run/pr13/merged/sbin/init', 'libnih-dbus.so.1', 101, 0)
+        snapshot('before')
+        control('level')
+        snapshot('system', ['dbus', 'gconfd'])
+        emit('BUS_SOCKET SystemBus /var/run/dbus/system_bus_socket mode=140777 uid=0 gid=0 peer=100 peer_uid=0 peer_gid=0')
+        control('request')
+        snapshot('buses', ['dbus', 'gconfd', 'xsession/dbus'])
+        emit('BUS_SOCKET SessionBus /tmp/bus mode=140777 uid=1000 gid=1000 peer=102 peer_uid=1000 peer_gid=1000',
+             'SESSION published=102 address=1', 'SESSION_BUS=PASS')
+        emit(*(f'module /modules/{module}.ko loaded' for module in bluetooth739.extra(False)))
+        control('panel')
+        snapshot('x', list(pid)[:4])
+        control('mode')
+        snapshot('dsme', list(pid)[:5])
+        emit('DSME peer=104 uid=1000 gid=1000', 'Heartbeat pid=104')
+        control('samples')
+        snapshot('devices', list(pid)[:11])
+        reply('OHM owner', pid['ohmd'])
+        control('ohm', 'ohmd start/running, process '+str(pid['ohmd']))
+        control('desktop')
+        emit('OHM peer=106 uid=1000 gid=1000', 'OHM forwarded=1')
+        for name, (role, path) in services.items():
+            proc(role, u.OVERLAY_EARLY.get(role, path), modules[role], pid[name], *ids.get(role, ()))
+        for role, job, module in (
+                ('Swipe', 'xsession/mcompositor', 'libnokiaswipeextension.so'),
+                ('XInput', 'xomap', 'mtev.so'), ('KeyboardRaster', 'xsession/meego-im-uiserver', 'libfajita-raster.so'),
+                ('StreamRestore', 'pulseaudio', 'module-stream-restore.so'),
+                ('AudioRouting', 'mce', 'libaudiorouting.so'), ('CellularNetwork', 'csd', 'libcsd-csnet.so'),
+                ('OfflineRadio', 'mce', 'libradiostates.so'), ('LockAngle', u.DEVLOCK, 'libfajita-lock-orientation.so'),
+                ('InternetPolicy', u.ICD, 'libicd_policy_one.so'), ('InternetNetwork', u.ICD, 'libicd_network_wlan.so')):
+            proc(role, services[job][1], module, pid[job], 1002 if job == 'pulseaudio' else 1000)
+        for job, channels in zip(u.GRAPHICS, (3, 2, 0, 1)):
+            emit(f'DESK job={job} pid={pid[job]} group=ui channels={channels}')
+        proc('Startup', '/usr/bin/MProgressIndicator', 'libGLESv2.so', 211)
+        emit('DESK job=xsession/mprogressindicator pid=211 group=default channels=2',
+             f'FIFO reader={pid[u.FIFO]} pipe=1', 'DESK player outer=1211 inner=211 parent=101')
+        control('player', 'xsession/mprogressindicator start/running, process 211')
+        emit(f"X pid=103 Home pid={pid['xsession/mthome']} bridge pid=401",
+             f"WM start={pid['xsession/mcompositor']} renderer=402 hub=403", f'System UI pid={pid[u.SYSUI]}')
+        reply('PR1.3 timed owner', pid[u.TIMED])
+        hal = 'sim=109 ssc=110 phone=110 mce=105 csnet=0 status=ModemNotReady modem=Starting power=None phonet=None radios=1'
+        reply('Offline session', 'HAL phase=session '+hal)
+        reply('Lock plugin', 'HAL plugin=LockUIPlugin interface=1 bound=1')
+        shared = [('xsession', 210), ('xsession/usetimed', 214)]
+        snapshot('session', [n for n in pid if n not in u.NETWORK_JOBS and n != first_use.FEED],
+                 [*shared, (u.PLAYER, 211), (u.LOAD, 212)])
+        reply('DeviceLock owner', pid[u.DEVLOCK])
+        reply('CellUI owner', pid[u.CELL])
+        reply('PR1.3 bus owners', 'BUSES distinct=1')
+        by_role = {role: pid[name] for name, (role, _) in services.items()}
+        system = message_bus.ROUTES['system'] | feedback.ROUTES | {audio.TONES: 'ToneGenerator'}
+        for side, routes in (('system', system), ('session', message_bus.ROUTES['session'])):
+            for name, role in routes.items():
+                if role in by_role:
+                    emit(f'BUS {side} {name} pid={by_role[role]} other=0')
+        emit('XSESSION ready=1 mute=1 imports=0 recover=1 text=7 media=2', 'MODE desktop=ready', 'EXIT bridge=0')
+        reply('Offline final', 'HAL phase=final '+hal)
+        reply('Networks final', f'NETWORK phase=final bluetooth={pid[u.BLUETOOTH]} adapters=0 powered=0 '
+              f'icd={pid[u.ICD]} names=4 other=0 active=0 wlancond=0 context=disconnected')
+        emit('SETUP marker=0', 'SETUP boot desktop=1 tutorial=1 cherry=0 operator=0 launcher=-')
+        proc('Dialogs', '/usr/bin/applauncherd.bin', '/usr/bin/conndlgs', 301)
+        proc('Sync', '/usr/bin/msyncd', 'libQtCore.so.4', 302)
+        proc('Mission', '/usr/lib/telepathy/mission-control-5', 'libmissioncontrol-server', 303)
+        proc('Invoker', '/usr/bin/invoker', u.OVERLAY_FIFO_LIBC, 304)
+        for p in (305, 306):
+            proc('MissionLauncher', '/usr/bin/mission-control', 'libdbus-1.so', p)
+        emit('[OK] First use rc=0')
+        clients = {'com.nokia.icd_ui': 301, 'com.nokia.conndlgs.launch': 301, 'com.meego.msyncd': 302,
+                   'org.freedesktop.Telepathy.AccountManager': 303, 'org.freedesktop.Telepathy.MissionControl5': 303,
+                   'com.nokia.FeedEngine': pid[first_use.FEED]}
+        for name in (*first_use.SESSION_NAMES, 'com.nokia.FeedEngine', 'com.nokia.icd_ui'):
+            if name != 'org.freedesktop.Telepathy.ChannelDispatcher':
+                emit(f'SETUP bus={name} pid={clients.get(name, 0)} other=0')
+        snapshot('final', services, [*shared, ('xsession/msyncd', 302), ('xsession/conndlgs', 304),
+                                     ('xsession/mission-control', 306)],
+                 'group-dbus group-dsme group-hal group-x group-mce xsession/group-desktop xsession/group-networks '
+                 'xsession/group-nw-apps xsession/base-boot-done xsession/init-done'.split())
+        control('stop', 'xomap stop/waiting')
+        control('shutdown')
+        control('power')
+        snapshot('stopped')
+        emit('SESSION cleared=1', 'VIEWER_EXIT=finished', 'END status=0 updates=9 touch=0 swipes=0 cancelled=0 errors=0')
+        cls.report = ''.join(data)
+
+    def test_scoped_to_observed_pids_and_consumers(self):
+        self.assertEqual(len(self.owners), 36)
+        self.assertEqual(audit.overlay_job_receipt(self.report), self.owners)
+        before, session = self.report.split('UP control=session rc=0\n')
+        earlier = session.replace('xsession/mprogressindicator start/running, process 211',
+                                  'xsession/mprogressindicator stop/waiting')
+        earlier = earlier.replace('xsession/group-load-launcher start/running, process 212',
+                                  'xsession/group-load-launcher stop/waiting')
+        self.assertEqual(audit.overlay_job_receipt(before+'UP control=session rc=0\n'+earlier), self.owners)
+
+    def changes(self, *edits):
+        for old, replacement in edits:
+            with self.subTest(marker=old, changed=replacement[:36]):
+                self.assertTrue(old in self.report, old)
+                with self.assertRaises(ValueError):
+                    audit.overlay_job_receipt(self.report.replace(old, replacement, 1))
+
+    def test_controls_and_shutdown(self):
+        self.changes(
+            ('UP init=before outer=101 inner=1', 'UP init=before outer=101 inner=2'),
+            ('UP control=level rc=0\nUP end=level\n', ''),
+            ('UP control=player rc=0', 'UP control=player rc=86'),
+            ('UP control=power rc=0', 'UP control=power rc=00'),
+            ('UP control=shutdown rc=0', 'UP control=shutdown rc=0\ninitctl: Event failed'),
+            ('UP init=session ', 'UP init=final '),
+            ('UP control=session rc=0', 'UP control=session rc=0\nrogue stop/waiting'),
+            ('xsession/wlancond stop/waiting\nUP end=stopped', 'xsession/wlancond start/running\nUP end=stopped'),
+            ('UP control=final rc=0', 'UP control=missing rc=0'),
+            ('UP end=stopped\n', 'UP end=stopped\nUP shutdown=failed\n'),
+            ('SESSION cleared=1', 'SESSION cleared=0'),
+            ('MODE desktop=ready\n', ''),
+            ('EXIT bridge=0', 'EXIT bridge=11'),
+            ('VIEWER_EXIT=finished', 'VIEWER_EXIT=failed'),
+            ('END status=0 updates=9', 'END status=0 updates=0'),
+            ('END status=0 updates=9', 'END status=0 header=x'),
+            ('END status=0 updates=9', 'END status=0 updates=9\nEND status=0 updates=9'))
+
+    def test_namespace_and_job_replacement(self):
+        self.changes(
+            ('UP owner=system job=dbus outer=1000', 'UP owner=system job=dbus outer=1111'),
+            ('UP owner=final job=gconfd outer=1001', 'UP owner=final job=gconfd outer=1000'),
+            ('UP owner=final job=dbus outer=1000 inner=100 parent=101',
+             'UP owner=final job=dbus outer=1000 inner=100 parent=1'),
+            ('dbus start/running, process 100', 'dbus start/running, process 101'),
+            ('xsession/init-done start/running', 'xsession/init-done stop/waiting'),
+            ('xsession/usetimed start/running, process 214', 'xsession/usetimed start/running, process 215'),
+            ('xsession/usetimed start/running, process 214', 'xsession/usetimed start/running, process 210'),
+            ('DESK player outer=1211', 'DESK player outer=101'),
+            ('/run/pr13/merged/sbin/init', '/sbin/init'),
+            ('/run/pr13/merged/usr/bin/dbus-daemon', '/bin/dbus-daemon'),
+            ('uid=30007 gid=30015', 'uid=1000 gid=1000'),
+            ('peer=102 peer_uid=1000', 'peer=100 peer_uid=1000'),
+            ('SESSION published=102', 'SESSION published=100'),
+            ('libnokiaswipeextension.so=1', 'libnokiaswipeextension.so=0'))
+
+    def test_wrong_consumer_or_failure_receipt(self):
+        self.changes(
+            ('BUS system com.nokia.mce pid=105', 'BUS session com.nokia.mce pid=105'),
+            ('BUS system com.nokia.dsme pid=104', 'BUS system com.nokia.dsme pid=103'),
+            ('HAL phase=final sim=109', 'HAL phase=final sim=110'),
+            ('radios=1', 'radios=3'), ('LockUIPlugin interface=1', 'LockUIPlugin interface=0'),
+            ('adapters=0 powered=0', 'adapters=1 powered=1'), ('names=4 other=0', 'names=4 other=1'),
+            ('libicd_policy_one.so', 'wrong.so'), ('SETUP marker=0', 'SETUP marker=1'),
+            ('SETUP bus=com.nokia.icd_ui pid=301', 'SETUP bus=com.nokia.icd_ui pid=304'),
+            ('SETUP bus=com.nokia.FeedEngine pid=', 'SETUP bus=com.nokia.FeedEngine pid=0'),
+            ('xsession/mission-control start/running, process 306', 'xsession/mission-control start/running, process 303'),
+            ('XSESSION ready=1 mute=1 imports=0', 'XSESSION ready=1 mute=1 imports=1'))
+        for line in ('[OK] other rc=-1', '[OK] other rc=00', '[OK] other rc=0 trailing', '[FAIL] other rc=0',
+                     '[ERROR] other', 'EXIT Upstart=0', 'SESSION_BUS=FAIL', 'Home timeout', 'APPGLAPP TRUNCATED',
+                     'CELL unexpected', 'HCI setup=1', 'UP control=stalled rc=0'):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                audit.overlay_job_receipt(self.report+line+'\n')
+
+
 class HandoffTest(unittest.TestCase):
     def setUp(self):
         self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))

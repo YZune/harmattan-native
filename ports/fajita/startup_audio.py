@@ -128,9 +128,14 @@ def _logo(text, once):
     return elapsed
 
 
-def _player(once):
+def _player_ids(once):
     player, worker = once('MPI start=', r'(\d+) renderer=(\d+)')
     require(min(player, worker) > 1 and player != worker, 'invalid startup processes')
+    return player, worker
+
+
+def _player(once):
+    player, worker = _player_ids(once)
     for role, module in (('Startup', 'libGLESv2.so'), ('StartupRenderer', 'libgallium-25.2.7.so'),
                          ('StartupSink', 'libgstximagesink.so'), ('StartupDecoder', 'libgstxvid.so'),
                          ('StartupMP3', 'libgstnokiamp3dec.so'), ('StartupSound', 'libgstpulse.so')):
@@ -282,9 +287,23 @@ def inspect_overlay_animation(text):
         ordered('MPI start=', 'FIFO reader=', 'OWNER StartupFifo ', 'DESK player ',
                 'UP end=player', 'UP control=session ', 'UP end=session')
 
+    def observed_wait():
+        recorded, entered, checked = once(
+            'MPI cell-wait=', r'observed recorded=(\d+) phase=(?:early|session)(?:-after-post-start)? '
+                              r'entered=(\d+) checked=(\d+)')
+        # These are the worker's CLOCK_MONOTONIC samples. Its animation
+        # timer starts before entering session and ends after this check.
+        # The bridge has its own start, so its elapsed time is not a bound.
+        elapsed, = once('MPI finished ', r'ms=([1-9]\d*)')
+        require(entered <= recorded <= checked <= entered+elapsed,
+                'player lifetime shorter than the observed session interval')
+        return recorded, entered, checked
+
     def pidfd():
         once('MPI exit ', 'status=0 signal=0')
         elapsed, = once('MPI finished ', r'ms=([1-9]\d*)')
+        if re.search(r'^MPI cell-wait=observed ', text, re.M):
+            observed_wait()
         require(not re.search(r'^(?:MPI (?:still-running|reaped=|end=)|EXIT MProgressIndicator=|DESK stopped )',
                               text, re.M), 'unexpected player supervisor')
         ordered('MPI start=', 'UP end=player', 'UP end=session', 'MPI exit ', 'MPI finished ',
@@ -341,9 +360,7 @@ def inspect_overlay_animation(text):
 
     def window():
         require(result['fifo'] and result['pipeline'], 'missing original VIDEO_END consumer')
-        recorded, entered, checked = once(
-            'MPI cell-wait=', r'observed recorded=(\d+) phase=(?:early|session)(?:-after-post-start)? '
-                              r'entered=(\d+) checked=(\d+)')
+        recorded, entered, checked = observed_wait()
         start, deadline, check, stamp = once(
             'CELL_WAIT ', r'start=(\d+) deadline=(\d+) check=(\d+) stamp=(\d+) root=1 allowed=1')
         require(0 <= start <= entered <= recorded == stamp <= deadline == start+20000 and
@@ -364,6 +381,12 @@ def inspect_overlay_animation(text):
                 'EXIT startup-renderer=', 'MODE desktop=', 'EXIT bridge=', 'UP control=final ')
 
     def audio():
+        # Check the same first drain as check_playback, even if a later
+        # client reports a second valid pair. Sensor messages may interleave.
+        _player_ids(once)
+        start = re.search(r'^MPI start=', text, re.M)
+        first = re.search(r'^AUDIO pcm=', text, re.M)
+        require(start and first and start.start() < first.start(), 'PCM drain before player start')
         facts['pcm_frames'] = check_playback(text)
 
     for check in (owners, fifo, pidfd, pipeline, scanout, window, desktop, audio):

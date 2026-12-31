@@ -5,10 +5,12 @@
 **目标。** 以锁定的诺基亚 N9 零售文件系统为完整清单。尽量沿用原版应用、服务、插件、注册和触发条件，按机型记录每一项例外。分别验证正常开机、按需激活、首次启动和故障恢复。
 
 **默认策略已翻转为减法式 OverlayFS（RAM 路径）。** 在 `local_actions` 收尾提交之后，新的 RAM 移植工作默认采用**减法基线**：
-- **文件系统（`--pr13-layer` + `--pr13-overlay`）。** 通过 `e2fsprogs`（`tools/host/retail_layer.py`）在克隆的 ext4 上仅剥离 3 个大体积可选 `/opt` 游戏（`opt/realgolf2011`、`opt/gof2`、`opt/ea-mobile-nfsshift`，共 780,185,999 字节），其余原版文件、权限、UID/GID、软硬链接、时间戳和 xattr 100% 保留为 OverlayFS 只读 lowerdir，上层叠有界易失 tmpfs upperdir（`ports/fajita/retail_layer.h`）。常驻 `boot_a`/`system_b` 分区保持不变，待新布局另行评审。
-- **显式排除清单（`core/pr13/exclusions.py`）。** 维护可选游戏、排除的 Upstart 任务（147 项中的 55 项）、排除的 D-Bus `system.d` 策略（59 项中的 9 项）和屏蔽的危险二进制（17 个路径），每项均注明分类、原因和重开条件，通过 OverlayFS whiteout 干净隐藏。其余 92 个原版 Upstart 任务默认纳入。
+- **文件系统（`--pr13-layer` + `--pr13-overlay`）。** `tools/host/retail_layer.py` 默认用 `e2fsprogs` 从克隆的 ext4 镜像中仅移除三款可选游戏（`opt/realgolf2011`、`opt/gof2`、`opt/ea-mobile-nfsshift`，共 780,185,999 字节）。目标是完整保留其余文件和元数据。主机对照确认，保留的 49,262 条路径在模式、UID/GID、大小、普通文件内容、软链接目标和硬链接分组上均与原盘一致。时间戳和扩展属性（xattr）尚未核验。OverlayFS 使用只读克隆作为 lowerdir，使用有容量上限的易失 tmpfs 作为 upperdir（`ports/fajita/retail_layer.h`）。常驻 `boot_a`/`system_b` 分区保持不变，待新布局另行评审。
+- **显式排除清单（`core/pr13/exclusions.py`）。** 每项例外均注明分类、原因和重开条件。80 个 OverlayFS whiteout 隐藏了 147 项 Upstart 任务中的 55 项、59 项 D-Bus `system.d` 策略中的 8 项，以及 17 个可执行文件或脚本路径。其余 92 个原版任务默认纳入。游戏裁剪单独计数。
 - **减法 D-Bus（`core/pr13/dbus_subtractive.py`）。** 保留原版 `system.conf`、`session.conf`、`system.d/` 和 `session.d/`，将 Aegis `creds="..."` 策略转换为标准 Linux 7.3.9 `dbus-daemon` 可识别规则，并在最后加载的 `system-local.conf` 中执行显式安全 `<deny>` 覆写（关机/重启/开机、BME、USB 模式切换、SIM 锁、包管理器及离线无线限制）。
 - **Aegis 兼容垫片（`ports/fajita/aegis_exec/lib.rs`、`ports/fajita/aegis-exec.c`）。** 由 Rust 解析的 `aegis-exec` 兼容层与最小 `aegis-session` 垫片，让未改动的原版 Upstart 任务按标准 Unix UID/GID（`user`=1000、`pulse`=1002、`root`=0）直接从 OverlayFS 根目录运行。
+
+[6T 定向离线检查](../ports/fajita/pr13-layer.zh-CN.md#2027-年-1-月-1-日配对离线-ram-检查)已确认第十五、十六版桌面就绪，完整验收仍待进行。
 
 **策略翻转前的历史进度。** [第一阶段](../ports/fajita/pr13-audit.zh-CN.md)的五份样本是历史基线。2A 已按配置对照 108 个默认键、18 个目标的声明与首个断点。2B 的[完整只读层](../ports/fajita/pr13-layer.zh-CN.md)已验证可在 6T 上挂载锁定零售 ext4。早前的 `media_pack` 和 `local_actions` 加法打包已收尾（108 个默认键中余 7 个缺口、18 个目标余 4 个），仅保留兼容旧 60.5 MB initramfs / 常驻布局。
 

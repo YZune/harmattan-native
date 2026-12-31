@@ -86,6 +86,46 @@ class StartupAudio(unittest.TestCase):
             'outer=280 ', 'outer=120 ').replace('outer=290 ', 'outer=8 ')
         self.assertEqual(startup.inspect_overlay_animation(remapped), result)
 
+    def test_overlay_player_lifetime_covers_the_worker_observation(self):
+        report = overlay_report()
+        marker = 'MPI cell-wait=observed recorded=23000 phase=early entered=16000 checked=23001\n'
+        late = report.replace(marker, '').replace(
+            'UP end=session\n', 'UP end=session\n'+marker.replace('phase=early', 'phase=session'))
+        for text in (report, late):
+            for elapsed in (1, 7000, 7001, 17500, 26000):
+                with self.subTest(early=text == report, elapsed=elapsed):
+                    proof = startup.inspect_overlay_animation(
+                        text.replace('MPI finished ms=26000', f'MPI finished ms={elapsed}'))
+                    for name in ('pidfd', 'window', 'desktop'):
+                        self.assertEqual(proof[name], elapsed >= 7001)
+                    self.assertEqual('finish_ms' in proof['facts'], elapsed >= 7001)
+                    self.assertEqual('legacy-residency' in proof['issues'], elapsed >= 17500)
+        # No successful stamp was taken on this path. The pidfd status
+        # remains independently observable but it cannot justify a wait.
+        failed = report.replace('observed recorded=23000', 'handoff recorded=0')
+        proof = startup.inspect_overlay_animation(failed)
+        self.assertTrue(proof['pidfd'])
+        self.assertFalse(proof['window'])
+        self.assertFalse(proof['desktop'])
+
+    def test_overlay_audio_requires_the_first_drain_after_player_start(self):
+        report = overlay_report()
+        pair = 'AUDIO pcm=2 rate=48000 frames=145408 drained=1\nAUDIO gaps=0 interrupted=0\n'
+        start = 'MPI start=120 renderer=119\n'
+        pcm, gaps = pair.splitlines(keepends=True)
+        early = report.replace(pair, '').replace(start, pair+start)
+        for bad in (pair+report, early, start+early, report.replace(start, ''),
+                    report.replace(start, 'MPI start=0 renderer=119\n'),
+                    report.replace(start, 'MPI start=120 renderer=1\n'),
+                    report.replace(start, 'MPI start=120 renderer=120\n'),
+                    report.replace(pair, '').replace(start, pcm+start+gaps)):
+            proof = startup.inspect_overlay_animation(bad)
+            self.assertFalse(proof['audio'])
+            self.assertNotIn('pcm_frames', proof['facts'])
+        mixed = report.replace(pair, pair.replace('\nAUDIO gaps=', '\nSENSOR update=1\nAUDIO gaps='))
+        self.assertEqual(startup.inspect_overlay_animation(mixed)['facts']['pcm_frames'], 145408)
+        self.assertTrue(startup.inspect_overlay_animation(report.replace('PROCESS Startup ', ''))['audio'])
+
     def test_overlay_animation_rejects_wrong_or_repeated_evidence(self):
         text = overlay_report()
         for name, old, new in [

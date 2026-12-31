@@ -10,15 +10,49 @@
 
 The Rust page loader (`retail_layer/lib.rs`) accepts any `1..=1024` 4 MiB page count. With `--pr13-overlay` (requiring `overlay.ko` exported by `build_linux739.py --overlay` or `--overlay-module PATH`), `load-pack` mounts the read-only loop ext4 at `/run/pr13/lower`, mounts `/pr13-board` (translated D-Bus policies, `aegis-exec` and `aegis-session` shims, and OverlayFS character `0/0` whiteouts generated from `/etc/pr13.whiteouts`), overlays a bounded 512 MiB volatile tmpfs upperdir at `/run/pr13/merged`, verifies every masked path returns `ENOENT` and `defaults.list` is readable, and emits `PR13 overlay=1 pages=... whiteouts=... merged=1 ...`. Inside `up_child()`, PR1.3 `/sbin/init --verbose` enters `/run/pr13/merged` via `chroot`.
 
-The offline D-Bus projection keeps the retail activation directories, system bus account (`messagebus`), authentication and launch helper. Of 77 original configuration files, 37 need Aegis rule changes. The adapter retains the original denials and grants only supported exceptions to the Unix accounts used by their callers. It edits both main configurations and loads two mandatory local policies last. The account projection keeps all 39 user and 67 group records, locks password login and maps only the desktop and PulseAudio identities to the board IDs. A static check cannot show which process actually acquired a bus name.
+The offline D-Bus projection keeps the retail activation directories, system bus account (`messagebus`) and authentication. Of 77 original configuration files, 43 policy files need Aegis or Unix ownership changes. The adapter retains the original denials and grants only supported exceptions to the Unix accounts used by their callers. With both main configurations and two mandatory local policies loaded last, D-Bus accounts for 47 of the 93 projected files. The account projection keeps all 39 user and 67 group records, locks password login and maps only the desktop and PulseAudio identities to the board IDs.
 
-**Paired RAM mount, 1 January 2027.** With the integrated development image (source fingerprint `d458137533ec`), the phone mounted the 345-page retail layer read-only in 38,027 ms and checked all 80 registered whiteouts in the merged root. Both buses answered. The run later failed in ContextKit, GConf writes and display handoff, with no desktop frame. The phone returned to fastboot with the same A/B state. This verifies only transport and mounting. L4 pending.
+### Paired offline RAM checks, 1 January 2027
+
+**Build 16 (`11204a557f70`) first combined an early wait record, uninterrupted startup PCM and verified feedback wakeup ownership.** The worker recorded the wait at 84,271 ms, before the unchanged 91,404 ms deadline. The first PCM drain contained 104,448 frames with `gaps=0 interrupted=0`. The `FeedbackWakeup` plugin mapped into the supervised `meegofeedbackd` process under UID and GID 1000. No vibration was requested.
+
+Build 14 missed the wait deadline by 2,580 ms. Build 15 (`44ba43b3971d`) first reported `MODE desktop=ready` after the worker began recording the wait during an earlier poll. Builds 15 and 16 completed 120-second offline panel sessions with status 0, recording 223 and 221 updates respectively. The original `mcompositor` loaded Nokia Swipe. First use and offline HAL passed. ICD2 held four names while disconnected. BlueZ had no adapters. No radio was enabled.
+
+For builds 15 and 16 the [targeted audit](audit_pr13.py) verified 36 supervised processes in both PID namespaces and 14 service names on each bus. Each session yielded nine lists of 92 jobs. In each final list 68 were `start/running`, 45 with a main PID. The 39 jobs with main processes in both the session and final lists kept their PIDs. At shutdown all jobs reached `stop/waiting`, the session cleared and Mapper and TrackerStore exited.
+
+**Acceptance remains open.** The [compositor check](compositor.py) requires at least 10 observed swaps. The last sample was `swaps=10` in build 15 and `swaps=3` in build 16. Build 16 falls short of the evidence threshold. The sample cannot establish the total frame count. Build 15 reported `interrupted=1` and lacked a wakeup module observation.
+
+The frozen `verify.py --capture` rejected both reports at the missing legacy `CELL` record. Separate [player checks](startup_audio.py) also found three differences from the old requirements. Exit took 26,131 and 26,077 ms against a 17,500 ms limit. Both runs reported six textures against the required three and logged `MPI stop` after the transition to `NULL`, where the check requires it before that transition.
+
+The Tracker stop job's exit code, `boot-complete` and startup signal source remain unverified. At 0 lux the light probe lacked a Qt timestamp and exited with code 7. The [offline panel](verify.py) requires an empty `frames.json`. No screenshots or manual touches were recorded. Visibility, listening, online networking and L4 remain untested.
+
+All 16 builds mounted the 345-page retail layer read-only, verified 80 whiteouts and returned with A/B state unchanged. All 130 recorded lists matched the job inventory. Builds 1–14 failed the targeted session audit.
+
+#### Earlier findings and retained board changes
+
+| Area | Source fingerprints in test order | Evidence |
+| --- | --- | --- |
+| GConf | `d458137533ec`, `3d10b89381be`, `ecf5bb61b296` | Writes failed and retail BusyBox lacked the proposed `stat -c`. After the board handed the five existing database entries to the session user in RAM, Chinese and locale writes succeeded. Date and Pinyin settings read back correctly. |
+| SystemInfo | `ecf5bb61b296`, `91b045d892e5` | `GetConfigValue` failed with `Spawn.PermissionsInvalid`. The [dispatcher](../../core/pr13/exclusions.py) runs only the original `com.nokia.SystemInfo` as the session user and passes other requests to the retail helper. The service declaration and method policies are unchanged. The model and ContextKit battery checks passed. |
+| CSD | `c727de378ac3`, `3cf6a740820b`, `8388c5d7892e` | CSD wrote its PID but lacked the SIM bus name. The assertion in `dbus_connection_unregister_object_path` fits a failed GPRS initialization without kernel `AF_PHONET`. Only `ENABLE` in `/etc/default/csd-gprs` was set to 0. The other plugin defaults stayed intact and the SIM owner check passed. |
+| MCE | `8388c5d7892e`, `7b9c19331cd0` | The radio state read back as 0. The board applied its offline defaults and handed the empty `/var/lib/mce` to the original plugin in RAM. The plugin retained responsibility for its state files and reported 1 with only the master switch enabled. |
+| TouchSense | `4a75c7fc6deb`, `ca78900296c0` | The missing `/component/product` key blocked FIFO creation. The [job](../../core/pr13/overlay_jobs.py) now checks the existing RM-696 parameter link. The FIFO and feedback backend ownership checks passed without requesting vibration. |
+| Player | `efceb114f9b5`, `03dc9012d8f8` | The [OHM exception](../../core/pr13/exclusions.py) allows `user` to call only `org.maemo.resource.client.grant` on `/org/maemo/resource/client0` for the resource callback. The player loaded XImage, Xvid, MP3 and PulseAudio modules and reached end of stream. The FIFO reader loaded retail libc. |
+| ICD2 | `41e532685277`, `14c84e93e1b2` | The [only new permission](../../core/pr13/exclusions.py) transferred ownership of `org.freedesktop.NetworkManager` from root to the plugin's user. Build 14 first confirmed that the same process held this name and `com.nokia.icd`, `com.nokia.icd2` and `com.nokia.icd2.context`, with none on the session bus. |
+
+### Build the offline panel image
 
 ```sh
 python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/retail-trimmed.z"
 ```
 
-## Result and scope
+For the paired offline panel, add `--offline --pr13-layer "$PRIVATE/retail-trimmed.z" --pr13-overlay` to the [6T build](README.md#offline-build). Use the pinned kernel with `--bluetooth --overlay`. The extra module is locked separately beside the unchanged bundle. This path requires configured RAM with no powered radio or controller. Use a new build and one-use profile per session.
+
+The original init reads the merged `/etc/init`. The image omits the synthetic `etc/board-jobs` tree and the selective action packs. Of 147 original jobs, 55 are excluded by the [registry](../../core/pr13/exclusions.py). Of the remaining 92, 52 keep their bytes and 40 have [registered edits](../../core/pr13/overlay_jobs.py). The separate `/etc/init.conf` retains mandatory entries for every unmasked target. The adapter hands hardware access to existing 6T components. Only specific runtime directories and verified board files are bound into the guest.
+
+The session helper checks the address and PID published by the retail bus job before exporting them. It does not emulate the Nokia LSM. The battery status add-on can publish read-only information from the 6T provider. The N9 charging daemon stays masked. Verify against the locked rootfs to reproduce the board files and check each destination. A verified build, a successful mount and a running desktop require separate evidence.
+
+## Earlier read-only experiment and scope
 
 On 2026-12-29 the paired 6T mounted the complete 4 GiB retail ext4 read-only with the pinned Linux 7.3.9 kernel. The original bytes preserve directories, links, ownership, modes, timestamps and extended attributes. The existing 6T PID 1, hardware pack, temporary home and original mcompositor desktop remain in use. The experiment leaves the active root, retail Upstart and device-service startup unchanged. Ordinary desktop builds omit this payload.
 
