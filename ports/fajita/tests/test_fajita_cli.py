@@ -227,7 +227,7 @@ class Workflow(unittest.TestCase):
         with patch.dict(os.environ, PANEL_USB_ID='HT6'+'A'*10), patch.object(fajita.dep, 'check'), \
                 patch.object(fajita, 'run') as run, patch.dict(original_media.MEDIA, retail_rootfs=pin), \
                 patch('shutil.disk_usage') as disk:
-            disk.return_value.free = 2 << 30
+            disk.return_value.free = (fajita.resources.RESERVE+1) << 30
             fajita.main(argv)
             fajita.main(['verify', str(out), '--reuse-from', str(first)])
             commands = [[str(p) for p in c.args[0]] for c in run.call_args_list]

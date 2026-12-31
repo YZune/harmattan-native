@@ -19,11 +19,11 @@ class HostResources(unittest.TestCase):
     def test_cache_space_on_one_volume_is_counted_once_with_output(self):
         with tempfile.TemporaryDirectory() as temp, patch('shutil.disk_usage') as disk:
             folder = Path(temp)
-            disk.return_value.free = 11 << 30
+            disk.return_value.free = (resources.RESERVE+10) << 30
             resources.check_space(folder/'out', 10)
             with self.assertRaisesRegex(ValueError, 'output and cache'):
                 resources.check_space(folder/'out', 10, folder/'cache', 2)
-            disk.return_value.free = 13 << 30
+            disk.return_value.free = (resources.RESERVE+12) << 30
             resources.check_space(folder/'out', 10, folder/'cache', 2)
             self.assertFalse(list(folder.iterdir()))
 

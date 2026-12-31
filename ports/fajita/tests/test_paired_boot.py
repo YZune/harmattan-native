@@ -481,7 +481,7 @@ class Pairing(unittest.TestCase):
         with evidence_directory() as tmp, patch.object(phone, '_command') as command, \
                 patch('shutil.disk_usage') as disk:
             build = Path(tmp)
-            disk.return_value.free = (1 << 30) + (128 << 20)
+            disk.return_value.free = (pb.host_resources.RESERVE << 30) + (128 << 20)
             with self.assertRaisesRegex(ValueError, 'low space'):
                 phone.boot_once(build, meta, panel_out=build/'status', host_mode='ui-check')
             self.assertFalse(list(build.iterdir()))

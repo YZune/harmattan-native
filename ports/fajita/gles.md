@@ -189,8 +189,10 @@ Use [acceptance.py](acceptance.py) for a foreground batch. Set `BATCH` to a new 
 ```sh
 python3.12 -B "$P/acceptance.py" plan --stage full --out "$BATCH"
 python3.12 -B "$P/acceptance.py" run --stage full --out "$BATCH" -- sh -e "$DRIVER"
-python3.12 -B scripts/scratch.py check
+python3.12 -B scripts/scratch.py usage
 ```
+
+Allow 384 MiB per planned run including captures, plus 512 MiB for one build and the cache budget. Leave 8 GiB free on the volume. A full 23-run plan reserves 8.625 GiB for evidence. Every retry under the same top-level task in `artifacts/` or `local/` also counts against its 12 GiB limit. A serial child can use space already reserved by its supervisor. After the driver exits, the supervisor measures the batch. If the retained data exceeds the plan, it records the overrun in `exit.json`, preserves the evidence and reports failure. Review the results, register the retention reason and run `scripts/scratch.py check`.
 
 The driver runs once. Read `$HARMATTAN_BATCH/plan.json`, put each new `RUN`, profile and log under `$HARMATTAN_BATCH`, and pass `--build-cache "$HARMATTAN_CACHE"` to named replays that use cached XZ. Put disposable files in `$HARMATTAN_SCRATCH`. Stop on any failure or unexpected phone state. The supervisor never requests or retries a boot. A missing `exit.json` means an incomplete batch. Its driver status alone cannot certify acceptance.
 
@@ -200,7 +202,7 @@ To compare a named replay or Power offline, repeat the build command with `--com
 
 ### Reuse images and limit cache size
 
-All retained 6T builds use a private SHA-256 store, including ordinary desktops, wireless diagnostics, named replays, resident rehearsals, generated standalone candidates and offline `--run-id` copies. Runs under `artifacts/` share `artifacts/.harmattan-images/` across batches. Elsewhere the default is `.harmattan-images/` beside the output directory, or in the quick-start workspace. To select a private store on the same volume, use `--image-store DIR` and pass `--store DIR` to the recovery commands. Keep each `image-set.json`, the store and an independent backup with the evidence. [Record the retention reason](../../docs/development.md#record-retained-builds) after reviewing a batch.
+All retained 6T builds use a private SHA-256 store, including ordinary desktops, wireless diagnostics, named replays, resident rehearsals, generated standalone candidates and offline `--run-id` copies. Runs under `artifacts/` and `local/` on the same volume share `artifacts/.harmattan-images/`. A separate local volume uses `local/.harmattan-images/`. Recovery still searches older per-batch stores. Elsewhere the default is `.harmattan-images/` beside the output directory, or in the quick-start workspace. To select a private store on the same volume, use `--image-store DIR` and pass `--store DIR` to the recovery commands. Keep each `image-set.json`, the store and an independent backup with the evidence. [Record the retention reason](../../docs/development.md#record-retained-builds) after reviewing a batch.
 
 The builder checks newly assembled bytes before reusing a sealed boot image or hardware package. The run files are read-only hard links. Do not change permissions or edit them in place. Removing a run leaves the stored objects intact. Pairing profiles, key files, captures and actual partition backups stay outside the store. Builds inside a live scratch lease share a separate temporary store that expires with the lease. Cold `--compare-with` runs bypass both stores. Matching comparison outputs may use independent clones checked byte for byte against new data. Mismatches are retained for inspection.
 
