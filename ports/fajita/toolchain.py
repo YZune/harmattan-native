@@ -658,9 +658,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         opts.append(media_entries())
                 if '-DPR13_OVERLAY=1' in flags:
                     aegis_lib = rust_library(scratch, 'aegis_exec', target=EGL_TARGET)
-                    aegis_opts = ['--sysroot='+str(touch_sysroot.resolve())] if touch_sysroot else []
-                    compile_one('pr13-board/usr/bin/aegis-exec', *arm32, *aegis_opts,
-                                SRC/'aegis-exec.c', aegis_lib, *libraries('lib/libc.so.6'))
+                    compile_one('pr13-board/usr/bin/aegis-exec', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
+                                '-Wl,--gc-sections,-s', SRC/'aegis-exec.c', aegis_lib,
+                                *libraries('lib/libgcc_s.so.1', 'lib/libc.so.6'))
                 from retail_ui import desktop_files
                 from startup_audio import DECODER
                 daily_zh = wireless and '-DWITH_CHINESE=1' in flags
@@ -755,7 +755,7 @@ def check_elf(tree):
         compositor.verify_app_adapter(tree.resolve(compositor.APP_ADAPTER), app_exports)
     for name, (arch, _, _, _) in defs.items():
         if not name.startswith(('bin/', 'sbin/', 'lib/dsme/', 'usr/bin/', 'usr/sbin/', 'usr/lib/', 'lib/module-', 'xl/lib/module-')) and name not in (
-                'init', 'xl/lib/libvulkan_freedreno.so', 'xl/lib/dri_gbm.so',
+                'init', 'pr13-board/usr/bin/aegis-exec', 'xl/lib/libvulkan_freedreno.so', 'xl/lib/dri_gbm.so',
                 'opt/rovio/angrybirdsfreemagic/bin/angrybirdsfreemagic'):
             continue
         todo, done = [name], set()

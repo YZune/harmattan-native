@@ -342,15 +342,8 @@ fn publication(pid: i32, number: &[u8], address: &[u8], export: &[u8]) -> bool {
         && session_info(pid, number, address)
 }
 
-fn session_address(address: &[u8]) -> bool {
-    let Some(name) = address.strip_prefix(b"unix:path=/tmp/bus") else {
-        return false;
-    };
-    name.is_empty()
-        || name
-            .strip_prefix(b",guid=")
-            .is_some_and(|id| id.len() == 32 && id.iter().all(|v| v.is_ascii_hexdigit()))
-}
+mod session_address;
+use session_address::session_address;
 
 // dbus-daemon adds these only for its activated child. Do not publish
 // the process environment, even when the evidence is malformed.

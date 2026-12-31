@@ -6,6 +6,66 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[path = "../upstart/session_address.rs"]
+mod session_address;
+mod activation;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Publication<'a> {
+    address: &'a [u8],
+    pid: &'a [u8],
+}
+
+// The original xsession/dbus job owns these files. Never evaluate their
+// contents as shell or copy unverified command text into the environment.
+fn session_pid(number: &[u8]) -> Option<i32> {
+    let pid = number.strip_suffix(b"\n")?;
+    if !pid.iter().all(u8::is_ascii_digit) || pid.first() == Some(&b'0') {
+        return None;
+    }
+    let value = core::str::from_utf8(pid).ok()?.parse::<i32>().ok()?;
+    (value > 1).then_some(value)
+}
+
+fn publication<'a>(export: &'a [u8], number: &'a [u8]) -> Option<Publication<'a>> {
+    let address = export
+        .strip_prefix(b"export DBUS_SESSION_BUS_ADDRESS=")?
+        .strip_suffix(b"\n")?;
+    session_pid(number)?;
+    let pid = number.strip_suffix(b"\n")?;
+    if !session_address::session_address(address) {
+        return None;
+    }
+    Some(Publication { address, pid })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Action {
+    Done,
+    Print,
+    Reject,
+}
+
+fn session(args: &[&[u8]], published: Option<Publication>, env: Option<Publication>) -> Action {
+    match args {
+        // Callers before session startup have no bus to export. The board
+        // inherits its limits from the supervisor, without the Nokia LSM.
+        [b"--sh-syntax"] | [b"--sh-syntax", b"--with-ulimit"] => {
+            if published.is_some() {
+                Action::Print
+            } else {
+                Action::Done
+            }
+        }
+        [b"--set-dbus"] if published.is_some() && published == env => Action::Done,
+        [
+            b"--remove",
+            b"DBUS_SESSION_BUS_ADDRESS" | b"DBUS_SESSION_BUS_PID" | b"DBUS_SESSION_BUS_WINDOWID",
+        ] if published.is_none() => Action::Done,
+        _ => Action::Reject,
+    }
+}
+
 pub const USER_UID: u32 = 1000;
 pub const USER_GID: u32 = 1000;
 pub const PULSE_UID: u32 = 1002;
@@ -96,7 +156,7 @@ mod ffi {
     use super::*;
     use core::ffi::c_char;
 
-    unsafe fn c_bytes<'a>(ptr: *const c_char) -> Option<&'a [u8]> {
+    pub(super) unsafe fn c_bytes<'a>(ptr: *const c_char) -> Option<&'a [u8]> {
         if ptr.is_null() {
             return None;
         }
@@ -111,6 +171,86 @@ mod ffi {
         None
     }
 
+    unsafe extern "C" {
+        pub(super) fn aegis_read(path: *const c_char, out: *mut u8, size: usize) -> i32;
+        fn getenv(name: *const c_char) -> *const c_char;
+        fn aegis_publish(
+            address: *const u8,
+            address_len: i32,
+            pid: *const u8,
+            pid_len: i32,
+            print: i32,
+        ) -> i32;
+    }
+
+    // Read only the publisher's fixed paths. A missing address is normal
+    // before the session starts and after the original post-stop cleanup.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn aegis_environment(argc: i32, argv: *const *const c_char) -> i32 {
+        if !(0..=2).contains(&argc) {
+            return 126;
+        }
+        let mut addr = [0; 160];
+        let mut number = [0; 16];
+        let len = unsafe {
+            aegis_read(
+                c"/tmp/session_bus_address.user".as_ptr(),
+                addr.as_mut_ptr(),
+                addr.len(),
+            )
+        };
+        let state = if len == 0 {
+            None
+        } else {
+            let n = unsafe {
+                aegis_read(
+                    c"/tmp/dbus-info-pid".as_ptr(),
+                    number.as_mut_ptr(),
+                    number.len(),
+                )
+            };
+            let Some(value) = addr
+                .get(..len as usize)
+                .zip(number.get(..n as usize))
+                .and_then(|(a, b)| publication(a, b))
+            else {
+                return 126;
+            };
+            Some(value)
+        };
+        // NULL argv requests the validated address for an aegis-exec child.
+        if !argv.is_null() {
+            let mut args: [&[u8]; 2] = [b""; 2];
+            for (i, arg) in args.iter_mut().enumerate().take(argc as usize) {
+                let Some(bytes) = (unsafe { c_bytes(*argv.add(i)) }) else {
+                    return 126;
+                };
+                *arg = bytes;
+            }
+            let env = unsafe {
+                c_bytes(getenv(c"DBUS_SESSION_BUS_ADDRESS".as_ptr()))
+                    .zip(c_bytes(getenv(c"DBUS_SESSION_BUS_PID".as_ptr())))
+                    .map(|(address, pid)| Publication { address, pid })
+            };
+            match session(&args[..argc as usize], state, env) {
+                Action::Done => return 0,
+                Action::Reject => return 126,
+                Action::Print => {}
+            }
+        }
+        let Some(value) = state else { return 0 };
+        // The C binding consumes both slices synchronously.
+        unsafe {
+            aegis_publish(
+                value.address.as_ptr(),
+                value.address.len() as i32,
+                value.pid.as_ptr(),
+                value.pid.len() as i32,
+                i32::from(!argv.is_null()),
+            )
+        }
+    }
+
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn aegis_parse(
         argc: i32,
@@ -119,6 +259,7 @@ mod ffi {
         out_gid: &mut u32,
         out_shell: &mut i32,
         out_index: &mut i32,
+        relay: &mut i32,
     ) -> i32 {
         if argc <= 0 || argv.is_null() || argc > 128 {
             return 2;
@@ -135,6 +276,8 @@ mod ffi {
         }
         match parse_args(&slices[..count]) {
             Ok(parsed) => {
+                let job = unsafe { c_bytes(getenv(c"UPSTART_JOB".as_ptr())) };
+                *relay = i32::from(activation::session_command(job, &slices[..count]));
                 *out_uid = parsed.uid;
                 *out_gid = parsed.gid;
                 *out_shell = i32::from(parsed.login_shell);
@@ -160,8 +303,62 @@ mod tests {
     use super::*;
 
     #[test]
+    fn original_bus_session_lifecycle() {
+        let published = publication(b"export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus,guid=0123456789abcdef0123456789abcdef\n", b"73\n");
+        assert!(published.is_some());
+        let export: &[&[u8]] = &[b"--sh-syntax", b"--with-ulimit"];
+        assert_eq!(session(export, None, None), Action::Done);
+        assert_eq!(session(export, published, None), Action::Print);
+        assert_eq!(
+            session(&[b"--set-dbus"], published, published),
+            Action::Done
+        );
+        assert_eq!(session(&[b"--set-dbus"], None, None), Action::Reject);
+        let stale = publication(
+            b"export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\n",
+            b"29\n",
+        );
+        assert_eq!(session(&[b"--set-dbus"], published, stale), Action::Reject);
+        let remove: &[&[u8]] = &[b"--remove", b"DBUS_SESSION_BUS_ADDRESS"];
+        assert_eq!(session(remove, None, None), Action::Done);
+        assert_eq!(session(remove, published, None), Action::Reject);
+        assert_eq!(session(&[b"--remove", b"HOME"], None, None), Action::Reject);
+        assert_eq!(session(&[b"--unknown"], published, None), Action::Reject);
+    }
+
+    #[test]
+    fn reject_untrusted_bus_output() {
+        let export = b"export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\n";
+        for bad in [
+            b"1\n".as_slice(),
+            b"05\n",
+            b"+17\n",
+            b"17",
+            b"77\n42\n",
+            b"9999999999\n",
+        ] {
+            assert!(publication(export, bad).is_none());
+        }
+        for bad in [
+            b"export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus;foo\n".as_slice(),
+            b"export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\nHOME=xxx\n",
+            b"export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus,guid=0\n",
+            b"unix:path=/tmp/bus\n",
+        ] {
+            assert!(publication(bad, b"72\n").is_none());
+        }
+    }
+
+    #[test]
     fn retail_user_login_shell() {
-        let args: &[&[u8]] = &[b"aegis-exec", b"-s", b"-u", b"user", b"-l", b"exec /usr/bin/mcompositor"];
+        let args: &[&[u8]] = &[
+            b"aegis-exec",
+            b"-s",
+            b"-u",
+            b"user",
+            b"-l",
+            b"exec /usr/bin/mcompositor",
+        ];
         assert_eq!(
             parse_args(args),
             Ok(Parsed {
@@ -175,7 +372,14 @@ mod tests {
 
     #[test]
     fn retail_bare_command_and_pulse() {
-        let dbus: &[&[u8]] = &[b"aegis-exec", b"-s", b"-u", b"user", b"dbus-send", b"--print-reply"];
+        let dbus: &[&[u8]] = &[
+            b"aegis-exec",
+            b"-s",
+            b"-u",
+            b"user",
+            b"dbus-send",
+            b"--print-reply",
+        ];
         assert_eq!(
             parse_args(dbus),
             Ok(Parsed {
@@ -185,7 +389,13 @@ mod tests {
                 cmd_index: 4,
             })
         );
-        let pulse: &[&[u8]] = &[b"aegis-exec", b"-u", b"pulse", b"--", b"/usr/bin/pulseaudio"];
+        let pulse: &[&[u8]] = &[
+            b"aegis-exec",
+            b"-u",
+            b"pulse",
+            b"--",
+            b"/usr/bin/pulseaudio",
+        ];
         assert_eq!(
             parse_args(pulse),
             Ok(Parsed {
@@ -199,7 +409,14 @@ mod tests {
 
     #[test]
     fn root_and_aegis_token_flag() {
-        let args: &[&[u8]] = &[b"aegis-exec", b"-A", b"token", b"-u", b"root", b"/usr/sbin/ohmd"];
+        let args: &[&[u8]] = &[
+            b"aegis-exec",
+            b"-A",
+            b"token",
+            b"-u",
+            b"root",
+            b"/usr/sbin/ohmd",
+        ];
         assert_eq!(
             parse_args(args),
             Ok(Parsed {
@@ -213,7 +430,10 @@ mod tests {
 
     #[test]
     fn rejects_unknown_user_flags_and_traversal() {
-        assert_eq!(parse_args(&[b"aegis-exec", b"-u", b"nobody", b"/bin/true"]), Err(3));
+        assert_eq!(
+            parse_args(&[b"aegis-exec", b"-u", b"nobody", b"/bin/true"]),
+            Err(3)
+        );
         assert_eq!(parse_args(&[b"aegis-exec", b"-z", b"/bin/true"]), Err(4));
         assert_eq!(parse_args(&[b"aegis-exec", b"-u", b"user"]), Err(5));
         assert_eq!(parse_args(&[b"aegis-exec", b"-u"]), Err(2));
