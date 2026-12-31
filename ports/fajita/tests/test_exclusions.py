@@ -1,6 +1,8 @@
 """Host checks for the subtractive PR1.3 exclusion and whiteout registries."""
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -158,7 +160,15 @@ class OverlayJobsTest(unittest.TestCase):
             'mfeedbackd': '/usr/bin/meegofeedbackd --log --syslog',
         }.items():
             services['xsession/'+name] = 'exec /usr/bin/aegis-exec -s -u user -l "exec '+command+'"'
-        services['xsession/immvibed'] += '\nchown root:input /var/run/immvibed'
+        services['xsession/immvibed'] = (
+            'script\n'
+            '    product_id=`sysinfoclient -p /component/product`\n'
+            '    if [ -e /etc/immvibed/pparam_Maemo_${product_id}.so ]; then\n'
+            '        ln -sf /etc/immvibed/pparam_Maemo_${product_id}.so /etc/immvibed/pparam_Maemo\n'
+            '    fi\n'
+            '    mkdir -m 775 -p /var/run/immvibed\n'
+            '    chown root:input /var/run/immvibed\n'
+            '    '+services['xsession/immvibed']+'\nend script')
         services['xsession/mthemedaemon'] += ('\nexec /usr/bin/aegis-exec -s -u user -l "exec /usr/bin/mthemedaemon'
                                              ' 2>&1 | /usr/bin/logger -t mthemedaemon"')
         services['xsession/mcompositor'] += '\ninitctl emit --no-wait mcompositor-restarted'
@@ -213,6 +223,36 @@ class OverlayJobsTest(unittest.TestCase):
         self.assertIn('post-stop exec rm -f /tmp/session_bus_address.user', jobs['xsession/dbus'])
         self.assertTrue(jobs['xsession/group-desktop'].startswith('waitdbus session\nstart xsession/timed || true\n'))
         self.assertEqual(jobs['gconfd'], 'exec /usr/bin/aegis-exec -u user /usr/lib/gconf2/gconfd-2\n')
+
+    @unittest.skipIf(sys.platform == 'win32', 'requires a POSIX shell and symbolic links')
+    def test_touchsense_uses_only_the_existing_retail_parameters(self):
+        job = self.project()['xsession/immvibed']
+        self.assertIn('stop on core_shutdown\nrespawn\nrespawn limit 3 300\n', job)
+        self.assertNotIn('sysinfoclient', job)
+        self.assertNotIn('ln -', job)
+        guard, handoff = job.split('script\n', 1)[1].split('    mkdir ', 1)
+        self.assertEqual(handoff, '-m 775 -p /var/run/immvibed\n    chown user:users /var/run/immvibed\n'
+                         '    exec /init /usr/sbin/immvibed\nend script\n')
+        with tempfile.TemporaryDirectory() as folder:
+            link = Path(folder)/'pparam_Maemo'
+            def check(expected):
+                # Use the real projected guard with a private parameter directory.
+                script = guard.replace('/etc/immvibed/', './')
+                run = subprocess.run(['/bin/sh', '-e', '-c', script], cwd=folder, capture_output=True)
+                self.assertEqual(run.returncode, expected)
+            check(1)
+            target = link.with_name(link.name+'_RM-696.so')
+            link.symlink_to(target.name)
+            check(1)
+            target.touch()
+            check(0)
+            self.assertEqual(link.readlink(), Path(target.name))
+            link.unlink()
+            other = link.with_name(link.name+'_RM-680.so')
+            other.touch()
+            link.symlink_to(other.name)
+            check(1)
+            self.assertEqual(link.readlink(), Path(other.name))
 
     def test_board_execs_preserve_supervision_and_match_the_native_slot_table(self):
         jobs = self.project()

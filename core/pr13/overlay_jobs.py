@@ -152,8 +152,16 @@ def _service_edits(pulse_command):
         'xsession/policy-cfd': {'exec /usr/sbin/pcfd -c /etc/pcfd.conf': 'exec /init /usr/sbin/pcfd'},
         'xsession/mthemedaemon': {user(theme): 'exec /init '+theme,
                                   user(theme+' 2>&1 | /usr/bin/logger -t mthemedaemon'): 'exec /init '+theme},
-        'xsession/immvibed': {user('/usr/sbin/immvibed --no-fork'): 'exec /init /usr/sbin/immvibed',
-                              'chown root:input /var/run/immvibed': 'chown user:users /var/run/immvibed'},
+        # The board publishes /component/product-name only. A failed product
+        # lookup aborts the retail sh -e script before the daemon handoff.
+        # Verify the existing TouchSense parameters without relinking them.
+        'xsession/immvibed': {
+            'product_id=`sysinfoclient -p /component/product`': 'parameter=/etc/immvibed/pparam_Maemo',
+            'if [ -e /etc/immvibed/pparam_Maemo_${product_id}.so ]; then':
+                'if [ "$(readlink "$parameter")" != pparam_Maemo_RM-696.so ] || [ ! -f "$parameter" ]; then',
+            'ln -sf /etc/immvibed/pparam_Maemo_${product_id}.so /etc/immvibed/pparam_Maemo': 'exit 1',
+            'chown root:input /var/run/immvibed': 'chown user:users /var/run/immvibed',
+            user('/usr/sbin/immvibed --no-fork'): 'exec /init /usr/sbin/immvibed'},
         'xsession/ngfd': {user('$DAEMON'): 'exec /init /usr/bin/ngfd'},
         'pulseaudio': {'pre-start exec /etc/pulse/pulseaudio_pre-start.sh': None,
                        sound+'0': pulse_command, sound+'4'+debug: pulse_command+sound_log},

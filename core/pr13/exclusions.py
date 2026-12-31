@@ -277,7 +277,8 @@ EXEC_HANDOFFS = {
     'xsession/devicelockd': 'Supply the board lock orientation adapter on prestart and respawn.',
     'xsession/celluid': 'Run the original Cell UI with the isolated session environment.',
     'xsession/contactsd': 'The board session provides the contacts database compatibility library.',
-    'xsession/immvibed': 'Use the board haptics session with a writable RAM socket directory.',
+    'xsession/immvibed': 'The 6T lacks /component/product. Keep the retail RM-696 parameter link and '
+                         'hand the writable RAM FIFO directory to the haptics session.',
     'xsession/ngfd': 'Hand off the board notification session before event playback.',
     'xsession/mfeedbackd': 'Use the board feedback session and logging channel.',
 }
@@ -339,6 +340,8 @@ UPSTART_ADAPTATIONS: dict[str, Exclusion] = _entries((
     *(('etc/init/'+name+'.conf', 'radio-policy' if name in (
        'csd', 'sscd', 'xsession/icd2', 'xsession/bluetoothd', 'xsession/tonegend')
        else 'hardware-incompatible', reason+(' Disable guest reboot.' if name in REBOOT_JOBS else ''),
+       'Restore product selection when the board supplies a product key with matching TouchSense parameters.'
+       if name == 'xsession/immvibed' else
        'Restore the direct launch once this service can use its board interface without the adapter.')
       for name, reason in EXEC_HANDOFFS.items()),
     *(('etc/init/'+name+'.conf', 'dangerous-maintenance',
