@@ -620,8 +620,9 @@ def retail_session_daemon(commands):
     daemon = ['script', 'exec 5>/tmp/dbus-info-address 6>/tmp/dbus-info-pid',
               'exec /usr/bin/aegis-exec -u user -l "exec dbus-daemon --session --nofork '
               '--print-address=5 --print-pid=6"', 'end script']
+    stops = [s for s in commands if s.startswith('stop on ')]
     return (commands.count('script') == 1 and
-            [s for s in commands if s.startswith('stop on ')] == ['stop on stopped xsession'] and
+            stops in (['stop on stopped xsession'], ['stop on stopped xsession or core_shutdown']) and
             any(commands[i:i+len(daemon)] == daemon for i in range(len(commands))))
 
 

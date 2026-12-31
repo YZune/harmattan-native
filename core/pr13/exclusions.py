@@ -164,7 +164,7 @@ EXCLUDED_JOBS: dict[str, Exclusion] = _entries((
      'Replaced by standard Unix UID/GID shim (aegis-exec) and translated D-Bus policies.'),
     ('etc/init/aegis-session.conf', 'aegis-security',
      'Sets Aegis session credentials via missing kernel LSM interface.',
-     'Replaced by minimal aegis-session shim exiting cleanly.'),
+     'Reopen when the original session helper can publish credentials without the missing LSM.'),
     ('etc/init/aegisfs.conf', 'aegis-security',
      'Mounts Aegis credential filesystem unsupported by Linux 7.3.9.',
      'Not applicable without Aegis LSM in kernel.'),
@@ -243,13 +243,126 @@ EXCLUDED_JOBS: dict[str, Exclusion] = _entries((
      'Reopen once remaining child jobs have board-safe readiness triggers.'),
 ))
 
+# The N9 init extension reboots on repeated failure. Keep respawn limits and
+# every job itself, including currently dormant jobs with no offline starter.
+REBOOT_JOBS = (
+    'mce', 'ohmd', 'pulseaudio', 'sensord', 'csd', 'sscd',
+    'xsession/applauncherd', 'xsession/contactsd', 'xsession/mcompositor',
+    'xsession/mthemedaemon', 'xsession/mthome', 'xsession/policy-cfd',
+    'xsession/qmkeyd', 'xsession/sysuid', 'xsession/timed', 'xsession/celluid',
+    'xsession/devicelockd', 'xsession/wlancond', 'xsession/wappushd',
+)
+
+# The original jobs and their event producers remain the owners. Only the
+# launch line hands off to an existing 6T adapter, with the original job name.
+EXEC_HANDOFFS = {
+    'mce': 'MCE needs the board input namespace and the mode input bridge.',
+    'ohmd': 'OHM publishes its real first-start event through the board transport.',
+    'sensord': 'The sensor socket and board samples belong to the session account.',
+    'csd': 'Run the original CSD launcher on a private network with a writable RAM PID file.',
+    'sscd': 'Keep the modem state daemon off the physical radio network.',
+    'xsession/icd2': 'ICD needs an isolated network and a writable RAM PID file without N9 IDLETIMER hooks.',
+    'xsession/bluetoothd': 'The offline BlueZ protocol service must run without controller setup or hardware power.',
+    'xsession/tonegend': 'The board uses the unprivileged no-MCC branch without requesting a SIM identity.',
+    'xsession/timed': 'Use the board time device and writable account cache instead of the N9 clock.',
+    'xsession/policy-cfd': 'Use the board session bus and account in place of Aegis context credentials.',
+    'xsession/qmkeyd': 'Use the board key reader account and session bus in place of Aegis.',
+    'xsession/mprogressindicator': 'The startup player receives the real graphics channel and shared GPU memory.',
+    'xsession/mthemedaemon': 'Pass the board theme session and descriptor before clients connect.',
+    'xsession/applauncherd': 'Pass the application session and DCP adapters to the boot-mode launcher.',
+    'xsession/mcompositor': 'Pass the graphics channel and GPU memory to the original compositor.',
+    'xsession/sysuid': 'Use the board panel namespace, key input and audio control socket.',
+    'xsession/meego-im-uiserver': 'Use the board raster target with an ARGB keyboard shadow.',
+    'xsession/mthome': 'The original home process needs the board card socket and graphics target.',
+    'xsession/devicelockd': 'Supply the board lock orientation adapter on prestart and respawn.',
+    'xsession/celluid': 'Run the original Cell UI with the isolated session environment.',
+    'xsession/contactsd': 'The board session provides the contacts database compatibility library.',
+    'xsession/immvibed': 'Use the board haptics session with a writable RAM socket directory.',
+    'xsession/ngfd': 'Hand off the board notification session before event playback.',
+    'xsession/mfeedbackd': 'Use the board feedback session and logging channel.',
+}
+
+SCRIPT_ADAPTATIONS: dict[str, Exclusion] = _entries((
+    ('usr/lib/csd/csd.sh', 'radio-policy',
+     'Remove N9 cmt-reset on a stale PID and the OOM write already owned by Upstart.',
+     'Revisit only with an approved modem recovery path and a single OOM policy owner.'),
+))
+
+# These declarations remain visible and supervised by retail init. Register
+# the omitted operations here, separately from whole-file whiteouts.
+UPSTART_ADAPTATIONS: dict[str, Exclusion] = _entries((
+    ('etc/init.conf', 'board-superseded-early',
+     'Mandatory checks cannot resolve whiteouts. All other checks remain in their original order.',
+     'Restore each check automatically when its exact path leaves the exclusion registry.'),
+    ('etc/init/group-dbus.conf', 'board-superseded-early',
+     'Skip excluded sysconfig-middle and no-bme starts, keeping dbus before gconfd.',
+     'Restore individual starts with their jobs when the corresponding exclusions reopen.'),
+    ('etc/init/dbus.conf', 'dangerous-maintenance',
+     'Bound restarts, return a real socket failure without reboot and prepare the shared volatile PID directory.',
+     'Reconsider PID directory setup if the board stops sharing it. Keep power actions outside guest init.'),
+    ('etc/init/xsession/dbus.conf', 'dangerous-maintenance',
+     'Start before X, skip completed FD waits and bound retries without reboot. Stop on core shutdown if X fails.',
+     'Restore group-desktop startup and the sole xsession stop trigger when the bus no longer starts before X.'),
+    ('etc/init/gconfd.conf', 'dangerous-maintenance',
+     'Keep GConf on the session account and leave reboot decisions to the outer supervisor.',
+     'Revisit the account handoff when the retail session credentials are available.'),
+    ('etc/init/tracker-init.conf', 'aegis-security',
+     'The excluded group-console was the sole starter. Metadata group access needs Aegis supplementary groups.',
+     'Restore group-console ordering and group modes when the early jobs and metadata groups are available.'),
+    ('etc/init/group-dsme.conf', 'hardware-incompatible',
+     'Wait for the board heartbeat listener. Omit N9 USB selection, BME, its success signals and thermal setup.',
+     'Revisit if a real board battery service supplies a compatible readiness contract.'),
+    ('etc/init/dsme.conf', 'hardware-incompatible',
+     'The N9 watchdog and boot-state queries require CAL. The existing board adapter supplies the heartbeat.',
+     'Revisit when the retail DSME supervisor can use the board heartbeat and volatile boot state directly.'),
+    ('etc/init/group-mce.conf', 'board-superseded-early',
+     'Gate the original MCE group on DSME and sampled sensors in place of the N9 stserver self-test.',
+     'Restore the original trigger only if the board has a compatible self-test producer.'),
+    ('etc/init/group-hal.conf', 'hardware-incompatible',
+     'Wait for the same samples as MCE. Omit excluded daemons and the N9 bridgedriver module.',
+     'Revisit after a real hardware provider needs the HAL contract.'),
+    ('etc/init/group-x.conf', 'hardware-incompatible',
+     'Wait for the panel and input channels in place of stserver and skip the excluded SGX jobs.',
+     'Revisit if the display and input drivers supply equivalent retail readiness.'),
+    ('etc/init/xomap.conf', 'hardware-incompatible',
+     'Hand Xorg its actual board descriptors, stop with group-x instead of SGX and disable guest reboot.',
+     'Revisit when Xorg can open the panel and input devices directly.'),
+    ('etc/init/xsession.conf', 'board-superseded-early',
+     'Require successful Tracker preparation and board desktop channels alongside Xorg readiness.',
+     'Remove the extra gate once Xorg readiness alone guarantees all desktop channels.'),
+    ('etc/init/xsession/group-desktop.conf', 'radio-policy',
+     'Skip excluded jobs, the already requested bus and offline WLAN and WAP starts. Keep the bus wait.',
+     'Restore the bus start with its original trigger. Restore radio starts only on approved hardware paths.'),
+    ('etc/init/pulseaudio.conf', 'hardware-incompatible',
+     'Omit OMAP and DAC33 mixer writes, select board audio routing and disable guest reboot.',
+     'Revisit the startup command after the original sound configuration supports the board mixer.'),
+    *(('etc/init/'+name+'.conf', 'radio-policy' if name in (
+       'csd', 'sscd', 'xsession/icd2', 'xsession/bluetoothd', 'xsession/tonegend')
+       else 'hardware-incompatible', reason+(' Disable guest reboot.' if name in REBOOT_JOBS else ''),
+       'Restore the direct launch once this service can use its board interface without the adapter.')
+      for name, reason in EXEC_HANDOFFS.items()),
+    *(('etc/init/'+name+'.conf', 'dangerous-maintenance',
+       'A failed retail service must not reboot a temporary RAM session.',
+       'Keep reboot disabled while the outer supervisor owns recovery and power actions.')
+      for name in REBOOT_JOBS if name not in EXEC_HANDOFFS and name != 'pulseaudio'),
+))
+
+# Both retail files remain visible with a narrowly scoped edit. Neither
+# the activation declaration nor the original launch helper is masked.
+DBUS_ADAPTATIONS: dict[str, Exclusion] = _entries((
+    ('etc/dbus-1/system.conf', 'aegis-security',
+     'The retail helper returned Spawn.PermissionsInvalid for SystemInfo without Aegis. '
+     'Route that exact request to the session user and pass other requests to the retail helper.',
+     'Remove the dispatch adapter when the retail helper can activate SystemInfo without elevated rights.'),
+    ('etc/dbus-1/system.d/sysinfod.conf', 'aegis-security',
+     'Only the session account running the original SystemInfo binary needs ownership of its bus name.',
+     'Restore the original owner together with native SystemInfo activation.'),
+))
+
 EXCLUDED_DBUS_SYSTEM_CONFS: dict[str, Exclusion] = _entries((
     ('etc/dbus-1/system.d/hal.conf', 'hardware-incompatible',
      'Legacy HAL daemon policy; HAL is excluded on 6T.',
      'Reopen alongside etc/init/hal.conf.'),
-    ('etc/dbus-1/system.d/hald-addon-bme.conf', 'hardware-incompatible',
-     'N9 BME battery daemon policy; BME is excluded on 6T.',
-     'Never enable N9 charging control on 6T.'),
     ('etc/dbus-1/system.d/aegis.usb-moded.conf', 'hardware-incompatible',
      'USB mode-switching daemon policy; outer 6T PID 1 owns paired USB transport.',
      'Reopen alongside etc/init/xsession/usb_moded.conf.'),

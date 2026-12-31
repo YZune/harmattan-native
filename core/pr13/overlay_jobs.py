@@ -1,0 +1,230 @@
+"""Edit only registered Upstart declarations in the PR1.3 RAM board layer."""
+import re
+
+from core.pr13 import audio, exclusions, upstart
+from tools.host.checks import require, sha
+
+
+_PINS = (upstart.INPUTS | upstart.SYSTEM_INPUTS | upstart.DESKTOP_INPUTS | upstart.HAL_INPUTS |
+         upstart.SHELL_INPUTS | upstart.POLICY_INPUTS | upstart.OHM_INPUTS | upstart.WLAN_INPUTS |
+         upstart.NETWORK_INPUTS | upstart.CELL_INPUTS | upstart.FEEDBACK_INPUTS | audio.JOBS | {
+             'etc/init/xsession/contactsd.conf': '75bdfebed9a2542722f4939acf9d416c67509cf2fdb7f217729677f7d8e00025',
+             'etc/init/xsession/wappushd.conf': 'c704aec94f780bd521530e9c86574461f77870617e5f7da94f5a070e54eee1b7',
+         })
+INPUTS = {path: _PINS[path] for path in exclusions.UPSTART_ADAPTATIONS}
+
+
+def _edit(text, changes):
+    """Match one complete statement per change. Keep all other bytes, including comments."""
+    pending = dict(changes)
+    output = []
+    for line in text.splitlines(keepends=True):
+        key = ' '.join(line.split())
+        if key not in changes:
+            output.append(line)
+            continue
+        require(key in pending, 'duplicate PR1.3 statement '+key)
+        replacement = pending.pop(key)
+        if replacement is not None:
+            output.append(line[:len(line)-len(line.lstrip())]+replacement+'\n')
+    require(not pending, 'missing PR1.3 statements '+str(sorted(pending)))
+    return ''.join(output)
+
+
+def _mandatory(text):
+    hidden = set(exclusions.whiteout_paths())
+    result = []
+    for line in text.splitlines(keepends=True):
+        match = re.fullmatch(r'mandatory(?:binary)?\s+/(\S+)', line.strip())
+        if not match or match[1] not in hidden:
+            result.append(line)
+    return ''.join(result)
+
+
+def _starts(text):
+    """Filter literal starts by the job registry, preserving order and failure handling."""
+    result = []
+    for line in text.splitlines(keepends=True):
+        match = re.fullmatch(r'start\s+(?:--no-wait\s+)?([\w/-]+)(?:\s+\|\|\s+true)?', line.strip())
+        if not match or upstart.PREFIX+match[1]+'.conf' not in exclusions.EXCLUDED_JOBS:
+            result.append(line)
+    return ''.join(result)
+
+
+def _bus(text, request=None):
+    changes = {'reboot': None, '/sbin/reboot -f': None, 'respawn limit 0 0': 'respawn limit 3 300'}
+    if request is None:
+        # The shared RAM directory already exists at this point. Move the
+        # original chown out of the mkdir branch, before PIDDIR is reused.
+        owner = 'chown $DAEMONUSER:$DAEMONUSER $PIDDIR'
+        stale = 'if [ -e $PIDFILE ]; then'
+        changes.update({owner: None, stale: owner+'\n\t'+stale})
+    else:
+        # Start the real job on the board's early request. Keep its two FDs,
+        # address export, startup signal and cleanup in the original scripts.
+        # If X fails before xsession starts, it cannot produce its stopped
+        # event. The normal shutdown still emits core_shutdown in that case.
+        stop = 'stop on stopped xsession'
+        changes[stop] = 'start on '+request+'\n'+stop+' or core_shutdown'
+        # The daemon may have finished both writes before the watcher starts.
+        # Keep the retail reads and retry even if inotify misses the event.
+        wait = r'inotifywait $DBUS_DIR -e modify -t $DBUS_TIMEOUT -qq --includei $DBUS_PID\$'
+        changes[wait] = ('if [ ! -s "$DBUS_DIR/$DBUS_ADDR" ] || [ ! -s "$DBUS_DIR/$DBUS_PID" ]; then\n'
+                         '        '+wait+'\n    fi')
+    return _edit(text, changes).replace(' -- WILL REBOOT DEVICE', '')
+
+
+def _tracker(text):
+    # group-console used to start this task after sysconfig-early. The board
+    # already mounted a disposable home before the real init startup event.
+    # Aegis supplementary groups are unavailable. The same session account
+    # owns the private directories and runs Tracker, without recursive chown.
+    changes = {'task': 'start on startup\ntask', 'set +e': 'set -e',
+               'chown user:metadata-users /home/user/.cache/tracker/*': None,
+               'chmod 644 /home/user/.cache/tracker/*': None,
+               'touch_dir() {': 'set +e\n    touch_dir() {'}
+    for directory in ('/home/user/.cache/tracker', '/home/user/.local/share/tracker/data'):
+        changes['chmod 070 '+directory] = 'chmod 0700 '+directory
+        changes['chown metadata-user:metadata-users '+directory] = 'chown user:users '+directory
+    return _edit(text, changes)
+
+
+def _dsme_group(text, mode):
+    # The heartbeat listener actually exists when the board sends mode.
+    # waitfordsme and all later branches assume BME and N9 USB selection.
+    # Importantly, the 6T does not emit either BME completion event.
+    text = _edit(text, {'start on runlevel [2345]':
+                        'start on runlevel [2345] and '+mode+'\nstop on dsme_shutdown'})
+    before, marker, body = text.partition('post-start script\n')
+    script, end, after = body.partition('end script')
+    start, = (line for line in script.splitlines(keepends=True) if line.strip() == 'start dsme')
+    require(marker and end and 'initctl emit --no-wait BME_OK' in script, 'wrong PR1.3 DSME group')
+    return before+marker+start+end+after
+
+
+def _tone(text):
+    # There is no SIM in the offline session. Follow the original empty-MCC
+    # branch, leaving its trigger, queue position and lifecycle untouched.
+    text, count = re.subn(r'^\s*imsi=`dbus-send [^\x60]*GetIMSI`.*?^\s*fi[ \t]*$',
+                          '\n\tmcc=""', text, flags=re.M | re.S)
+    require(count == 1, 'wrong PR1.3 tone generator SIM lookup')
+    return _edit(text, {'exec /usr/bin/tonegend $signal_option -b 100 -r 20 > /dev/null':
+                        'exec /init /usr/bin/tonegend > /dev/null'})
+
+
+def _service_edits(pulse_command):
+    """Keep the original scripts and job environment up to the adapter exec."""
+    require(re.fullmatch(r'exec /usr/bin/pulseaudio --system(?: [-\w./=]+)+', pulse_command, re.ASCII),
+            'invalid board PulseAudio command')
+    # The adapter checks the Upstart job and its parent, then consumes PAR1
+    # and UPSTART_JOB_RESPAWNED itself. Do not run it inside a user shell or
+    # pipe its output through logger, which would change the parent PID.
+    def user(command):
+        return 'exec /usr/bin/aegis-exec -s -u user -l "exec '+command+'"'
+
+    theme = '/usr/bin/mthemedaemon'
+    ohm = '/usr/sbin/ohmd'
+    log = ' > /var/log/ohmd_`date +%s`.log 2>&1'
+    sound = 'exec /usr/bin/pulseaudio --system --high-priority --log-level='
+    sound_log = ' > /var/log/pulseaudio_`date +%s`.log 2>&1'
+    debug = ' --log-target=stderr --log-time=1'+sound_log
+    cache = 'test -d $TIMED_DATA_DIR || mkdir -m 755 -p $TIMED_DATA_DIR'
+    changes = {
+        'mce': {'exec /sbin/mce --force-syslog': 'exec /init /sbin/mce',
+                'test -d $RUNDIR || (rm -f $RUNDIR; mkdir $RUNDIR)':
+                'test -d $RUNDIR || (rm -f $RUNDIR; mkdir $RUNDIR)\n    chown user:users $RUNDIR'},
+        'ohmd': {'exec '+ohm+' --no-daemon': 'exec /init '+ohm,
+                 'exec '+ohm+' --no-daemon -vvvv'+log: 'exec /init '+ohm+log},
+        'sensord': {'exec /usr/sbin/sensord': 'exec /init /usr/sbin/sensord'},
+        'csd': {'pre-start exec $CSD pre-start':
+                'pre-start script\n    $CSD pre-start\n    chown user:users /var/run/csd\nend script',
+                'exec $CSD start': 'exec /init /usr/sbin/csd'},
+        'sscd': {'exec /usr/sbin/sscd --no-info $SSC_OPTIONS': 'exec /init /usr/sbin/sscd'},
+        'xsession/bluetoothd': {'exec /usr/sbin/bluetoothd -n': 'exec /init /usr/sbin/bluetoothd'},
+        'xsession/icd2': {'modprobe xt_IDLETIMER':
+                          ': > /var/run/icd2.pid\n    chown user:users /var/run/icd2.pid',
+                          'rmmod xt_IDLETIMER || true': None,
+                          'exec /usr/sbin/icd2 -l2': 'exec /init /usr/sbin/icd2'},
+        'xsession/timed': {cache: cache+'\n    mkdir -p $TIMED_DATA_DIR/aegis\n'
+                           '    chown user:users $TIMED_DATA_DIR $TIMED_DATA_DIR/aegis',
+                           'exec $DAEMON $TIMED_OPTS': 'exec /init /usr/bin/timed'},
+        'xsession/qmkeyd': {'exec /usr/sbin/qmkeyd2': 'exec /init /usr/sbin/qmkeyd2'},
+        'xsession/policy-cfd': {'exec /usr/sbin/pcfd -c /etc/pcfd.conf': 'exec /init /usr/sbin/pcfd'},
+        'xsession/mthemedaemon': {user(theme): 'exec /init '+theme,
+                                  user(theme+' 2>&1 | /usr/bin/logger -t mthemedaemon'): 'exec /init '+theme},
+        'xsession/immvibed': {user('/usr/sbin/immvibed --no-fork'): 'exec /init /usr/sbin/immvibed',
+                              'chown root:input /var/run/immvibed': 'chown user:users /var/run/immvibed'},
+        'xsession/ngfd': {user('$DAEMON'): 'exec /init /usr/bin/ngfd'},
+        'pulseaudio': {'pre-start exec /etc/pulse/pulseaudio_pre-start.sh': None,
+                       sound+'0': pulse_command, sound+'4'+debug: pulse_command+sound_log},
+    }
+    for name, command in (
+            ('mprogressindicator', '/usr/bin/MProgressIndicator'),
+            ('applauncherd', '/usr/bin/applauncherd $PAR1'),
+            ('mcompositor', '/usr/bin/mcompositor'),
+            ('sysuid', '/usr/bin/sysuid -graphicssystem meego $PAR1'),
+            ('meego-im-uiserver', '/usr/bin/meego-im-uiserver -remote-theme -use-self-composition'),
+            ('mthome', '/usr/bin/meegotouchhome -remote-theme -upstart -graphicssystem meego $PAR1'),
+            ('devicelockd', '/usr/bin/devicelockd -remote-theme $PAR1'),
+            ('celluid', '/usr/bin/celluid $PAR1'),
+            ('contactsd', '/usr/bin/contactsd'),
+            ('mfeedbackd', '/usr/bin/meegofeedbackd --log --syslog')):
+        target = command.split()[0]+('.bin' if name == 'applauncherd' else '')
+        changes['xsession/'+name] = {user(command): 'exec /init '+target}
+    require(changes.keys() | {audio.TONE} == exclusions.EXEC_HANDOFFS.keys() | {audio.PULSE},
+            'unregistered service handoff')
+    for name in exclusions.REBOOT_JOBS:
+        changes.setdefault(name, {})['reboot'] = None
+    return changes
+
+
+def project(files: dict[str, bytes], *, session: str, mode: str, sensors: str, panel: str,
+            desktop: str, pulse_command: str) -> dict[str, bytes]:
+    """Return only changed paths, never an allow-list of the jobs to load."""
+    events = (session, mode, sensors, panel, desktop)
+    require(all(re.fullmatch(r'[a-z][a-z0-9-]*', name) for name in events) and len(set(events)) == len(events),
+            'invalid or repeated board readiness event')
+    for path, digest in INPUTS.items():
+        require(path in files and sha(files[path]) == digest, 'wrong retail Upstart input '+path)
+    result = {'etc/init.conf': _mandatory(files['etc/init.conf'].decode())}
+
+    def job(name):
+        return files[upstart.PREFIX+name+'.conf'].decode()
+
+    def save(name, text):
+        result[upstart.PREFIX+name+'.conf'] = text
+
+    save('dbus', _bus(job('dbus')))
+    save('xsession/dbus', _bus(job('xsession/dbus'), session))
+    save('xsession/group-desktop', _edit(_starts(job('xsession/group-desktop')), {
+        'start xsession/dbus || true': None, 'start xsession/wlancond || true': None,
+        'start xsession/wappushd || true': None}))
+    save(audio.TONE, _tone(job(audio.TONE)))
+    save('group-dbus', _edit(_starts(job('group-dbus')), {
+        'start on runlevel [25]': 'start on runlevel [25]\nstop on core_shutdown'}))
+    save('gconfd', _edit(job('gconfd'), {
+        'reboot': None, 'exec /usr/lib/gconf2/gconfd-2': 'exec /usr/bin/aegis-exec -u user /usr/lib/gconf2/gconfd-2'}))
+    save('tracker-init', _tracker(job('tracker-init')))
+    save('group-dsme', _dsme_group(job('group-dsme'), mode))
+    # The board adapter uses the existing dsme-server and its real heartbeat
+    # socket instead of querying the absent CAL service or arming N9 watchdogs.
+    dsme, count = re.subn(r'^script\n.*?^end script$', 'exec /init /sbin/dsme-server', job('dsme'), flags=re.M | re.S)
+    require(count == 1, 'wrong PR1.3 DSME script')
+    save('dsme', dsme)
+    old = 'start on started stserver-normal'
+    ready = 'start on started group-dsme and '+sensors
+    save('group-mce', _edit(_starts(job('group-mce')), {old: ready}))
+    save('group-hal', _edit(_starts(job('group-hal')), {old: ready, 'modprobe bridgedriver': None}))
+    save('group-x', _edit(_starts(job('group-x')), {old: 'start on '+panel}))
+    # Retain expect stop, nice, post-stop and the retail restart limit.
+    xomap = job('xomap')
+    xorg, = (line for line in upstart.lines(xomap) if line.startswith('exec /usr/bin/Xorg ') and '-sigstop' in line)
+    save('xomap', _edit(xomap, {'reboot': None, 'stop on stopping sgx': 'stop on stopping group-x',
+                                 xorg: 'exec /init /usr/bin/Xorg'}))
+    join = 'start on started xomap and stopped tracker-init'
+    save('xsession', _edit(job('xsession'), {join: join+' RESULT=ok and '+desktop}))
+    for name, edits in _service_edits(pulse_command).items():
+        save(name, _edit(job(name), edits))
+    require(result.keys() == INPUTS.keys() and not result.keys() & set(exclusions.whiteout_paths()),
+            'unregistered or hidden Upstart adaptation')
+    return {path: text.encode() for path, text in result.items()}

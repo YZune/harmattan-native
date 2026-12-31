@@ -377,6 +377,12 @@ def csd_script(data, *, modem=False):
     return start+pid+prepare+console+launch
 
 
+PULSE_COMMAND = ('exec /usr/bin/pulseaudio --system -n -F /etc/pulse/fajita.pa -p /lib '
+                 '--daemonize=no --use-pid-file=no --high-priority=no --realtime=no '
+                 '--disallow-module-loading=yes --disallow-exit=yes --log-target=stderr')
+OVERLAY_PULSE_COMMAND = PULSE_COMMAND.replace(' -p /lib ', ' -p /usr/lib/pulse-0.9.19/modules ')
+
+
 def audio_jobs(result, job):
     # Keep the original restart limits. The N9 pre-start script, Aegis,
     # global reboot and SIM identity lookup have no role on this adapter.
@@ -390,10 +396,7 @@ def audio_jobs(result, job):
             generator == ['start on cellmo-sim-ready', 'stop on stopping xsession or cellmo-sim-ready',
                           'nice 5', 'respawn', 'respawn limit 3 300', 'oom -1'] and
             'exec /usr/bin/tonegend $signal_option -b 100 -r 20 > /dev/null' in tone, 'changed sound jobs')
-    result[audio.PULSE] = (COMMON+'\n'.join(server)+'\n'
-                           'exec /usr/bin/pulseaudio --system -n -F /etc/pulse/fajita.pa -p /lib '
-                           '--daemonize=no --use-pid-file=no --high-priority=no --realtime=no '
-                           '--disallow-module-loading=yes --disallow-exit=yes --log-target=stderr\n')
+    result[audio.PULSE] = COMMON+'\n'.join(server)+'\n'+PULSE_COMMAND+'\n'
     result[audio.TONE] = COMMON+'\n'.join(generator)+'\nexec /init /usr/bin/tonegend\n'
 
 

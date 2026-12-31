@@ -130,7 +130,8 @@ class HandoffTest(unittest.TestCase):
         self.files.update(self.retail)
         bus, session = 'etc/init/xsession/dbus.conf', 'etc/init/xsession.conf'
         self.data[bus] = ('start on fajita-session-requested\n'+self.stock[bus].replace(
-            'respawn limit 0 0\nreboot\n', 'respawn limit 3 300\n'))
+            'respawn limit 0 0\nreboot\n', 'respawn limit 3 300\n').replace(
+            'stop on stopped xsession', 'stop on stopped xsession or core_shutdown'))
         self.data[session] = ('start on started xomap and stopped tracker-init RESULT=ok and fajita-desktop-ready\n'
                               +self.stock[session])
         self.data[self.system] = ('<busconfig><policy context="default">'
@@ -145,7 +146,9 @@ class HandoffTest(unittest.TestCase):
                 (bus, '--print-pid=6', '--print-pid=5', 'Mapper', 'session'),
                 (bus, '-u user', '-u root', 'TrackerStore', 'session'),
                 (bus, 'exec 5>', 'exec 7>', 'session_started', 'session'),
-                (bus, 'stop on stopped xsession', 'stop on core_shutdown', 'Mapper', 'session'),
+                (bus, 'stopped xsession or core_shutdown', 'core_shutdown', 'Mapper', 'session'),
+                (bus, 'or core_shutdown', 'and core_shutdown', 'TrackerStore', 'session'),
+                (bus, 'or core_shutdown', 'or startup', 'Mapper', 'session'),
                 (session, 'RUNLEVEL=2', 'RUNLEVEL=5', 'runlevel_switch_done', 'command'),
                 (session, 'initctl emit', 'echo', 'runlevel_switch_done', 'command'),
                 (self.system, 'send_type="signal"', 'send_type="method_call"', 'session_started', 'policy'),

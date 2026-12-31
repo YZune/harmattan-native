@@ -5,7 +5,7 @@ import unittest
 from xml.etree import ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from core.pr13 import dbus_subtractive as db, exclusions, identities
+from core.pr13 import dbus_subtractive as db, exclusions, identities, overlay_jobs
 
 SYSTEM_XML = b"""<busconfig>
   <type>system</type>
@@ -47,6 +47,147 @@ def gated(creds, rule):
 
 
 class DbusSubtractiveTests(unittest.TestCase):
+    def test_systeminfo_only_moves_the_name_and_selects_the_offline_dispatcher(self):
+        calls = [dict(send_destination='com.nokia.SystemInfo', send_interface=interface)
+                 for interface in ('com.nokia.SystemInfo', 'org.freedesktop.DBus.Introspectable')]
+        root = ET.Element('busconfig')
+        ET.SubElement(ET.SubElement(root, 'policy', user='root'), 'allow', own='com.nokia.SystemInfo')
+        default = ET.SubElement(root, 'policy', context='default')
+        for rule in calls:
+            ET.SubElement(default, 'allow', rule)
+        policy = db.SYSTEM_INFO_POLICY
+        source = {db.SYSTEM_CONF: SYSTEM_XML, db.SESSION_CONF: SESSION_XML,
+                  policy: ET.tostring(root), db.SYSTEM_D+'unrelated.conf': b'<busconfig/>',
+                  'usr/share/dbus-1/system-services/com.nokia.SystemInfo.service': b'unchanged',
+                  'usr/share/dbus-1/system-services/other.service': b'unchanged'}
+        before = db.project_dbus_tree(source)
+        after = db.project_dbus_tree(source, system_info=True)
+        self.assertNotIn(policy, before)
+        self.assertEqual(set(after), {db.SYSTEM_CONF, db.SYSTEM_LOCAL, db.SESSION_CONF, db.SESSION_LOCAL, policy})
+        self.assertEqual({p for p in after if after[p] != before.get(p)}, {db.SYSTEM_CONF, policy})
+        self.assertEqual(set(exclusions.DBUS_ADAPTATIONS), {db.SYSTEM_CONF, policy})
+        self.assertFalse(set(exclusions.DBUS_ADAPTATIONS) & set(exclusions.whiteout_paths()))
+        self.assertEqual(after[db.SYSTEM_CONF], before[db.SYSTEM_CONF].replace(
+            b'/usr/lib/dbus-1.0/dbus-daemon-launch-helper', b'/usr/bin/aegis-dbus-launch'))
+        projected = ET.fromstring(after[policy])
+        self.assertEqual([p.attrib for p in projected], [{'context': 'default'}, {'user': 'user'}])
+        self.assertEqual([(r.tag, r.attrib) for r in projected[0]], [('allow', rule) for rule in calls])
+        self.assertEqual([(r.tag, r.attrib) for r in projected[1]], [('allow', {'own': 'com.nokia.SystemInfo'})])
+        with self.assertRaisesRegex(ValueError, 'offline'):
+            db.project_dbus_tree(source, system_info=True, offline=False)
+        with self.assertRaisesRegex(ValueError, 'SystemInfo activation policy'):
+            db.project_dbus_tree({k: v for k, v in source.items() if k != policy}, system_info=True)
+        for invalid in (source[policy].replace(b'user="root"', b'user="pulse"'),
+                        source[policy].replace(b'own="com.nokia.SystemInfo"', b'own="other"'),
+                        source[policy].replace(b'context="default">', b'context="default"><allow own="com.nokia.SystemInfo"/>')):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'Unix owner'):
+                db.project_dbus_tree(source | {policy: invalid}, system_info=True)
+
+    def handoffs(self):
+        # Use the production job edits, including both OHM branches.
+        changes = overlay_jobs._service_edits('exec /usr/bin/pulseaudio --system --log-level=0')
+        return {'etc/init/'+name+'.conf': '\n'.join(
+            command for command in edits.values() if command and command.startswith('exec /init ')).encode()
+            for name, edits in changes.items()}
+
+    def test_projected_owners_follow_only_the_corresponding_user_exec(self):
+        jobs = self.handoffs()
+        for job, creds, service in (
+                ('csd', 'csd-base::csd-base', 'com.nokia.csd.SIM'),
+                ('mce', 'mce::mce', 'com.nokia.mce'),
+                ('sscd', 'ssc-daemon::ssc-daemon', 'com.nokia.SSC.Modem'),
+                ('xsession/timed', 'timed::timed', 'com.nokia.time')):
+            with self.subTest(job=job):
+                path = db.SYSTEM_D+'aegis.'+job.split('/')[-1]+'.conf'
+                key = 'etc/init/'+job+'.conf'
+                npe = db.SYSTEM_D+'aegis.npe-maemo0.conf'
+                retail = {db.SYSTEM_CONF: SYSTEM_XML, db.SESSION_CONF: SESSION_XML,
+                          path: gated(creds, f'own="{service}"'),
+                          npe: gated('npe-maemo0::npe-maemo0', 'own="com.nokia.location.nped"')}
+                for command, owner in ((jobs[key], 'user'), (b'# '+jobs[key], 'root'),
+                                       (b'exec /init /sbin/other', 'root'),
+                                       (jobs[key].replace(b'/init ', b''), 'root')):
+                    actual = db.project_dbus_tree(retail, jobs=jobs | {key: command})
+                    for source, uid in ((path, owner), (npe, 'root')):
+                        root = ET.fromstring(actual[source])
+                        self.assertEqual([p.attrib for p in root if p.find('allow[@own]') is not None],
+                                         [{'user': uid}])
+                        self.assertIsNotNone(root.find('policy[@context="default"]/deny[@own]'))
+
+    def test_sensor_and_policy_daemon_only_move_their_bus_names(self):
+        sensor, ohm, dsme = [db.SYSTEM_D+name+'.conf' for name in ('sensorfw', 'ohm', 'dsme')]
+        manager = 'org.freedesktop.ohm.Manager'
+        names = ('org.freedesktop.ohm', 'org.maemo.resource.manager', 'com.nokia.NonGraphicFeedback1')
+        grants = ''.join(f'<allow own="{name}"/>' for name in names)
+        retail = {
+            db.SYSTEM_CONF: SYSTEM_XML, db.SESSION_CONF: SESSION_XML,
+            sensor: b'<busconfig><policy user="root"><allow own="com.nokia.SensorService"/></policy></busconfig>',
+            ohm: (f'<busconfig><policy user="root">{grants}<allow send_interface="{manager}"/></policy>'
+                  f'<policy context="default"><deny send_interface="{manager}"/></policy></busconfig>').encode(),
+            dsme: (b'<busconfig><policy context="default"><allow own="com.nokia.dsme"/></policy>'
+                   b'<policy user="root"><allow send_member="req_shutdown"/></policy></busconfig>'),
+        }
+        self.assertFalse(set(db.project_dbus_tree(retail)) & {dsme, ohm, sensor})
+        projected = db.project_dbus_tree(retail, jobs=self.handoffs())
+        self.assertNotIn(dsme, projected)
+        for path, services in ((sensor, ['com.nokia.SensorService']), (ohm, list(names))):
+            root = ET.fromstring(projected[path])
+            self.assertEqual([r.get('own') for r in root.findall('policy[@user="user"]/allow')], services)
+            self.assertFalse(root.findall('policy[@user="root"]/allow[@own]'))
+        self.assertIsNotNone(ET.fromstring(projected[ohm]).find(
+            f'policy[@user="root"]/allow[@send_interface="{manager}"]'))
+        with self.assertRaisesRegex(ValueError, 'missing Unix owner'):
+            db.project_dbus_tree(retail | {sensor: b'<busconfig/>'}, jobs=self.handoffs())
+
+    def test_offline_bluez_keeps_only_adapter_enumeration(self):
+        path = db.SYSTEM_D+'bluetooth.conf'
+        retail = {db.SYSTEM_CONF: SYSTEM_XML, db.SESSION_CONF: SESSION_XML,
+                  path: (b'<busconfig><policy user="root"><allow own="org.bluez"/></policy>'
+                         b'<policy context="default"><allow send_destination="org.bluez"/></policy></busconfig>')}
+        self.assertNotIn(path, db.project_dbus_tree(retail))
+        projected = db.project_dbus_tree(retail, jobs=self.handoffs())
+        root = ET.fromstring(projected[path])
+        self.assertEqual([p.attrib for p in root if p.find('allow[@own="org.bluez"]') is not None],
+                         [{'user': 'user'}])
+        mandatory = ET.fromstring(projected[db.SYSTEM_LOCAL]).find('policy[@context="mandatory"]')
+        self.assertEqual([(r.tag, r.attrib) for r in mandatory if r.get('send_destination') == 'org.bluez'], [
+            ('deny', dict(send_type='method_call', send_destination='org.bluez')),
+            ('allow', dict(send_type='method_call', send_destination='org.bluez', send_path='/',
+                           send_interface='org.bluez.Manager', send_member='ListAdapters'))])
+
+    def test_battery_allows_the_status_request_and_signals_without_charger_control(self):
+        source = b'''<busconfig>
+            <policy user="root"><allow own="com.nokia.bme"/><allow send_interface="com.nokia.bme.signal"/></policy>
+            <policy context="default"><deny own="com.nokia.bme"/><allow send_destination="com.nokia.bme"/>
+                <allow send_interface="com.nokia.bme.request"/><deny send_interface="com.nokia.bme.signal"/>
+                <allow receive_sender="com.nokia.bme"/></policy></busconfig>'''
+        base = {db.SYSTEM_CONF: SYSTEM_XML, db.SESSION_CONF: SESSION_XML}
+        retail = base | {db.BATTERY: source}
+        for inputs, jobs in ((base, self.handoffs()), (retail, {})):
+            local = ET.fromstring(db.project_dbus_tree(inputs, jobs=jobs)[db.SYSTEM_LOCAL])
+            self.assertIsNotNone(local.find('policy/deny[@own="com.nokia.bme"]'))
+            self.assertFalse(local.findall('.//allow'))
+        projected = db.project_dbus_tree(retail, jobs=self.handoffs())
+        policy = ET.fromstring(projected[db.BATTERY])
+        self.assertIsNone(policy.find('policy[@user="root"]'))
+        self.assertEqual([r.attrib for r in policy.findall('policy[@user="user"]/allow')], [
+            dict(own='com.nokia.bme'),
+            dict(send_interface='com.nokia.bme.signal', send_type='signal', send_path='/com/nokia/bme/signal')])
+        self.assertEqual([r.attrib for r in policy.findall('policy[@context="default"]/allow')],
+                         [dict(receive_sender='com.nokia.bme')])
+        local = ET.fromstring(projected[db.SYSTEM_LOCAL])
+        mandatory = local.find('policy[@context="mandatory"]')
+        self.assertIsNone(mandatory.find('deny[@own="com.nokia.bme"]'))
+        rules = [(r.tag, r.attrib) for r in mandatory if r.get('send_destination') == 'com.nokia.bme']
+        self.assertEqual(rules, [
+            ('deny', dict(send_type='method_call', send_destination='com.nokia.bme')),
+            ('allow', dict(send_type='method_call', send_destination='com.nokia.bme',
+                           send_path='/com/nokia/bme/request', send_interface='com.nokia.bme.request',
+                           send_member='status_info_req'))])
+        with self.assertRaisesRegex(ValueError, 'unexpected retail battery policy'):
+            db.project_dbus_tree(retail | {db.BATTERY: source.replace(b'user="root"', b'user="user"')},
+                                 jobs=self.handoffs())
+
     def test_scoped_ownership_and_local_methods(self):
         for folder, creds, rule, user in (
                 (db.SYSTEM_D, 'mce::mce', 'own="com.nokia.mce"', 'root'),
