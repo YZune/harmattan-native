@@ -34,6 +34,37 @@ REPLAY_739 = {
     'retina': {'probe': 'raster', 'retina': True},
     **{name: {'probe': name} for name in PROBES},
 }
+CORE_REPLAYS = frozenset(('motion', 'interaction', 'settings', 'desktop', 'apps'))
+
+
+def replay_case(fields, *, arguments=False):
+    """Map both expanded build arguments and verified manifests to the same case."""
+    selectors = {k: fields[k] for k in ('desktop_check', 'motion_check', 'apps_check', 'probe', 'retina')
+                 if (fields.get(k) if arguments else k in fields)}
+    return next((name for name, options in REPLAY_739.items() if selectors == options), None)
+
+
+def core_replay(meta):
+    return (meta.get('mode') == 'ui-check' and not meta.get('power_check') and
+            not meta.get('performance') and replay_case(meta) in CORE_REPLAYS)
+
+
+def configured_replay(meta):
+    return (core_replay(meta) and meta.get('upstart') == 'networks' and
+            meta.get('pr13_setup') == 'configured')
+
+
+def replay_boot_seconds(case):
+    # The bridge budgets six seconds before the script (twelve for Settings).
+    # Upstart needed 32.6 s to reach INIT_DONE. Settings also waits for the
+    # standby queue, still busy at its first tap 8.65 s into the script.
+    return 45 if case == 'settings' else 30
+
+
+def boot_allowance(meta):
+    return replay_boot_seconds(replay_case(meta)) if configured_replay(meta) else 0
+
+
 DCP = 'usr/bin/duicontrolpanel.launch'
 LOCK = 'usr/lib/meegotouch/applicationextensions/libsysuid-screenlock-nokia.so'
 MAIN = 'usr/share/applications/duicontrolpanel.desktop'
@@ -191,8 +222,9 @@ def mode(meta):
     if 'feedback' in meta:
         power_replay = test and installed and meta.get('power_check') is True
         require(meta['feedback'] is True and extended and
-                (meta.get('mode') in ('panel', 'standalone') or power_replay) and
-                not {'probe', 'feedback_test', 'performance', 'live_session'}.intersection(meta) and
+                (configured_replay(meta) or
+                 ('probe' not in meta and (meta.get('mode') in ('panel', 'standalone') or power_replay))) and
+                not {'feedback_test', 'performance', 'live_session'}.intersection(meta) and
                 'storage_survey' not in info, 'invalid desktop haptics mode')
     if 'feedback_test' in meta:
         require(meta['feedback_test'] is True and meta.get('mode') == 'panel' and extended and
@@ -409,6 +441,11 @@ def verify(tree, meta):
     require(all((path in program) == settings_probe for program in (bridge, init)
                 for path in (b'/run/ui-battery', b'/run/ui-about', b'/run/ui-clock', b'/run/ui-twelve')),
             'wrong Settings applet inspection mode')
+    home_owner = b'/run/ui-settings' in init
+    require(home_owner == (b'/run/ui-settings' in bridge) and
+            (not home_owner or (settings_probe and probe is None)) and
+            (not (settings_probe and configured_replay(meta)) or home_owner),
+            'wrong Settings home inspection mode')
     require((b'WM sound_slider=' in bridge) == (b'WM idle_ms=' in bridge) ==
             (b'WM sheet=' in bridge) == settings_probe,
             'unexpected Settings replay timing')
@@ -562,7 +599,8 @@ def client_owners(text, roles):
     for role, (program, module) in roles.items():
         lines = re.findall(rf'^PROCESS {role} (.*)$', text, re.M)
         gui = int(program != xserver.SERVER and role not in device_mode.CLIENTS and
-                  role not in sensors.CLIENTS and role not in feedback.CLIENTS and role not in
+                  role not in sensors.CLIENTS and role not in feedback.CLIENTS and
+                  program != 'usr/bin/ngfd' and role not in
                   ('ScreenService', 'Store', 'Freedreno', 'AppGLHub', 'Policy', 'KeyService', 'PolicyContext'))
         boosted_app = program in launcher.ALL_APPS
         executable = launcher.DAEMON if boosted_app else program
@@ -704,12 +742,17 @@ def check_applet(text, label, roles):
     return list(roles)
 
 
-def check_clients(text):
-    clients = client_owners(text, SYSTEM_CLIENTS | {
+def check_clients(text, *, configured=True):
+    home = {
         'DCP': (DCP, 'libduicontrolpanel.so'),
         'Brightness': (DCP, 'libdisplayapplet.so'),
         'ControlPanelAdapter': (DCP, 'libfajita-dcp.so'),
-    })
+    }
+    # Historical isolated replays predate the Settings home window record.
+    if configured or 'WM applet=settings ' in text:
+        clients = list(SYSTEM_CLIENTS) + check_applet(text, 'settings', home)
+    else:
+        clients = client_owners(text, SYSTEM_CLIENTS | home)
     clients += check_applet(text, 'battery', {
         'Battery': (DCP, 'libbatteryapplet.so'),
         'BatteryAPI': (DCP, 'libqmsystem2.so.1'),
@@ -977,7 +1020,7 @@ def replay_images(text, *, shots=None, roles=ROLES, locked_shots=LOCK_SHOTS, swi
     return images
 
 
-def clock_checks(text, images, last):
+def clock_checks(text, images, last, *, configured_case=None):
     """Match both launcher pages to the running session's wall clock."""
     rows = re.findall(r'^WM clock=(.*)$', text, re.M)
     source = re.findall(r'^CLOCK source=host sample=[0-9]{10} realtime=([0-9]{10})$', text, re.M)
@@ -989,6 +1032,20 @@ def clock_checks(text, images, last):
         require(hit and int(hit[1]) < len(images) and images[int(hit[1])][0] == label,
                 'unmatched clock readback')
         samples[label] = int(hit[2])
+    if configured_case:
+        import upstart
+        # Exclude only the observed wait after panel Home. Keep the original
+        # first-readback budget and bound the script independently of boot.
+        phases = re.findall(r'^PANEL_REPORT phase=(boot|home) uptime=(\d+)$', text, re.M)
+        require([phase for phase, _ in phases] == ['boot', 'home'], 'missing panel clock anchors')
+        boot, home = (int(ms) for _, ms in phases)
+        done = upstart.replay_init_us(text) // 1000
+        wait = max(0, done - home)
+        require(0 < boot <= home <= boot + 60_000 and boot <= done and
+                wait <= replay_boot_seconds(configured_case) * 1000 and
+                start + (done - boot) // 1000 <= samples['home'] and
+                samples[last] <= samples['home'] + CHECK_SECONDS, 'invalid startup clock interval')
+        start += wait // 1000
     require(start <= samples['home'] <= start+60 and
             samples['home']+90 <= samples[last] <= start+CHECK_SECONDS+60,
             'invalid clock observation interval')
@@ -1140,7 +1197,7 @@ def check_wallpaper(text, frames, tags):
     return sheets
 
 
-def check_session(session, text, *, bilinear=False):
+def check_session(session, text, *, bilinear=False, configured=True):
     from motion_replay import grid_tag
 
     locks = check_locks(text)
@@ -1150,7 +1207,7 @@ def check_session(session, text, *, bilinear=False):
             ['30', '15', '15', '15'], 'wrong PR1.3 lock controls')
     require(re.findall(r'^STANDBY visible=(.*)$', text, re.M) == ['1', '0']*4, 'wrong standby controls')
     idle_ms = check_idle(text)
-    clients = check_clients(text)
+    clients = check_clients(text, configured=configured)
     images = replay_images(text)
     tapped = check_sound_steps(text)
     frames = {}

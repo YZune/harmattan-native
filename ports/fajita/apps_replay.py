@@ -145,16 +145,21 @@ def media_key(playing, advanced):
                     shell.crop(advanced, *box), strict=True)), 'media key changed the player')
 
 
+ONE_SECOND = '4970be3f1fd42e894edb0200f395559127eb41fce6d5e03bdfd0ac296362cd94'
 TWO_SECONDS = '9d893376682391c14f5bc248a7ff2462b7406a2c2a31266f2fa793407e53f707'
+THREE_SECONDS = '9b6ed814056a9c89c9c00509bd631be96fbf530d89eab65eb1e4bd2680f7c5c9'
 FOUR_SECONDS = 'c1490d3f48cd37cb992fa8bce8f478c08e47d462501229ac97452d13657038b6'
 SIX_SECONDS = '2a405fffb366a5aeaf8f2ea85dea46885f6a248c9d7b72474a83f34da5892b7d'
 
 
-def check_redirected_track(text, window):
+def check_redirected_track(text, window, position=56):
     # The entire uncomposited strip and both source edges are sampled
     # independently of the active page while the volume overlay is up.
-    require(re.findall(r'^WM player=playing (.*)$', text, re.M) ==
-            [f'id={window} strip=862af57e top=3289aa23 bottom=6a70211b'],
+    expected = {33: '67e25d9b top=f78e2050 bottom=b4072e90',
+                56: '862af57e top=3289aa23 bottom=6a70211b',
+                79: '0f818455 top=3289aa23 bottom=c1b4cc40'}
+    require(position in expected and re.findall(r'^WM player=playing (.*)$', text, re.M) ==
+            [f'id={window} strip={expected[position]}'],
             'wrong original player strip behind the media overlay')
 
 
@@ -164,13 +169,20 @@ def progress(rgb, *, redirected=False):
     top = shell.crop(rgb, 30, 724, 450, 725)
     bottom = shell.crop(rgb, 30, 731, 450, 732)
     n = top.count(pixels.TRACK_TOP)
-    # At 0:02 redirection rounds three top pixels down by one in R
-    # and B. Pin the entire composited strip and require the original
-    # X window too. No tolerance on any pixel, including the time labels.
-    if redirected and n == 47 and sha(shell.crop(rgb, 0, 694, 480, 784)) == TWO_SECONDS:
-        require(sha(pixels.TRACK_TOP*50+bottom[:150]) == pixels.TRACK_EDGES[50],
-                'wrong two-second playback progress')
-        return 56
+    # At 0:02 and 0:03 redirection rounds three and seven top pixels
+    # down by one in R and B. Pin every pixel and require the matching
+    # raw X window, including the same time labels.
+    if redirected:
+        strip = sha(shell.crop(rgb, 0, 694, 480, 784))
+        if strip == ONE_SECOND:
+            require(n == 27 and sha(top[:81]+bottom[:81]) == pixels.TRACK_EDGES[27],
+                    'wrong one-second playback progress')
+            return 33
+        width = {TWO_SECONDS: 50, THREE_SECONDS: 73}.get(strip)
+        require(width and n == {50: 47, 73: 66}[width] and
+                sha(pixels.TRACK_TOP*width+bottom[:3*width]) == pixels.TRACK_EDGES[width],
+                'wrong redirected playback progress')
+        return width+6
     # At 0:04 and 0:06 the stretched top blends with the groove.
     # Require the full readout and both independently derived edges.
     if n == 2:
@@ -190,22 +202,53 @@ def progress(rgb, *, redirected=False):
     return n+6
 
 
-def check_playback(text, positions):
-    require(re.findall(r'^MAIN_VOLUME (.*)$', text, re.M) == ['read=1', 'set=0'],
-            'Music replay was not muted')
-    muted = re.findall(r'^AUDIO muted=(.*)$', text, re.M)
-    require(3 <= len(muted) <= 10 and all(re.fullmatch(r'[1-9]\d{4,5}', n) for n in muted),
+def check_pcm_counts(rows, *, monitor=False):
+    limit = ui.CHECK_SECONDS if monitor else 10
+    require(3 <= len(rows) <= limit and all(re.fullmatch(r'[1-9]\d{4,6}', n) for n in rows),
             'missing decoded audio')
-    counts = list(map(int, muted))
+    counts = list(map(int, rows))
     require(all(48000 <= current-previous <= 96000 and current % 1024 == 0
                 for previous, current in pairwise([0, *counts])), 'invalid muted PCM counters')
-    require(6 < positions['playing'] < positions['advanced'] <= positions['paused'] <
-            positions['resumed'] <= positions['repaused'] < 418,
-            'stalled playback position')
     return counts[-1]
 
 
-def check_render(label, rgb, *, game=True, terminal=False):
+def renderer_pcm(text):
+    """Bind accepted non-silent source frames to the muted server input and the 6T monitor."""
+    pid = re.findall(r'^PROCESS Player /usr/bin/qmafw-dbus-wrapper pid=(\d+) ', text, re.M)
+    stream = re.findall(r'^MUSIC stream=(\d+) client=\d+ sink=\d+ rate=(\d+) channels=([12]) '
+                        r'mute=([01]) volume=(\d+)$', text, re.M)
+    require(len(pid) == len(stream) == 1 and
+            re.findall(r'^MUSIC playback_pid=(.*)$', text, re.M) == pid and
+            re.findall(r'^\[.*?\] PR1.3 Music playback rc=.*$', text, re.M) == ['[OK] PR1.3 Music playback rc=0'] and
+            (stream[0][3] == '1' or stream[0][4] == '0'), 'wrong or unmuted renderer stream')
+    index, rate, channels = stream[0][:3]
+    records = re.findall(rf'^MUSIC stream={index} rate={rate} channels={channels} frames=(.*)$', text, re.M)
+    require(len(re.findall('^MUSIC ', text, re.M)) == len(records)+2 and
+            8000 <= int(rate) <= 48000 and
+            0 <= text.find('MAIN_VOLUME set=0\n') < text.find('MUSIC stream=') and
+            not re.search(r'^AUDIO muted=', text, re.M), 'wrong Music stream or non-silent mix')
+    silent = re.findall(r'^AUDIO silence=(.*)$', text, re.M)
+    start = text.find(f'UI_TEST image={SHOTS.index("songs")} label=songs ')
+    stop = text.find(f'UI_TEST image={SHOTS.index("repaused")} label=repaused ')
+    require(0 <= text.find('MAIN_VOLUME set=0\n') < text.find('AUDIO silence=') and
+            0 <= start < text.find('MUSIC stream=') < text.rfind('MUSIC stream=') < stop and
+            text[start:stop].count('\nAUDIO silence=') >= 3, 'missing muted monitor samples')
+    check_pcm_counts(silent, monitor=True)
+    return check_pcm_counts(records)
+
+
+def check_playback(text, positions, *, configured=False):
+    require(re.findall(r'^MAIN_VOLUME (.*)$', text, re.M) == ['read=1', 'set=0'],
+            'Music replay was not muted')
+    require(6 < positions['playing'] < positions['advanced'] <= positions['paused'] <
+            positions['resumed'] <= positions['repaused'] < 418,
+            'stalled playback position')
+    if configured:
+        return renderer_pcm(text)
+    return check_pcm_counts(re.findall(r'^AUDIO muted=(.*)$', text, re.M))
+
+
+def check_render(label, rgb, *, game=True, terminal=False, configured=False):
     from verify import GLYPHS
 
     require(len(rgb) == 480*854*3, 'wrong portrait size')
@@ -221,7 +264,7 @@ def check_render(label, rgb, *, game=True, terminal=False):
     elif label in ('home', 'lock', 'locked_again', 'events'):
         shell.check_render(label, rgb, game=game, terminal=terminal)
     elif label == 'muted':
-        shell.check_menu('muted', rgb, game=game, terminal=terminal)
+        shell.check_menu('muted', rgb, game=game, terminal=terminal, configured=configured)
     elif label == 'playing':
         require(sha(rgb[:36*1440]) == pixels.MUTED, 'missing muted media volume bar')
         return progress(rgb, redirected=True)
@@ -244,17 +287,19 @@ def check_render(label, rgb, *, game=True, terminal=False):
                 'missing app cards or lost calculator result')
 
 
-def check_session(session, text, *, game=True, terminal=False, bilinear=False):
+def check_session(session, text, *, game=True, terminal=False, bilinear=False, configured=False):
     pixels.check_shadow_sources(text, (('note', 523), ('text', 523), ('layout_en', 523),
                                       ('layout_zh', 458), ('candidates', 458), ('committed', 458)))
     locks = shell.check_desktop(text)
-    clients = ui.client_owners(text, CLIENTS)
+    observers = {key: (CLIENTS['Player'][0], module) for key, module in
+                 [('PlayerPulse', 'libgstpulse.so'), ('PlayerMeter', 'libfajita-media.so')]}
+    clients = ui.client_owners(text, CLIENTS | observers if configured else CLIENTS)
     images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
                               swipes=10, cancelled=0)
     launcher = ('home', 'unlocked', 'early', 'calc_home', 'clock_home', 'notes_home', 'fast_home', 'final_home')
     windows, bodies, positions = {}, {}, {}
     strip = alarms = playing = home = None
-    clocks = ui.clock_checks(text, images, 'final_home')
+    clocks = ui.clock_checks(text, images, 'final_home', configured_case='apps' if configured else None)
     for label, window, _, rgb in ui.verified_frames(session, images, clocks=clocks, bilinear=bilinear):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
@@ -263,12 +308,11 @@ def check_session(session, text, *, game=True, terminal=False, bilinear=False):
                     'wrong English keyboard shadow '+label)
         if label in ('note', 'text', 'layout_en', 'layout_zh', 'committed'):
             require(sha(rgb[536*1440:537*1440]) == pixels.NOTES_EDGE, 'wrong Notes keyboard edge '+label)
-        position = check_render(label, rgb, game=game, terminal=terminal)
+        position = check_render(label, rgb, game=game, terminal=terminal, configured=configured)
         if label == 'home':
             home = rgb
         elif label == 'playing':
-            if position == 56:
-                check_redirected_track(text, window)
+            check_redirected_track(text, window, position)
             playing = rgb
         elif label == 'advanced':
             media_key(playing, rgb)
@@ -290,7 +334,7 @@ def check_session(session, text, *, game=True, terminal=False, bilinear=False):
         'failed to return to Home')
     require(bodies['five'] == bodies['again'] == bodies['fast_resume'] and
             bodies['stored'] == bodies['notes_again'], 'lost result or note')
-    decoded = check_playback(text, positions)
+    decoded = check_playback(text, positions, configured=configured)
     return dict(**locks, clients=clients, frames=len(images), calculator=5, notes=2, pinyin=True,
                 muted_pcm_frames=decoded, media_key=True, songs=5, paused=True, resumed=True,
                 calendar=True, quick_launch='grob', camera_error=True, switcher_cards=4, events=[])

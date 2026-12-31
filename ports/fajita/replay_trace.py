@@ -193,6 +193,27 @@ def check(session, text, *, version=1, retain=None, restart=None):
     return counts
 
 
+def phone_handoff(events, xid, *, desktop=False, home=None):
+    """Only the second swipe may unmap Phone. Require the original window on reopen."""
+    # ui_check.h inserts VOLUME_KEY before LAUNCH and MINIMIZE in Desktop.
+    launch, minimize = (7, 8) if desktop else (6, 7)
+    actions = [e for e in events if e['kind'] == 'step' and e['action'] == minimize and e['window'] == xid]
+    changes = [e for e in events if e['kind'] in ('map', 'unmap', 'destroy') and e['window'] == xid]
+    require(xid and len(actions) == 3 and [e['kind'] for e in changes] == ['map', 'unmap', 'map'],
+            'missing Phone close or window replaced')
+    first, close, last = actions
+    mapped, hidden, reopened = changes
+    opens = [e for e in events if e['kind'] == 'step' and close['seq'] < e['seq'] < last['seq']]
+    require(len(opens) == 1 and opens[0]['action'] == launch and
+            mapped['seq'] < first['seq'] < close['seq'] < hidden['seq'] < opens[0]['seq'] <
+            reopened['seq'] < last['seq'], 'wrong Phone close and reopen order')
+    if home is not None:
+        require(opens[0]['window'] == home and
+                close['us'] < hidden['us'] < opens[0]['us'] < reopened['us'] < last['us'],
+                'wrong Phone reopen window or timestamps')
+    return close, hidden
+
+
 def index(session):
     text = (session/'report.txt').read_text(errors='replace')
     info = dict(processes=[], faults=[], images=[], events=[])

@@ -40,11 +40,11 @@
 - Keep Python for host builds, offline analysis and acceptance tools. Test the production Rust logic directly. Use C tests for ABI checks, simulated external calls and independent reference comparisons. Avoid copying the production state machine into tests.
 - Review all new C logic, including inline functions in headers. If logic beyond the bindings must stay in C, explain the technical reason and the scope of the exception in the change summary.
 
-## Validate 6T Rust refactors in batches
+## Validate 6T refactors and service handoffs in batches
 
-- Group related modules into one candidate. Check each module for correctness as you migrate it. Use host tests, compare C and Rust results on the same inputs and replay relevant captures offline. Run targeted device checks as needed.
+- Group related changes into one candidate. Run host tests and replay relevant captures. Compare C and Rust on identical inputs when migrating an algorithm. When replacing manual launches, trace the retail declaration, trigger, sole supervisor and actual consumer. Record each board exception and test normal boot, activation, first use and recovery separately.
 - Keep all acceptance thresholds, including pixels and timing. Address correctness failures and severe, reproducible slowdowns in the current batch. Record routine performance measurements and defer extra benchmarking and tuning to a dedicated pass. A single FPS fluctuation within bounds needs no extra boots.
-- Choose the [validation level](ports/fajita/README.md#validation-levels-and-evidence-reuse) for the whole batch. For L4, freeze the candidate and run the [full 7.3.9 checklist](ports/fajita/gles.md#grouped-739-diagnostics) once per batch, including four consecutive Desktop passes. Also complete the separate Power rehearsal and all affected app and hardware checks.
+- Choose the [validation level](ports/fajita/README.md#validation-levels-and-evidence-reuse) for the whole batch. For L4, freeze the candidate and run the [full 7.3.9 checklist](ports/fajita/gles.md#grouped-739-diagnostics) once per batch, including four consecutive Desktop passes. Also complete the separate Power rehearsal and all affected app and hardware checks. Record the expected and verified startup path for each run. Core replays require offline configured PR1.3 Upstart through `INIT_DONE`. Keep isolated diagnostics, historical captures and hands-on results separate.
 - Preserve failures. Report targeted checks, offline rechecks and full acceptance separately. Rerun affected checks when the candidate changes. Complete the required device checks before committing. If the user explicitly asks to commit after targeted checks and defer L4, record the tested revision, results and outstanding checks. Keep L4 pending.
 
 ## Paired OnePlus 6T

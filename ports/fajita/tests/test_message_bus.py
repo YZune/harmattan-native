@@ -25,6 +25,17 @@ class MessageBus(unittest.TestCase):
         with patch.dict(bus.PIN, {bus.ORIGINAL: ('/reference', image.sha(original))}):
             system = ET.fromstring(bus.system_bus(original))
             enabled = ET.fromstring(bus.system_bus(original, haptics=True)).find('policy')
+            tones = 'com.Nokia.Telephony.Tones'
+            with self.assertRaises(ValueError):
+                bus.system_bus(original, sound=True)
+            for haptics in (False, True):
+                policy = ET.fromstring(bus.system_bus(original, cell=True, hal=True, sound=True,
+                                                      haptics=haptics)).find('policy')
+                self.assertEqual(len(policy.findall(f'allow[@own="{tones}"]')), 1)
+                calls = [rule.attrib for rule in policy.findall(f'allow[@send_destination="{tones}"]')]
+                self.assertEqual(calls, [dict(send_destination=tones, send_path='/com/Nokia/Telephony/Tones',
+                                              send_type='method_call', send_member=member)
+                                         for member in ('StartEventTone', 'StopTone')] if haptics else [])
             cellular = ET.fromstring(bus.system_bus(original, probe='cellular')).find('policy')
             mobile = ET.fromstring(bus.system_bus(original, mobile=True)).find('policy')
             phone = ET.fromstring(bus.system_bus(original, phone=True)).find('policy')

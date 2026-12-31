@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the public host suite. Only three named original-media skips are expected."""
+"""Run the public host suite. Only six named original-media skips are expected."""
 from collections import Counter
 import os
 from pathlib import Path
@@ -8,6 +8,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 MEDIA_SKIPS = Counter([
+    ('test_upstart.FirstUse.test_retail_first_use_jobs', 'original PR1.3 ext4 is not available'),
+    ('test_upstart.Upstart.test_retail_wireless_group', 'original PR1.3 ext4 is not available'),
+    ('test_upstart.Upstart.test_retail_job_graph', 'original PR1.3 ext4 is not available'),
     ('test_angrybirds.AngryBirdsTests.test_real_ext4_selection_install_and_verify',
      'original PR1.3 ext4 or debugfs is not available'),
     ('test_wcn_settings.WCNSettings.test_real_ext4_selection', 'original PR1.3 ext4 is not available'),

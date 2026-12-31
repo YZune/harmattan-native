@@ -4,6 +4,11 @@
 
 **Developer preview.** These are selected source revisions. Use the [test record](STATUS.md#reading-the-evidence) to check which configuration was tested.
 
+## 2026-12-31
+
+- The 6T [full L4 batch](ports/fajita/gles.md#full-l4-on-31-december-2026) passed 22 offline RAM runs and a separate Power rehearsal on `b63354528ad0`. All eight core replays now wait for the original PR1.3 Upstart `INIT_DONE` event.
+- Desktop replay measures the [original Maliit slide](ports/fajita/mcompositor.md#forward-slide-on-the-frozen-6t-candidate) from the first shadow and Qt's completion signal. On the phone, fixed pixels reached their final colours up to 114.344 ms before the signal.
+
 ## 2026-12-30
 
 - The 6T now uses [PR1.3 Upstart](ports/fajita/upstart.md) for ordinary offline and daily RAM boots. The original network group starts BlueZ and ICD2. The launcher waits for `BASE_BOOT_DONE`, then the third-party application group runs and the original jobs emit `EXT_APPS_STARTED` and `INIT_DONE`.

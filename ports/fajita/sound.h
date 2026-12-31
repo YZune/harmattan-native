@@ -5,9 +5,15 @@
 #include <sys/mman.h>
 
 static struct audio_meter {
+#ifdef PR13_UPSTART
+    volatile int received;
+#endif
     volatile int volume, frames, drained, error, playing, active, starved, interrupted;
 #ifdef APPS_CHECK
     volatile int muted_frames;
+#ifdef PR13_UPSTART
+    volatile int silent_frames;
+#endif
 #endif
 } *meter;
 static pid_t pulse, sink, player;
@@ -24,6 +30,7 @@ static pid_t monitor;
 static pid_t sound_process(char *const args[], int output) {
     pid_t pid = fork();
     if (!pid) {
+#ifndef PR13_UPSTART
         int server = !strcmp(args[0], SOUND_SERVER);
         if (server) {
             int log = open("/run/pulse-start", O_CREAT | O_EXCL | O_CLOEXEC | O_WRONLY, 0600);
@@ -32,9 +39,10 @@ static pid_t sound_process(char *const args[], int output) {
                 close(log);
             }
         }
+#endif
         if (dup2(output, 1) < 0 || setgroups(0, NULL))
             _exit(126);
-#ifdef WITH_RETAIL_UI
+#if defined(WITH_RETAIL_UI) && !defined(PR13_UPSTART)
         if (server) {
             /* System mode does its own initgroups/setresgid/setresuid.
              * Only the pinned program and script can use this path. */
@@ -60,9 +68,11 @@ static pid_t sound_process(char *const args[], int output) {
     return pid;
 }
 
+#ifndef PR13_UPSTART
 static pid_t desktop_process(char *const args[]) {
     return sound_process(args, 2);
 }
+#endif
 
 /* Read complete stereo frames even when a PulseAudio FIFO write is split.
  * Pace silent periods without leaving the physical speaker powered on. */
@@ -88,6 +98,9 @@ static int pump_pcm(int fd) {
             have += n;
             if (have < sizeof buf)
                 continue;
+#ifdef PR13_UPSTART
+            meter->received = 1;
+#endif
         } else if (!have && !s.pcm) {
             continue;
         } else {
@@ -104,11 +117,15 @@ static int pump_pcm(int fd) {
         /* Count only non-silent blocks received from the local PulseAudio
          * sink before attenuation. The normal speaker path stays muted. */
         if (!volume) {
-            for (int i = 0; i < SAMPLES; ++i)
-                if (buf[i]) {
-                    meter->muted_frames += FRAMES;
-                    break;
-                }
+            int i = 0;
+            while (i < SAMPLES && !buf[i])
+                ++i;
+            if (i < SAMPLES)
+                meter->muted_frames += FRAMES;
+#ifdef PR13_UPSTART
+            else if (ready) /* Exclude locally padded underruns. */
+                meter->silent_frames += FRAMES;
+#endif
         }
 #endif
         for (int i = 0; i < SAMPLES && volume; ++i)
@@ -203,10 +220,12 @@ static void start_audio(void) {
 #ifdef WITH_RETAIL_UI
     if (symlink("/var/run/pulse", "/run/pulse"))
         return;
+#ifndef PR13_UPSTART
     unsetenv("PULSE_SERVER");
     pulse = desktop_process((char *[]){SOUND_SERVER, "--system", "-n", "-F", "/etc/pulse/fajita.pa",
         "-p", "/lib", "--daemonize=no", "--use-pid-file=no", "--high-priority=no", "--realtime=no",
         "--disallow-module-loading=yes", "--disallow-exit=yes", "--log-target=stderr", NULL});
+#endif
 #else
     if (mkdir("/run/pulse", 0700) || chown("/run/pulse", 1000, 1000))
         return;
@@ -260,10 +279,35 @@ static void play_tone(unsigned track) {
 #include "acoustic.h"
 #endif
 
+#ifdef PR13_UPSTART
+/* The hardware worker and initctl see the same guest PID namespace.
+ * Take credentials from the live native socket, never a PID file. */
+static pid_t sound_peer(void) {
+    struct sockaddr_un addr = {.sun_family = AF_UNIX, .sun_path = "/run/pulse/native"};
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return 0;
+    struct ucred peer;
+    socklen_t n = sizeof peer;
+    int ok = !connect(fd, (struct sockaddr *)&addr, sizeof addr) &&
+             !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &n) &&
+             n == sizeof peer && peer.uid == 1002 && peer.gid == 1002 && peer.pid > 1;
+    close(fd);
+    return ok ? peer.pid : 0;
+}
+#endif
+
 static void audio_tick(long now, int card) {
     static int frames, drains;
 #ifdef APPS_CHECK
     static int reported;
+#ifdef PR13_UPSTART
+    static int silent;
+    if (meter && meter->silent_frames >= silent + 48000) {
+        silent = meter->silent_frames;
+        dprintf(1, "AUDIO silence=%d\n", silent);
+    }
+#endif
     if (meter && meter->muted_frames >= reported + 48000 && reported < 480000) {
         reported = meter->muted_frames;
         dprintf(1, "AUDIO muted=%d\n", reported);
@@ -272,6 +316,10 @@ static void audio_tick(long now, int card) {
     if (meter)
         meter->volume = state.volume;
     int pulse_status = 0;
+#ifdef PR13_UPSTART
+    if (meter && !pulse && !access("/run/pulse/native", F_OK))
+        pulse = sound_peer();
+#else
     if (pulse > 0 && waitpid(pulse, &pulse_status, WNOHANG) == pulse) {
         pulse = -1;
         state.pulse = 0;
@@ -300,9 +348,16 @@ static void audio_tick(long now, int card) {
                 !!strstr(log, "org.PulseAudio1"), !!strstr(log, "AccessDenied"),
                 !!strcasestr(log, "cookie"), !!strstr(log, "autospawn"));
     }
+#endif
     if (pulse > 0 && !sink && !access("/run/pulse/native", F_OK)) {
 #ifdef WITH_RETAIL_UI
         sink = start_sink();
+#ifdef PR13_UPSTART
+    }
+    /* Wait for the first real monitor block, including silence. Neither
+     * the startup player nor radio power is needed to clock this sink. */
+    if (card && sink > 0 && monitor > 0 && meter->received && !state.pulse) {
+#endif
         dprintf(1, "AUDIO pr13=%d monitor=%d worker=%d\n", pulse, monitor, sink);
 #else
         sink = start_sink(0);

@@ -17,7 +17,8 @@
 #error Only the online status panel can pair Upstart with a powered modem
 #endif
 #elif defined(PR13_OFFLINE_DESKTOP)
-#if (defined(UI_CHECK) && !defined(POWER_CHECK)) || !defined(PR13_SETUP) || !defined(PR13_NETWORKS) || defined(PR13_BLUETOOTH)
+#if (defined(PROBE_NAME) && !defined(PROBE_INTERACTION)) || !defined(PR13_SETUP) || \
+    !defined(PR13_NETWORKS) || defined(PR13_BLUETOOTH) || defined(PR13_FRESH) || defined(PR13_PENDING)
 #error Offline Upstart desktop requires the configured session and no radio controller
 #endif
 #elif !defined(UI_CHECK) || (!defined(PROBE_HISTORY) && !defined(PROBE_MEDIA) && !defined(PROBE_KEYBOARD) && !defined(PROBE_FEEDBACK))
@@ -177,9 +178,9 @@ int up_ctl(const char *what, char *const argv[], char *buf, size_t size, int *ch
 struct up_owner { int outer, inner; };
 struct up_snapshot { struct up_owner rows[UP_COUNT+1]; };
 #ifdef WCN739_DAILY
-_Static_assert(UP_COUNT == 36 && UP_WLAN+1 == UP_COUNT, "Daily Upstart PID table size");
+_Static_assert(UP_COUNT == 38 && UP_WLAN+1 == UP_COUNT, "Daily Upstart PID table size");
 #else
-_Static_assert(UP_COUNT == 35 && UP_ICD+1 == UP_COUNT, "Upstart PID table size");
+_Static_assert(UP_COUNT == 37 && UP_ICD+1 == UP_COUNT, "Upstart PID table size");
 #endif
 static pid_t up_owners[UP_COUNT];
 static struct up_snapshot up_live;
@@ -228,18 +229,7 @@ int up_key_write(int up, int down) {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC, &t))
         return 0;
-    struct arm_key { int sec, usec; unsigned short type, code; int value; };
-    struct arm_key events[] = {
-        {t.tv_sec, t.tv_nsec / 1000, EV_KEY, up ? KEY_VOLUMEUP : KEY_VOLUMEDOWN, down},
-        {t.tv_sec, t.tv_nsec / 1000, EV_SYN, SYN_REPORT, 0}
-    };
-    int fd = open(GPIO_KEYS, O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0)
-        return 0;
-    struct stat st;
-    int ok = !fstat(fd, &st) && S_ISFIFO(st.st_mode) && st.st_uid == 0 && st.st_gid == 1000 &&
-             (st.st_mode & 0777) == 0640 && write(fd, events, sizeof events) == sizeof events;
-    return !close(fd) && ok;
+    return replay_volume_key(t.tv_sec, t.tv_nsec / 1000, up ? KEY_VOLUMEUP : KEY_VOLUMEDOWN, down);
 #else
     (void)up;
     (void)down;

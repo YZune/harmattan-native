@@ -16,7 +16,7 @@ This open-source port runs the original MeeGo 1.2 Harmattan desktop (PR1.3) nati
 - **Calls and messages.** Earlier RAM tests covered switching from Wi-Fi to China Mobile LTE, answering a VoLTE call with two-way speech and sending a carrier query through the original Messaging API. The reply arrived in two parts. Outgoing calls were tested in a [separate Phone diagnostic](ports/fajita/hardware.md#original-pr13-phone-in-ram).
 - **Rear camera experiment.** The original Camera app captured 4656×3496 JPEGs in a dedicated [offline RAM test with `--camera`](ports/fajita/desktop.md#rear-camera-experiment). Standard images leave the camera disabled.
 
-These are targeted results from one paired 6T. The latest unattended boot still needs hands-on testing and full L4 regression checks. [Test results](STATUS.md) distinguish RAM sessions from the installed system. See the [development history](CHANGELOG.md) for changes by date.
+The same 6T passed the [full offline L4 batch](STATUS.md#configured-replays-on-31-december) of 22 RAM runs and a separate USB Power rehearsal. The daily wireless image still needs hands-on testing. [Test results](STATUS.md) distinguish RAM sessions from the installed system. See the [development history](CHANGELOG.md) for changes by date.
 
 We publish the port, build tools and tests. You build locally with [your own authorized N9 firmware and Qt SDK](docs/guest-inputs.md). The [offline checks](#check-the-source-offline) need neither file.
 

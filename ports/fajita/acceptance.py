@@ -1,18 +1,28 @@
 #!/usr/bin/env python3
-"""Plan storage for 7.3.9 replays or supervise one foreground batch driver."""
+"""Plan, supervise and review an offline 7.3.9 replay batch."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from functools import partial
+import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
+import time
 
 import host_io
 from shared import host_resources, host_work
 from tools.host import artifacts
 import image_store
-from image import file_sha, require
+from image import file_sha, require, sha
+
+
+def expected_session(case):
+    from retail_ui import CORE_REPLAYS
+    if case == 'power':
+        return 'configured-usb-power'
+    return 'configured-ram' if case in CORE_REPLAYS else 'isolated-ram'
 
 
 def plan(stage, extra=0):
@@ -24,7 +34,8 @@ def plan(stage, extra=0):
     # No assumed sharing. Allow a 64 MiB boot image, a 128 MiB payload
     # and 192 MiB of capture/review data per retained run, plus one build.
     runs = [f'{i:02}-{name}' for i, name in enumerate(cases, 1)]
-    return dict(runs=runs, extra=extra, retained_mib=384*(len(runs)+extra),
+    sessions = {run: expected_session(case) for run, case in zip(runs, cases, strict=True)}
+    return dict(stage=stage, runs=runs, sessions=sessions, extra=extra, retained_mib=384*(len(runs)+extra),
                 work_mib=512, cache_mib=0 if stage == 'power' and not extra else host_resources.cache_mib(),
                 reserve_mib=1024*host_resources.RESERVE)
 
@@ -37,6 +48,22 @@ def record(path, fields):
         os.fsync(out.fileno())
 
 
+def candidate():
+    """Include local edits to build, device and checker sources, even before commit."""
+    root = Path(__file__).resolve().parents[2]
+    paths = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
+                                     '--', 'core', 'adapters', 'ports/fajita', 'tools', 'scripts'], cwd=root)
+    items = {}
+    for name in sorted(os.fsdecode(paths).split('\0')):
+        if not name or name.endswith('.md') or 'tests' in Path(name).parts:
+            continue
+        path = root/name
+        items[name] = file_sha(path) if path.is_file() else None
+    require(items.get('ports/fajita/verify.py'), 'missing acceptance sources')
+    return dict(source=sha(json.dumps(items, sort_keys=True).encode()),
+                verifier=items['ports/fajita/verify.py'], builder=items['ports/fajita/build.py'])
+
+
 def batch(out, budget, command):
     host_work.durable(out)
     host_work.check(clean=True)
@@ -44,7 +71,7 @@ def batch(out, budget, command):
     with host_resources.reserve_space(out, space, retained=budget['retained_mib']/1024) as lease:
         out.mkdir(mode=0o700, parents=True)
         out = out.resolve()
-        record(out/'plan.json', budget)
+        record(out/'plan.json', budget | dict(candidate=candidate(), started=int(time.time())))
         with host_work.session(out, 'batch') as work:
             env = os.environ | host_work.environment(work) | lease
             env.update(HARMATTAN_BATCH=str(out), HARMATTAN_CACHE=str(work/'cache'))
@@ -108,6 +135,13 @@ def image_output(args):
             before = digests(ref, names)
     cache = getattr(args, 'build_cache', None)
     budget = host_resources.cache_mib(comparison=bool(ref)) if cache else 0
+    batch_dir = os.environ.get('HARMATTAN_BATCH')
+    planned = batch_dir and not (ref or temporary) and (
+        getattr(args, 'replay_739', None) or getattr(args, 'power_check', False))
+    if planned:
+        identity = candidate()
+        require(identity == json.loads((Path(batch_dir)/'plan.json').read_bytes())['candidate'],
+                'candidate changed before build')
     with host_resources.reserve_space(out, space, cache, budget/1024, store=store):
         out.mkdir(mode=0o700, parents=True)
         if ref:
@@ -145,21 +179,147 @@ def image_output(args):
             else:
                 with host_io.measure('store'):
                     image_store.publish(staged, out, store, names, temporary=temporary)
+                if planned:
+                    require(identity == candidate(), 'candidate changed during build')
+                    record(out/'candidate.json', dict(candidate=identity, case=getattr(args, 'replay_739', None) or 'power',
+                                                       manifest=file_sha(out/'manifest.json')))
+
+
+REVIEW_ERRORS = (ValueError, OSError, KeyError, TypeError, SystemExit)
+
+
+def startup_observation(folder, rootfs, manifest):
+    """Independent diagnostics for a failed core run. Never grant coverage here."""
+    import replay_trace
+    import upstart
+    import verify
+    status = folder/'status'
+    meta, _, _ = verify.check_retail_build(folder, rootfs, check_shader=True)
+    require(file_sha(folder/'manifest.json') == manifest, 'changed capture manifest')
+    upstart.check_mode(meta)
+    paired = verify.check_paired_return(meta, folder, status)
+    text = (status/'report.txt').read_text(errors='replace')
+    require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'unexpected report')
+    chain = upstart.receipt(text, meta)
+    events = []
+    counts = replay_trace.check(status, text, version=meta['trace_version'], retain=events)
+    upstart.check_replay_start(text, events)
+    return dict(init_done=chain['boot']['init_done'], services=chain['services'],
+                replay_after=chain['replay_after'], trace_images=counts['image'],
+                slots_unchanged=paired['slots_unchanged'], elapsed=paired['elapsed'])
+
+
+def review_run(folder, case, identity, rootfs, *, observations=None):
+    """Revalidate original inputs, request, capture, A/B return and scenario before taking credit."""
+    import paired_boot
+    import retail_ui
+    import verify
+    status = folder/'status'
+    manifest = folder/'manifest.json'
+    digest = file_sha(manifest)
+    require(json.loads((folder/'candidate.json').read_bytes()) ==
+            dict(candidate=identity, case=case, manifest=digest), 'wrong candidate or case')
+    meta = json.loads(manifest.read_bytes())
+    hw = meta['hardware']
+    require((folder/'ui-check-requested').read_text() == meta['sha256']+'\n' and
+            meta['mode'] == 'ui-check' and hw['wifi'] is False and 'wcn739' not in hw and
+            meta.get('chinese') is True and hw['seconds'] == retail_ui.CHECK_SECONDS,
+            'wrong one-use ticket or session')
+    args = [str(folder), '--capture', str(status), '--rootfs', str(rootfs), '--check-shader', '--require-hardware']
+    if case == 'power':
+        require(meta.get('power_check') is True and hw.get('resident') is True and
+                hw['rom']['source'] == 'usb', 'expected the USB Power rehearsal')
+    else:
+        require(retail_ui.replay_case(meta) == case and not hw.get('resident') and
+                not {'performance', 'power_check', 'gles_reference', 'pr13_layer'}.intersection(meta),
+                'wrong 7.3.9 RAM replay')
+        if meta.get('probe'):
+            args.extend(['--probe', meta['probe']])
+    if expected_session(case) == 'isolated-ram':
+        require('upstart' not in meta, 'wrong diagnostic session')
+    else:
+        require(meta.get('upstart') == 'networks' and meta.get('pr13_setup') == 'configured',
+                'expected configured Upstart')
+    with redirect_stdout(io.StringIO()):
+        try:
+            result = verify.main(args)
+        except REVIEW_ERRORS:
+            if observations is not None and case in retail_ui.CORE_REPLAYS:
+                try:
+                    observations['startup_only'] = startup_observation(folder, rootfs, digest)
+                except REVIEW_ERRORS as exc:
+                    observations['startup_error'] = str(exc)
+            raise
+    ui = result['retail_ui']
+    chain = ui.get('upstart', {})
+    if case != 'power':
+        paired_boot.replay_summary(case, result)
+    else:
+        require(chain.get('boot', {}).get('init_done') is True and result['paired_return']['slots_unchanged'],
+                'incomplete Power startup or return')
+    request = json.loads((status/'request.json').read_bytes())
+    return dict(session=expected_session(case), evidence='paired-recheck', image=meta['sha256'],
+                mode=meta['mode'], chinese=meta['chinese'], radio='offline', seconds=hw['seconds'],
+                frames=ui['frames'], replay_after=chain.get('replay_after'),
+                payload=hw['sha256'], retail=meta['retail_sha256'], kernel=meta['kernel_sha256'],
+                dtb=meta['dtb_sha256'], upstart=meta.get('upstart'), setup=meta.get('pr13_setup'),
+                services=chain.get('services', []), init_done=chain.get('boot', {}).get('init_done'),
+                started=request['host_utc'], elapsed=result['paired_return']['elapsed'])
+
+
+def review(out, rootfs, *, stage=None):
+    """A clean driver exit alone never establishes replay coverage."""
+    budget = json.loads((out/'plan.json').read_bytes())
+    require(stage is None or stage == budget['stage'], 'requested stage differs from recorded plan')
+    expected = plan(budget['stage'])
+    require(budget['runs'] == expected['runs'] and budget['sessions'] == expected['sessions'],
+            'changed replay checklist')
+    identity = budget['candidate']
+    end = budget['started']
+    runs, images = {}, set()
+    for name in expected['runs']:
+        folder = out/name
+        planned = dict(expected_session=expected['sessions'][name])
+        if not folder.is_dir():
+            runs[name] = planned | dict(status='untested')
+            continue
+        observations = {}
+        try:
+            row = review_run(folder, name.split('-', 1)[1], identity, rootfs, observations=observations)
+            require(row['image'] not in images and row['started'] >= end, 'repeated image or wrong run order')
+            images.add(row['image'])
+            end = row['started'] + row['elapsed']
+            runs[name] = planned | row | dict(status='passed')
+        except REVIEW_ERRORS as error:
+            runs[name] = planned | observations | dict(status='failed', reason=str(error))
+    clean = (out/'exit.json').is_file() and json.loads((out/'exit.json').read_bytes()) == {'driver_status': 0}
+    return dict(candidate=identity, checker=candidate(), stage=budget['stage'], runs=runs,
+                replays_complete=clean and all(v['status'] == 'passed' for v in runs.values()),
+                driver_completed=clean, extra_unassessed=budget['extra'])
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('action', choices=('plan', 'run'))
-    parser.add_argument('--stage', choices=('quick', 'graphics', 'full', 'power'), default='full')
+    parser.add_argument('action', choices=('plan', 'run', 'review'))
+    parser.add_argument('--stage', choices=('quick', 'graphics', 'core', 'full', 'power'))
     parser.add_argument('--extra', type=int, default=0, help='additional retained targeted runs')
-    parser.add_argument('--out', type=Path, required=True, help='new private directory for all retained runs')
+    parser.add_argument('--out', type=Path, required=True, help='private batch directory')
+    parser.add_argument('--rootfs', type=Path, help='locked retail filesystem for a batch review')
     args_list = list(sys.argv[1:] if argv is None else argv)
     split = args_list.index('--') if '--' in args_list else len(args_list)
     args = parser.parse_args(args_list[:split])
     command = args_list[split+1:]
     if bool(command) != (args.action == 'run'):
         parser.error('only run takes a foreground driver after --')
-    budget = plan(args.stage, args.extra)
+    if bool(args.rootfs) != (args.action == 'review'):
+        parser.error('review requires --rootfs, plan and run do not use it')
+    if args.action == 'review':
+        if args.extra:
+            parser.error('review reads extra runs from the recorded plan')
+        report = review(args.out, args.rootfs, stage=args.stage)
+        print(json.dumps(report, indent=2))
+        return 0 if report['replays_complete'] else 1
+    budget = plan(args.stage or 'full', args.extra)
     print(json.dumps(budget, indent=2), flush=True)
     if command:
         return batch(args.out, budget, command)

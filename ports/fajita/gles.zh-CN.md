@@ -113,9 +113,16 @@ python3.12 -B "$P/check_gles.py" --extended --index
 
 下文的构建和配对命令使用同一场景名。以下命令只列出清单，不操作手机。
 
+22 轮中有 8 轮使用离线、已配置的原版 Upstart。按清单顺序执行 `motion`、`interaction`、`settings`、连续四次 `desktop` 和 `apps`。按离线桌面的要求提供核验过的蓝牙包，并在私有配置中锁定 `"upstart": "networks"`。无线保持关闭。除原有手势、时序、像素检查外，还须核对原版任务、双总线、服务归属、启动器放行、`INIT_DONE` 和正常收尾。其余 14 轮列为专项诊断，Power 单独执行。旧启动方式的离线复验不能签收新启动链。仅这五项在显示桥、外层看门狗和配对接收器中为启动额外预留 30 秒，其中 Settings 预留 45 秒。Settings 还要等原版启动器派发最后一项预启动请求，仍在脚本第 8,650 毫秒点击图标，第 11,300 毫秒采集设置页。保留 150 秒的脚本配置、Home 看门狗、手势间隔和帧时阈值。
+
+Motion、Desktop 和 Apps 的时钟首次取样仍限 60 秒，只扣除面板 Home 到 `INIT_DONE` 实测等待的整秒数，等待上限 30 秒。两次启动器取样须间隔 90 至 150 秒，且与设备轨迹的间隔相差不超过一秒。两张图都要核对时钟像素。对照客体 `INIT_DONE` 检查首次输入和读回时间。原版启动器先启动两个网络应用和五个预启动应用。Motion 复用联系人，冷启动计算器和时钟。
+
+在有光、接近传感器无遮挡的环境下回放。暗场单列，缺失带时间戳的传感器样本仍判失败。启动前区分无人值守观察和交互。静置观察不计入交互，不能事后把失败的面板或回放改判通过。普通面板与回放的 GLES 下限分别保留为 10 和 100。
+
 ```sh
 python3.12 -B ports/fajita/check_gles.py --plan-739 quick
 python3.12 -B ports/fajita/check_gles.py --plan-739 graphics
+python3.12 -B ports/fajita/check_gles.py --plan-739 core
 python3.12 -B ports/fajita/check_gles.py --plan-739
 ```
 
@@ -123,6 +130,7 @@ python3.12 -B ports/fajita/check_gles.py --plan-739
 | --- | --- | ---: |
 | `quick` | AppGL、Motion | 2 |
 | `graphics` | 再加 Raster 和 Retina | 4 |
+| `core` | 按清单顺序单跑已配置的核心 RAM 回放 | 8 |
 | `full`（默认） | 完成全部 25 个专项和七轮完整回放，其中 Desktop 连续四轮 | 22 |
 
 开发时可停在能回答当前问题的阶段。修改公共路径后，先固定候选版本，按完整清单运行一次，再单独[演练 Power](#单独演练-power)。前两阶段是完整清单的开头。每轮使用独立的镜像、配对配置、一次性请求和采集目录。手机执行上一轮时，可在新目录构建并离线核验下一份镜像。遇到失败即停。运行代码、输入、采集或场景变化后，按[分级验证要求](README.zh-CN.md#分级验证与证据复用)重新执行受影响的项目。开发对照不能替代正式 AppGL 专项。
@@ -130,6 +138,23 @@ python3.12 -B ports/fajita/check_gles.py --plan-739
 完整清单中的五套[固定组合](probe_groups.py)各自复用开场桌面、解锁和横滑记录，每项仍单独核对画面、进程和状态切换。
 
 清单中每组只需启动一次，所有成员和配对返回均通过才算成功。组内共享启动状态。需要独立冷启动或定位失败时，可使用原单项入口。保留失败记录，每次后续运行都用新镜像。下文各组历史数据来自同一台手机、同一内核的配对返回记录，只计设备用时，每个场景取一次。
+
+### 2026 年 12 月 31 日完整 L4 验收
+
+冻结源码 `b63354528ad0`（提交 `765ec30`，Git 树 `57348316f011`）在同一部配对一加 6T 上使用 Linux 7.3.9，通过全部 22 轮离线 RAM 验收和独立 USB Power 演练。每轮均使用新镜像和一次性票据。全批无跳过、失败或重试。下表的八轮核心回放均在本批内执行，此前独立八轮的结果单列。
+
+| 会话 | 清单轮次 | 画面 | 回读 | 翻页 | 设备耗时（秒） |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 隔离诊断 | 01、03–04、06–09、16–22 | 188 | 275 | 13,365 | 1,794 |
+| 已配置 Upstart | 02 Motion、05 Interaction、10 Settings、11–14 Desktop、15 Apps | 306 | 361 | 15,329 | 1,779 |
+| [USB Power](#单独演练-power) | 23 | 28 | 34 | 1,110 | 195 |
+| **合计** | **23/23** | **522** | **670** | **29,804** | **3,768** |
+
+八轮核心回放均在 `INIT_DONE` 后开始，每轮核实 36 个受管服务。连续四轮 Desktop 通过 [Maliit 计时和合成检查](mcompositor.zh-CN.md#原版滑入动画计时)。Power 验证了锁屏长按、关机、重启和 Fastboot 三项菜单预览、原版标志及耗时 1,522 毫秒的关机流程。USB 系统包仅在 RAM 中运行。每轮手机都返回 bootloader，双槽状态未变。
+
+[独立复审](acceptance.py)重新读取全部 23 份镜像和采集记录，核对冻结源码、执行顺序与配对返回。每轮都与独立冷构建一致。23 轮共有的 9,473 份原版输入和 6,069 份系统文件全部相同，按配置分组的二进制比对未发现意外差异。各轮均记录到 FD630、加载 Nokia Swipe 的原版 PR1.3 mcompositor 和 146–147 lux 的环境光，未报告内核错误。
+
+公开主机测试共运行 1,092 项，跳过 6 项依赖原始介质的测试。带原始输入的 6T 测试 1,085 项全部通过，扩展 GLES 检查通过。本批离线验收没有测试肉眼可见性、手指触控、听感、无线联网或已安装分区启动。
 
 ### 同一台 6T 的配对命令耗时
 
@@ -184,17 +209,20 @@ AppGL 会注入工作进程故障，Feedback 需要额外硬件输入，密度�
 
 ## 管理批量回放空间
 
-用 [acceptance.py](acceptance.py) 管理前台批次。将 `BATCH` 设为全新的私有目录，`DRIVER` 指向本地脚本。两条命令都会按一次只构建一份镜像，检查整批运行所需空间。完整计划包括连续四轮 Desktop 和独立 Power 演练。小范围验证可选 `quick`、`graphics` 或 `power`。额外保留的轮次用 `--extra N` 计入预算。
+在 Git 工作区中用 [acceptance.py](acceptance.py) 管理前台批次。`run` 和 `review` 都通过 Git 列出已跟踪文件和未跟踪源码，用于计算候选指纹。将 `BATCH` 设为全新的私有目录，`DRIVER` 指向本地脚本。两条命令都会按一次只构建一份镜像，检查整批运行所需空间。完整计划包括连续四轮 Desktop 和独立 Power 演练。小范围验证可选 `quick`、`graphics`、`core` 或 `power`。额外保留的轮次用 `--extra N` 计入预算。
 
 ```sh
 python3.12 -B "$P/acceptance.py" plan --stage full --out "$BATCH"
 python3.12 -B "$P/acceptance.py" run --stage full --out "$BATCH" -- sh -e "$DRIVER"
 python3.12 -B scripts/scratch.py usage
+python3.12 -B "$P/acceptance.py" review --out "$BATCH" --rootfs "$ROOTFS" > "$BATCH/review.json"
 ```
 
 每轮为镜像和采集记录预留 384 MiB，另计一次构建的 512 MiB 和缓存预算，卷上还要留出 8 GiB。完整 23 轮的证据预算为 8.625 GiB。`artifacts/` 或 `local/` 同一一级任务目录下的重试也累计计入 12 GiB 上限。串行子任务可使用管理器已预约的额度。脚本退出后，管理器核算实际留存量。超出计划时在 `exit.json` 记录超额情况，保留证据并报告失败。复核结果、登记留存理由后执行 `scripts/scratch.py check`。
 
 管理器只执行一次脚本。脚本读取 `$HARMATTAN_BATCH/plan.json`，把每份新建的 `RUN`、配对配置和日志放在 `$HARMATTAN_BATCH` 下。使用缓存分块压缩的具名回放传入 `--build-cache "$HARMATTAN_CACHE"`。一次性文件放入 `$HARMATTAN_SCRATCH`。发生失败或手机状态异常时停止。管理器本身不会请求或重试启动。缺少 `exit.json` 表示批次未完整结束。脚本退出码不能单独证明验收通过。
+
+需要离线复核时，严格使用 `plan.json` 中的目录名。例如完整批次第一轮用 `RUN="$HARMATTAN_BATCH/01-appgl"`，采集放在各轮的 `$RUN/status`。管理器记录工作区源码摘要，构建器在 `candidate.json` 固定场景和清单摘要。复核时重读镜像和原件，核对一次性票据、采集、配对返回、启动和操作，检查顺序与镜像重复情况。复核不会启动手机。核心回放失败时，另行核对启动、轨迹和配对返回，在原失败原因旁记录 `startup_only` 或 `startup_error`。这两个字段均不计入回放通过数。JSON 仅私有保存。`replays_complete` 只适用于选定清单。额外轮次、受影响硬件与人工检查单独取证。核心回放在两份计划中使用同一套断言，无需重复计数。
 
 启动器在占用票据前检查空间，发送后清理带时间戳的传输副本。批次结束时清理临时缓存和临时文件，失败时同样清理。强制终止后由下一次受管命令回收遗留文件。每轮都要保留回执和对应负载，包括失败记录。遵循[收尾规则](../../docs/development.zh-CN.md#调试结束后清理)。
 
@@ -223,7 +251,7 @@ python3.12 -B "$P/verify.py" "$RUN" --rootfs "$ROOTFS" --check-shader
 ```sh
 CASE=appgl
 ROOTFS="$D/retail/retail-rootfs.ext4"
-python3.12 -B "$P/build.py" --linux-739 "$D/k739/bundle" --replay-739 "$CASE" \
+python3.12 -B "$P/build.py" --linux-739 "$D/k739/bundle" --offline --replay-739 "$CASE" \
   --rootfs "$ROOTFS" --packages "$D/packages" --hardware "$D/hw-cache" \
   --power-context "$D/headers" --touch-context "$D/headers" \
   --mcompositor "$D/mesa/install/usr" --xorg-inputs "$DUMMY_INPUTS" \
@@ -253,7 +281,7 @@ python3.12 -B "$P/paired_boot.py" "$RUN" --profile "$PROFILE" --fastboot "$FASTB
 
 ### 单独演练 Power
 
-22 轮命名回放之外，Power 单独使用 [USB 系统包演练](resident.zh-CN.md#安装前的证据)。构建新的 7.3.9 RAM 镜像时沿用同一内核和输入，去掉 `--replay-739 "$CASE"` 和 `--build-cache "$D/build-cache"`，加入 `--offline --chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`。系统包经 USB 传入，只在 RAM 中使用。私有配对配置还要锁定该包的摘要。
+22 轮命名回放之外，Power 单独使用 [USB 系统包演练](resident.zh-CN.md#安装前的证据)。构建新的 7.3.9 RAM 镜像时沿用同一内核和输入，去掉 `--replay-739 "$CASE"` 和 `--build-cache "$D/build-cache"`，保留 `--offline`，加入 `--chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`。系统包经 USB 传入，只在 RAM 中使用。私有配对配置还要锁定该包的摘要。
 
 先核验镜像并单独检查手机，再发出一次性启动请求。确认配对手机返回后，完整核验采集记录。三个预览都不会执行电源操作。Power 使用常驻演练模式，[构建器](build.py)在此模式下关闭 `UI_TRACE`，本轮不会生成 `trace.bin`。按 Power 采集记录核对菜单预览、锁屏长按和关机流程。
 
@@ -700,7 +728,7 @@ Motion 匹配 Home 横滑的全部 179 个活动页，时钟和通讯录各 19 �
 
 2026 年 12 月 20 日，AppGL 分别验证了新纹理的颜色上传失败、深度上传失败，以及复用纹理时深度上传失败后的恢复。原上下文与像素均保留，纹理、渲染缓冲和帧缓冲计数全部归零。普通 ARM64 工作进程由 98,448 字节增至 101,720 字节，动态依赖仍为四项。两套 ARM32 客户端均未改动。
 
-Desktop 连续四轮共采集 160 张截图、180 次回读和 7,760 次翻页。从键盘窗口映射开始计算，首次绘制耗时 198–211 毫秒，稳定耗时 542–558 毫秒。
+Desktop 连续四轮共采集 160 张截图、180 次回读和 7,760 次翻页。从键盘窗口映射开始计算，三个[固定点](mcompositor.zh-CN.md#原版滑入动画计时)在 198–211 毫秒后首次变色，542–558 毫秒后稳定。
 
 Motion 匹配了桌面横滑的全部 181 个活动页，时钟和通讯录连续入场各 19 次换帧均匹配。桌面翻页间隔 P95 为 18 毫秒，帧龄 P95 从 24 毫秒升至 29 毫秒，仍在[规定的 34 毫秒以内](mcompositor.zh-CN.md#通过条件)。与第一阶段 Rust 版对照，44 张画面中有 25 张在状态栏以下逐像素一致，包括计算器首次入场、再次唤起和通讯录恢复，位移依次为 +273.091、−273.091 和 +273.091 像素。其余画面在实时时钟、滚动条或动画采样位置上有差异。参考图和时限均未改动。
 

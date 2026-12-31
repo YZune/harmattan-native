@@ -767,6 +767,61 @@ class Motion(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'detached'):
                 motion.menu_offset(source, bad)
 
+    def test_original_qt_pixmap_origins(self):
+        # Separate offscreen draws of the two PR1.3 pixmaps. Their opaque
+        # bounds start one row inside the 64 px destination rectangles.
+        for ms, top, bottom in ((53, 229, 309), (65, 229, 309), (66, 229, 308),
+                                (67, 228, 308), (73, 228, 308), (91, 223, 303),
+                                (157, 116, 196), (171, 55, 135), (179, 11, 91)):
+            travel = 197*(ms/175)**5 if ms <= 175 else 394-197*((350-ms)/175)**5
+            with self.subTest(ms=ms):
+                self.assertEqual(motion._icon_row(230, travel), top)
+                self.assertEqual(motion._icon_row(310, travel), bottom)
+
+    def test_connection_icon_and_shadow_must_use_the_same_tick(self):
+        source = self.menu_sample(0)
+        # The icon assets have a transparent border on a black panel.
+        for y in (230, 293, 294):
+            source[y*ROW+48:y*ROW+240] = bytes(192)
+        both = source[2*ROW:] + bytes(2*ROW)
+        for first, last, x, width in ((55, 80, 6, 90), (89, 108, 10, 210), (135, 160, 6, 90)):
+            for y in range(first, last):
+                a = y*ROW+x*3
+                both[a:a+width*3] = source[a+ROW:a+ROW+width*3]
+        upper = both.copy()
+        for y in range(229, 293):
+            a = y*ROW+48
+            upper[a:a+192] = source[a+ROW:a+ROW+192]
+        ticks = motion.menu_positions(2)
+        self.assertEqual(motion.menu_offset(source, upper), (2, ticks[:1]))
+        self.assertEqual(motion.menu_offset(source, both), (2, ticks[1:4]))
+        for x, y in ((16, 230), (79, 291), (80, 252), (42, 330)):
+            bad = upper.copy()
+            bad[y*ROW+x*3+1] ^= 8
+            with self.subTest(x=x, y=y), self.assertRaises(ValueError):
+                motion.menu_offset(source, bad)
+        split = upper.copy()
+        split[258*ROW:259*ROW] = both[258*ROW:259*ROW]
+        with self.assertRaises(ValueError):
+            motion.menu_offset(source, split)
+
+        # Both shadows are within the individual channel limit. The
+        # closer one must be independent of the supplied foreground.
+        home = bytes([255])*SIZE
+        mask = bytes([220, 170, 110, 80, 45, 30, 11, 6, 2, 1, 0, 0])
+        masks = bytes([200])*65536, mask
+        for index, frame, other in ((0, upper, both), (1, both, upper)):
+            shade = bytearray([77])*(SIZE-380*ROW)
+            shade[:ROW] = bytes(ROW)
+            for i, alpha in enumerate(mask[1:], 1):
+                light = (255-alpha+(alpha-mask[i-1])*abs(ticks[index]))/255
+                shade[i*ROW:(i+1)*ROW] = bytes([round(77*light)])*ROW
+            for page in (frame, other):
+                page[380*ROW:] = shade
+            motion.menu_dimmer(home, frame, 2, masks, motion.menu_offset(source, frame)[1])
+            with self.assertRaisesRegex(ValueError, 'detached from shadow'):
+                motion.menu_dimmer(home, other, 2, masks, motion.menu_offset(source, other)[1])
+
     def test_native_dismissal_ticks(self):
         self.assertEqual(motion.menu_positions(0), (0.,))
         self.assertEqual(len(motion.menu_positions(5)), 3)

@@ -12,6 +12,7 @@ mod entry;
 #[path = "../../../adapters/display/geometry.rs"]
 mod geometry;
 mod governor;
+mod handoff;
 mod imports;
 mod input;
 #[cfg(any(test, pr13_upstart))]
@@ -27,6 +28,7 @@ mod wake;
 
 const PANEL_SIZE: (i32, i32) = (1080, 2340);
 
+use handoff::Withdrawal;
 use queue::{Decision, Queue, Rows};
 use timing::{Times, Totals};
 use wake::{Channel, InputWait, WaitTotals};
@@ -36,6 +38,35 @@ const _: () = {
     assert!(size_of::<Queue>() == 12 && align_of::<Queue>() == 4);
     assert!(size_of::<Decision>() == 8 && size_of::<Rows>() == 8);
 };
+
+#[unsafe(no_mangle)]
+pub extern "C" fn scanout_withdraw(state: &mut Withdrawal, window: u64, now_ms: i64) {
+    handoff::withdraw(state, window, now_ms);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn scanout_resume_root(state: &mut Withdrawal, now_ms: i64) -> bool {
+    handoff::resume_root(state, now_ms)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn scanout_root_owner(state: &mut Withdrawal, window: u64) {
+    handoff::root_owner(state, window);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn scanout_overlay_released(state: &mut Withdrawal, now_ms: i64) {
+    handoff::released(state, now_ms);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn scanout_source_ready(
+    state: &mut Withdrawal,
+    published: u32,
+    generation: u32,
+) -> bool {
+    handoff::source_ready(state, published, generation)
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn scanout_depth(q: &Queue) -> u32 {

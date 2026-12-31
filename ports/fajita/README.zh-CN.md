@@ -141,7 +141,7 @@ python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.
 
 修改[触摸输入](scanout.zh-CN.md#触摸输入)时可用 `python3.12 -B ports/fajita/check_gles.py --touch`。修改[显示队列](scanout.zh-CN.md)时可用 `python3.12 -B ports/fajita/check_gles.py --scanout`。修改 ARM32 [EGL](gles.zh-CN.md#arm32-egl-资源归属) 和 [GLES](gles.zh-CN.md#arm32-gles-缓冲区和绘制) 适配库时可用 `python3.12 -B ports/fajita/check_gles.py --egl`。修改 GLES 工作进程时，先用 `python3.12 -B ports/fajita/check_gles.py` 运行[离线快速检查](gles.zh-CN.md#日常修改与检查)，再按下方适用级别验收。
 
-使用 `python3.12 -B ports/fajita/check_gles.py --plan-739` 可列出 [7.3.9 RAM 回放清单](gles.zh-CN.md#739-合并专项)，不会访问手机。追加 `quick` 列出 AppGL 和 Motion，追加 `graphics` 再列出 Raster 和 Retina。完整清单用 15 次启动覆盖 25 个专项，另有七轮完整回放，包含连续四轮 Desktop。L4 还需单独[演练 Power](gles.zh-CN.md#单独演练-power)。
+使用 `python3.12 -B ports/fajita/check_gles.py --plan-739` 可列出 [7.3.9 RAM 回放清单](gles.zh-CN.md#739-合并专项)，不会访问手机。追加 `quick` 列出 AppGL 和 Motion，追加 `graphics` 再列出 Raster 和 Retina。追加 `core` 只列使用已配置 Upstart 的八轮，含合并专项 Interaction。完整清单用 15 次启动覆盖 25 个专项，另有七轮完整回放，包含连续四轮 Desktop。L4 还需单独[演练 Power](gles.zh-CN.md#单独演练-power)。[12 月 31 日验收结果](gles.zh-CN.md#2026-年-12-月-31-日完整-l4-验收)按启动路径列出了通过的 23 轮。
 
 ```sh
 python3.12 -B ports/fajita/check_gles.py --extended --index
@@ -168,10 +168,10 @@ python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --linux-739 \
 | 级别 | 适用范围 | 必须执行 |
 | --- | --- | --- |
 | L0 | 说明文档、历史记录、无行为变化的注释 | 文档一致性检查、Git 差异检查、仓库规定的源码检查；无需重新启动真机。 |
-| L1 | 仅修改主机端验收器与测试代码（Python 验收逻辑、报告解析、像素验证、负向测试），不涉及真机运行代码、镜像内容或采集逻辑 | 对应的单元测试和完整负向测试；用最新检查器重新验证全部相关已有真实存档；对应场景的真机专项验收。要求连续多轮验收的场景保留该要求；无需重跑无关的 App、图形和硬件专项真机回归。 |
+| L1 | 仅修改主机端验收器与测试代码（Python 验收逻辑、报告解析、像素验证、负向测试），不涉及真机运行代码、镜像内容或采集逻辑 | 运行相关单元测试、完整正反例并复验全部相关真机存档。仅改报告或解析、通过条件不变且存档充分时，可凭主机检查收口。通过条件变化、缺少样本或新增场景时，补对应真机专项，保留连续轮次要求。 |
 | L2 | 单个原版 App 移植或局部适配 | 该 App 的完整真机验收；启动器、启动、退出、重入、任务切换、窗口归属和生命周期检查；直接相关的原版服务、数据库和关联应用；受影响的 Home、Search、应用列表或其他页面回归；已有相关专项负向测试。若修改确实只限于该 App，无需逐次重跑无关应用。 |
-| L3 | 共享系统服务与公共兼容层：账户、Tracker、Contacts、Telepathy、媒体服务、数据库、共享运行库、公共启动机制等 | 修改组件的专项真机验收；全部直接和间接受影响的消费者应用；跨应用数据流、服务归属、生命周期和异常恢复验证；必要的 Desktop 或系统交互回归。无法可靠确定影响范围时主动升级到 L4。 |
-| L4 | 系统基础设施及重大变更：公共 EGL/GLES、mcompositor、Nokia Swipe、显示驱动、输入驱动、系统启动、全局渲染路径、系统级调度等 | 原有完整真机回归矩阵；全部受影响的应用和硬件专项；Motion、Desktop、Apps、Power 等原有系统级验收；公共二进制一致性及对应的完整镜像检查。 |
+| L3 | 共享系统服务与公共兼容层：账户、Tracker、Contacts、Telepathy、媒体服务、数据库、共享运行库、公共启动机制等 | 修改组件的专项真机验收；全部直接和间接受影响的消费者应用；跨应用数据流、服务归属、生命周期和异常恢复验证；必要的 Desktop 或系统交互回归。无法可靠确定影响范围时主动升级到 L4。每批至少用当前启动配置跑通一条完整的消费者路径。改动启动主链或全局策略时升至 L4。 |
+| L4 | 系统基础设施及重大变更：公共 EGL/GLES、mcompositor、Nokia Swipe、显示驱动、输入驱动、系统启动、全局渲染路径、系统级调度等 | 原有完整真机回归矩阵；全部受影响的应用和硬件专项；Motion、Desktop、Apps、Power 等原有系统级验收；公共二进制一致性及对应的完整镜像检查。冻结同一候选，执行 [22 轮清单](gles.zh-CN.md#739-合并专项)，含当前启动链的 8 轮核心回放和连续四次 Desktop，另跑 Power。按启动配置列出通过、失败、未测和不适用项。 |
 
 每完成一批 App 移植、到达阶段性里程碑、准备常驻安装或正式交付前，也应集中执行完整回归。已经通过的完整回归结果继续作为各自构建的证据保留。
 

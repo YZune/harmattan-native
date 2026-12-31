@@ -20,12 +20,15 @@ import sysuid
 import vibra
 
 
-def capture():
+def capture(sound=False):
     rows = ['VIBRA preparing', 'module /fajita_vibra.ko loaded', 'VIBRA evdev=1', 'VIBRA device=1']
     pids = {}
     clients = feedback.CLIENTS | {'Policy': sysuid.CLIENTS['Policy'],
                                   'Keyboard': retail_ui.KEYBOARD_CLIENTS['Keyboard'],
                                   'KeyboardFeedback': ('usr/bin/meego-im-uiserver', 'libmeegofeedback.so.0')}
+    if sound:
+        clients.update(feedback.AUDIO_CLIENTS, NotificationWave=('usr/bin/ngfd', 'libgstwavparse.so'),
+                       NotificationPulse=('usr/bin/ngfd', 'libgstpulse.so'))
     for role, (path, module) in clients.items():
         pid = pids.setdefault(path, 101+len(pids))
         qt = int(path == 'usr/bin/meego-im-uiserver')
@@ -43,6 +46,19 @@ def capture():
 
 
 class Haptics(unittest.TestCase):
+    def test_audio_requires_live_plugins_callback_and_a_new_drain(self):
+        text = ('AUDIO pcm=2 rate=48000 frames=153600 drained=1\n' + capture(True).replace('VIBRA note ',
+                'EXIT ngf-sound=0\nAUDIO pcm=2 rate=48000 frames=164864 drained=2\n'
+                'AUDIO gaps=0 interrupted=0\nVIBRA note '))
+        self.assertEqual(feedback.check_runtime(text, sound=True)['notification_frames'], 11264)
+        for key in ('libngfd_callstate.so', 'libngfd_tonegen.so', 'libngfd_mce.so', 'libngfd_gst.so',
+                    'libngfd_streamrestore.so', 'libgstwavparse.so', 'libgstpulse.so', 'EXIT ngf-sound=0',
+                    'drained=2', 'gaps=0'):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                feedback.check_runtime(text.replace(key, 'missing'), sound=True)
+        for bad in ('153600 drained=2', '164864 drained=3'):
+            self.assertRaises(ValueError, feedback.check_runtime, text.replace('164864 drained=2', bad), sound=True)
+
     def test_arm64_patch_sites_need_aligned_sections_and_offsets(self):
         elf = """  [ 9] .text PROGBITS 0000000000000000 000308 001c64 00 AX 0 0 8
   [17] .text.unlikely. PROGBITS 0000000000000000 001fd8 000068 00 AX 0 0 8

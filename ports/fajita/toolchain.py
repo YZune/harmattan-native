@@ -53,7 +53,7 @@ def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, wireless=F
                     *(['--cfg', 'daily'] if daily else []),
                     *(['--cfg', 'resident'] if resident else []),
                     *(['--cfg', 'mobile_live'] if live_ms or (daily and mobile) else []),
-                    *(['-Crelocation-model=pic'] if name in ('camera', 'qmkeys', 'uim') else []),
+                    *(['-Crelocation-model=pic'] if name in ('camera', 'qmkeys', 'uim', 'player_pcm') else []),
                     SRC/name/'lib.rs', '-o', output], check=True,
                    env=env)
     return output
@@ -472,6 +472,12 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                       libraries('lib/libcontextsubscriber.so.0') if '-DWCN739_SETTINGS_CHECK=1' in bus_flags or '-DPR13_UPSTART=1' in bus_flags else []),
                     *libraries('lib/libdbus-1.so.3', 'lib/libQtDBus.so.4', 'lib/libQtCore.so.4',
                                'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+        if '-DKEYBOARD_SLIDE=1' in flags:
+            obj = qt_object(touch_sysroot, 'slide-check', '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE')
+            compile_one(xsession.SLIDE, *arm32[:4], '-shared',
+                        '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,-soname,'+Path(xsession.SLIDE).name,
+                        obj, *libraries('lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libdl.so.2',
+                                        'lib/librt.so.1', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DDESKTOP_CHECK=1' in flags:
             obj = qt_object(touch_sysroot, 'session-check', '-fno-pie', '-fno-use-cxa-atexit')
             compile_one(xsession.CHECK, *arm32, obj,
@@ -495,6 +501,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                    'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DPROBE_FEEDBACK=1' in flags:
             compile_one('bin/ngf-check', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
+                        *(f for f in flags if f == '-DPR13_UPSTART=1'),
                         '-isystem', inc/'dbus-1.0', SRC/'ngf-check.c',
                         *libraries('lib/libngf0-0.1.so.0', 'lib/libdbus-1.so.3', 'lib/libgcc_s.so.1',
                                    'lib/libc.so.6'))
@@ -526,7 +533,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             import upstart
             if '-DPR13_MEDIA=1' in flags:
                 opts = (*opts, media_entries())
-            slots = upstart.HAL_JOBS | upstart.FEEDBACK | upstart.ANIMATION | upstart.NETWORK_JOBS
+            slots = upstart.AUDIO_JOBS | upstart.FEEDBACK | upstart.ANIMATION | upstart.NETWORK_JOBS
             if daily:
                 slots |= upstart.WLAN_JOBS
             enabled = [(n not in upstart.FEEDBACK or '-DWITH_FEEDBACK=1' in flags)
@@ -575,9 +582,14 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                                       'lib/libX11.so.6', 'lib/libglib-2.0.so.0',
                                                       'lib/librt.so.1', 'lib/libgobject-2.0.so.0',
                                                       'lib/libc.so.6'))
+            meter = []
+            if '-DAPPS_CHECK=1' in flags and '-DPR13_UPSTART=1' in flags:
+                meter = ['-DMUSIC_PCM_CHECK=1', *pulse, rust_library(scratch, 'player_pcm', target=EGL_TARGET)]
+                compile_one('bin/music-audio', *arm32, '--sysroot='+str(touch_sysroot.resolve()), *pulse,
+                            '-DMUSIC_PCM_CHECK=1', SRC/'tests/game_audio.c', *libraries('lib/libpulse.so.0', 'lib/libc.so.6'))
             compile_one('usr/lib/libfajita-media.so', *arm32[:4], '--sysroot='+str(touch_sysroot.resolve()),
                         '-fPIC', '-shared', '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs',
-                        SRC/'media-compat.c', *libraries('lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
+                        SRC/'media-compat.c', *meter, *libraries('lib/libdl.so.2', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
             if '-DPROBE_ANGRYBIRDS=1' in flags:
                 compile_one('bin/game-audio', *arm32, '--sysroot='+str(touch_sysroot.resolve()), *pulse,
                             SRC/'tests/game_audio.c', *libraries('lib/libpulse.so.0', 'lib/libc.so.6'))
@@ -645,7 +657,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     raw = DAILY_ZH_RAW if daily_zh else MOBILE_RAW
                     if daily:
                         from hardware import daily_extra
-                        raw += daily_extra()
+                        raw += daily_extra(sound='-DWITH_FEEDBACK=1' in flags)
                     opts.append(f'-DMOBILE_RAW={raw}')
                 elif daily_zh:
                     from core.pr13.retail import CHINESE_IME_PIN

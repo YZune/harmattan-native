@@ -839,6 +839,9 @@ int main(int argc, char **argv) {
         "com.nokia.system_ui", "org.freedesktop.ohm", "org.maemo.resource.manager",
         "com.nokia.policy.pcfd", "com.nokia.SensorService", "com.nokia.bme",
         "org.pulseaudio.Server",
+#ifdef PR13_UPSTART
+        "com.Nokia.Telephony.Tones",
+#endif
 #ifdef WITH_FEEDBACK
         "com.nokia.NonGraphicFeedback1", "com.nokia.NonGraphicFeedback1.Backend",
 #endif

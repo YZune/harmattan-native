@@ -18,6 +18,7 @@ Drag the launcher slowly back and forth, watching for a horizontal break through
 - The [ARM32 EGL window](../../adapters/graphics/egl-window.c) and [GLES client](../../adapters/graphics/gles-client.c) forward the original compositor’s work to the [FD630 worker](../../adapters/graphics/gles-worker.c). Both ends check the entire startup pattern, including the final row, through the existing GBM mapping and MIT-SHM path. At 1× the worker can then [lend a completed linear buffer](screen_gbm.h) to the Xorg driver. The [display bridge](scanout.md#shared-screen-input) waits for the original XRender update before using those pixels. When an offer is declined, the worker copies the same locked buffer into MIT-SHM and XSync protects its reuse. Qt 4 raster clients retain their own painting path. The [application GLES bridge](services.md#application-gles) uses a separate broker and worker.
 - [Compatibility code](../../adapters/graphics/compositor-compat.c) handles shader projection and shared program state. The original `MSGrabber` calls XGrabServer and XUngrabServer unchanged. To keep scanout independent of server grabs, [the display reader and its observer](damage.h) use XTestGrabControl on their own two connections. XTEST supplies no desktop input. PR1.3 Xorg supplies named pixmaps in the native 854 × 480 orientation. The [bridge](windows.h) observes focus and stacking, maps [panel coordinates](swipe_input.h), reads the composed image and relays lock and standby state. Nokia mtev supplies XInput events directly to the original Swipe and Qt clients.
 - The original `MSwipeGestureExtension::motionEvent` and `startSwipeAnim` initiate the drag. For a direct fullscreen app, `MCompositeManagerPrivate::showOverlayWindow(true)` redirects the app before expanding the overlay. Xorg briefly exposes Home on the root. The [EGL adapter](../../adapters/graphics/egl-window.c) marks the start on the same X connection as the redirect and clears the marker after the first complete frame reaches Xorg or when the manager hides the overlay again. The [reader](surface.h) receives the markers and reads the root on one connection. It checks before and after the read, keeping the active page and continuing input throughout the handoff. A [two-client test](tests/handoff.h) starts redirection after the damage poll.
+- Xorg can expose the root on withdrawal before the above marker arrives. On 7.3.9 the [reader](damage.h) observes real unmaps of the last foreground client on the same X connection. A queued withdrawal invalidates an in-flight read. The [guard](scanout/handoff.rs) retains the previous page until a compositor notification takes over, with a one-refresh limit for an unanimated withdrawal. A pending overlay still needs its normal completion. Input continues throughout. A forced capture cannot use the old page. The shared reader also checks the [Xorg generation](dummy_screen.h) after a release. If the overlay publication advanced and the root still lacks a confirmed copy, it returns the lease and waits for a new read. This check ends on the first confirmed copy or after one refresh. A cancellation without a new publication can use the raster immediately.
 - The [EGL driver](../../adapters/graphics/egl_pixmap.h) supplies native pixmaps and GL texture images to the original resource manager. Each texture retains its source after release of the EGL handle. Only a confirmed XComposite window backing can skip a read when its own XDamage region is empty. The driver clears that region before copying. A clock can change in shared memory with no X request, so other pixmaps are compared pixel by pixel on first use per frame. [Two-client tests](tests/upload.h) cover both paths, concurrent repaints, independent texture bindings, both depths, large images and direct writes to shared memory.
 
 Under the third review the shared EGL client and worker used by the compositor and application bridge implement per-thread current/error state, delayed destruction of current surfaces and contexts with tagged handle generations, same-display terminate and reinitialise, GLES2 default-framebuffer query semantics, cross-group pbuffer pixel handoff and ES2 shared-buffer delete/name-reuse rules as described under [Application GLES](services.md#application-gles). These changes live in the common generic libraries; the final AppGL, Maps and standard desktop builds are checked to carry identical `libGLESv2.so`, EGL adapter and `gles-worker` hashes; only the motion and power diagnostic builds add their documented `MOTION_CHECK`/`POWER_CHECK` timing instrumentation to those two binaries.
@@ -42,14 +43,14 @@ Set `LLVM` to the upstream LLVM 22.1.8 root. Put `compiler-rt-21.1.2-r0.apk` in 
 ```sh
 python3.12 -B "$P/freedreno.py" --inputs "$MESA_INPUTS" --llvm "$LLVM" --out "$D/mesa"
 export FAJITA_BUILTINS="$D/mesa/compiler-rt/libclang_rt.builtins-aarch64.a"
-fajita_hardware_build --mcompositor "$D/mesa/install/usr" \
+fajita_hardware_build --offline --mcompositor "$D/mesa/install/usr" \
     --motion-check --panel-usb "$PANEL_USB_ID" --session-seconds 150 --out "$D/motion"
 python3.12 -B "$P/verify.py" "$D/motion" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
 ## Paired replay
 
-Follow the [isolated UI check](retail-ui.md#isolated-ui-check) with Chinese enabled. Use a new private profile `MOTION_PROFILE` independently matched to this device, image and hardware payload. Set `wifi_calibration_readonly` to false and `ui_check` to true. Use the dedicated paired 6T in fastboot, keep USB connected and leave the phone untouched. A physical contact stops the replay.
+Follow the [isolated UI check](retail-ui.md#isolated-ui-check) with Chinese enabled. Use a new private profile `MOTION_PROFILE` independently matched to this device, image and hardware payload. Set `wifi_calibration_readonly` to false, `ui_check` to true and `upstart` to `"networks"`. The script waits for `INIT_DONE`. Use the dedicated paired 6T in fastboot, keep USB connected and leave the phone untouched. A physical contact stops the replay.
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/motion" --profile "$MOTION_PROFILE" \
@@ -108,6 +109,46 @@ These checks cover synthetic input, composition, active framebuffer contents and
 
 ## Device results
 
+### Calculator cold start on 31 December
+
+Two offline 7.3.9 Motion runs on the same 6T failed the [entry check](motion_replay.py). In both runs the [observer](../../adapters/graphics/compositor-compat.c) recorded the original `crossFadeTo` call while the animation group was running. The next swap reached zero displacement. The swap sequence was contiguous and the displacement never reversed. The elapsed time below runs from the first swap to zero displacement.
+
+| Run | Swaps | Elapsed | Distinct intermediate positions | Intermediate pages matched during fade |
+| --- | ---: | ---: | ---: | ---: |
+| First | 7 | 85.454 ms | 4 | 14 |
+| Independent repeat | 7 | 80.673 ms | 4 | 13 |
+
+Both runs fell short of five distinct positions. The repeat also fell below 85 ms. The positions match the original OutQuint curve at 16, 32, 48, 64 and 64 ms in the first run and at 16, 32, 48, 48 and 69 ms in the repeat. The serials and timestamps of all seven swaps agree with `trace.bin` in each run. The repeated position also produced the same RGB grid tag and channel sum, so it counts once. The earlier targeted capture recorded six distinct positions over 109.104 ms. Across these three builds the hardware payload was identical. Only `init` and `var/lib/dbus/machine-id` differed in the file manifests.
+
+Independent checks of the fade, the four other entry paths and the Home and lock drag timings passed. They leave both Motion failures in place. The original animation and [acceptance thresholds](#what-qualifies-as-a-pass) are unchanged.
+
+Two diagnostic images recorded the matching window's XDamage events and the original fade call. Times below start at the first splash swap. That swap occurred 124.942 and 124.670 ms after the scripted launch. In each sample the compositor called `crossFadeTo` within 30 µs of the second matching event. The change in timing preceded that call.
+
+| CPU policy for the apps group | Matching damage events | Fade starts | Zero displacement | Distinct intermediate positions |
+| --- | --- | ---: | ---: | ---: |
+| Every release | 76.971 and 86.492 ms | 86.513 ms | 89.918 ms | 5 |
+| Measured work | 149.167 and 155.460 ms | 155.488 ms | 158.979 ms | 9 |
+
+The [governor](scanout/governor/boost.rs) still raises the UI and foreground CPU floors immediately. It raises the apps floor only after observing work in that group. The policy applies to all apps. In this pair the apps floor was active for 17.129 s and 2.004 s over the whole replay. Calculator's first confirmed flip moved from 158 to 186 ms and its settled frame from 397 to 469 ms. The control failed the Clock page check with 16 of 18 matches. The second run passed Motion. With the diagnostic hooks removed, the first full batch under the new policy passed Motion with 11 swaps, eight distinct positions and zero displacement at 148.938 ms.
+
+We froze source `ea5dd480177b` without the diagnostic hooks. All three Motion captures recorded 12 swaps, nine distinct intermediate positions and 15 matched intermediate fade pages for Calculator. The slide time starts at the first splash swap. First flip and settled frame use the launch observer's clock.
+
+| Batch | Slide to zero | First confirmed flip | Settled frame | Motion result |
+| --- | ---: | ---: | ---: | --- |
+| First full | 160.882 ms | 181 ms | 464 ms | Early menu failed |
+| Second full | 156.983 ms | 183 ms | 466 ms | Passed |
+| Standalone core | 161.693 ms | 184 ms | 467 ms | Early menu failed |
+
+Both early menu failures had identical pixels between the status bar and the shadow. The shadow matched only the 66 ms tick of the 350 ms InOutQuint curve. X and the active page both showed a two-row Bluetooth displacement. Comparing with the original 64 × 64 Blanco icons placed the no-connection icon one row higher than at rest and Bluetooth two rows higher. At the expected two-row shift, 716 pixels exceeded the tolerance. Both icons moved two rows in the passing run. The initial checker assumed the two icons always moved together.
+
+### Status menu icon coordinates
+
+A temporary paint trace in PR1.3 `sysuid` measured the two 64 × 64 pixmaps at x = 16, y = 230 and 310 at rest. At 66 ms the slide has travelled 1.503127 px. In the rotated ARM Qt viewport the two origins are 228.496872 and 308.496887. Mapping the ends separately in single precision gives spans of 64.000015 and 64 px. An independent offscreen draw of the original pixmaps with the original Qt raster engine reproduced displacements of one and two rows. Both moved one row at 65 ms and two at 67 ms.
+
+The [Motion checker](motion_replay.py) models the widened span on a 1/64 px grid. Across the discrete slide positions this changes only the upper icon at 66 ms. The model describes the measured positions. The trace does not identify the internal Qt rounding instruction. The checker derives the best tick from the full shadow independently of the icon pixels and rejects a tied result if the ticks disagree on the content. It then requires the complete panel at that tick, including each whole icon and the text. The X trigger, active page, reference images and per-channel limits stay unchanged.
+
+An offline recheck of 18 retained Motion runs matched 90 dismissals. The four previously rejected dismissals all had the 66 ms signature. Their original results remain recorded. The temporary Qt observers and the offscreen draws are absent from the candidate.
+
 ### Closing a redirected window
 
 Xlib allocates a pixmap ID before Xorg has checked the window. During wallpaper editing, two Settings replays failed with `EGL invalid=201`. The next standard replay passed 40 images and 44 page readbacks with 1,882 flips, but the error later recurred. A separate trace found 21 missing pixmaps on six closures. Xorg refused 19 requests after unmapping and two after destruction. Each geometry query then returned `BadDrawable`. Checking window attributes before the request still let five invalid IDs through in an eleven-closure test.
@@ -117,6 +158,10 @@ The [X11 adapter](../../adapters/graphics/egl_pixmap.h) checks the result of the
 In the paired 6T stress test on 15 December 2026, all 11 editors returned to the same wallpaper list. The driver recorded 23 requests after unmapping and one after destruction across seven of those windows, with no invalid imports. The run checked 31 images and 35 page readbacks in 1,144 flips. All editor captures matched the earlier trace. Three list captures differed below the status bar only in the fading scroll indicator at columns 470–475.
 
 ### Wallpaper sheet motion
+
+On 31 December two configured Settings runs presented a black grid on Done. The reads ended 7.674 and 8.532 ms before the first valid compositor swap. In a separate trace Xorg reported damage after an unmap one millisecond before the overlay marker. This ordering can expose the root. The trace itself had no black page. A diagnostic run with the guard passed all 40 images with the marker arriving first. The [two-client test](tests/handoff.h) exercises the other order explicitly. Neither path inspects colours to decide whether to publish a frame.
+
+A later isolated Wallpaper run sampled a black grid 2.082 ms **after** the first swap timestamp. The first two compositor grids were identical and nonzero. In a separate instrumented run, Done triggered two release notifications and the first accepted overlay read had generation 306 for publication 306. That run passed 14 captures. It did not reproduce the black page or establish its generation. The [Xorg code](../../adapters/graphics/egl/screen.rs) invalidates the generation on publication. Only an exact automatic copy restores it. The [reader tests](scanout/handoff.rs) model the intervening raster, superseding swaps, cancellation and a bounded fallback.
 
 Those endpoint checks missed a flash on Done. In a separate run the display showed four consecutive black grids for 133 ms with no EGL errors. A second trace found a completely black first frame (409,920 pixels) while the original Settings window still contained the gallery. A valid X11 name had arrived just before unmapping. By the time the driver checked the window attributes the window was already unmapped.
 
@@ -201,6 +246,41 @@ PR1.3 `KeyboardShadowStyle` in `libmeego-keyboard.css` specifies a full-width, 1
 The [fixed replays](ui_check.h) read all 480 × 13 ARGB pixels directly from Maliit before saving each of the eight corresponding display frames. Check the source against the original asset and the displayed RGB separately. The two earlier paired runs with and without monitoring agree on all 65 rows of the Pinyin ribbon, both empty and populated. [Notes](apps_replay.py) now checks those entire rows, including the top six and bottom three outside the earlier comparison.
 
 In the three Pinyin frames, the final shadow row is uniformly `#404041` in Maliit. At (456, 470) the imported texel is also `#404041`, but GLES readback, Xorg and the panel page all contain `#414142`. Disabling dithering or increasing shader precision in separate RAM diagnostics left the difference intact. Changing only the keyboard sampler from linear to nearest eliminated it in the shadow but changed another 955 pixels in the populated keyboard. Keep the original linear sampling. The host requires that exact display result and the unchanged source, with no tolerance on adjacent pixels. None of the sampler or precision experiments ship.
+
+### Maliit over the Contacts form
+
+On the fourth Desktop run of the earlier batch, the first sampled keyboard pixel held `88141414` from 236 to 363 ms after mapping. The displayed RGB changed from `5e5e5e` to `5d5d5d` as the Contacts indicator moved underneath. Both values follow from the two source windows. The fixed probe never saw the required early dark edge. This capture lacks the surrounding pixels and remains a failure.
+
+The original plugin sets a 250 ms timer for `MKeyboardHost::preparePanningIncomingWidget()` during the 350 ms slide. In a separate paired trace a Qt timer fired at 240.7 ms relative to the first X read. The event stream then included `WordRibbonItemStyle` and `WordRibbon` setup. The next paint began 118.3 ms after the timer and still had the previous position. This locates a pause in the client. It does not measure the cost of each handler or establish that the same handler ran in the historical failure. The candidate leaves the timer, keyboard layouts, slide and compositor unchanged.
+
+The [Desktop observer](ui_check.h) keeps the same two X reads. At the last display change before the keyboard settles it saves 16 rows on each side of the three fixed pixels at (472, 553), (471, 611) and (470, 536). Each of the three `WM KS` records carries Maliit ARGB, Contacts RGB and the displayed RGB. The [image and capture verifier](verify.py) binds them to the Desktop observer using the `keyboard_bands` manifest field. The [checker](desktop_replay.py) requires the same frame number, time and centre pixels as the original streams.
+
+If the fixed probes missed the early edge, that same display change must contain it at a single displacement. The first nonzero shadow row sets the displacement independently of the display colours. One interpolation weight must reproduce the original gradient through the border, including overlapping source rows. The last painted source must be within 50 ms. Its fixed composite must be exact over the focused Contacts background. Four adjacent rows must then show both `030303` and `1c1c1c`, with all three source and display pixels agreeing on each row. An absent or stale strip cannot supply the early edge. The eight scheduled samples, source and display order, 150 ms minimum from first paint and 300 ms minimum from mapping all remain in force.
+
+The third targeted Desktop run on `88038985fff4` reproduced the old fixed source, Contacts background and composite exactly. The recorded display change followed the source by 38 ms in both runs. In the new run the first nonzero shadow row was 545. A 5/16 interpolation of the original ramp produced `88141414` at row 553. Applying the single seven-row displacement put the three probes at rows 560, 618 and 543. They showed `030303`, `1c1c1c` and `f3f3f3` together. Removing the strips from an in-memory copy reproduced the original rejection. The checker also rejected a wrong frame, each missing strip and 150 single-channel changes to the source, background or display.
+
+#### Timing the original slide
+
+On `88038985fff4` the fixed pixels changed for only 95.468 ms and reached their final values 305.581 ms after mapping. That run has no Qt signal record and remains failed. Two separate paired traces found the leading shadow at 38.369 and 32.590 ms, while the fixed pixels first changed at 205.322 and 202.689 ms. Both traces caught a pause. The final X read followed Qt's `finished()` by 5.050 and 5.398 ms. During the reverse animation the three pixels still had their final colours at Qt time 302 ms and position 536.247. They changed by 286 ms at 537.040. The fixed colours alone cannot date either end of the slide.
+
+Configured Desktop replays set `keyboard_slide`. Only the original input server loads the [Qt 4 observer](slide-check.cpp). It timestamps the forward InOutQuint animation of `pos` and its direct completion signal on the monotonic clock. The checker requires one stopped loop at 350 of 350 ms. It checks the identity of the input server, keyboard plugin, raster library and observer. No animation parameters change.
+
+During the first change from black, the existing X read also covers the bottom of the screen. `WM key_onset` must contain the original 13 ARGB rows at x=470, y=841–853 while the three fixed pixels are transparent. The checker measures both fixed pixel stability and Qt completion from this first paint (150–700 ms) and from mapping (300–1,000 ms). It retains all eight scheduled samples and the original checks on intermediate pixels, cadence and blending. Missing or duplicate evidence fails. Older images keep the original interval between fixed pixel changes.
+
+#### Forward slide on the frozen 6T candidate
+
+The four consecutive Desktop runs in the [full L4 batch](gles.md#full-l4-on-31-december-2026) on `b63354528ad0` captured both event orders. Times are in milliseconds. The first four columns of measurements start at the first X read on mapping. Elapsed time starts at the forward Qt animation call and includes time spent waiting in the client. Qt reported one stopped loop at 350 of 350 ms in all four runs.
+
+| Run | First shadow | First probe change | Stable probes | Qt `finished()` | Elapsed | Stable minus finish |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 11 | 52.999 | 203.813 | 302.113 | 416.457 | 422.379 | −114.344 |
+| 12 | 27.160 | 191.476 | 361.391 | 355.238 | 365.406 | +6.153 |
+| 13 | 33.284 | 203.018 | 403.441 | 396.005 | 407.748 | +7.436 |
+| 14 | 48.173 | 198.259 | 365.825 | 358.905 | 367.979 | +6.920 |
+
+In run 11 the fixed pixels changed for just 98.300 ms. They first changed 150.814 ms after the shadow appeared and reached their final colours 114.344 ms before Qt signalled completion. The observed interval from first shadow to completion was 363.458 ms. In runs 12–14 the stable pixels followed the signal by 6.153–7.436 ms. A constant correction to the probe times would fail across these runs. The earlier 95.468 ms interval on `88038985fff4` still lacks a measured completion time.
+
+All 32 scheduled samples passed. After excluding the 36 px status bar and normalizing the independently verified launcher calendar, 35 of 40 scene bodies matched across all four runs, including the Contacts form and typed name. The two lock screens, scroll and two switcher scenes varied and passed their individual checks.
 
 ### Keyboard background
 

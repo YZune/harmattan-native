@@ -191,6 +191,41 @@ class RamKernel(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     parse('--offline', *flags)
 
+    def test_core_builds_select_the_configured_job_graph_before_packaging(self):
+        from contextlib import nullcontext
+        import check_gles
+
+        class LayoutSeen(Exception):
+            pass
+
+        def stage(args):
+            args.write_product = None
+            return nullcontext(args)
+
+        # Stop at filesystem layout. No private headers, firmware or real
+        # output are necessary to test the actual build mode selection.
+        root = Path(self.tmp.name)
+        flags = ['--rootfs', 'original', '--packages', str(self.packages), '--hardware', 'hw',
+                 '--mcompositor', 'prefix', '--panel-usb', 'HT6ABCDEF0123',
+                 '--power-context', 'headers', '--touch-context', 'headers']
+        with patch.object(build, 'json') as inputs, patch.object(os, 'umask'), \
+                patch.dict(os.environ, {'HARMATTAN_BT_739': str(root)}), \
+                patch.object(build.acceptance, 'image_output', side_effect=stage), \
+                patch.object(build, 'layout', side_effect=LayoutSeen) as layout, redirect_stdout(io.StringIO()):
+            inputs.loads.side_effect = lambda data: json.loads(data) | {
+                'context_sdk': dict(headers={}, hardware_headers={}, retail_ui_headers={})}
+            for i, case in enumerate(check_gles.replay_cases()):
+                expected = case in ('motion', 'interaction', 'settings', 'desktop', 'apps')
+                for offline in ([], ['--offline']):
+                    output = root/f'run-{i}-{len(offline)}'
+                    layout.reset_mock()
+                    with self.subTest(case=case, offline=offline), self.assertRaises(LayoutSeen):
+                        build.main([*flags, '--out', str(output), *offline, '--replay-739', case])
+                    layout.assert_called_once()
+                    actual = layout.call_args.kwargs
+                    self.assertEqual((actual['cell'], actual['setup']),
+                                     (expected, 'configured' if expected else None))
+
     def test_named_replay_expands_to_the_existing_739_flags(self):
         base = ['--rootfs', 'original', '--packages', str(self.packages), '--out', 'new',
                 '--hardware', 'hw', '--mcompositor', 'prefix', '--panel-usb', 'HT6ABCDEF0123',
@@ -774,6 +809,16 @@ class RamKernel(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'bilinear'):
                 check(self.meta | invalid)
         check(self.meta | dict(mode='ui-check', desktop_check=True))
+        check(self.meta | dict(mode='ui-check', desktop_check=True, keyboard_bands=True))
+        for invalid in (dict(keyboard_slide=True), dict(desktop_check=True, keyboard_slide=True),
+                        dict(desktop_check=True, keyboard_bands=True, keyboard_slide=1),
+                        dict(desktop_check=True, keyboard_bands=True, keyboard_slide=True)):
+            with self.assertRaisesRegex(ValueError, 'keyboard slide'):
+                check(self.meta | dict(mode='ui-check') | invalid)
+        for invalid in (dict(keyboard_bands=True), dict(desktop_check=True, keyboard_bands=1),
+                        dict(apps_check=True, keyboard_bands=True)):
+            with self.assertRaisesRegex(ValueError, 'keyboard bands'):
+                check(self.meta | dict(mode='ui-check') | invalid)
         slot = dict(bytes=1024, sha256='a'*64)
         for key in ('desktop_check', 'apps_check', 'motion_check'):
             check(self.meta | dict(mode='ui-check', **{key: True}))
@@ -1457,6 +1502,7 @@ class RamKernel(unittest.TestCase):
                 '--out', str(root/'out')]
         missing = root/'missing-legacy'
         with patch.object(build_linux739, 'build') as build_call, \
+                patch.object(build_linux739.host_work, 'REGISTRY', root/'.harmattan-tmp'), \
                 patch('shutil.disk_usage') as disk, \
                 patch.dict(os.environ, {'SDM_SOURCE': str(missing),
                                         'LINUX_INPUTS': str(missing)}), \

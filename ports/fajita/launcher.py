@@ -12,6 +12,10 @@ SETUP_APPS = tuple('usr/lib/AccountSetup/bin/'+name for name in (
     'caldavplugin', 'emailplugin', 'facebookplugin', 'flickrplugin', 'genericplugin', 'googleplugin',
     'mfeplugin', 'oviplugin', 'sipplugin', 'skypeplugin', 'twitterplugin', 'youtubeplugin'))
 ALL_APPS = APPS + SETUP_APPS
+# The first two invokers are network applications. The next five are
+# the original standby queue after the board's camera exclusion.
+CONFIGURED_START = ('conndlgs', 'applifed.x', 'call-history', 'fenix', 'contacts', 'organiser', 'grob')
+LAST_STANDBY = 'BOOST app='+str(APPS.index('usr/bin/'+CONFIGURED_START[-1])+1)+' pid='
 HISTORY_APPS = ('usr/bin/call-history', 'usr/bin/messaging-ui')
 CONTACT_CLIENTS = ('usr/bin/contacts', *HISTORY_APPS)
 
@@ -279,9 +283,16 @@ def check_runtime(text, meta):
                     re.search(r'^SETUP nw-'+name+r'=\d+\.\d+ '+str(peers[workers[0]])+' 0$', text, re.M) and
                     f'OWNER {role} pid={workers[0]} uid=1000 gid=1000' in text.splitlines(),
                     'wrong waiting invoker or booster '+role)
+    configured = tuple('usr/bin/'+app for app in CONFIGURED_START)
+    launches = tuple(apps.values())
+    if retail_ui.configured_replay(meta):
+        require(launches[:len(configured)] == configured, 'wrong configured startup dispatch')
     if meta.get('motion_check'):
-        require(tuple(apps.values()) == (APPS[0], APPS[2], APPS[5]),
-                'wrong cold launches or second launch on warm raise')
+        # On the configured desktop Contacts already has its one booster.
+        # Require the same PID on screen and only Calculator and Clock cold.
+        expected = (configured + (APPS[0], APPS[2]) if retail_ui.configured_replay(meta)
+                    else (APPS[0], APPS[2], APPS[5]))
+        require(launches == expected, 'wrong cold launches or second launch on warm raise')
     else:
         require(not re.search(r'^(?:EGL splash|WM fade=)', text, re.M), 'unexpected splash diagnostics')
     for pid, app in apps.items():
@@ -298,8 +309,7 @@ def check_runtime(text, meta):
     elif meta.get('power_check') and meta.get('pr13_setup') == 'configured':
         # The configured desktop starts both network jobs and the five
         # stock standby apps. The power menu itself must launch nothing.
-        expected = ('conndlgs', 'applifed.x', 'call-history', 'fenix', 'contacts', 'organiser', 'grob')
-        require(sorted(apps.values()) == sorted('usr/bin/'+app for app in expected) and
+        require(sorted(launches) == sorted(configured) and
                 not re.search(r'^BOOSTED ', text, re.M), 'unexpected Power standby dispatch')
     else:
         require(bool(apps) != bool(meta.get('power_check')), 'unexpected replay launch count')

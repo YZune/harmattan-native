@@ -260,14 +260,20 @@ static int jobs_exec(int slot, const char *path, int prestart, int boot_mode) {
         bind_gles(path);
         execl(path, path, slot == UP_PLAYER ? NULL : "-nohung", (char *)NULL);
         break;
-    case UP_IME:
-        if (setenv("QT_IM_MODULE", "MInputContext", 1) || setenv("LD_PRELOAD", RASTER_LIB, 1))
+    case UP_IME: {
+#ifdef KEYBOARD_SLIDE
+        const char *preload = RASTER_LIB " /usr/lib/libfajita-slide-check.so";
+#else
+        const char *preload = RASTER_LIB;
+#endif
+        if (setenv("QT_IM_MODULE", "MInputContext", 1) || setenv("LD_PRELOAD", preload, 1))
             return 125;
         /* The N9 self-composition switch yields a depth-24 window here.
          * Let the retail compositor blend the keyboard's ARGB shadow. */
         execl(path, path, "-remote-theme", "-software",
               "-graphicssystem", "raster", "-target", QT_TARGET, (char *)NULL);
         break;
+    }
     case UP_HOME:
         if (!prestart || setenv("QT_IM_MODULE", "MInputContext", 1) ||
             setenv("LD_PRELOAD", "/usr/lib/libfajita-paint.so" RASTER_EXTRA " /usr/lib/fajita-app-gl/libGLESv2.so", 1) ||

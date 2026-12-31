@@ -2,6 +2,16 @@
 
 [简体中文](pr13-audit.zh-CN.md) · [Porting plan](../../docs/pr13-port-plan.md) · [Original services](services.md) · [Host audit](audit_pr13.py)
 
+**Current audit.** Read the five samples below as a historical baseline. For each verified build compare the retail graph with the actual `etc/board-jobs` files in `effective-jobs.tsv`. Track unchanged bytes, adaptations, board additions and unmatched declarations separately. Record the startup mode and setup state. Read browser and Mission Control overrides in `activation-overrides.tsv`, changed mappings in `association-changes.tsv` and missing keys by profile in `summary.json`. A packaged file alone gives no runtime credit.
+
+Compare each default key and its target. A media projection must resolve the approved keys without losing or remapping unrelated entries. Previously missing targets can become available independently. Keep the historical totals as observations. For each exception record the retail trigger, board condition, provider, consumer, reason, affected profiles, review condition and positive and negative checks.
+
+To gate a change, add `--baseline before` to a run with `--image before="$BEFORE" --image after="$AFTER"`. Choose a comparable verified reference. The audit records resolved and new missing targets, removals and additions by key in `defaults-delta.tsv`. A new gap fails the command after it saves the reports, even when the total stays the same. Without a baseline the inventory can also compare deliberately different profiles.
+
+When comparing a core replay with the ordinary offline desktop from the same tree, add `--same-startup` to the baseline command. It also rejects differences in supervisor, setup branch, radio profile, board jobs and helpers, prestart settings, bus activation files and both bus policies. Inspect `startup-delta.tsv` before treating two builds as equivalent. For intentionally different configurations, omit `--same-startup` to keep those differences informational. Check runtime ownership separately.
+
+**31 December 2026, verified Chinese builds.** The offline desktop, the five configured core replays and an archived USB Power rehearsal each had 9,832 verified original inputs and 98 job files. All six comparisons with the desktop matched the startup files and profile, default targets and association mappings. Of the 147 retail jobs, 3 matched byte for byte, 70 had adapted files and 74 had no same-name file. The remaining 25 files were board additions. The daily RAM sample also included `xsession/wlancond`. Its separate Mission Control override changed the activation command. The service count must come from runtime evidence. A previous offline desktop with the same 60 unresolved default keys differed in six startup files. The isolated media sample resolved the approved 48 keys, leaving 12. Opening content still requires a client test.
+
 **2026-12-29 · Phase 1, offline.** Cross-application actions are the first priority. Gallery and Music are present, yet three hidden media handlers account for 48 default association keys with missing targets. The main system change is the transfer of startup from Upstart to the 6T PID 1. Restoring jobs requires their event sources, permissions, data directories and process ownership.
 
 ## Samples and evidence
@@ -161,6 +171,9 @@ python3.12 -B -m unittest discover -s ports/fajita/tests -p test_audit_pr13.py
 |---|---|
 | `summary.json` | Written last. Includes profile settings, retail digest, totals and missing association targets |
 | `files.tsv`, `packed.tsv` | Look up retail inode, digest, permissions, ownership, link, packages, per-image state and relocated copies. Reverse lookup by destination |
+| `effective-jobs.tsv`, `activation-overrides.tsv` | Compare the retail declarations with the packaged board jobs and the two possible activation overrides |
+| `association-changes.tsv` | Original and packaged targets of each modified key |
+| `defaults-delta.tsv`, `startup-delta.tsv` | Per-image differences from the selected baseline. Generated only with `--baseline` |
 | `packages.tsv`, `directories.tsv` | Selected regular files by package or directory. Directory rows count immediate files. Add descendants for subtree totals |
 | `jobs.tsv`, `programs.tsv` | Job review group, literal events, starts, respawn and absolute program references. Blanks can reflect dynamic scripts, indirect commands, relocation or absence |
 | `components.tsv`, `activation.tsv` | 546 retail descriptors and 140 activation names. Columns separate service paths from explicit `allow own` rules |

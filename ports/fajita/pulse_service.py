@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import stat
 
+from core.pr13 import audio
 from image import require, sha
 
 PINS = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['pulse_service']
@@ -46,8 +47,19 @@ def select(retail):
         retail.include(pin['source'], name, executable=name in LATE)
 
 
-def install(tree):
-    tree.file(PROFILE, SCRIPT)
+def profile(sound):
+    # PR1.3 NGFD writes profile volume roles via Ext.StreamRestore1.
+    # No N9 hardware sink mapping or remembered device selection on 6T.
+    if not sound:
+        return SCRIPT
+    native = b'load-module module-native-protocol-unix'
+    return SCRIPT.replace(native, b'load-module module-stream-restore '
+                          b'fallback_table=/etc/pulse/x-maemo-stream-restore.table '
+                          b'restore_muted=no restore_device=no route_table=/etc/pulse/x-maemo-route.table\n'+native)
+
+
+def install(tree, *, sound=False):
+    tree.file(PROFILE, profile(sound))
     tree.file(SPEAKER, steps(tree.resolve(REFERENCE)))
     # module-meego-parameters appends readlink() to the mode directory
     # before calling realpath(), even for absolute targets.
@@ -64,19 +76,23 @@ def verify(tree, meta, late):
         data = late[name] if name in LATE else tree.resolve(name)
         require(meta['sources'].get(name) == dict(source=pin['source'], sha256=pin['sha256']) and
                 len(data) == pin['size'] and sha(data) == pin['sha256'], 'changed PR1.3 audio input '+name)
-    profile = {name for name, entry in tree.rows.items()
+    import upstart
+    sound = upstart.supervised_audio(meta)
+    files = {name for name, entry in tree.rows.items()
                if name.startswith('etc/pulse/') and not stat.S_ISDIR(entry.mode)}
-    require(profile == {name for name in PINS if name.startswith('etc/pulse/')} | {PROFILE, SPEAKER, ROUTE} and
-            tree.resolve(PROFILE) == SCRIPT and tree.resolve(SPEAKER) == steps(tree.resolve(REFERENCE)) and
+    inputs = PINS.keys() | (audio.DAEMONS.keys() if sound else set())
+    require(files == {name for name in inputs if name.startswith('etc/pulse/')} | {PROFILE, SPEAKER, ROUTE} and
+            tree.resolve(PROFILE) == profile(sound) and tree.resolve(SPEAKER) == steps(tree.resolve(REFERENCE)) and
             stat.S_ISLNK(tree.rows[ROUTE].mode) and tree.rows[ROUTE].data == b'../../algs/mainvolume/speaker' and
             audio_accounts(tree.resolve('etc/passwd')) == ACCOUNT and audio_accounts(tree.resolve('etc/group')) == GROUP,
             'unexpected 6T speaker profile')
     service = tree.resolve('bin/hardware')
     monitor = tree.resolve('bin/pulse-output')
     client = tree.resolve('bin/screen-service')
-    require(all(k in service for k in (b'/usr/bin/pulseaudio', b'--system', b'--disallow-exit=yes',
-                                       b'--disallow-module-loading=yes', b'/bin/pulse-output')) and
-            b'/etc/pulse/fajita.pa' in service and 'bin/pulseaudio' not in tree.rows and
+    launcher = tree.resolve(upstart.ROOT+'pulseaudio.conf') if sound else service
+    require(all(k in launcher for k in (b'/usr/bin/pulseaudio', b'--system', b'--disallow-exit=yes',
+                                        b'--disallow-module-loading=yes', b'/etc/pulse/fajita.pa')) and
+            (b'/usr/bin/pulseaudio' in service) != sound and b'/bin/pulse-output' in service and 'bin/pulseaudio' not in tree.rows and
             not {b'/bin/pulseaudio', b'/run/music'} & set(service.split(b'\0')) and
             b'fajita.monitor' in monitor and b'pa_simple_read' in monitor and
             b'dbus_server_listen' not in client and b'StepsUpdated' in client and

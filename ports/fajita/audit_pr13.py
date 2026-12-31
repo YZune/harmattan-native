@@ -151,7 +151,8 @@ def descriptor(path):
 
 
 def keep_text(path):
-    return (descriptor(path) or path in ('usr/share/applications/defaults.list',
+    return (descriptor(path) or (path.startswith('etc/board-jobs/') and path.endswith('.conf')) or
+            path in ('usr/share/applications/defaults.list',
             'usr/share/applications/mimeinfo.cache', 'var/lib/dpkg/status') or
             (path.startswith('var/lib/dpkg/info/') and path.endswith('.list')))
 
@@ -251,6 +252,7 @@ def desktop(folder, rootfs):
     sources = {key: row['source'].lstrip('/') for key, row in meta['sources'].items()}
     require(sources.keys() <= files.keys(), 'incomplete desktop')
     facts = dict(kernel=meta['kernel_release'], radio=info.get('wcn739', 'offline'),
+                 mode=meta['mode'], upstart=meta.get('upstart'), pr13_setup=meta.get('pr13_setup'),
                  chinese=meta['chinese'], seconds=info['seconds'], extension=info.get('rom', {}).get('source', 'ram'),
                  resident=bool(info.get('resident')), boot_bytes=len(boot), wire_bytes=len(wire),
                  raw_bytes=len(raw), sources=count, boot_entries=len(tree.rows),
@@ -369,6 +371,53 @@ def bus_names(texts, bus):
     return names
 
 
+def effective_jobs(out, retail, texts, images):
+    """Compare the mounted directory with the locked root, independent of job generation."""
+    stock = {p.removeprefix('etc/init/'): p for p in texts if descriptor(p) == 'upstart'}
+    rows, counts = [], {}
+    for label, (files, _, data, facts) in images.items():
+        board = {p.removeprefix('etc/board-jobs/'): p for p in files
+                 if p.startswith('etc/board-jobs/') and p.endswith('.conf')}
+        require(bool(board) == bool(facts.get('upstart')), 'job directory and supervisor disagree')
+        counts[label] = Counter()
+        for name in sorted(stock.keys() | board.keys()):
+            source, path = stock.get(name), board.get(name)
+            original = retail[source].digest if source else ''
+            current = files[path].digest if path else ''
+            if path:
+                require(files[path].kind == '-' and path in data, 'invalid job file '+path)
+            if not path:
+                state = 'unmatched' if board else 'no-upstart'
+            elif not source:
+                state = 'board-only'
+            else:
+                state = 'identical' if original == current else 'adapted'
+            counts[label][state] += 1
+            rows.append([label, name[:-5], state, original, current,
+                         *job(texts[source] if source else ''), *job(data[path] if path else '')])
+    attributes = ('start_on', 'stop_on', 'emit', 'start', 'respawn')
+    table(out, 'effective-jobs', ['profile', 'job', 'comparison', 'retail_sha256', 'board_sha256',
+          *('retail_'+k for k in attributes), *('board_'+k for k in attributes)], rows)
+    return counts
+
+
+def activation_overrides(out, texts, images):
+    from core.pr13.first_use import ACTIVATION
+    import upstart
+    rows = []
+    for label, (files, _, data, _) in images.items():
+        for path, override in ((upstart.BROWSER, upstart.BROWSER_RAM), (ACTIVATION, upstart.MISSION_RAM)):
+            if override not in files:
+                continue
+            require(path in texts and path in data and override in data and
+                    values(texts[path], 'Name') == values(data[override], 'Name'),
+                    'unexpected activation replacement '+path)
+            rows.append([label, path, override, join(values(texts[path], 'Name')),
+                         join(values(texts[path], 'Exec')), join(values(data[override], 'Exec'))])
+    table(out, 'activation-overrides', ['profile', 'path', 'override', 'name', 'retail_exec', 'effective_exec'], rows)
+    return Counter(row[0] for row in rows)
+
+
 def activation(out, texts, images):
     rows, counts = [], {}
     for bus in ('system', 'session'):
@@ -391,6 +440,65 @@ def activation(out, texts, images):
     table(out, 'activation', ['bus', 'name', 'retail',
           *(k for label in images for k in (label, label+'_own'))], rows)
     return counts
+
+
+def compare_startup(out, images, baseline):
+    """Compare the packaged startup inputs without regenerating the jobs."""
+    def selected(files):
+        return {p: f for p, f in files.items() if
+                p.startswith('etc/board-') or p in ('etc/dbus-1/system.conf', 'etc/dbus-1/session.conf') or
+                descriptor(p) in ('system-bus', 'session-bus')}
+
+    def describe(entry):
+        if entry is None:
+            return ''
+        return f'{entry.mode:o} {entry.uid} {entry.gid} {entry.digest}'.rstrip()
+
+    files, _, _, facts = images[baseline]
+    reference = selected(files)
+    rows = []
+    for label, (files, _, _, profile) in images.items():
+        if label == baseline:
+            continue
+        for key in ('upstart', 'pr13_setup', 'radio'):
+            if facts.get(key) != profile.get(key):
+                rows.append([label, key, 'configuration', facts.get(key), profile.get(key)])
+        current = selected(files)
+        for path in sorted(reference.keys() | current.keys()):
+            old, new = reference.get(path), current.get(path)
+            change = compare(old, new)
+            if change != 'same':
+                rows.append([label, path, change, describe(old), describe(new)])
+    table(out, 'startup-delta', ['profile', 'path', 'change', 'baseline', 'candidate'], rows)
+    return Counter(row[0] for row in rows)
+
+
+def compare_defaults(out, texts, images, baseline):
+    """An unrelated new handler must never hide a lost key in a count."""
+    base = 'usr/share/applications/'
+    path = base+'defaults.list'
+    stock = associations(texts[path])
+
+    def gaps(label):
+        files, _, data, _ = images[label]
+        actual = associations(data.get(path, ''))
+        return {(key, target, 'missing') for key, targets in stock.items() for target in targets
+                if not resolve(files, base+target)} | {
+                    (key, target, reason) for key in stock.keys() | actual.keys()
+                    for reason, diff in (('removed', stock.get(key, set()) - actual.get(key, set())),
+                                         ('added', actual.get(key, set()) - stock.get(key, set())))
+                    for target in diff}
+
+    previous = gaps(baseline)
+    rows = []
+    for label in images:
+        if label == baseline:
+            continue
+        current = gaps(label)
+        for kind, changes in (('new', current-previous), ('resolved', previous-current)):
+            rows.extend((label, kind, *row) for row in sorted(changes))
+    table(out, 'defaults-delta', ['profile', 'change', 'key', 'target', 'gap'], rows)
+    return Counter(row[1] for row in rows)
 
 
 def index_components(out, retail, texts, images, status):
@@ -419,21 +527,29 @@ def index_components(out, retail, texts, images, status):
     table(out, 'jobs', ['path', 'queue', 'start_on', 'stop_on', 'emit', 'start', 'respawn', 'program_refs', *images], jobs)
     table(out, 'programs', ['descriptor', 'reference', *images], links)
     base = 'usr/share/applications/'
-    counts = {}
+    counts, changes = {}, []
     for name in ('defaults.list', 'mimeinfo.cache'):
         rows = associations(texts[base+name])
         counts[name] = dict(keys=len(rows), targets=len(set.union(*rows.values())))
         for label, (files, _, data, _) in images.items():
             actual = associations(data.get(base+name, ''))
             missing = {t for targets in rows.values() for t in targets if not resolve(files, base+t)}
-            counts[name][label] = dict(absent=sorted(missing), no_target=sum(bool(v) and v <= missing for v in rows.values()),
-                                       changed_keys=sum(actual.get(k) != v for k, v in rows.items()))
+            changed = {k for k in rows.keys() | actual.keys() if actual.get(k) != rows.get(k)}
+            unresolved = sorted(k for k, v in rows.items() if v and v <= missing)
+            counts[name][label] = dict(absent=sorted(missing), no_target=len(unresolved),
+                                       missing_keys=unresolved, changed_keys=len(changed))
+            for key in sorted(changed):
+                changes.append([label, name, key, join(sorted(rows.get(key, ()))),
+                                join(sorted(actual.get(key, ())))])
         for key, targets in sorted(rows.items()):
             for item in sorted(targets):
                 path = base+item
                 handlers.append([name, key, path, descriptor(path) if path in retail else '', *status(path)])
     table(out, 'actions', ['table', 'key', 'target', 'retail_kind', *images], handlers)
+    table(out, 'association-changes', ['profile', 'table', 'key', 'retail', 'packaged'], changes)
     return dict(components=categories, associations=counts, job_queues=Counter(queues.values()),
+                effective_jobs=effective_jobs(out, retail, texts, images),
+                activation_overrides=activation_overrides(out, texts, images),
                 activation=activation(out, texts, images))
 
 
@@ -478,10 +594,21 @@ def project_layer(retail, texts, needed, image):
     for name in (media.DEFAULTS, media.CACHE):
         require(data.get(name) == texts[name], 'changed association table '+name)
 
+    # The original table is independently locked. Compare identities, even
+    # when an unrelated entry has already been restored in the base pack.
+    rows = associations(texts[media.DEFAULTS])
+    approved = {(key, target) for key, targets in rows.items() for target in targets
+                if target in media.ACTIONS}
+    require(Counter(t for _, t in approved) == {k: spec[2] for k, spec in media.ACTIONS.items()},
+            'unexpected retail media keys')
+
     def misses():
-        rows = associations(data[media.DEFAULTS])
-        missing = {p for values in rows.values() for p in values if not resolve(files, media.APPS+p)}
-        return len(missing), sum(v <= missing for v in rows.values())
+        return {(key, target) for key, targets in rows.items() for target in targets
+                if not resolve(files, media.APPS+target)}
+
+    def totals(missing):
+        return len({t for _, t in missing}), sum(bool(v) and all((k, t) in missing for t in v)
+                                                 for k, v in rows.items())
 
     before = misses()
     for path in paths:
@@ -498,8 +625,8 @@ def project_layer(retail, texts, needed, image):
         for name in needed.get(path, ()):
             require(any(resolve(files, d+name) for d in ('lib/', 'usr/lib/')), 'missing media library '+name)
     after = misses()
-    require((before, after) == ((9, 60), (6, 12)), 'unexpected default association delta')
-    facts['media_projection'] = dict(before=before, after=after, mounts=len(paths))
+    require(before - after == approved and not after - before, 'unexpected default association delta')
+    facts['media_projection'] = dict(before=totals(before), after=totals(after), mounts=len(paths))
 
 
 def inventory(out, retail, texts, needed, unique, images):
@@ -598,6 +725,9 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--rootfs', type=Path, required=True)
     ap.add_argument('--image', action='append', metavar='LABEL=DIR', required=True)
+    ap.add_argument('--baseline', metavar='LABEL', help='reject new default association gaps against this image')
+    ap.add_argument('--same-startup', action='store_true',
+                    help='require the same startup files and profile as --baseline')
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--measure-groups', action='store_true', help='measure zlib per unique regular inode')
     args = ap.parse_args()
@@ -607,15 +737,27 @@ def main():
         require(sep and path and re.fullmatch('[a-z][a-z0-9-]*', label) and label not in locations
                 and label != 'retail', 'expected a distinct profile label followed by =DIR')
         locations[label] = Path(path)
+    if args.baseline is not None:
+        require(args.baseline in locations and len(locations) >= 2, 'baseline needs a named reference and a candidate')
+    if args.same_startup and args.baseline is None:
+        ap.error('--same-startup requires --baseline')
     args.out.mkdir(mode=0o700)
     images = {label: desktop(path, args.rootfs) for label, path in locations.items()}
     sizes = {} if args.measure_groups else None
-    results = inventory(args.out, *scan(args.rootfs, sizes), images)
+    retail, texts, needed, unique = scan(args.rootfs, sizes)
+    results = inventory(args.out, retail, texts, needed, unique, images)
+    if args.baseline is not None:
+        results['baseline'] = args.baseline
+        results['defaults_delta'] = compare_defaults(args.out, texts, images, args.baseline)
+        results['startup_delta'] = compare_startup(args.out, images, args.baseline)
     if sizes is not None:
         require(sum(r['bytes'] for r in sizes.values()) == results['inode_bytes'], 'incorrect storage groups')
         results['storage_groups'] = sizes
     results['retail_sha256'] = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_rootfs']
     (args.out/'summary.json').write_text(json.dumps(results, ensure_ascii=False, indent=2, sort_keys=True)+'\n')
+    require(not results.get('defaults_delta', {}).get('new'), 'new default association gaps, see defaults-delta.tsv')
+    require(not args.same_startup or not results['startup_delta'],
+            'different startup configuration or files, see startup-delta.tsv')
     print('Compared', results['retail_entries'], 'retail paths with', ', '.join(images))
 
 

@@ -12,8 +12,14 @@ static void playback(pa_context *c, const pa_sink_input_info *i, int end, void *
     (void)data;
     if (!end && i && i->client == client) {
         ++streams;
+#ifdef MUSIC_PCM_CHECK
+        printf("MUSIC stream=%u client=%u sink=%u rate=%u channels=%u mute=%d volume=%u\n",
+               i->index, client, i->sink, i->sample_spec.rate, i->sample_spec.channels,
+               i->mute, pa_cvolume_max(&i->volume));
+#else
         printf("GAME stream=%u client=%u sink=%u rate=%u channels=%u mute=%d\n",
                i->index, client, i->sink, i->sample_spec.rate, i->sample_spec.channels, i->mute);
+#endif
     }
 }
 
@@ -56,7 +62,11 @@ int main(int argc, char **argv) {
         return 4;
     if (!finish(loop, pa_context_get_sink_input_info_list(c, playback, NULL)) || streams != 1)
         return 5;
+#ifdef MUSIC_PCM_CHECK
+    printf("MUSIC playback_pid=%s\n", argv[1]);
+#else
     printf("GAME playback_pid=%s\n", argv[1]);
+#endif
     pa_context_disconnect(c);
     pa_context_unref(c);
     pa_mainloop_free(loop);

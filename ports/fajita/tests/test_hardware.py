@@ -45,6 +45,21 @@ class Hardware(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hw.raw_limit('daily', True, None, {hw.CHINESE_FONT: font | change}, True)
 
+    def test_only_locked_notification_resources_extend_daily_decoding(self):
+        from core.pr13 import audio
+        def limit(stage, assets):
+            return hw.raw_limit(stage, True, 'configured', assets, True)
+        keys = ['usr/share/sounds/ui-tones/a.wav', 'usr/share/sounds/ring-tones/b.mp3']
+        pins = {name: image.sha(name.encode()) for name in keys}
+        with patch.object(audio, 'SOUNDS', pins), patch.object(audio, 'SOUND_BYTES', 14):
+            assets = {n: dict(size=7, sha256=pins[n]) for n in pins}
+            self.assertEqual(limit('daily', assets), limit('daily', {})+14)
+            self.assertEqual(limit(None, assets), limit(None, {}))
+            for invalid in ({keys[0]: assets[keys[0]]}, assets | {keys[0]: dict(size=8, sha256=pins[keys[0]])},
+                            assets | {keys[1]: assets[keys[0]]}):
+                with self.assertRaises(ValueError):
+                    limit('daily', invalid)
+
     def test_daily_pack_is_one_size_bounded_zstandard_frame(self):
         raw = b'PR1.3' * 1024
         wire = hw.daily_pack(raw, len(raw))

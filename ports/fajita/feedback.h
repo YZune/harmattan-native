@@ -206,8 +206,16 @@ static void poll_feedback(void) {
         feedback_counts("unlocked");
         probe = launch("/dev/null", (char *[]){"/bin/ngf-check", NULL});
     }
-    if (child_status(&probe, "ngf-check"))
+#ifdef PR13_UPSTART
+    static pid_t sound_check;
+    child_status(&sound_check, "ngf-sound");
+#endif
+    if (child_status(&probe, "ngf-check")) {
         feedback_counts("notification");
+#ifdef PR13_UPSTART
+        sound_check = launch("/dev/null", (char *[]){"/bin/ngf-check", "sound", NULL});
+#endif
+    }
     if (!unlink("/run/ui-vibra-note"))
         feedback_counts("note");
     if (!unlink("/run/ui-vibra-text"))
@@ -239,6 +247,17 @@ static void report_feedback(void) {
     process_report(ngf_pid, "NotificationImmVibe", "libimmvibe.so.0");
     process_report(ngf_pid, "NotificationProfile", "libngfd_profile.so");
     process_report(ngf_pid, "NotificationResource", "libngfd_resource.so");
+#ifdef PR13_UPSTART
+    process_report(ngf_pid, "NotificationGst", "libngfd_gst.so");
+    process_report(ngf_pid, "NotificationTonegen", "libngfd_tonegen.so");
+    process_report(ngf_pid, "NotificationStreamRestore", "libngfd_streamrestore.so");
+    process_report(ngf_pid, "NotificationCallState", "libngfd_callstate.so");
+    process_report(ngf_pid, "NotificationMce", "libngfd_mce.so");
+#ifdef PROBE_FEEDBACK
+    process_report(ngf_pid, "NotificationWave", "libgstwavparse.so");
+    process_report(ngf_pid, "NotificationPulse", "libgstpulse.so");
+#endif
+#endif
     process_report(imm_pid, "TouchSense", "pparam_Maemo_RM-696.so");
     process_report(feedback_pid, "Feedback", "libmeegofeedback-vibra.so");
     process_report(feedback_pid, "FeedbackImmVibe", "libimmvibe.so.0");

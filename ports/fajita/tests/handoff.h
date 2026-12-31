@@ -99,6 +99,27 @@ static void check_handoff(void) {
             break;
         assert(need_frame(1330, 1));
         check_root(APP_BG, 1);
+#ifdef FAJITA_LINUX_739
+        /* An unmap can arrive during the root read, before the WM has
+         * even requested redirection. Keep the exposed root off screen. */
+        scanout_root_owner(&withdrawal, app);
+        XUnmapWindow(client, app);
+        XSync(client, False);
+        check_root(HOME_BG, 0);
+        assert(need_frame(1330, 0));
+        check_root(HOME_BG, 0);
+        mark_redirect();
+        XSync(client, False);
+        assert(need_frame(1331, 0) && overlay_pending && !withdrawal.until_ms);
+        check_root(HOME_BG, 0);
+        XMapWindow(client, app);
+        XDeleteProperty(client, swap_listener, swap_message);
+        XSync(client, False);
+        assert(need_frame(1331, 0));
+        check_root(APP_BG, 1);
+        /* A cancelled redirect has no new shared publication. */
+        assert(scanout_source_ready(&withdrawal, 0, 0));
+#endif
         /* A server grab must not stop either connection on the panel
          * path. The ordinary client holds the grab until the bridge has
          * observed both a repaint and the restored surface. */
@@ -127,6 +148,12 @@ static void check_handoff(void) {
         XDeleteProperty(client, swap_listener, swap_message);
         XSync(client, False);
         assert(need_frame(1350, 0));
+#ifdef FAJITA_LINUX_739
+        /* Feed the actual marker pair and simulate a published GBM
+         * buffer followed by Xorg's automatic copy of that buffer. */
+        assert(!scanout_source_ready(&withdrawal, 1, 0));
+        assert(scanout_source_ready(&withdrawal, 1, 1));
+#endif
         check_root(OVERLAY_BG, 1);
         XDestroyWindow(client, overlay);
         XCompositeUnredirectWindow(client, app, CompositeRedirectManual);

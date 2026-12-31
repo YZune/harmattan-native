@@ -1,6 +1,7 @@
 """Host storage invariants for a serial batch, including unsuccessful runs."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -24,6 +25,36 @@ class Acceptance(unittest.TestCase):
         self.free.free = 32 << 30
         self.out = self.root/'out'
 
+    def candidate_checkout(self):
+        # Exercise the real Git inventory even when running from a source archive.
+        root = self.root/'checkout'
+        port = root/'ports/fajita'
+        port.mkdir(parents=True)
+        for name in ('build.py', 'verify.py'):
+            (port/name).write_text(f'# {name}\n')
+        self.enterContext(patch.dict(os.environ, {k: v for k, v in os.environ.items()
+                                                  if not k.startswith('GIT_')}, clear=True))
+        subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+        subprocess.run(['git', 'add', '--', 'ports'], cwd=root, check=True)
+        self.enterContext(patch.object(jobs, '__file__', str(port/'acceptance.py')))
+        return port
+
+    def test_candidate_tracks_working_sources_but_excludes_tests_and_docs(self):
+        port = self.candidate_checkout()
+        initial = jobs.candidate()
+        (port/'README.md').touch()
+        (port/'tests').mkdir()
+        (port/'tests/test_build.py').touch()
+        self.assertEqual(jobs.candidate(), initial)
+        (port/'adapter.rs').touch()
+        added = jobs.candidate()
+        self.assertNotEqual(added['source'], initial['source'])
+        (port/'verify.py').write_text('# changed\n')
+        edited = jobs.candidate()
+        self.assertNotEqual(edited['source'], added['source'])
+        self.assertNotEqual(edited['verifier'], added['verifier'])
+        self.assertEqual(edited['builder'], initial['builder'])
+
     def test_matrix_includes_consecutive_desktops_and_separate_power(self):
         runs = jobs.plan('full')['runs']
         self.assertEqual(len(runs), 23)
@@ -32,6 +63,78 @@ class Acceptance(unittest.TestCase):
         for stage, expected in [('quick', 2), ('graphics', 4), ('power', 1)]:
             self.assertEqual(len(jobs.plan(stage)['runs']), expected)
             self.assertEqual(jobs.plan(stage, 3)['retained_mib'], (expected+3)*384)
+
+    def test_sessions_and_order_are_part_of_batch_review(self):
+        self.candidate_checkout()
+        self.assertEqual(jobs.plan('core')['runs'], ['01-motion', '02-interaction', '03-settings',
+                         '04-desktop', '05-desktop', '06-desktop', '07-desktop', '08-apps'])
+        sessions = list(jobs.plan('full')['sessions'].values())
+        self.assertEqual(sessions.count('configured-ram'), 8)
+        self.assertEqual(sessions.count('isolated-ram'), 14)
+        self.assertEqual(sessions[-1], 'configured-usb-power')
+        self.out.mkdir()
+        plan = jobs.plan('quick') | dict(candidate={}, started=100)
+        jobs.record(self.out/'plan.json', plan)
+        jobs.record(self.out/'exit.json', dict(driver_status=0))
+        for name in plan['runs']:
+            (self.out/name).mkdir()
+        with self.assertRaisesRegex(ValueError, 'stage'):
+            jobs.review(self.out, None, stage='full')
+        first = dict(image='a', started=101, elapsed=60)
+        second = dict(image='b', started=170, elapsed=60)
+        for row, ok in ((second, True), (second | dict(image='a'), False), (second | dict(started=130), False)):
+            with patch.object(jobs, 'review_run', side_effect=[first, row]):
+                self.assertIs(jobs.review(self.out, None)['replays_complete'], ok)
+        (self.out/'02-motion').rmdir()
+        report = jobs.review(self.out, None)
+        self.assertFalse(report['replays_complete'])
+        self.assertEqual(report['runs']['01-appgl']['status'], 'failed')
+        self.assertEqual(report['runs']['02-motion']['status'], 'untested')
+        self.assertEqual(report['runs']['02-motion']['expected_session'], 'configured-ram')
+
+    def test_review_binds_the_image_and_rechecks_the_capture(self):
+        import paired_boot
+        run = self.root/'01-motion'
+        status = run/'status'
+        status.mkdir(parents=True)
+        meta = dict(mode='ui-check', chinese=True, motion_check=True, sha256='2'*64, upstart='networks',
+                    pr13_setup='configured', kernel_sha256='3'*64, dtb_sha256='4'*64, retail_sha256='5'*64,
+                    hardware=dict(sha256='6'*64, wifi=False, seconds=150))
+        jobs.record(run/'manifest.json', meta)
+        jobs.record(run/'candidate.json', dict(candidate={}, case='motion', manifest=jobs.file_sha(run/'manifest.json')))
+        jobs.record(status/'request.json', dict(host_utc=101))
+        (run/'ui-check-requested').write_text(meta['sha256']+'\n')
+        chain = dict(boot=dict(init_done=True), services=['xsession/mthome'])
+        result = dict(retail_ui=dict(upstart=chain, frames=44), paired_return=dict(slots_unchanged=True, elapsed=169))
+        with patch.object(verify, 'main', return_value=result) as check, patch.object(paired_boot, 'replay_summary') as match:
+            rootfs = self.root/'original'
+            row = jobs.review_run(run, 'motion', {}, rootfs)
+            self.assertEqual(row['services'], chain['services'])
+            self.assertEqual((row['frames'], row['radio'], row['session']), (44, 'offline', 'configured-ram'))
+            match.assert_called_once_with('motion', result)
+            check.assert_called_once_with([str(run), '--capture', str(status), '--rootfs', str(rootfs),
+                                           '--check-shader', '--require-hardware'])
+            check.side_effect = ValueError('sensor mismatch')
+            observed = {}
+            with patch.object(jobs, 'startup_observation', return_value=dict(init_done=True)):
+                with self.assertRaisesRegex(ValueError, 'sensor mismatch'):
+                    jobs.review_run(run, 'motion', {}, rootfs, observations=observed)
+            self.assertEqual(observed, dict(startup_only=dict(init_done=True)))
+            observed = {}
+            with patch.object(jobs, 'startup_observation', side_effect=ValueError('bad trace')):
+                with self.assertRaisesRegex(ValueError, 'sensor mismatch'):
+                    jobs.review_run(run, 'motion', {}, rootfs, observations=observed)
+            self.assertEqual(observed, dict(startup_error='bad trace'))
+            check.side_effect = None
+            for case, identity in (('desktop', {}), ('motion', {'source': 'other'})):
+                with self.assertRaisesRegex(ValueError, 'candidate'):
+                    jobs.review_run(run, case, identity, rootfs)
+            (run/'ui-check-requested').write_text('a'*64+'\n')
+            with self.assertRaisesRegex(ValueError, 'ticket'):
+                jobs.review_run(run, 'motion', {}, rootfs)
+            (run/'manifest.json').write_text('{}')
+            with self.assertRaisesRegex(ValueError, 'candidate'):
+                jobs.review_run(run, 'motion', {}, rootfs)
 
     def test_low_resource_cache_budget_is_also_used_in_the_plan(self):
         for value in (0, 32, 1024):
@@ -54,6 +157,7 @@ class Acceptance(unittest.TestCase):
             command.assert_not_called()
 
     def test_excess_retention_records_the_driver_result_and_preserves_evidence(self):
+        self.candidate_checkout()
         budget = jobs.plan('quick') | dict(retained_mib=1)
         capture = self.out/'capture'
 
@@ -69,6 +173,7 @@ class Acceptance(unittest.TestCase):
         self.assertTrue(capture.is_file())
 
     def test_failed_batch_keeps_requests_but_no_cold_cache_or_comparisons(self):
+        self.candidate_checkout()
         code = """
 from pathlib import Path
 import os

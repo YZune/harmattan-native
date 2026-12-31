@@ -21,10 +21,11 @@ python3.14 -B scripts/check-host.py
 python3.14 -B scripts/check-public-tree.py
 ```
 
-确保能从 `PATH` 找到 `ld.lld`。使用 Homebrew 的 macOS 用户可按需安装 `lld` 并添加 `$(brew --prefix lld)/bin`。[公开测试脚本](../scripts/check-host.py)在查找用例前清除本进程的 `HARMATTAN_TEST_ROOTFS` 和 `HARMATTAN_DEBUGFS`。测试失败、报错，或以下三项跳过用例的名称、原因、数量有变化，都会使检查失败。
+确保能从 `PATH` 找到 `ld.lld`。使用 Homebrew 的 macOS 用户可按需安装 `lld` 并添加 `$(brew --prefix lld)/bin`。[公开测试脚本](../scripts/check-host.py)在查找用例前清除本进程的 `HARMATTAN_TEST_ROOTFS` 和 `HARMATTAN_DEBUGFS`。测试失败、报错，或以下六项跳过用例的名称、原因、数量有变化，都会使检查失败。
 
 - [游戏](../ports/fajita/tests/test_angrybirds.py)的 `test_real_ext4_selection_install_and_verify`。
 - [WLAN 设置](../ports/fajita/tests/test_wcn_settings.py)的 `test_real_ext4_selection` 和 `test_status_asset_matches_every_pixel`。
+- [Upstart](../ports/fajita/tests/test_upstart.py) 的 `test_retail_first_use_jobs`、`test_retail_wireless_group` 和 `test_retail_job_graph`。
 
 要在本地补测，将 `HARMATTAN_TEST_ROOTFS` 指向已核验的 [PR1.3 ext4](guest-inputs.zh-CN.md)，将 `HARMATTAN_DEBUGFS` 指向可信的可执行文件，并将 `llvm-readelf` 所在目录加入 `PATH`。先核对输入摘要，再直接运行完整套件。私有路径和输入不得进入共享自动化环境。
 

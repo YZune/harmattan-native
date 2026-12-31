@@ -4,6 +4,11 @@
 
 **开发者预览。** 这里选录重要的源码改动。具体测试配置请查阅[验证记录](STATUS.zh-CN.md#如何理解验证结果)。
 
+## 2026-12-31
+
+- 6T 冻结源码 `b63354528ad0` 通过[完整 L4 验收](ports/fajita/gles.zh-CN.md#2026-年-12-月-31-日完整-l4-验收)，含 22 轮离线 RAM 和独立 Power 演练。八轮核心回放均等到原版 PR1.3 Upstart 发出 `INIT_DONE` 后再开始。
+- Desktop 回放通过首次阴影和 Qt 结束信号测量 [Maliit 原版滑入动画](ports/fajita/mcompositor.zh-CN.md#6t-冻结候选的正向滑入实测)。真机实测固定点最多提前 114.344 毫秒达到终值。
+
 ## 2026-12-30
 
 - 6T 普通离线和日常 RAM 桌面改由 [PR1.3 原版 Upstart](ports/fajita/upstart.zh-CN.md) 启动。原版网络组启动 BlueZ 和 ICD2。应用启动器等到 `BASE_BOOT_DONE` 后放行，随后运行第三方应用组，由原版任务发出 `EXT_APPS_STARTED` 和 `INIT_DONE`。

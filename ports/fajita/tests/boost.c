@@ -180,12 +180,15 @@ int main(void) {
     assert(boost_step(&s, 300, &in, &ops) == 0);
     assert(hw.uclamp_calls == 3 && hw.qos_calls == 1 && hw.gpu_calls == 1);
 
-    /* Release -> LAUNCH for 500 ms, sample busy at release+400, extend to 4000 ms cap */
+    /* A release alone does not boost every background process. */
     in.touching = 0;
     in.has_release = 1;
     in.last_release_ms = 500;
     hw.usage_us = 100000;
-    assert(boost_step(&s, 500, &in, &ops) == 900);
+    assert(boost_step(&s, 500, &in, &ops) == 600);
+    assert(s.level == BOOST_INTERACT && !strcmp(hw.last_uclamp[2], "0"));
+    hw.usage_us = 120000;
+    assert(boost_step(&s, 600, &in, &ops) == 700);
     assert(s.level == BOOST_LAUNCH && s.uclamp_applied == BOOST_LAUNCH);
     assert(!strcmp(hw.last_uclamp[0], "100.00"));
     assert(!strcmp(hw.last_uclamp[1], "100.00"));
@@ -194,23 +197,23 @@ int main(void) {
     assert(hw.uclamp_calls == 4 && hw.qos_calls == 1 && hw.gpu_calls == 1);
 
     /* Sample at release+400 sets baseline for the last 100 ms window */
-    hw.usage_us = 100000;
+    hw.usage_us = 180000;
     assert(boost_step(&s, 900, &in, &ops) == 1000);
     assert(s.level == BOOST_LAUNCH);
 
     /* Busy poll at 1000 ms with >=20% CPU over 100 ms (30 ms) keeps LAUNCH alive */
-    hw.usage_us = 130000;
+    hw.usage_us = 210000;
     int64_t dl = boost_step(&s, 1000, &in, &ops);
     assert(s.level == BOOST_LAUNCH && dl == 1100);
 
     /* Elapsed-time normalization: 25 ms over 500 ms (5%) must NOT stay busy */
-    hw.usage_us = 155000;
+    hw.usage_us = 235000;
     assert(boost_step(&s, 1500, &in, &ops) == 0);
     assert(!s.apps_busy && s.level == BOOST_IDLE);
     assert(s.uclamp_applied == BOOST_IDLE && !s.qos_applied && !s.gpu_applied);
 
     /* Elapsed-time normalization: 100 ms over 500 ms (20%) IS busy */
-    hw.usage_us = 255000;
+    hw.usage_us = 335000;
     dl = boost_step(&s, 2000, &in, &ops);
     assert(s.apps_busy && s.level == BOOST_LAUNCH && dl == 2100);
 
@@ -233,6 +236,8 @@ int main(void) {
     in.has_release = 1;
     in.last_release_ms = 200;
     boost_step(&s, 200, &in, &ops);
+    hw.usage_us = 20000;
+    boost_step(&s, 300, &in, &ops);
     assert(s.off == BOOST_OFF_UCLAMP && s.errors == 1);
     assert(s.uclamp_applied == BOOST_IDLE && !strcmp(hw.last_uclamp[0], "0"));
     assert(!strcmp(hw.last_uclamp[1], "0") && !strcmp(hw.last_uclamp[2], "0"));

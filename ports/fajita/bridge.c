@@ -76,7 +76,7 @@ static int stride, fb, vt, updates, real_events;
 static unsigned last_hash;
 #endif
 static long ready;
-#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(POWER_CHECK)
+#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP)
 static long home_presented;
 #endif
 static int panel_started;
@@ -522,7 +522,7 @@ static void pace_ime(int may_wait) {
 
 /* A negative result defers this same dirty read until the input loop
  * runs. No X image, GPU slot or acknowledgement belongs to it yet. */
-#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(POWER_CHECK)
+#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP)
 static unsigned long flight_dialog(void);
 #endif
 
@@ -540,7 +540,7 @@ static int render_frame(const char *refresh, int snapshot, int input) {
     if (!prepare_source_read(refresh || snapshot))
         return 0;
 #ifdef WITH_MCOMPOSITOR
-    if (overlay_pending)
+    if (root_pending())
         return !snapshot;
 #endif
     long source = frame_us();
@@ -611,7 +611,20 @@ static int render_frame(const char *refresh, int snapshot, int input) {
 #ifdef WITH_MCOMPOSITOR
     /* Do not let a transient root exposure reach either the CPU shadow
      * or the flip queue. A requested readback must never pass on old data. */
-    if (im && !overlay_ready()) {
+    int stable = im && overlay_ready();
+#ifdef FAJITA_LINUX_739
+    if (stable) {
+        unsigned published = 0, generation = 0;
+#ifdef SHARED_SCREEN
+        if (selected_input.buffer) {
+            published = screen_source.changes;
+            generation = screen_source.generation;
+        }
+#endif
+        stable = scanout_source_ready(&withdrawal, published, generation);
+    }
+#endif
+    if (im && !stable) {
 #ifdef SHARED_SCREEN
         release_screen();
 #endif
@@ -635,6 +648,16 @@ static int render_frame(const char *refresh, int snapshot, int input) {
     if (valid) {
         int distinct = 0, startup = 0;
 #ifdef WITH_MCOMPOSITOR
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE)
+        /* Track the window at the successful read, not at flip completion.
+         * The other connection can already have selected a new front. */
+        Window owner = front > DESKTOP ? win[front] : None;
+#ifdef SHARED_SCREEN
+        if (selected_input.buffer && screen_source.generation)
+            owner = None;
+#endif
+        scanout_root_owner(&withdrawal, owner);
+#endif
         startup = startup_active();
 #endif
 #ifdef WITH_HARDWARE
@@ -752,7 +775,7 @@ static int render_frame(const char *refresh, int snapshot, int input) {
         int changed = refresh || hash != last_hash;
 #endif
         int surface = startup || win[DESKTOP];
-#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(POWER_CHECK)
+#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP)
         /* PR1.3 leaves Home in -prestart until after Cell UI. Let the
          * real Cell UI window reach the existing pixel and PID checks. */
         if (!ready && !surface && distinct > 3 && changed)
@@ -809,7 +832,7 @@ static int render_frame(const char *refresh, int snapshot, int input) {
                 panel_started = 1;
                 if (!ready && !startup)
                     ready = msec();
-#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(POWER_CHECK)
+#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP)
                 /* The pre-Home flight dialog starts its own input replay.
                  * Anchor the two desktop repaints to a submitted Home frame. */
                 if (!home_presented && ready && front == DESKTOP && win[DESKTOP])
@@ -1034,10 +1057,15 @@ int main(int argc, char **argv) {
      * Account for the original desktop job and sensor delays before Home,
      * plus the final home pan, inside PID 1's budget. */
 #ifdef SETTINGS_CHECK
-    const long limit = (UI_SECONDS + 12) * 1000L;
+    const long setup_seconds = 12;
 #else
-    const long limit = (UI_SECONDS + 6) * 1000L;
+    const long setup_seconds = 6;
 #endif
+    const long limit = (UI_SECONDS + setup_seconds
+#ifdef PR13_REPLAY_BOOT_SECONDS
+                        + PR13_REPLAY_BOOT_SECONDS
+#endif
+                       ) * 1000L;
 #else
     const long limit = UI_SECONDS * 1000L;
 #endif
@@ -1324,6 +1352,12 @@ int main(int argc, char **argv) {
             light.activity = now;
         }
 #endif
+#if defined(FAJITA_LINUX_739) && defined(WITH_HARDWARE) && defined(WITH_MCOMPOSITOR)
+        if (withdrawal.until_ms && next > withdrawal.until_ms)
+            next = withdrawal.until_ms;
+        if (withdrawal.copy_until_ms && next > withdrawal.copy_until_ms)
+            next = withdrawal.copy_until_ms;
+#endif
         if (now < next) {
 #ifdef WITH_HARDWARE
             /* Nokia's 16 ms Qt tick is faster than the 60 Hz poll. Wake
@@ -1394,7 +1428,7 @@ int main(int argc, char **argv) {
         activity |= lit;
 #endif
 #endif
-#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(POWER_CHECK)
+#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP)
         long first = home_presented;
 #else
         long first = ready;

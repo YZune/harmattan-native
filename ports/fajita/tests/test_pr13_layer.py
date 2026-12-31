@@ -263,6 +263,23 @@ class Projection(unittest.TestCase):
         self.assertEqual(self.image[1], {name: name for name in media.mounts(True)})
         self.assertNotIn('usr/bin/lca-tool', media.mounts(False))
 
+    def test_unrelated_restored_handlers_are_independent(self):
+        self.files[media.APPS+'other0.desktop'] = audit.File(0o100644)
+        self.project()
+        self.assertEqual(self.facts['media_projection'], dict(before=(8, 58), after=(5, 10), mounts=11))
+
+    def test_equal_totals_cannot_mask_a_changed_mapping(self):
+        a, b = tuple(media.ACTIONS)[:2]
+        self.data[media.DEFAULTS] = self.data[media.DEFAULTS].replace(
+            '='+a+'\n', '=temp\n', 1).replace('='+b+'\n', '='+a+'\n', 1).replace('=temp\n', '='+b+'\n', 1)
+        with self.assertRaisesRegex(ValueError, 'changed association table'):
+            self.project()
+
+    def test_unreviewed_indirect_resolution(self):
+        self.files[media.APPS+'other0.desktop'] = audit.File(0o120777, link=next(iter(media.ACTIONS)))
+        with self.assertRaisesRegex(ValueError, 'unexpected default association'):
+            self.project()
+
     def test_missing_handler(self):
         del self.retail[media.APPS+'musicsuiteinterface.desktop']
         with self.assertRaisesRegex(ValueError, 'missing or masked'):

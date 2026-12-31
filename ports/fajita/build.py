@@ -274,7 +274,11 @@ def assemble(args, stack):
     setup = getattr(args, 'pr13_setup', None)
     # The system owns the retail job graph. The outer loader owns ROM,
     # the paired transport, power actions and the optional session deadline.
-    system_desktop = linux739.ram_desktop(args) or resident_mode
+    case = retail_ui.replay_case(vars(args), arguments=True)
+    core_replay = (not (power_check or performance or resident_mode) and (ui_check or probe is not None)
+                   and case in retail_ui.CORE_REPLAYS)
+    require(not core_replay or not wcn, 'core replays require the offline desktop')
+    system_desktop = linux739.ram_desktop(args) or resident_mode or core_replay
     offline = system_desktop and not wcn
     daily = wcn == 'daily'
     wireless = (system_desktop and interactive) or daily
@@ -303,7 +307,7 @@ def assemble(args, stack):
         require(retail_mode and (args.panel_usb or resident_mode) and
                 (replay or modem or offline or wireless) and
                 not any((args.storage_survey, performance, manual_feedback, retina,
-                         companion and not resident_mode, ui_check and not power_check,
+                         companion and not resident_mode, ui_check and not (power_check or core_replay),
                          getattr(args, 'camera', None), getattr(args, 'install_plan', None))),
                 '--pr13-upstart requires a desktop, offline replay or dedicated 300 s online panel')
     layer = getattr(args, 'pr13_layer', None)
@@ -332,7 +336,7 @@ def assemble(args, stack):
                 '--compare-gles needs the 7.3.9 kernel and --replay-739 appgl')
     # The resident power replay must load the candidate's exact system
     # package, including the original feedback theme files.
-    desktop_feedback = retail_mode and not ((ui_check and not power_check) or
+    desktop_feedback = retail_mode and not ((ui_check and not (power_check or core_replay)) or
                                              performance or args.storage_survey)
     haptics = desktop_feedback or probe == 'feedback'
     require(not motion_check or (gles and not performance),
@@ -405,6 +409,10 @@ def assemble(args, stack):
             flags.append('-DWITH_WORKLOAD=1')
     if ui_check:
         flags.append('-DUI_CHECK=1')
+        if core_replay:
+            flags.append(f'-DPR13_REPLAY_BOOT_SECONDS={retail_ui.replay_boot_seconds(case)}')
+            if case == 'settings':
+                flags.append(f'-DPR13_REPLAY_STANDBY="{launcher.LAST_STANDBY}#"')
     trace = ui_check and gles and not (performance or resident_mode)
     if trace:
         flags.append('-DUI_TRACE=1')
@@ -424,6 +432,8 @@ def assemble(args, stack):
         flags.append('-DSETTINGS_CHECK=1')
     if desktop_check:
         flags.append('-DDESKTOP_CHECK=1')
+        if core_replay:
+            flags.append('-DKEYBOARD_SLIDE=1')
     if apps_check:
         flags.append('-DAPPS_CHECK=1')
     if motion_check:
@@ -693,7 +703,7 @@ def assemble(args, stack):
                 retail.include('/'+xsession.FEED_UTILITY, executable=True)
             pulse_service.select(retail)
             if haptics:
-                feedback.select(retail, tree, args.ams641rw, lock['hardware'])
+                feedback.select(retail, tree, args.ams641rw, lock['hardware'], sound=boot_jobs)
             retail_ui.select(retail, args.chinese)
             desktop.select(retail, args.chinese)
             if camera:
@@ -727,9 +737,9 @@ def assemble(args, stack):
             message_bus.install(tree, haptics=haptics, probe=probe, wcn_driver=wcn in wcn739.DRIVERS,
                                 station=wcn == 'station', settings=interactive, mobile=wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET, cell=boot_jobs, hal=boot_jobs,
                                 networks=bool(bt_modules), bluetooth=bluetooth, setup=setup)
-            pulse_service.install(tree)
+            pulse_service.install(tree, sound=boot_jobs)
             if haptics:
-                feedback.install(tree)
+                feedback.install(tree, sound=boot_jobs)
             retail_ui.sysuid.install(tree)
             if daily:
                 tree.file(wcn_station.RADIOS, wcn_station.ram_radios(tree.resolve(wcn_station.ORIGINAL)))
@@ -737,7 +747,7 @@ def assemble(args, stack):
                 defaults = (wcn_station.bluetooth_radios if bluetooth else wcn_station.modem_radios if wcn
                             else wcn_station.ram_radios if offline else wcn_station.offline_radios)
                 tree.file(wcn_station.RADIOS, defaults(tree.resolve(wcn_station.ORIGINAL)))
-            retail_ui.device_mode.install(tree, station=boot_jobs or wcn in ('station', *wcn739.CELLULAR_WLAN))
+            retail_ui.device_mode.install(tree, audio=boot_jobs, station=boot_jobs or wcn in ('station', *wcn739.CELLULAR_WLAN))
             if wcn in wcn739.CELLULAR_WLAN:
                 tree.directory('etc/ssl/certs')
                 for action in ('up', 'down'):
@@ -891,6 +901,9 @@ def assemble(args, stack):
         report['appgl_ownership'] = True
     if desktop_check:
         report['desktop_check'] = True
+        report['keyboard_bands'] = True
+        if core_replay:
+            report['keyboard_slide'] = True
     if apps_check:
         report['apps_check'] = True
     if motion_check:

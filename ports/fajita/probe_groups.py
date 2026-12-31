@@ -37,6 +37,11 @@ def interactions(name):
     return ('lock',) if name in OFFLINE_ICD else members(name)
 
 
+def checks_phone_window(name):
+    # History has its own schedule but closes and reopens the same dialer.
+    return name == 'history' or 'phone' in interactions(name)
+
+
 def defines(name):
     # A group has one identity and one timeline. Enable the same inspection
     # code and resources as its members, without accepting arbitrary mixes.

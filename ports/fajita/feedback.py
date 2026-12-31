@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import stat
 
+from core.pr13 import audio
 from image import require, sha
 
 _LOCK = json.loads(Path(__file__).with_name('inputs.json').read_bytes())
@@ -38,13 +39,22 @@ LINKS = {
 MODULE = 'fajita_vibra.ko'
 
 
-def select(retail, tree, panel, hardware):
+AUDIO_CLIENTS = {
+    'Notification'+role: ('usr/bin/ngfd', 'libngfd_'+role.lower()+'.so')
+    for role in ('Gst', 'Tonegen', 'StreamRestore', 'CallState', 'Mce')
+}
+
+
+def select(retail, tree, panel, hardware, *, sound=False):
     path = panel.with_name(MODULE)
     require(path.is_file(), 'missing '+MODULE+' next to the panel driver, run build_linux739.py')
     data = path.read_bytes()
     pin = hardware['vibra']
     require(sha(data) == pin['sha256'] and len(data) == pin['size'], 'wrong SPMI haptics module')
     tree.file(MODULE, data, 0o600)
+    if sound:
+        for name in audio.PLUGINS | audio.SOUNDS:
+            retail.include('/'+name, executable=name.startswith('usr/lib/'))
     for name, pin in PINS.items():
         retail.include(pin['source'], name+'.original' if name == CONFIG else name,
                        executable=name.startswith(('usr/lib/', 'lib/', 'usr/sbin/', 'usr/bin/')))
@@ -58,10 +68,11 @@ def offline(data):
     return header + data[data.index(b'[keytypes]'):]
 
 
-def install(tree):
+def install(tree, *, sound=False):
     for path, target in LINKS.items():
         tree.link(path, '/'+target)
-    tree.file(CONFIG, offline(tree.resolve(CONFIG+'.original')))
+    original = tree.resolve(CONFIG+'.original')
+    tree.file(CONFIG, original if sound else offline(original))
 
 
 def verify_waves(bank):
@@ -79,7 +90,13 @@ def enabled(meta):
 
 
 def verify(tree, meta):
+    import upstart
     active = enabled(meta)
+    sound = active and upstart.supervised_audio(meta)
+    for name, digest in (audio.PLUGINS | audio.SOUNDS).items():
+        require((name in tree.rows) == sound and (not sound or
+                (meta['sources'].get(name) == dict(source='/'+name, sha256=digest) and
+                 sha(tree.resolve(name)) == digest)), 'wrong notification audio input '+name)
     replay = meta.get('probe') == 'feedback'
     init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
     paths = (MODULE, CONFIG+'.original', *LINKS, *PINS)
@@ -93,6 +110,7 @@ def verify(tree, meta):
         observer = tree.resolve('bin/ngf-check')
         require(all(token in observer for token in (b'ngf_client_play_event', b'libngf0-0.1.so.0',
                                                      b'warning_tacticon', b'ngf_client_set_callback')) and
+                (b'warning_snd' in observer) == sound and
                 b'/dev/input' not in observer and BACKEND.encode() not in observer,
                 'missing public notification client')
     for name, pin in (PINS | SHARED).items():
@@ -105,23 +123,47 @@ def verify(tree, meta):
     verify_waves(tree.resolve('usr/sbin/immvibed')[0x12298:0x12298+0x4c80])
     for path, target in LINKS.items():
         require(stat.S_ISLNK(tree.rows[path].mode) and tree.target(path) == target, 'wrong feedback link '+path)
+    extra = audio.PLUGINS if sound else {}
     for prefix in (MFD, 'etc/immvibed/', 'etc/meegofeedbackd/', 'usr/lib/ngf/', 'usr/share/ngfd/'):
         files = {p for p, e in tree.rows.items() if p.startswith(prefix) and not stat.S_ISDIR(e.mode)}
-        expected = {p for p in (*PINS, *LINKS, CONFIG+'.original') if p.startswith(prefix)}
+        expected = {p for p in (*PINS, *LINKS, *extra, CONFIG+'.original') if p.startswith(prefix)}
         require(files == expected, 'unexpected files in '+prefix)
-    require(tree.resolve(CONFIG) == offline(tree.resolve(CONFIG+'.original')) and
+    original = tree.resolve(CONFIG+'.original')
+    require(tree.resolve(CONFIG) == (original if sound else offline(original)) and
             all(path in init for path in (b'/fajita_vibra.ko', b'/dev/input/vibra',
                 b'/dev/input/ts', b'/usr/sbin/immvibed', b'/usr/bin/meegofeedbackd', b'/usr/bin/ngfd')),
             'incomplete PR1.3 feedback path')
 
 
-def check_runtime(text, *, manual=False, desktop=False, upstart_owner=None):
+def notification_frames(text):
+    """Require a separate speaker drain after the haptic-only notification."""
+    start = text.find('VIBRA notification ')
+    end = text.find('VIBRA note ')
+    require(0 < start < end and re.findall(r'^EXIT ngf-sound=(.*)$', text, re.M) == ['0'] and
+            start < text.find('EXIT ngf-sound=0') < end, 'missing public NGF sound acknowledgement')
+    def drains(chunk):
+        return [(int(n), int(i)) for n, i in
+                re.findall(r'^AUDIO pcm=2 rate=48000 frames=(\d+) drained=(\d+)$', chunk, re.M)]
+    before, during = drains(text[:start]), drains(text[start:end])
+    require(before and len(during) == 1 and during[0][1] == before[-1][1]+1 and
+            during[0][0] > before[-1][0] and
+            re.findall(r'^AUDIO gaps=(.*)$', text[start:end], re.M) == ['0 interrupted=0'],
+            'missing or interrupted notification mix')
+    return during[0][0]-before[-1][0]
+
+
+def check_runtime(text, *, manual=False, desktop=False, upstart_owner=None, sound=False):
     from retail_ui import client_owners, KEYBOARD_CLIENTS
     import sysuid
 
     require(not (manual and desktop), 'ambiguous haptics mode')
     replay = not (manual or desktop)
     roles = CLIENTS | {'Policy': sysuid.CLIENTS['Policy']}
+    if sound:
+        roles.update(AUDIO_CLIENTS)
+    if sound and replay:
+        roles.update(NotificationWave=('usr/bin/ngfd', 'libgstwavparse.so'),
+                     NotificationPulse=('usr/bin/ngfd', 'libgstpulse.so'))
     if replay:
         roles.update(Keyboard=KEYBOARD_CLIENTS['Keyboard'],
                      KeyboardFeedback=('usr/bin/meego-im-uiserver', 'libmeegofeedback.so.0'))
@@ -184,6 +226,8 @@ def check_runtime(text, *, manual=False, desktop=False, upstart_owner=None):
     if manual:
         require(counts['manual']['starts'] > counts['initial']['starts'], 'no actuator readback during manual use')
         return result
+    if sound:
+        result['notification_frames'] = notification_frames(text)
     for name, start, end in [('notification', 'unlocked', 'notification'), ('keyboard', 'note', 'text')]:
         interval = {k: counts[end][k]-counts[start][k] for k in previous}
         result[name] = interval.pop('starts')

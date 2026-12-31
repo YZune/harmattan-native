@@ -2,7 +2,7 @@
 
 [English](architecture.md) · [支持情况](../STATUS.zh-CN.md) · [开发指南](development.zh-CN.md) · [6T 指南](../ports/fajita/README.zh-CN.md) · [单仓分层计划](layering.zh-CN.md)
 
-6T 启动支持 AArch32 兼容模式的 64 位 Linux 内核。原版 ARM32 应用保留 PR1.3 的 glibc 和 Qt 4 环境，AArch64 辅助程序使用 musl。日常交互、回放、性能监测和常驻构建共用一套桌面。
+6T 启动支持 AArch32 兼容模式的 64 位 Linux 内核。原版 ARM32 应用保留 PR1.3 的 glibc 和 Qt 4 环境，AArch64 辅助程序使用 musl。新 RAM 与常驻桌面、五项核心回放均采用原版 Upstart。性能采样和隔离诊断可以由不同的监督者启动同一套界面。复用证据前核对镜像清单和采集记录。
 
 ## 谁启动桌面
 

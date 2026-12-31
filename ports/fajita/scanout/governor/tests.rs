@@ -163,26 +163,30 @@ fn frame_pacing_outlives_launch_without_keeping_unfocused_apps_boosted() {
     // Changing only the CPU groups must not bounce GPU or latency requests.
     for now in (0..=5500).step_by(50) {
         input.last_frame_ms = now;
+        hw.usage_us = now.min(400) as u64 * 250;
         let deadline = state.step(now, &input, Some(&mut hw));
-        if now < 500 {
+        if now < 100 {
+            assert_eq!(state.level, BOOST_INTERACT);
+            assert_eq!(deadline, 100);
+        } else if now < 500 {
             assert_eq!(state.level, BOOST_LAUNCH);
         } else {
             assert_eq!(state.level, BOOST_INTERACT);
             assert_eq!(deadline, now + 100);
         }
     }
-    assert_eq!((hw.uclamp_calls, hw.qos_calls, hw.gpu_calls), (2, 1, 1));
+    assert_eq!((hw.uclamp_calls, hw.qos_calls, hw.gpu_calls), (3, 1, 1));
     assert_eq!(state.step(5600, &input, Some(&mut hw)), 0);
     assert_eq!(state.level, BOOST_IDLE);
     for now in [5601, 5652, 5703] {
         input.last_frame_ms = now;
         assert_eq!(state.step(now, &input, Some(&mut hw)), 0);
     }
-    assert_eq!((hw.uclamp_calls, hw.qos_calls, hw.gpu_calls), (3, 2, 2));
+    assert_eq!((hw.uclamp_calls, hw.qos_calls, hw.gpu_calls), (4, 2, 2));
 }
 
 #[test]
-fn quiet_release_stops_boosting_background_work_after_half_a_second() {
+fn quiet_release_keeps_only_display_and_foreground_active_for_half_a_second() {
     let mut state = BoostState::default();
     let mut hw = FakeHw::default();
     let mut input = BoostInputs {
@@ -190,16 +194,47 @@ fn quiet_release_stops_boosting_background_work_after_half_a_second() {
         last_release_ms: 5000,
         ..BoostInputs::default()
     };
-    state.step(5000, &input, Some(&mut hw));
-    assert_eq!(state.level, BOOST_LAUNCH);
-    state.step(5499, &input, Some(&mut hw));
-    assert_eq!(state.level, BOOST_LAUNCH);
+    assert_eq!(state.step(5000, &input, Some(&mut hw)), 5100);
+    assert_eq!(state.level, BOOST_INTERACT);
+    assert_eq!(state.step(5499, &input, Some(&mut hw)), 5500);
+    assert_eq!(state.level, BOOST_INTERACT);
     assert_eq!(state.step(5500, &input, Some(&mut hw)), 0);
     assert_eq!(state.level, BOOST_IDLE);
     input.has_frame = 1;
     input.last_frame_ms = 5600;
     assert_eq!(state.step(5600, &input, Some(&mut hw)), 5700);
     assert_eq!(state.level, BOOST_INTERACT);
+}
+
+#[test]
+fn launch_floor_requires_cpu_time_after_the_latest_release() {
+    let mut state = BoostState::default();
+    let mut hw = FakeHw::default();
+    let mut input = BoostInputs {
+        has_release: 1,
+        last_release_ms: 10,
+        ..BoostInputs::default()
+    };
+    assert_eq!(state.step(10, &input, Some(&mut hw)), 110);
+    hw.usage_us = 19_999;
+    assert_eq!(state.step(110, &input, Some(&mut hw)), 210);
+    assert_eq!(state.level, BOOST_INTERACT);
+    hw.usage_us += 20_000;
+    assert_eq!(state.step(210, &input, Some(&mut hw)), 310);
+    assert_eq!(state.level, BOOST_LAUNCH);
+    // No delta or busy flag from the previous launch survives another release.
+    input.last_release_ms = 230;
+    hw.usage_us += 30_000;
+    assert_eq!(state.step(230, &input, Some(&mut hw)), 330);
+    assert_eq!(state.level, BOOST_INTERACT);
+    hw.usage_us += 20_000;
+    assert_eq!(state.step(329, &input, Some(&mut hw)), 330);
+    assert_eq!(state.level, BOOST_INTERACT);
+    assert_eq!(state.step(330, &input, Some(&mut hw)), 430);
+    assert_eq!(state.level, BOOST_LAUNCH);
+    assert_eq!(state.step(430, &input, Some(&mut hw)), 530);
+    assert_eq!(state.level, BOOST_INTERACT);
+    assert_eq!((hw.gpu_calls, hw.qos_calls), (1, 1));
 }
 
 #[test]
@@ -224,33 +259,36 @@ fn boost_transitions_busy_normalization_and_deadlines() {
     assert_eq!(s.step(300, &input, Some(&mut hw)), 0);
     assert_eq!((hw.uclamp_calls, hw.qos_calls, hw.gpu_calls), (1, 1, 1));
 
-    // Release -> LAUNCH for 500 ms, baseline sample scheduled at release+400.
+    // Keep the foreground floor during the first CPU measurement.
     input.touching = 0;
     input.has_release = 1;
     input.last_release_ms = 500;
     hw.usage_us = 100_000;
-    assert_eq!(s.step(500, &input, Some(&mut hw)), 900);
+    assert_eq!(s.step(500, &input, Some(&mut hw)), 600);
+    assert_eq!((s.level, hw.uclamp_calls), (BOOST_INTERACT, 1));
+    hw.usage_us = 120_000;
+    assert_eq!(s.step(600, &input, Some(&mut hw)), 700);
     assert_eq!((s.level, s.uclamp_applied), (BOOST_LAUNCH, BOOST_LAUNCH));
     assert_eq!(hw.last_uclamp, BOOST_LAUNCH);
     assert_eq!((hw.uclamp_calls, hw.qos_calls, hw.gpu_calls), (2, 1, 1));
 
-    hw.usage_us = 100_000;
+    hw.usage_us = 180_000;
     assert_eq!(s.step(900, &input, Some(&mut hw)), 1000);
     assert_eq!(s.level, BOOST_LAUNCH);
 
     // 30 ms over 100 ms (30%) keeps LAUNCH alive.
-    hw.usage_us = 130_000;
+    hw.usage_us = 210_000;
     assert_eq!(s.step(1000, &input, Some(&mut hw)), 1100);
     assert_eq!(s.level, BOOST_LAUNCH);
 
     // Elapsed-time normalization: 25 ms over 500 ms (5%) drops to IDLE.
-    hw.usage_us = 155_000;
+    hw.usage_us = 235_000;
     assert_eq!(s.step(1500, &input, Some(&mut hw)), 0);
     assert_eq!((s.apps_busy, s.level, s.uclamp_applied), (0, BOOST_IDLE, BOOST_IDLE));
     assert_eq!((s.qos_applied, s.gpu_applied), (0, 0));
 
     // Elapsed-time normalization: 100 ms over 500 ms (20%) stays busy.
-    hw.usage_us = 255_000;
+    hw.usage_us = 335_000;
     assert_eq!(s.step(2000, &input, Some(&mut hw)), 2100);
     assert_eq!((s.apps_busy, s.level), (1, BOOST_LAUNCH));
 
@@ -264,7 +302,7 @@ fn boost_transitions_busy_normalization_and_deadlines() {
     s.format_summary(&mut summary).unwrap();
     assert_eq!(
         summary,
-        "WM boost idle=600 act=300 launch=3500 tr=5 pro=0 dem=0 qos=2 gpu=2 err=0 off=0\n"
+        "WM boost idle=600 act=400 launch=3400 tr=5 pro=0 dem=0 qos=2 gpu=2 err=0 off=0\n"
     );
 }
 
@@ -284,6 +322,8 @@ fn boost_rollback_retry_recency_and_read_failure_reset() {
     input.has_release = 1;
     input.last_release_ms = 200;
     s.step(200, &input, Some(&mut hw));
+    hw.usage_us = 20_000;
+    s.step(300, &input, Some(&mut hw));
     assert_eq!((s.off, s.errors, s.uclamp_applied, hw.last_uclamp), (BOOST_OFF_UCLAMP, 1, BOOST_IDLE, BOOST_IDLE));
 
     // Failed GPU disable marks -1 and retries on restore_idle.

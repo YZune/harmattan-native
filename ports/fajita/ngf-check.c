@@ -1,5 +1,5 @@
-/* One original haptic-only event through the public PR1.3 client API.
- * Only built into the isolated keyboard probe. No access to evdev. */
+/* One fixed event per invocation through the public PR1.3 client API.
+ * Only the isolated Upstart feedback replay also tests the audio sink. */
 #include <dbus/dbus.h>
 #include <unistd.h>
 
@@ -24,7 +24,15 @@ static void response(NgfClient *client, unsigned event, int code, void *data) {
     result = code;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    (void)argv;
+    const char *name = "warning_tacticon";
+#ifdef PR13_UPSTART
+    if (argc == 2)
+        name = "warning_snd";
+#else
+    (void)argc;
+#endif
     if (getuid() != 1000)
         return 1;
     alarm(2);
@@ -36,7 +44,7 @@ int main(void) {
     if (!client || !args)
         return 3;
     ngf_client_set_callback(client, response, NULL);
-    unsigned event = ngf_client_play_event(client, "warning_tacticon", args);
+    unsigned event = ngf_client_play_event(client, name, args);
     ngf_proplist_free(args);
     for (int i = 0; i < 100 && event && !finished; ++i)
         if (!dbus_connection_read_write_dispatch(bus, 25))
