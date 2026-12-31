@@ -12,7 +12,7 @@ import re
 import stat
 import sys
 
-from shared import host_work
+from shared import host_resources, host_work
 from tools.host import artifacts
 from image import require
 
@@ -23,10 +23,15 @@ PRODUCTS = ('boot.img', 'hardware.gz', 'system_b.img')
 
 
 def default_store(run):
-    """Share objects across nested batches in the checkout's artifacts tree."""
+    """Share sealed images across both retained roots on the same volume."""
     run = run.resolve()
-    base = artifacts.root()
-    return (base if run.is_relative_to(base) else run.parent)/DIRECTORY
+    base = artifacts.managed(run)
+    if base:
+        device = host_resources.volume(run).stat().st_dev
+        for folder in (artifacts.root(), base):
+            if host_resources.volume(folder/DIRECTORY).stat().st_dev == device:
+                return folder/DIRECTORY
+    return run.parent/DIRECTORY
 
 
 def digest(path, *, sealed=True):

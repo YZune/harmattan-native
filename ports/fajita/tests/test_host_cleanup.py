@@ -97,7 +97,7 @@ for module in ('tools.host.newc', 'tools.host.elf', 'core.pr13.retail', 'tools.h
         for fail in (False, True):
             output = io.BytesIO()
             with patch.object(host_work, 'checked', side_effect=write), patch('shutil.disk_usage') as disk:
-                disk.return_value.free = 2 << 30
+                disk.return_value.free = (transcode.host_resources.RESERVE+1) << 30
                 if fail:
                     with self.assertRaisesRegex(OSError, 'failed'):
                         transcode.convert(config, source, output)

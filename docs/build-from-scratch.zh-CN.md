@@ -16,7 +16,7 @@ df -h .
 du -sh extracted artifacts local downloads 2>/dev/null || true
 ```
 
-[构建命令](../scripts/fajita.py)会在每一步检查还需多少可用空间。下表是单次构建的估算值，每个卷还要额外保留 1 GiB。原始介质、Rust、Python 包和既有构建占用的空间另计。
+[构建命令](../scripts/fajita.py)会在每一步检查还需多少可用空间。下表是单次构建的估算值，每个卷还要额外保留 8 GiB。原始介质、Rust、Python 包和既有构建占用的空间另计。
 
 | 步骤 | 工作目录新增空间 | 空缓存额外需要 |
 | --- | ---: | ---: |

@@ -10,6 +10,7 @@ import sys
 
 import host_io
 from shared import host_resources, host_work
+from tools.host import artifacts
 import image_store
 from image import file_sha, require
 
@@ -21,9 +22,9 @@ def plan(stage, extra=0):
     if stage in ('power', 'full'):
         cases += ('power',)
     # No assumed sharing. Allow a 64 MiB boot image, a 128 MiB payload
-    # and 128 MiB of capture/review data per retained run, plus one build.
+    # and 192 MiB of capture/review data per retained run, plus one build.
     runs = [f'{i:02}-{name}' for i, name in enumerate(cases, 1)]
-    return dict(runs=runs, extra=extra, retained_mib=320*(len(runs)+extra),
+    return dict(runs=runs, extra=extra, retained_mib=384*(len(runs)+extra),
                 work_mib=512, cache_mib=0 if stage == 'power' and not extra else host_resources.cache_mib(),
                 reserve_mib=1024*host_resources.RESERVE)
 
@@ -40,7 +41,7 @@ def batch(out, budget, command):
     host_work.durable(out)
     host_work.check(clean=True)
     space = sum(budget[k] for k in ('retained_mib', 'work_mib', 'cache_mib'))/1024
-    with host_resources.reserve_space(out, space) as lease:
+    with host_resources.reserve_space(out, space, retained=budget['retained_mib']/1024) as lease:
         out.mkdir(mode=0o700, parents=True)
         out = out.resolve()
         record(out/'plan.json', budget)
@@ -50,6 +51,11 @@ def batch(out, budget, command):
             status = host_work.execute(command, env=env)
         # A missing exit record means interrupted or incomplete. Never infer a
         # device pass from the supervisor or resume a previous batch.
+        retained = artifacts.used(artifacts.inventory(base=out))
+        excess = retained - (budget['retained_mib'] << 20)
+        if excess > 0:
+            record(out/'exit.json', dict(driver_status=status, retention_overrun_bytes=excess))
+            raise ValueError('batch retention estimate exceeded, evidence kept. Review the plan and --extra.')
         record(out/'exit.json', dict(driver_status=status))
         return status
 
@@ -157,7 +163,8 @@ def main(argv=None):
     print(json.dumps(budget, indent=2), flush=True)
     if command:
         return batch(args.out, budget, command)
-    host_resources.check_space(args.out, (budget['retained_mib']+budget['work_mib']+budget['cache_mib'])/1024)
+    space = sum(budget[k] for k in ('retained_mib', 'work_mib', 'cache_mib'))/1024
+    host_resources.check_space(args.out, space, retained=budget['retained_mib']/1024)
 
 
 if __name__ == '__main__':

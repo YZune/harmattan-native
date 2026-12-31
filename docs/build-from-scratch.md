@@ -16,7 +16,7 @@ df -h .
 du -sh extracted artifacts local downloads 2>/dev/null || true
 ```
 
-The [build command](../scripts/fajita.py) checks additional free space at each step. These are estimates for one build. Leave another 1 GiB free on each volume. Space already used by the originals, Rust, Python packages and previous builds is separate.
+The [build command](../scripts/fajita.py) checks additional free space at each step. These are estimates for one build. Leave another 8 GiB free on each volume. Space already used by the originals, Rust, Python packages and previous builds is separate.
 
 | Step | Additional workspace | Extra for an empty cache |
 | --- | ---: | ---: |

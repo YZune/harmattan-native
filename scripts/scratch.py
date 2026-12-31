@@ -52,7 +52,7 @@ def main(argv=None):
                             ('clean', 'recover abandoned scratch directories only')]:
         command = commands.add_parser(name, help=help_text)
         command.add_argument('--sessions', type=Path, help='check one packaged Mac companion sessions folder')
-    commands.add_parser('usage', help='show the artifacts budget and unregistered growth')
+    commands.add_parser('usage', help='show combined artifacts and local budgets and unregistered growth')
     retain = commands.add_parser('retain', help='record current artifact sizes and the reason for keeping them')
     retain.add_argument('path', type=Path)
     retain.add_argument('--reason', required=True)
