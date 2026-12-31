@@ -362,7 +362,7 @@ UPSTART_ADAPTATIONS: dict[str, Exclusion] = _entries((
       for name in REBOOT_JOBS if name not in EXEC_HANDOFFS and name != 'pulseaudio'),
 ))
 
-# Both retail files remain visible with a narrowly scoped edit. Neither
+# These retail files remain visible with narrowly scoped edits. Neither
 # the activation declaration nor the original launch helper is masked.
 DBUS_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('etc/dbus-1/system.conf', 'aegis-security',
@@ -372,6 +372,10 @@ DBUS_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('etc/dbus-1/system.d/sysinfod.conf', 'aegis-security',
      'Only the session account running the original SystemInfo binary needs ownership of its bus name.',
      'Restore the original owner together with native SystemInfo activation.'),
+    ('etc/dbus-1/system.d/ohm.conf', 'aegis-security',
+     'OHM runs as user. The retail player needs the grant method on its first resource set, '
+     'but only root can send that callback under the original rules.',
+     'Remove the user grant when OHM can send the callback under its original identity.'),
 ))
 
 EXCLUDED_DBUS_SYSTEM_CONFS: dict[str, Exclusion] = _entries((

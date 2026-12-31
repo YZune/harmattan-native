@@ -65,7 +65,7 @@ class DbusSubtractiveTests(unittest.TestCase):
         self.assertNotIn(policy, before)
         self.assertEqual(set(after), {db.SYSTEM_CONF, db.SYSTEM_LOCAL, db.SESSION_CONF, db.SESSION_LOCAL, policy})
         self.assertEqual({p for p in after if after[p] != before.get(p)}, {db.SYSTEM_CONF, policy})
-        self.assertEqual(set(exclusions.DBUS_ADAPTATIONS), {db.SYSTEM_CONF, policy})
+        self.assertEqual(set(exclusions.DBUS_ADAPTATIONS), {db.SYSTEM_CONF, policy, db.OHM_POLICY})
         self.assertFalse(set(exclusions.DBUS_ADAPTATIONS) & set(exclusions.whiteout_paths()))
         self.assertEqual(after[db.SYSTEM_CONF], before[db.SYSTEM_CONF].replace(
             b'/usr/lib/dbus-1.0/dbus-daemon-launch-helper', b'/usr/bin/aegis-dbus-launch'))
@@ -114,30 +114,49 @@ class DbusSubtractiveTests(unittest.TestCase):
                                          [{'user': uid}])
                         self.assertIsNotNone(root.find('policy[@context="default"]/deny[@own]'))
 
-    def test_sensor_and_policy_daemon_only_move_their_bus_names(self):
+    def test_user_ohm_can_call_only_the_first_resource_grant(self):
         sensor, ohm, dsme = [db.SYSTEM_D+name+'.conf' for name in ('sensorfw', 'ohm', 'dsme')]
         manager = 'org.freedesktop.ohm.Manager'
         names = ('org.freedesktop.ohm', 'org.maemo.resource.manager', 'com.nokia.NonGraphicFeedback1')
-        grants = ''.join(f'<allow own="{name}"/>' for name in names)
+        client = 'org.maemo.resource.client'
+        backend = 'com.nokia.NonGraphicFeedback1.Backend'
+        grants = ''.join(f'<policy user="root"><allow own="{name}"/><allow send_interface="{interface}"/></policy>'
+                         for name, interface in zip(names, (manager, client, backend), strict=True))
         retail = {
             db.SYSTEM_CONF: SYSTEM_XML, db.SESSION_CONF: SESSION_XML,
             sensor: b'<busconfig><policy user="root"><allow own="com.nokia.SensorService"/></policy></busconfig>',
-            ohm: (f'<busconfig><policy user="root">{grants}<allow send_interface="{manager}"/></policy>'
+            ohm: (f'<busconfig>{grants}'
                   f'<policy context="default"><deny send_interface="{manager}"/></policy></busconfig>').encode(),
             dsme: (b'<busconfig><policy context="default"><allow own="com.nokia.dsme"/></policy>'
                    b'<policy user="root"><allow send_member="req_shutdown"/></policy></busconfig>'),
         }
-        self.assertFalse(set(db.project_dbus_tree(retail)) & {dsme, ohm, sensor})
-        projected = db.project_dbus_tree(retail, jobs=self.handoffs())
+        before = db.project_dbus_tree(retail)
+        self.assertFalse(set(before) & {dsme, ohm, sensor})
+        jobs = self.handoffs()
+        for command in (b'exec /usr/sbin/ohmd', b'# exec /init /usr/sbin/ohmd', b'exec /init /sbin/other'):
+            self.assertNotIn(ohm, db.project_dbus_tree(retail, jobs=jobs | {'etc/init/ohmd.conf': command}))
+        projected = db.project_dbus_tree(retail, jobs=jobs)
         self.assertNotIn(dsme, projected)
+        self.assertEqual({p for p in projected if projected[p] != before.get(p)}, {sensor, ohm})
         for path, services in ((sensor, ['com.nokia.SensorService']), (ohm, list(names))):
             root = ET.fromstring(projected[path])
-            self.assertEqual([r.get('own') for r in root.findall('policy[@user="user"]/allow')], services)
+            expected = [dict(own=name) for name in services]
+            if path == ohm:
+                expected.append(dict(send_type='method_call', send_interface=client,
+                                     send_member='grant', send_path='/org/maemo/resource/client0'))
+            self.assertEqual([r.attrib for r in root.findall('policy[@user="user"]/allow')], expected)
             self.assertFalse(root.findall('policy[@user="root"]/allow[@own]'))
-        self.assertIsNotNone(ET.fromstring(projected[ohm]).find(
-            f'policy[@user="root"]/allow[@send_interface="{manager}"]'))
+        actual = ET.fromstring(projected[ohm])
+        self.assertEqual([r.attrib for r in actual.findall('policy[@user="root"]/allow')],
+                         [dict(send_interface=x) for x in (manager, client, backend)])
+        self.assertIsNotNone(actual.find(f'policy[@context="default"]/deny[@send_interface="{manager}"]'))
+        callback = f'<allow send_interface="{client}"/>'.encode()
+        for invalid in (b'', callback*2, callback.replace(b'client', b'other'),
+                        callback.replace(b'<allow', b'<deny'), callback.replace(b'/>', b' send_member="other"/>')):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'OHM resource'):
+                db.project_dbus_tree(retail | {ohm: retail[ohm].replace(callback, invalid)}, jobs=jobs)
         with self.assertRaisesRegex(ValueError, 'missing Unix owner'):
-            db.project_dbus_tree(retail | {sensor: b'<busconfig/>'}, jobs=self.handoffs())
+            db.project_dbus_tree(retail | {sensor: b'<busconfig/>'}, jobs=jobs)
 
     def test_offline_bluez_keeps_only_adapter_enumeration(self):
         path = db.SYSTEM_D+'bluetooth.conf'

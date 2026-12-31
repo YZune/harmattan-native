@@ -614,6 +614,7 @@ class Overlay(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('HARMATTAN_TEST_ROOTFS'), 'needs the locked retail ext4')
     def test_policy_lock_keeps_both_original_programs_and_activation_declarations(self):
         from core.pr13.retail import Retail
+        from xml.etree import ElementTree as ET
         retail = Retail(Path(os.environ['HARMATTAN_TEST_ROOTFS']), board.PIN)
         files = board._policy_files(retail)
         policy = Tree()
@@ -623,6 +624,13 @@ class Overlay(unittest.TestCase):
         self.assertEqual(sha(json.dumps(policy.manifest(), sort_keys=True).encode()), board.POLICY_SHA256)
         self.assertEqual(sum(p.startswith('etc/dbus-1/') for p in files), board.DBUS_TRANSLATED+4)
         self.assertIn(board.dbus_subtractive.SYSTEM_INFO_POLICY, files)
+        ohm = ET.fromstring(files[board.dbus_subtractive.OHM_POLICY])
+        grants = ohm.findall('policy[@user="user"]/allow[@send_interface]')
+        self.assertEqual([r.attrib for r in grants], [
+            dict(send_type='method_call', send_interface='org.maemo.resource.client',
+                 send_member='grant', send_path='/org/maemo/resource/client0')])
+        self.assertIsNotNone(ohm.find('policy[@context="default"]/deny[@send_interface="org.freedesktop.ohm.Manager"]'))
+        self.assertNotIn('etc/ohm/plugins.d/resource.ini', files)
         self.assertFalse(any(p.startswith('etc/immvibed/') for p in files))
         self.assertNotIn('etc/dbus-1/system.d/ngfd.conf', files)
         self.assertEqual({p for p in files if p.startswith(('etc/default/', 'usr/lib/csd/'))},

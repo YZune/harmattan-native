@@ -13,6 +13,8 @@ SESSION_D = 'etc/dbus-1/session.d/'
 RETAIL_HELPER = '/usr/lib/dbus-1.0/dbus-daemon-launch-helper'
 SYSTEM_INFO_HELPER = '/usr/bin/aegis-dbus-launch'
 SYSTEM_INFO_POLICY = SYSTEM_D+'sysinfod.conf'
+OHM_POLICY = SYSTEM_D+'ohm.conf'
+RESOURCE_CLIENT = 'org.maemo.resource.client'
 
 # The retail system jobs for CSD, MCE, NPED, SSC and timed exec directly
 # from Upstart. devicelockd uses aegis-exec -u user. Other principals follow
@@ -50,8 +52,8 @@ OWNER_JOBS = {
 }
 UNIX_OWNERS = {
     SYSTEM_D+'sensorfw.conf': ('sensord', ('com.nokia.SensorService',)),
-    SYSTEM_D+'ohm.conf': ('ohmd', ('org.freedesktop.ohm', 'org.maemo.resource.manager',
-                                   'com.nokia.NonGraphicFeedback1')),
+    OHM_POLICY: ('ohmd', ('org.freedesktop.ohm', 'org.maemo.resource.manager',
+                          'com.nokia.NonGraphicFeedback1')),
     SYSTEM_D+'bluetooth.conf': ('xsession/bluetoothd', ('org.bluez',)),
 }
 BATTERY = SYSTEM_D+'hald-addon-bme.conf'
@@ -115,7 +117,7 @@ def translate_aegis_policy(xml_bytes: bytes, *, source_path: str, user_jobs=froz
 
 
 def _move_owners(raw, source, names):
-    """Move only own rules. In particular, keep OHM Manager restricted to root."""
+    """Move the daemon's names. Keep OHM Manager restricted to root."""
     root = _parse(raw, source)
     moved = ET.Element('policy', user='user')
     pending = set(names)
@@ -126,12 +128,23 @@ def _move_owners(raw, source, names):
             if name in names:
                 require(name in pending and len(rule.attrib) == 1 and policy.attrib == {'user': 'root'},
                         'unexpected Unix owner in '+source)
+                if source == OHM_POLICY and name == 'org.maemo.resource.manager':
+                    require(source in exclusions.DBUS_ADAPTATIONS and
+                            [(r.tag, r.attrib) for r in policy] == [
+                                ('allow', {'own': name}), ('allow', {'send_interface': RESOURCE_CLIENT})],
+                            'unexpected retail OHM resource policy')
                 pending.remove(name)
                 policy.remove(rule)
                 moved.append(rule)
         if original and not len(policy):
             root.remove(policy)
     require(not pending, 'missing Unix owner in '+source)
+    if source == OHM_POLICY:
+        # MProgressIndicator creates one set. Retail libresource-glib assigns
+        # ID 0 before incrementing its counter. OHM calls the client's unique
+        # bus name, so constrain the callback by path, interface and member.
+        ET.SubElement(moved, 'allow', send_type='method_call', send_interface=RESOURCE_CLIENT,
+                      send_member='grant', send_path='/org/maemo/resource/client0')
     root.append(moved)
     return _serialize(root)
 

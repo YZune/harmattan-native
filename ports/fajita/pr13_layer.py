@@ -36,7 +36,7 @@ BOARD_EVENTS = dict(session='fajita-session-requested', mode='fajita-mode-ready'
                     desktop='fajita-desktop-ready')
 # A paired check may only have the private image. Pin paths, modes and
 # contents of the deterministic output, including unchanged parent directories.
-POLICY_SHA256 = 'a2432328239c43d9aeb83470ad2640b7cf376155275334bdc9ad48a68c639735'
+POLICY_SHA256 = 'ddf8897a2d9ff3b45098021748c007e5986c0ac3c68f4bc09f377314ca44a63b'
 DBUS_TRANSLATED = 42
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
