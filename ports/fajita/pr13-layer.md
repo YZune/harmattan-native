@@ -2,6 +2,16 @@
 
 [简体中文](pr13-layer.zh-CN.md) · [Phase 1 audit](pr13-audit.md) · [Porting plan](../../docs/pr13-port-plan.md)
 
+## Subtractive OverlayFS RAM root (`--pr13-overlay`)
+
+To move from per-feature additive packing to a subtractive full-PR1.3 baseline on RAM desktops, `pr13_layer.py` now defaults to `--trim-games` (pass `--full` to keep the entire 4 GiB image including the three `/opt` games). Pruning runs directly on a cloned ext4 image through `e2fsprogs` (`debugfs -w`, `e2fsck -f -y`, `resize2fs`, `e2image -ra`), preserving all remaining original metadata without extracting onto macOS APFS. It writes a companion `.json` descriptor recording `trimmed_sha256`, `raw_bytes`, `page_count` and the pruned game directories.
+
+The Rust page loader (`retail_layer/lib.rs`) accepts any `1..=1024` 4 MiB page count. With `--pr13-overlay` (requiring `overlay.ko` exported by `build_linux739.py --overlay` or `--overlay-module PATH`), `load-pack` mounts the read-only loop ext4 at `/run/pr13/lower`, mounts `/pr13-board` (translated D-Bus policies, `aegis-exec` and `aegis-session` shims, and OverlayFS character `0/0` whiteouts generated from `/etc/pr13.whiteouts`), overlays a bounded 512 MiB volatile tmpfs upperdir at `/run/pr13/merged`, verifies a masked path returns `ENOENT` and `defaults.list` is readable, and emits `PR13 overlay=1 pages=... whiteouts=... merged=1 ...`. Inside `up_child()`, PR1.3 `/sbin/init --verbose` enters `/run/pr13/merged` via `chroot`.
+
+```sh
+python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/retail-trimmed.z"
+```
+
 ## Result and scope
 
 On 2026-12-29 the paired 6T mounted the complete 4 GiB retail ext4 read-only with the pinned Linux 7.3.9 kernel. The original bytes preserve directories, links, ownership, modes, timestamps and extended attributes. The existing 6T PID 1, hardware pack, temporary home and original mcompositor desktop remain in use. The experiment leaves the active root, retail Upstart and device-service startup unchanged. Ordinary desktop builds omit this payload.

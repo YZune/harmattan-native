@@ -1,4 +1,4 @@
-"""One pinned, read-only PR1.3 loop filesystem for isolated 6T RAM sessions."""
+"""One pinned, read-only PR1.3 loop filesystem (and optional OverlayFS root) for 6T RAM sessions."""
 import argparse
 import hashlib
 import json
@@ -7,29 +7,109 @@ from pathlib import Path
 import re
 import shutil
 
-from image import require
+from image import require, sha
 import linux739
+from core.pr13 import dbus_subtractive, exclusions
 from tools.host import retail_layer
 
 NAME = 'retail.z'
 PLAN = 'etc/pr13.pages'
+WHITEOUTS = 'etc/pr13.whiteouts'
+BOARD_DIR = 'pr13-board'
+OVERLAY_MODULE = 'modules/overlay.ko'
 PIN = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_rootfs']
 SECONDS = 120
 SPACE_GIB = retail_layer.WIRE_LIMIT / (1 << 30)
+SESSION_SHIM = b'#!/bin/sh\nexit 0\n'
 
 
-def stage(source, folder, tree):
+def _read_dbus_tree(retail) -> dict[str, bytes]:
+    """Read all original retail D-Bus policies directly from the locked ext4."""
+    files: dict[str, bytes] = {}
+    for base in (dbus_subtractive.SYSTEM_CONF, dbus_subtractive.SESSION_CONF):
+        files[base] = retail.read(f'cat "/{base}"').encode('utf-8')
+    for directory in (dbus_subtractive.SYSTEM_D, dbus_subtractive.SESSION_D):
+        listing = retail.listing('/' + directory.rstrip('/'))
+        for name in sorted(listing):
+            if name.endswith('.conf'):
+                rel = directory + name
+                files[rel] = retail.read(f'cat "/{rel}"').encode('utf-8')
+    return files
+
+
+def _layer_meta_path(source: Path) -> Path:
+    return source.with_suffix(source.suffix + '.json')
+
+
+def _inspect_layer(source: Path, *, trimmed_meta: dict | None = None):
+    with source.open('rb') as stream:
+        if trimmed_meta is not None:
+            return retail_layer.inspect(
+                stream,
+                PIN,
+                size=trimmed_meta['raw_bytes'],
+                expected_raw_sha256=trimmed_meta['trimmed_sha256'],
+            )
+        return retail_layer.inspect(stream, PIN)
+
+
+def stage(source, folder, tree, *, meta_path: Path | None = None):
     target = folder/NAME
     require(source.is_file() and 0 < source.stat().st_size <= retail_layer.WIRE_LIMIT, 'wrong retail input')
+    trimmed = None
+    companion = meta_path or _layer_meta_path(source)
+    if companion.is_file():
+        data = json.loads(companion.read_text())
+        if 'trimmed_sha256' in data:
+            trimmed = data
     import image_store
     # Private independent inode even if the source is replaced for the next trial.
     if not image_store.clone_private(source, target):
         with source.open('rb') as stream, target.open('xb') as output:
             shutil.copyfileobj(stream, output)
-    with target.open('rb') as stream:
-        plan, info = retail_layer.inspect(stream, PIN)
+    plan, info = _inspect_layer(target, trimmed_meta=trimmed)
+    if trimmed is not None:
+        info['excluded_games'] = trimmed['excluded_games']
+        info['excluded_files'] = trimmed['excluded_files']
+        info['excluded_bytes'] = trimmed['excluded_bytes']
     tree.file(PLAN, plan, 0o400)
     return info
+
+
+def stage_overlay(source, folder, tree, retail, *, overlay_module: Path, offline: bool = True):
+    """Stage a subtractive OverlayFS RAM root over the trimmed (or full) PR1.3 layer."""
+    import moduleinfo
+    require(overlay_module.is_file(), f'missing overlay.ko: {overlay_module}')
+    ko_bytes = overlay_module.read_bytes()
+    ko_info = moduleinfo.validate(OVERLAY_MODULE, ko_bytes, linux739.RELEASE)
+    require(not ko_info.depends, f'overlay.ko must have no dependencies, found {ko_info.depends}')
+    tree.file(OVERLAY_MODULE, ko_bytes, 0o644)
+
+    layer_info = stage(source, folder, tree)
+    whiteouts = exclusions.whiteout_paths()
+    tree.file(WHITEOUTS, ('\n'.join(whiteouts) + '\n').encode('ascii'), 0o400)
+
+    dbus_files = _read_dbus_tree(retail)
+    overrides = dbus_subtractive.project_dbus_tree(dbus_files, offline=offline)
+    tree.directory(BOARD_DIR, 0o755)
+    for rel, content in sorted(overrides.items()):
+        tree.file(f'{BOARD_DIR}/{rel}', content, 0o644)
+    tree.file(f'{BOARD_DIR}/usr/bin/aegis-session', SESSION_SHIM, 0o755)
+
+    # Ensure standard runtime mountpoints exist inside the board lowerdir.
+    for d in ('proc', 'sys', 'dev', 'dev/shm', 'run', 'tmp', 'home/user', 'bin', 'usr/bin'):
+        tree.directory(f'{BOARD_DIR}/{d}', 0o755)
+
+    overlay_meta = {
+        'overlay_module_sha256': sha(ko_bytes),
+        'whiteouts': len(whiteouts),
+        'whiteouts_sha256': sha(('\n'.join(whiteouts) + '\n').encode('ascii')),
+        'dbus_translated': sum(1 for k in overrides if k.startswith(('etc/dbus-1/system.d/', 'etc/dbus-1/session.d/'))),
+        'dbus_overrides': len(overrides),
+        'excluded_games': layer_info.get('excluded_games', []),
+        'offline': offline,
+    }
+    return layer_info, overlay_meta
 
 
 def bindings(tree, retail, probe):
@@ -49,8 +129,10 @@ def check_mode(meta):
     hw = meta.get('hardware') or {}
     from core.pr13.media_actions import mounts
     probe = meta.get('probe') == 'media'
+    overlay = meta.get('pr13_overlay')
     require('pr13_media' not in meta and isinstance(layer, dict) and (not probe or 'media' in layer) and
             ('media' not in layer or layer['media'] == list(mounts(probe))) and
+            (overlay is None or (isinstance(overlay, dict) and 'media' not in layer)) and
             meta.get('mode') == ('ui-check' if probe else 'panel') and
             (probe or 'probe' not in meta) and meta.get('kernel_release') == linux739.RELEASE and
             meta.get('retail_sha256') == PIN and hw.get('desktop') and hw.get('mcompositor') and
@@ -58,27 +140,50 @@ def check_mode(meta):
             not any(key in meta for key in ('companion', 'live_session', 'hot_time',
                                             'maintenance', 'rescue_copy', 'performance', 'camera')) and
             layer.get('retail_sha256') == PIN and
-            layer.get('raw_bytes') == retail_layer.SIZE and layer.get('page_bytes') == retail_layer.PAGE and
+            layer.get('page_bytes') == retail_layer.PAGE and
+            type(layer.get('raw_bytes')) is int and
+            0 < layer['raw_bytes'] <= retail_layer.SIZE and
+            layer['raw_bytes'] % retail_layer.PAGE == 0 and
+            (layer['raw_bytes'] == retail_layer.SIZE or re.fullmatch('[0-9a-f]{64}', layer.get('trimmed_sha256', ''))) and
             type(layer.get('nonempty_page_bytes')) is int and
-            0 < layer['nonempty_page_bytes'] <= retail_layer.SIZE and
+            0 < layer['nonempty_page_bytes'] <= layer['raw_bytes'] and
             layer['nonempty_page_bytes'] % retail_layer.PAGE == 0 and
             type(layer.get('bytes')) is int and 0 < layer['bytes'] <= retail_layer.WIRE_LIMIT and
             all(re.fullmatch('[0-9a-f]{64}', layer.get(k, '')) for k in ('sha256', 'plan_sha256')),
             'expected an isolated offline PR1.3 RAM desktop')
+    if overlay is not None:
+        require(type(overlay.get('whiteouts')) is int and overlay['whiteouts'] > 0 and
+                type(overlay.get('dbus_translated')) is int and overlay['dbus_translated'] >= 0 and
+                type(overlay.get('dbus_overrides')) is int and overlay['dbus_overrides'] >= 4 and
+                isinstance(overlay.get('offline'), bool) and
+                isinstance(overlay.get('excluded_games'), list) and
+                all(re.fullmatch('[0-9a-f]{64}', overlay.get(k, ''))
+                    for k in ('overlay_module_sha256', 'whiteouts_sha256')),
+                'invalid PR1.3 OverlayFS metadata')
     return layer
 
 
 def verify(folder, tree, meta):
     present = 'pr13_layer' in meta
+    overlay = 'pr13_overlay' in meta
     require((PLAN in tree.rows) == present and
             ('bin/load-pack' in tree.rows and b'/etc/pr13.pages' in tree.resolve('bin/load-pack')) == present,
             'inconsistent PR1.3 layer loader')
+    require((WHITEOUTS in tree.rows) == overlay and (OVERLAY_MODULE in tree.rows) == overlay,
+            'inconsistent PR1.3 OverlayFS artifacts')
     require(present or meta.get('probe') != 'media' or meta.get('pr13_media') is True,
             'media replay needs the original actions')
     if present:
         layer = check_mode(meta)
+        trimmed_meta = None
+        if 'trimmed_sha256' in layer:
+            trimmed_meta = dict(raw_bytes=layer['raw_bytes'], trimmed_sha256=layer['trimmed_sha256'])
         with (folder/NAME).open('rb') as stream:
-            plan, info = retail_layer.inspect(stream, PIN)
+            plan, info = _inspect_layer(stream, trimmed_meta=trimmed_meta)
+        if 'excluded_games' in layer:
+            for key in ('excluded_games', 'excluded_files', 'excluded_bytes'):
+                if key in layer:
+                    info[key] = layer[key]
         if 'media' in layer:
             from core.pr13.media_actions import ALIAS
             loader = tree.resolve('bin/load-pack')
@@ -86,12 +191,21 @@ def verify(folder, tree, meta):
                     b'../file/magic.mgc\0' in loader, 'wrong libmagic path')
             info['media'] = layer['media']
             for path in info['media']:
-                require(path not in tree.rows and ('/'+path+'\0').encode() in tree.resolve('bin/load-pack'),
+                require(path not in tree.rows and ('/'+path+'\0').encode() in loader,
                         'missing or conflicting retail mount '+path)
         require((b'/usr/share/applications/galleryserviceaction.desktop' in tree.resolve('bin/load-pack'))
                 == ('media' in layer), 'unexpected media mount table')
         require(info == layer and tree.resolve(PLAN) == plan and tree.rows[PLAN].mode == 0o100400,
                 'PR1.3 layer plan or transport changed')
+    if overlay:
+        ov = meta['pr13_overlay']
+        require(sha(tree.resolve(OVERLAY_MODULE)) == ov['overlay_module_sha256'] and
+                sha(tree.resolve(WHITEOUTS)) == ov['whiteouts_sha256'] and
+                b'PR13 overlay=1 ' in tree.resolve('bin/load-pack') and
+                f'{BOARD_DIR}/etc/dbus-1/system.conf' in tree.rows and
+                f'{BOARD_DIR}/etc/dbus-1/system-local.conf' in tree.rows and
+                f'{BOARD_DIR}/usr/bin/aegis-session' in tree.rows,
+                'PR1.3 OverlayFS files or loader mismatch')
 
 
 class Sender:
@@ -126,20 +240,31 @@ def receipt(text, meta):
                 'unexpected retail layer')
         return
     info = check_mode(meta)
+    expected_pages = info['raw_bytes'] // retail_layer.PAGE
     require(len(rows) > 1 and re.fullmatch(r'loader_kib=[1-9]\d*', rows[1]), 'missing loader memory reading')
     rows.pop(1)
+    overlay = meta.get('pr13_overlay')
     expected = ['mounted='+str(len(info['media']))] if 'media' in info else []
-    require(len(rows) >= 2 and rows[0] == 'request=1' and rows[2:] == expected, 'incomplete PR1.3 mount receipt')
-    match = re.fullmatch(r'ext4=ro pages=1024 wire=(\d+) allocated=(\d+) ms=(\d+) first_us=(\d+)', rows[1])
-    require(match and int(match[1]) == info['bytes'] and
-            0 < int(match[2]) <= info['nonempty_page_bytes'] and 0 < int(match[3]) <= SECONDS*1000 and
+    if overlay is not None:
+        require(len(rows) == 3 and rows[0] == 'request=1', 'incomplete PR1.3 overlay receipt')
+        ov_match = re.fullmatch(r'overlay=1 pages=(\d+) whiteouts=(\d+) merged=1 ms=(\d+) first_us=(\d+)', rows[2])
+        require(ov_match and int(ov_match[1]) == expected_pages and int(ov_match[2]) == overlay['whiteouts'],
+                'invalid PR1.3 overlay mount receipt')
+    else:
+        require(len(rows) >= 2 and rows[0] == 'request=1' and rows[2:] == expected, 'incomplete PR1.3 mount receipt')
+    match = re.fullmatch(r'ext4=ro pages=(\d+) wire=(\d+) allocated=(\d+) ms=(\d+) first_us=(\d+)', rows[1])
+    require(match and int(match[1]) == expected_pages and int(match[2]) == info['bytes'] and
+            0 < int(match[3]) <= info['nonempty_page_bytes'] and 0 < int(match[4]) <= SECONDS*1000 and
             text.count('\nPACK result=0\n') == 1 and
             text.index('\nPACK ready\n') < text.index('\nPR13 request=1\n') < text.index('\nPR13 loader_kib=') <
             text.index('\nPR13 ext4=ro ') < text.index('\nMODE desktop=ready\n'),
             'unverified PR1.3 RAM filesystem')
+    if overlay is not None:
+        require(text.index('\nPR13 ext4=ro ') < text.index('\nPR13 overlay=1 ') < text.index('\nMODE desktop=ready\n'),
+                'late overlay mount')
     if expected:
         require(text.index('\nPR13 mounted=') < text.index('\nMODE desktop=ready\n'), 'late action mounts')
-    return int(match[3])
+    return int(match[4])
 
 
 def gallery_dispatch(text, *, traced):
@@ -281,10 +406,19 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rootfs', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--trim-games', action='store_true', default=True,
+                      help='prune the 3 optional /opt game directories on a cloned ext4 (default)')
+    mode.add_argument('--full', action='store_true',
+                      help='keep the full 4 GiB locked retail ext4 including the 3 /opt games')
     args = parser.parse_args()
     os.umask(0o077)
     from shared import host_resources
     with host_resources.reserve_space(args.out, SPACE_GIB):
-        retail_layer.pack(args.rootfs, args.out, PIN)
-    with args.out.open('rb') as stream:
-        print(json.dumps(retail_layer.inspect(stream, PIN)[1], indent=2))
+        if args.full:
+            info = retail_layer.pack(args.rootfs, args.out, PIN)
+            info['retail_sha256'] = PIN
+        else:
+            info = retail_layer.pack_trimmed(args.rootfs, args.out, PIN)
+            _layer_meta_path(args.out).write_text(json.dumps(info, indent=2, sort_keys=True) + '\n')
+    print(json.dumps(info, indent=2, sort_keys=True))

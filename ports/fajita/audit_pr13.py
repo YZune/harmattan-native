@@ -282,6 +282,8 @@ def desktop(folder, rootfs):
         text[path] = tree.resolve(path).decode()
     if 'pr13_layer' in meta:
         facts['layer'] = meta['pr13_layer']
+    if 'pr13_overlay' in meta:
+        facts['overlay'] = meta['pr13_overlay']
     for key in ('pr13_media', 'pr13_local_actions'):
         if key in meta:
             facts[key] = meta[key]
@@ -1142,6 +1144,27 @@ def inventory(out, retail, texts, needed, unique, images):
     return results
 
 
+def overlay_coverage(retail, facts):
+    """Summarize effective subtractive PR1.3 coverage for an OverlayFS image."""
+    from core.pr13 import exclusions
+    overlay = facts.get('overlay')
+    if not overlay:
+        return None
+    excluded_games = tuple(overlay.get('excluded_games', ()))
+    game_prefixes = tuple(g.rstrip('/') + '/' for g in excluded_games)
+    whiteouts = set(exclusions.whiteout_paths())
+    total = len(retail)
+    in_games = sum(1 for p in retail if p in excluded_games or p.startswith(game_prefixes))
+    masked = sum(1 for p in retail if p in whiteouts and not (p in excluded_games or p.startswith(game_prefixes)))
+    return {
+        'retail_paths': total,
+        'excluded_game_paths': in_games,
+        'whiteout_paths': masked,
+        'effective_paths': total - in_games - masked,
+        'exclusions': exclusions.summary(),
+    }
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--rootfs', type=Path, required=True)
@@ -1194,6 +1217,10 @@ def main(argv=None):
         require(sum(r['bytes'] for r in sizes.values()) == results['inode_bytes'], 'incorrect storage groups')
         results['storage_groups'] = sizes
     results['retail_sha256'] = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_rootfs']
+    overlay_cov = {label: overlay_coverage(retail, images[label][3])
+                   for label in images if images[label][3].get('overlay')}
+    if overlay_cov:
+        results['overlay_coverage'] = overlay_cov
     (args.out/'summary.json').write_text(json.dumps(results, ensure_ascii=False, indent=2, sort_keys=True)+'\n')
     for label, rows in results['handoffs'].items():
         if images[label][3].get('pr13_media') or (args.require_media and label != args.baseline):

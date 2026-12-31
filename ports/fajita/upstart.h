@@ -23,7 +23,7 @@
 #endif
 #elif defined(PR13_OFFLINE_DESKTOP)
 #if (defined(PROBE_NAME) && !defined(PROBE_INTERACTION) && !defined(PROBE_MEDIA) && !defined(PROBE_LOCAL_ACTIONS)) || \
-    defined(PR13_LAYER_SECONDS) || defined(PR13_MEDIA) || !defined(PR13_SETUP) || \
+    (defined(PR13_LAYER_SECONDS) && !defined(PR13_OVERLAY)) || defined(PR13_MEDIA) || !defined(PR13_SETUP) || \
     !defined(PR13_NETWORKS) || defined(PR13_BLUETOOTH) || defined(PR13_FRESH) || defined(PR13_PENDING)
 #error Offline Upstart desktop requires the configured session and no radio controller
 #endif
@@ -92,11 +92,68 @@ static int up_capacity_files(int cpu) {
 }
 #endif
 
+#ifdef PR13_OVERLAY
+static int up_bind_rw(const char *src, const char *dst) {
+    return !mount(src, dst, NULL, MS_BIND, NULL);
+}
+
+static int up_overlay_chroot(void) {
+    const char *root = "/run/pr13/merged";
+    if (!up_bind_rw("/run", "/run/pr13/merged/run") ||
+        !up_bind_rw("/tmp", "/run/pr13/merged/tmp") ||
+        !up_bind_rw("/home/user", "/run/pr13/merged/home/user"))
+        return 0;
+    /* Bind board supervisor helpers needed by existing Upstart hooks/probes. */
+    const char *helpers[] = {"/init", "/bin/bus-check", "/bin/xbridge", NULL};
+    for (int i = 0; helpers[i]; ++i) {
+        if (!access(helpers[i], F_OK)) {
+            char dst[128];
+            snprintf(dst, sizeof dst, "%s%s", root, helpers[i]);
+            int fd = open(dst, O_WRONLY | O_CREAT | O_CLOEXEC, 0755);
+            if (fd >= 0)
+                close(fd);
+            if (!up_bind(helpers[i], dst))
+                return 0;
+        }
+    }
+    if (mount("proc", "/run/pr13/merged/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) ||
+        mount("tmpfs", "/run/pr13/merged/sys", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "size=4k") ||
+        mkdir("/run/pr13/merged/sys/class", 0755) ||
+        mkdir("/run/pr13/merged/sys/class/backlight", 0755) ||
+        symlink("/run/up-input", "/run/pr13/merged/sys/class/input") ||
+        mount(NULL, "/run/pr13/merged/sys", NULL,
+              MS_REMOUNT | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RDONLY, NULL))
+        return 0;
+    if (mount("tmpfs", "/run/pr13/merged/dev", "tmpfs", MS_NOSUID | MS_NOEXEC, "mode=0755,size=2m") ||
+        mknod("/run/pr13/merged/dev/null", S_IFCHR | 0666, makedev(1, 3)) ||
+        mknod("/run/pr13/merged/dev/zero", S_IFCHR | 0666, makedev(1, 5)) ||
+        mknod("/run/pr13/merged/dev/random", S_IFCHR | 0666, makedev(1, 8)) ||
+        mknod("/run/pr13/merged/dev/urandom", S_IFCHR | 0666, makedev(1, 9)) ||
+        chmod("/run/pr13/merged/dev/null", 0666) ||
+        chmod("/run/pr13/merged/dev/zero", 0666) ||
+        mkdir("/run/pr13/merged/dev/shm", 01777) ||
+        mkdir("/run/pr13/merged/dev/input", 0755) ||
+        mknod("/run/pr13/merged/dev/fb0", S_IFREG | 0600, 0) ||
+        !up_bind_rw("/dev/shm", "/run/pr13/merged/dev/shm"))
+        return 0;
+    if (chdir(root) || chroot(".") || chdir("/"))
+        return 0;
+    return 1;
+}
+#endif
+
 static int up_child(void *unused) {
     (void)unused;
 #ifdef PROBE_HISTORY
     int cpu = open("/sys/devices/system/cpu", O_PATH | O_CLOEXEC | O_DIRECTORY);
 #endif
+#ifdef PR13_OVERLAY
+#ifdef PROBE_HISTORY
+    (void)cpu;
+#endif
+    if (getpid() != 1 || mount(NULL, "/", NULL, MS_SLAVE|MS_REC, NULL) || !up_overlay_chroot())
+        return 71;
+#else
     if (getpid() != 1 || mount(NULL, "/", NULL, MS_SLAVE|MS_REC, NULL) ||
         mount("proc", "/proc", "proc", MS_NOSUID|MS_NODEV|MS_NOEXEC, NULL) ||
         mount("tmpfs", "/sys", "tmpfs", MS_NOSUID|MS_NODEV|MS_NOEXEC, "size=4k") ||
@@ -129,6 +186,7 @@ static int up_child(void *unused) {
         mount(shared, "/dev/shm", NULL, MS_BIND, NULL))
         return 72;
     close(shm);
+#endif
     /* Neither the kernel console nor the device log is exposed to the guest. */
     int dev = open("/dev", O_DIRECTORY|O_RDONLY|O_CLOEXEC);
     int f = openat(dev, "upstart-log", O_CREAT|O_EXCL|O_WRONLY, 0600);

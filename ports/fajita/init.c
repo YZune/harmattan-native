@@ -903,6 +903,9 @@ int main(void) {
 #ifdef FAJITA_AMS641RW
     module("/fajita_ams641rw.ko");
 #endif
+#ifdef PR13_OVERLAY
+    module("/modules/overlay.ko");
+#endif
     module("/gpi.ko");
     module("/rmi_core.ko");
     module("/rmi_i2c.ko");
@@ -965,7 +968,10 @@ int main(void) {
     say("CORE=%s\n", ok ? "PASS" : "FAIL");
 #ifdef WITH_RETAIL_UI
     session_environment();
+#ifndef PR13_OVERLAY
     int bus = start_buses();
+    say("SESSION_BUS=%s\n", bus ? "PASS" : "FAIL");
+#endif
 #else
     int bus = run("PR1.3 dbus-daemon",
                   (char *[]){"/bin/dbus-daemon", "--config-file=/etc/bus.conf", "--fork",
@@ -976,8 +982,8 @@ int main(void) {
                   (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
                              "org.freedesktop.DBus.ListNames", 0},
                   "org.freedesktop.DBus");
-#endif
     say("SESSION_BUS=%s\n", bus ? "PASS" : "FAIL");
+#endif
 
     int sampled = 0, button = -1;
     long check_after = 0, finish_at = 0;

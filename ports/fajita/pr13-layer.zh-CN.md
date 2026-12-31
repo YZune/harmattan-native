@@ -2,6 +2,16 @@
 
 [English](pr13-layer.md) · [第一阶段审计](pr13-audit.zh-CN.md) · [分阶段方案](../../docs/pr13-port-plan.zh-CN.md)
 
+## 减法式 OverlayFS RAM 根目录（`--pr13-overlay`）
+
+为了从逐项加法打包转向完整 PR1.3 减法基线，`pr13_layer.py` 现默认启用 `--trim-games`（如需保留含 3 个 `/opt` 游戏在内的完整 4 GiB 镜像，显式传入 `--full`）。剥离仅通过 `e2fsprogs`（`debugfs -w`、`e2fsck -f -y`、`resize2fs`、`e2image -ra`）直接在克隆的 ext4 上完成，不解包到 macOS APFS，从而完整保留其余原版元数据，并生成配套 `.json` 描述记录 `trimmed_sha256`、`raw_bytes`、`page_count` 与已剥离游戏目录。
+
+Rust 分页加载器（`retail_layer/lib.rs`）支持任意 `1..=1024` 个 4 MiB 页。启用 `--pr13-overlay`（需 `build_linux739.py --overlay` 导出的 `overlay.ko`，或通过 `--overlay-module PATH` 指定）后，`load-pack` 将只读 loop ext4 挂载到 `/run/pr13/lower`，将板级覆盖层 `/pr13-board`（含转换后的 D-Bus 策略、`aegis-exec`/`aegis-session` 垫片及由 `/etc/pr13.whiteouts` 生成的字符设备 `0/0` whiteout）作为上层只读 lowerdir，再叠挂有界 512 MiB 易失 tmpfs upperdir 到 `/run/pr13/merged`，校验被屏蔽路径返回 `ENOENT` 且 `defaults.list` 可读，并输出 `PR13 overlay=1 pages=... whiteouts=... merged=1 ...`。`up_child()` 中原版 `/sbin/init --verbose` 通过 `chroot` 进入 `/run/pr13/merged`。
+
+```sh
+python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/retail-trimmed.z"
+```
+
 ## 结论与边界
 
 2026-12-29，用已配对的 6T 和锁定的 Linux 7.3.9 完成只读承载实验。设备能挂载完整的 4 GiB 零售 ext4，保留原版文件数据、目录、链接、属主、模式、时间戳和扩展属性。现有 6T PID 1、硬件扩展、临时用户目录和原版 mcompositor 桌面继续工作。没有切换系统根目录，没有启动零售 Upstart 或批量启动原版硬件服务。普通桌面不带这个载荷。

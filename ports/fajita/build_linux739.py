@@ -468,6 +468,14 @@ def build(args):
     if getattr(args, 'camera', False):
         import camera739
         camera739.export(obj, work/'camera')
+    if getattr(args, 'overlay', False):
+        import moduleinfo
+        module = obj/'fs/overlayfs/overlay.ko'
+        require(module.is_file(), 'missing 7.3.9 overlay.ko build output')
+        data = module.read_bytes()
+        info = moduleinfo.validate('modules/overlay.ko', data, linux739.RELEASE)
+        require(not info.depends, f'overlay.ko must be independent, found {info.depends}')
+        (work/'overlay.ko').write_bytes(data)
     print('Verified', linux739.RELEASE, actual['vmlinuz'], len(actual['modules']), 'modules')
 
 
@@ -483,6 +491,7 @@ def main():
     parser.add_argument('--bluetooth', action='store_true',
                         help='export pinned Bluetooth core modules and, with --wcn-739, the UART transport')
     parser.add_argument('--camera', action='store_true', help='also export the pinned offline camera modules')
+    parser.add_argument('--overlay', action='store_true', help='also export overlay.ko for --pr13-overlay RAM desktops')
     parser.add_argument('--wcn-739', action='store_true', help='build only the separate WCN RAM bundle')
     parser.add_argument('--wcn-settings', action='store_true', help='interactive WCN3990 disconnect support')
     parser.add_argument('--jobs', type=int, help='default based on CPU and available RAM')

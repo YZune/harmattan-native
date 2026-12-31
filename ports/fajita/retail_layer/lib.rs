@@ -109,14 +109,20 @@ mod linux {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn restore_pr13(
+    pub unsafe extern "C" fn restore_pr13(
         fd: i32,
-        plan: &[u8; HEADER * COUNT],
+        plan: *const u8,
+        count: usize,
         wire: &mut [u8; MAX],
         raw: &mut [u8; PAGE],
         total: &mut usize,
     ) -> i32 {
-        match restore(&mut Disk(fd), plan, wire, raw, COUNT) {
+        if plan.is_null() || count == 0 || count > COUNT {
+            return 21;
+        }
+        // SAFETY: Caller passes a valid boot-owned plan buffer of count * HEADER bytes.
+        let plan_slice = unsafe { core::slice::from_raw_parts(plan, count * HEADER) };
+        match restore(&mut Disk(fd), plan_slice, wire, raw, count) {
             Ok(n) => {
                 *total = n;
                 0
@@ -199,6 +205,44 @@ mod tests {
         let (mut disk, plan) = sample();
         assert_eq!(run(&mut disk, &plan), Ok(9));
         assert_eq!(disk.writes, vec![(PAGE, BLOCK), (2 * PAGE - BLOCK, BLOCK)]);
+    }
+    #[test]
+    fn variable_page_counts_single_and_trimmed() {
+        let mut plan = vec![0; HEADER];
+        plan[0] = 1;
+        plan[4] = 9;
+        plan[36] = 9;
+        let mut disk = Fake {
+            input: std::io::Cursor::new(vec![1, 0, 0, 0, 9]),
+            disk: vec![0; PAGE],
+            writes: vec![],
+            damaged: false,
+            decoded: false,
+        };
+        assert_eq!(restore(&mut disk, &plan, &mut vec![0; MAX], &mut vec![0; PAGE], 1), Ok(5));
+        assert_eq!(disk.writes, vec![(0, BLOCK), (PAGE - BLOCK, BLOCK)]);
+
+        let mut plan3 = vec![0; 3 * HEADER];
+        plan3[HEADER] = 1;
+        plan3[HEADER + 4] = 7;
+        plan3[HEADER + 36] = 7;
+        let mut disk3 = Fake {
+            input: std::io::Cursor::new(vec![0, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 0]),
+            disk: vec![0; 3 * PAGE],
+            writes: vec![],
+            damaged: false,
+            decoded: false,
+        };
+        assert_eq!(restore(&mut disk3, &plan3, &mut vec![0; MAX], &mut vec![0; PAGE], 3), Ok(13));
+    }
+    #[test]
+    fn reject_invalid_page_count() {
+        let (mut disk, plan) = sample();
+        let mut wire = vec![0; MAX];
+        let mut raw = vec![0; PAGE];
+        assert_eq!(restore(&mut disk, &[], &mut wire, &mut raw, 0), Err(21));
+        assert_eq!(restore(&mut disk, &plan, &mut wire, &mut raw, COUNT + 1), Err(21));
+        assert_eq!(restore(&mut disk, &plan[..HEADER], &mut wire, &mut raw, 2), Err(21));
     }
     #[test]
     fn reject_untrusted_input_before_decode() {

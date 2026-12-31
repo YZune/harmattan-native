@@ -314,7 +314,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     resources = meta.get('system_files')
     game = meta.get('angry_birds', False)
     board_check = dict(
-        release=release, bt_stack=bt_stack, bluetooth=bluetooth,
+        release=release, bt_stack=bt_stack, bluetooth=bluetooth, overlay='pr13_overlay' in meta,
         dtb=dtb, image=unpacked, ams=ams, panel_state=state,
         haptics=retail_ui.feedback.enabled(meta),
         kernel_power=bool(meta.get('kernel_power')), nl80211=meta.get('probe') == 'wlancond')

@@ -49,6 +49,12 @@ static void start_loaded_hardware(pid_t *service) {
     int fd = open("/run/loaded", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
     if (fd >= 0) {
         close(fd);
+#ifdef PR13_OVERLAY
+        int overlay_bus = start_buses();
+        say("SESSION_BUS=%s\n", overlay_bus ? "PASS" : "FAIL");
+        if (!overlay_bus)
+            return;
+#endif
 #if defined(BT_PROTOCOL_MODULES) || (defined(PR13_NETWORKS) && !defined(PR13_BLUETOOTH))
         bluetooth_modules(1);
 #endif

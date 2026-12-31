@@ -1307,6 +1307,22 @@ class BoardTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'remoteproc firmware'):
                 bundle(work, work / 'bundle2')
 
+    def test_overlay_module_plan_and_config(self):
+        mode = board.mode_for(
+            RELEASE, info_for(RELEASE), ams=True, panel_state=True,
+            haptics=True, kernel_power=False, overlay=True)
+        plan = board.load_plan(mode, board.expected_groups(mode))
+        self.assertIn(('early', 'modules/overlay.ko', 'overlay'), plan)
+        cfg = config_values(RELEASE)
+        cfg.update({'OVERLAY_FS': 'm', 'EXT4_FS': 'y', 'BLK_DEV_LOOP': 'y', 'TMPFS': 'y'})
+        board.verify_config_values(cfg, mode)
+        cfg['OVERLAY_FS'] = 'n'
+        with self.assertRaisesRegex(ValueError, 'CONFIG_OVERLAY_FS'):
+            board.verify_config_values(cfg, mode)
+        with self.assertRaisesRegex(ValueError, 'overlay requires'):
+            board.mode_for(RELEASE, info_for(RELEASE) | {'resident': True}, ams=True, overlay=True)
+
+
 
 if __name__ == '__main__':
     unittest.main()

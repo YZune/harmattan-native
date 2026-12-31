@@ -24,7 +24,7 @@ ALLOWED_META = frozenset((
     'kernel_sha256', 'dtb_sha256', 'retail_sha256', 'sources', 'checked', 'entries',
     'hardware', 'frame_slots', 'system_files', 'page_flip', 'scanout_targets', 'card_cache', 'card_filter',
     'card_worker', 'screen_dma', 'maintenance', 'mydocs', 'rescue_copy', 'parallel_xz',
-    'panel_driver', 'panel_cycle', 'live_session', 'driver_cycle', 'companion', 'pr13_layer', 'upstart', 'pr13_setup',
+    'panel_driver', 'panel_cycle', 'live_session', 'driver_cycle', 'companion', 'pr13_layer', 'pr13_overlay', 'upstart', 'pr13_setup',
     'companion_touch', 'companion_id', 'module_trials', 'trace_version', 'feedback_test',
     'pr13_media', 'pr13_local_actions',
     'feedback', 'retina', 'bilinear', 'probe', 'gles_reference', 'appgl_pixels', 'appgl_images',
@@ -126,7 +126,7 @@ def ram_desktop(args):
     return (bool(args.mcompositor and args.hardware and args.panel_usb) and
             not any(getattr(args, key, None) for key in NON_DESKTOP_OPTIONS | {
                 'resident', 'standalone_a', 'storage_survey', 'boot_audit', 'userdata_check',
-                'install_plan', 'rescue_copy', 'rehearse_rom', 'pr13_layer', 'pr13_media', 'camera',
+                'install_plan', 'rescue_copy', 'rehearse_rom', 'pr13_layer', 'pr13_overlay', 'pr13_media', 'camera',
                 'wcn_settings_check', 'wcn_web', 'pr13_graphics_recovery', 'pr13_policy_recovery'}))
 
 

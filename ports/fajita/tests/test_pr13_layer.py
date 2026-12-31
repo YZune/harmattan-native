@@ -425,5 +425,73 @@ class Projection(unittest.TestCase):
             self.project()
 
 
+class Overlay(unittest.TestCase):
+    def test_overlay_metadata_and_receipt(self):
+        raw, wire, digest = example()
+        with tempfile.TemporaryDirectory() as tmp:
+            packed = Path(tmp)/'trimmed.z'
+            packed.write_bytes(wire)
+            with packed.open('rb') as stream:
+                plan, info = layer.inspect(stream, board.PIN, size=len(raw), expected_raw_sha256=digest)
+            self.assertEqual(info['page_count'], 2)
+            self.assertEqual(info['trimmed_sha256'], digest)
+            value = meta(wire)
+            value['pr13_layer'] = info
+            value['pr13_overlay'] = dict(
+                overlay_module_sha256='1'*64,
+                whiteouts=81,
+                whiteouts_sha256='2'*64,
+                dbus_translated=37,
+                dbus_overrides=41,
+                excluded_games=['opt/gof2'],
+                offline=True,
+            )
+            self.assertIs(board.check_mode(value), info)
+            text = ('\nPACK ready\nPR13 request=1\nPACK result=0\nPR13 loader_kib=400000\n'
+                    f'PR13 ext4=ro pages=2 wire={len(wire)} allocated={layer.PAGE} ms=1000 first_us=20\n'
+                    'PR13 overlay=1 pages=2 whiteouts=81 merged=1 ms=1000 first_us=20\n'
+                    'MODE desktop=ready\n')
+            self.assertEqual(board.receipt(text, value), 1000)
+            for bad in (
+                text.replace('whiteouts=81', 'whiteouts=80'),
+                text.replace('PR13 overlay=1 pages=2 whiteouts=81 merged=1 ms=1000 first_us=20\n', ''),
+                text.replace('pages=2', 'pages=1024', 1),
+            ):
+                with self.assertRaises(ValueError):
+                    board.receipt(bad, value)
+            bad_value = dict(value)
+            bad_value['pr13_overlay'] = dict(value['pr13_overlay'], whiteouts=0)
+            with self.assertRaises(ValueError):
+                board.check_mode(bad_value)
+
+    def test_pack_trimmed_round_trip_with_e2fsprogs(self):
+        try:
+            mke2fs = layer.find_e2fsprogs_tool('mke2fs')
+            debugfs = layer.find_e2fsprogs_tool('debugfs')
+        except ValueError:
+            self.skipTest('e2fsprogs not installed')
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'src'
+            (root/'opt/gof2').mkdir(parents=True)
+            (root/'opt/gof2/big.dat').write_bytes(b'G'*65536)
+            (root/'usr/share/applications').mkdir(parents=True)
+            (root/'usr/share/applications/defaults.list').write_bytes(b'keep=yes\n')
+            ext4 = Path(tmp)/'retail.ext4'
+            subprocess.run([mke2fs, '-q', '-t', 'ext4', '-b', '4096', '-d', str(root),
+                            str(ext4), '16M'], check=True)
+            pin = hashlib.sha256(ext4.read_bytes()).hexdigest()
+            out = Path(tmp)/'trimmed.z'
+            info = layer.pack_trimmed(ext4, out, pin, exclude=('opt/gof2',), headroom_pages=1)
+            self.assertEqual(info['excluded_games'], ['opt/gof2'])
+            self.assertEqual(info['excluded_files'], 1)
+            self.assertGreaterEqual(info['excluded_bytes'], 65536)
+            self.assertEqual(info['raw_bytes'] % layer.PAGE, 0)
+            with out.open('rb') as stream:
+                _, verified = layer.inspect(
+                    stream, pin, size=info['raw_bytes'], expected_raw_sha256=info['trimmed_sha256'])
+            self.assertEqual(verified['sha256'], info['sha256'])
+            self.assertEqual(verified['plan_sha256'], info['plan_sha256'])
+
+
 if __name__ == '__main__':
     unittest.main()

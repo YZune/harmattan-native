@@ -746,5 +746,21 @@ class InventoryTest(unittest.TestCase):
                 audit.inventory(out, retail, texts, {}, 1, images)
 
 
+    def test_overlay_coverage_summary(self):
+        retail = {
+            'opt/gof2/a': audit.File(0o100644),
+            'opt/gof2/b': audit.File(0o100644),
+            'etc/init/bme.conf': audit.File(0o100644),
+            'usr/bin/gallery': audit.File(0o100755),
+        }
+        facts = {'overlay': {'excluded_games': ['opt/gof2']}}
+        cov = audit.overlay_coverage(retail, facts)
+        self.assertEqual(cov['retail_paths'], 4)
+        self.assertEqual(cov['excluded_game_paths'], 2)
+        self.assertEqual(cov['whiteout_paths'], 1)
+        self.assertEqual(cov['effective_paths'], 1)
+        self.assertIsNone(audit.overlay_coverage(retail, {}))
+
+
 if __name__ == '__main__':
     unittest.main()
