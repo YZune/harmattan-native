@@ -158,11 +158,13 @@ with scratch.session(pathlib.Path(sys.argv[3]), sys.argv[4]) as work:
         (old/'build/obj').mkdir(parents=True)
         (old/'build/obj/.config').write_bytes(b'config')
         (old/'build/build.log').write_bytes(b'failure')
+        (old/'build/overlay.ko').write_bytes(b'module')
         scratch.check(clean=True)
         scratch.check(clean=True)
         self.assertFalse(old.exists())
         self.assertEqual((self.parent/'build/build.log').read_bytes(), b'failure')
         self.assertEqual((self.parent/'build/kernel.config').read_bytes(), b'config')
+        self.assertEqual((self.parent/'build/overlay.ko').read_bytes(), b'module')
 
     def test_tool_products_retain_their_paths_and_logs_without_the_source_trees(self):
         with scratch.session(self.parent, 'tools') as work:

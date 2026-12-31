@@ -20,7 +20,6 @@ HEADROOM_PAGES = 2  # 8 MiB headroom when aligning a trimmed ext4 to 4 MiB pages
 LENGTH = struct.Struct('<I')
 RECORD = struct.Struct('<I32s32s')
 ZERO = bytes(PAGE)
-DEFAULT_EXCLUDED_GAMES = ('opt/realgolf2011', 'opt/gof2', 'opt/ea-mobile-nfsshift')
 
 
 def find_e2fsprogs_tool(name: str) -> str:
@@ -94,13 +93,27 @@ def pack(source, target, pin, *, size=SIZE):
     return _pack_stream(source, target, pin, size)
 
 
-def _walk_ext4_subtree(debugfs: str, image: Path, root_rel: str):
-    """Collect (files_to_unlink, dirs_bottom_up, file_count, file_bytes) via debugfs."""
-    rel = root_rel.strip('/')
-    check = subprocess.run([debugfs, '-R', f'stat "/{rel}"', str(image)],
-                           capture_output=True, text=True, check=False)
-    if check.returncode != 0 or 'File not found' in check.stderr or 'File not found' in check.stdout:
-        return [], [], 0, 0
+def _e2fs(tool, *args, commands=None):
+    # Freeze superblock writes and inode deletion times. The board locks the
+    # decoded bytes, independently of the host's zlib compression.
+    result = subprocess.run([tool, *args], input=commands, capture_output=True, text=True,
+                            encoding='utf-8', env=dict(os.environ, LC_ALL='C', E2FSPROGS_FAKE_TIME='1767225600'))
+    require(result.returncode == 0,
+            f'{Path(tool).name} failed ({result.returncode}): {result.stdout}\n{result.stderr}')
+    return result
+
+
+def _debugfs(tool, *args, commands=None):
+    result = _e2fs(tool, *args, commands=commands)
+    # debugfs can exit successfully after a missing lookup or failed command.
+    require(re.fullmatch(r'debugfs [0-9][^\r\n]*\n', result.stderr),
+            f'debugfs failed while trimming: {result.stderr}')
+    return result.stdout
+
+
+def _walk_ext4_subtree(debugfs: str, image: Path, rel: str):
+    """Collect all paths under one required directory, children before parents."""
+    require(re.fullmatch(r'opt/[A-Za-z0-9_-]+', rel), f'invalid game directory {rel!r}')
     files: list[str] = []
     dirs: list[str] = []
     file_bytes = 0
@@ -111,13 +124,14 @@ def _walk_ext4_subtree(debugfs: str, image: Path, root_rel: str):
             dirs.append(current)
             continue
         dirs_children = []
-        listing = subprocess.run([debugfs, '-R', f'ls -p "{current}"', str(image)],
-                                 capture_output=True, text=True, check=True)
-        for line in listing.stdout.splitlines():
+        listing = _debugfs(debugfs, '-R', f'ls -p "{current}"', image)
+        for line in listing.strip().splitlines():
             parts = line.split('/')
-            if len(parts) < 8 or parts[5] in ('.', '..', '') or parts[1] == '0':
+            require(len(parts) == 8 and parts[0] == parts[-1] == '', 'unexpected debugfs directory entry')
+            if parts[5] in ('.', '..') or parts[1] == '0':
                 continue
             name = parts[5]
+            require(name and '"' not in name and '\\' not in name, 'unsupported debugfs filename')
             mode = int(parts[2], 8)
             size = int(parts[6] or 0)
             child = f'{current}/{name}'
@@ -130,7 +144,7 @@ def _walk_ext4_subtree(debugfs: str, image: Path, root_rel: str):
         stack.append((current, True))
         for child in reversed(dirs_children):
             stack.append((child, False))
-    return files, dirs, len(files), file_bytes
+    return files, dirs, file_bytes
 
 
 def _clone_file(source: Path, dest: Path):
@@ -145,7 +159,7 @@ def _clone_file(source: Path, dest: Path):
 
 
 def _block_size(dumpe2fs: str, image: Path) -> int:
-    out = subprocess.run([dumpe2fs, '-h', str(image)], capture_output=True, text=True, check=True)
+    out = _e2fs(dumpe2fs, '-h', image)
     match = re.search(r'^Block size:\s+(\d+)$', out.stdout, re.M)
     require(match is not None, 'cannot determine ext4 block size')
     bsize = int(match[1])
@@ -154,7 +168,7 @@ def _block_size(dumpe2fs: str, image: Path) -> int:
 
 
 def _block_count(dumpe2fs: str, image: Path) -> int:
-    out = subprocess.run([dumpe2fs, '-h', str(image)], capture_output=True, text=True, check=True)
+    out = _e2fs(dumpe2fs, '-h', image)
     match = re.search(r'^Block count:\s+(\d+)$', out.stdout, re.M)
     require(match is not None, 'cannot determine ext4 block count')
     return int(match[1])
@@ -165,7 +179,7 @@ def pack_trimmed(
     target: Path,
     pin: str,
     *,
-    exclude: tuple[str, ...] = DEFAULT_EXCLUDED_GAMES,
+    exclude: tuple[str, ...],
     headroom_pages: int = HEADROOM_PAGES,
 ) -> dict:
     """Prune optional directories directly on a cloned ext4, shrink, zero free blocks, and pack.
@@ -175,52 +189,37 @@ def pack_trimmed(
     """
     require(not target.exists(), f'refusing to overwrite existing layer {target}')
     require(headroom_pages >= 0, 'headroom_pages must be non-negative')
-    require(file_sha(source) == pin, 'wrong original retail filesystem SHA-256')
+    require(exclude and len(exclude) == len(set(exclude)), 'expected distinct optional game directories')
+    require(source.is_file() and 0 < source.stat().st_size <= SIZE, 'invalid retail size')
     debugfs = find_e2fsprogs_tool('debugfs')
     e2fsck = find_e2fsprogs_tool('e2fsck')
     resize2fs = find_e2fsprogs_tool('resize2fs')
     e2image = find_e2fsprogs_tool('e2image')
     dumpe2fs = find_e2fsprogs_tool('dumpe2fs')
 
-    excluded_games: list[str] = []
     excluded_files = 0
     excluded_bytes = 0
     with host_work.session(target.parent) as work:
         cloned = work/'trimmed.ext4'
         cleaned = work/'clean.ext4'
         _clone_file(source, cloned)
+        require(stat.S_ISREG(cloned.lstat().st_mode) and not cloned.samefile(source), 'expected a private ext4 clone')
         os.chmod(cloned, 0o600)
+        require(file_sha(cloned) == pin, 'wrong original retail filesystem SHA-256')
 
         commands: list[str] = []
-        for entry in exclude:
-            rel = entry.strip('/')
-            require(rel and '..' not in rel.split('/'), f'invalid exclude path {entry!r}')
-            files, dirs, fcount, fbytes = _walk_ext4_subtree(debugfs, cloned, rel)
-            if files or dirs:
-                excluded_games.append(rel)
-                excluded_files += fcount
-                excluded_bytes += fbytes
-                for path in files:
-                    commands.append(f'unlink "{path}"\n')
-                for path in dirs:
-                    commands.append(f'rmdir "{path}"\n')
+        for rel in exclude:
+            files, dirs, fbytes = _walk_ext4_subtree(debugfs, cloned, rel)
+            excluded_files += len(files)
+            excluded_bytes += fbytes
+            # unlink alone leaves allocated inodes. Automatic repair then
+            # reconnects those files in lost+found, including the game data.
+            commands.extend(f'rm "{path}"\n' for path in files)
+            commands.extend(f'rmdir "{path}"\n' for path in dirs)
 
-        if commands:
-            proc = subprocess.run([debugfs, '-w', '-f', '-', str(cloned)],
-                                  input=''.join(commands).encode('utf-8'),
-                                  capture_output=True, check=False)
-            require(proc.returncode == 0,
-                    f'debugfs pruning failed: {proc.stderr.decode("utf-8", "replace")}')
-
-        fsck = subprocess.run([e2fsck, '-f', '-y', str(cloned)],
-                              capture_output=True, text=True, check=False)
-        require(fsck.returncode in (0, 1),
-                f'e2fsck failed (rc={fsck.returncode}): {fsck.stdout}\n{fsck.stderr}')
-
-        shrink = subprocess.run([resize2fs, '-M', str(cloned)],
-                                capture_output=True, text=True, check=False)
-        require(shrink.returncode == 0,
-                f'resize2fs -M failed: {shrink.stdout}\n{shrink.stderr}')
+        _debugfs(debugfs, '-w', '-f', '-', cloned, commands=''.join(commands))
+        _e2fs(e2fsck, '-f', '-n', cloned)
+        _e2fs(resize2fs, '-M', cloned)
 
         bsize = _block_size(dumpe2fs, cloned)
         min_blocks = _block_count(dumpe2fs, cloned)
@@ -230,25 +229,17 @@ def pack_trimmed(
         aligned_blocks = page_count * blocks_per_page
         aligned_bytes = page_count * PAGE
 
-        grow = subprocess.run([resize2fs, str(cloned), str(aligned_blocks)],
-                              capture_output=True, text=True, check=False)
-        require(grow.returncode == 0,
-                f'resize2fs align failed: {grow.stdout}\n{grow.stderr}')
-        with cloned.open('r+b') as handle:
-            handle.truncate(aligned_bytes)
-
-        zeroed = subprocess.run([e2image, '-ra', str(cloned), str(cleaned)],
-                                capture_output=True, text=True, check=False)
-        require(zeroed.returncode == 0,
-                f'e2image zero-fill failed: {zeroed.stdout}\n{zeroed.stderr}')
-        with cleaned.open('r+b') as handle:
-            handle.truncate(aligned_bytes)
+        _e2fs(resize2fs, cloned, str(aligned_blocks))
+        require(_block_count(dumpe2fs, cloned) == aligned_blocks, 'wrong aligned ext4 length')
+        _e2fs(e2image, '-ra', cloned, cleaned)
+        require(cleaned.stat().st_size == aligned_bytes, 'wrong cleaned ext4 length')
+        _e2fs(e2fsck, '-f', '-n', cleaned)
 
         trimmed_digest = file_sha(cleaned)
         info = _pack_stream(cleaned, target, trimmed_digest, aligned_bytes)
         info['retail_sha256'] = pin
         info['trimmed_sha256'] = trimmed_digest
-        info['excluded_games'] = sorted(excluded_games)
+        info['excluded_games'] = sorted(exclude)
         info['excluded_files'] = excluded_files
         info['excluded_bytes'] = excluded_bytes
         return info

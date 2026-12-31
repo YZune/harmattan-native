@@ -4,7 +4,9 @@
 
 ## Subtractive OverlayFS RAM root (`--pr13-overlay`)
 
-To move from per-feature additive packing to a subtractive full-PR1.3 baseline on RAM desktops, `pr13_layer.py` now defaults to `--trim-games` (pass `--full` to keep the entire 4 GiB image including the three `/opt` games). Pruning runs directly on a cloned ext4 image through `e2fsprogs` (`debugfs -w`, `e2fsck -f -y`, `resize2fs`, `e2image -ra`), preserving all remaining original metadata without extracting onto macOS APFS. It writes a companion `.json` descriptor recording `trimmed_sha256`, `raw_bytes`, `page_count` and the pruned game directories.
+`pr13_layer.py` defaults to removing the three [optional game directories](../../core/pr13/exclusions.py) from a private clone of the locked ext4. Use `--full` to retain all 4 GiB. Reserve 9.25 GiB while trimming, including 1.25 GiB for the retained payload. Keep the generated `.z.json` with the trimmed input. Both staging and verification check the decoded image against an independent digest. If the result differs, use e2fsprogs 1.47.4 or rebuild with `--full`.
+
+**Host check, 1 January 2027.** The earlier `debugfs unlink` left allocated game files for automatic repair to reconnect in `lost+found`. Use `debugfs rm`, read-only `e2fsck -f -n` checks around resizing and a sparse `e2image -ra` copy. Two runs produced identical 345-page images (1,447,034,880 bytes, 461,138,718 bytes in transit). Comparing the decoded filesystem to the original found exactly 2,623 paths removed under those directories. All 49,262 remaining paths matched by mode, UID, GID, size, regular-file contents, symlink target and hard-link grouping. This comparison did not measure timestamps, extended attributes or device startup.
 
 The Rust page loader (`retail_layer/lib.rs`) accepts any `1..=1024` 4 MiB page count. With `--pr13-overlay` (requiring `overlay.ko` exported by `build_linux739.py --overlay` or `--overlay-module PATH`), `load-pack` mounts the read-only loop ext4 at `/run/pr13/lower`, mounts `/pr13-board` (translated D-Bus policies, `aegis-exec` and `aegis-session` shims, and OverlayFS character `0/0` whiteouts generated from `/etc/pr13.whiteouts`), overlays a bounded 512 MiB volatile tmpfs upperdir at `/run/pr13/merged`, verifies a masked path returns `ENOENT` and `defaults.list` is readable, and emits `PR13 overlay=1 pages=... whiteouts=... merged=1 ...`. Inside `up_child()`, PR1.3 `/sbin/init --verbose` enters `/run/pr13/merged` via `chroot`.
 
@@ -61,7 +63,7 @@ The following host estimates use each regular inode's first sorted path and zlib
 4. Use the last two commands below after normal return to verify the automatic replay and inventory. Omit the media probe for manual builds. Use the previous image and matching profile for an ordinary paired session. The layer, bindings and fixtures disappear at the end of the RAM session. No phone partition writes are required.
 
 ```sh
-python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/retail.z"
+python3.12 -B ports/fajita/pr13_layer.py --full --rootfs "$ROOTFS" --out "$PRIVATE/retail.z"
 python3.12 -B ports/fajita/verify.py "$RUN" --rootfs "$ROOTFS" --check-shader \
   --capture "$RUN/status" --require-hardware --probe media
 python3.12 -B ports/fajita/audit_pr13.py --rootfs "$ROOTFS" --measure-groups \

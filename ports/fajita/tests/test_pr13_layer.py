@@ -1,6 +1,7 @@
 """Private retail RAM transport and media dependency checks with synthetic inputs."""
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import struct
@@ -17,7 +18,7 @@ import audit_pr13 as audit
 from image import Tree, sha
 import media_pack
 import pr13_layer as board
-from tools.host import retail_layer as layer
+from tools.host import host_work, retail_layer as layer
 from core.pr13 import media_actions as media
 
 
@@ -61,6 +62,85 @@ class Pages(unittest.TestCase):
             self.assertEqual(desc['sha256'], hashlib.sha256(packed.read_bytes()).hexdigest())
             with self.assertRaises(FileExistsError):
                 layer.pack(original, packed, digest, size=len(raw))
+
+    def test_legacy_layer_verification_opens_the_path_once(self):
+        raw, _, digest = example()
+        with host_work.session() as tmp, patch.object(board, 'PIN', digest), \
+                patch.multiple(layer, SIZE=len(raw), MAX_PAGES=2), \
+                patch.object(board.host_resources, 'reserve_space') as reserve:
+            original = tmp/'original.ext4'
+            original.write_bytes(raw)
+            source = tmp/'original.z'
+            report = board.pack_layer(original, source, full=True)
+            reserve.assert_called_once_with(source, board.SPACE_GIB, retained=board.SPACE_GIB)
+            companion = board._layer_meta_path(source)
+            self.assertFalse(companion.exists())
+            for name in ('legacy', 'with_descriptor'):
+                build = tmp/name
+                build.mkdir()
+                tree = Tree()
+                tree.file('bin/load-pack', b'/etc/pr13.pages')
+                value = meta(source.read_bytes())
+                value['pr13_layer'] = board.stage(source, build, tree)
+                self.assertNotIn('page_count', value['pr13_layer'])
+                self.assertNotIn('trimmed_sha256', value['pr13_layer'])
+                board.verify(build, tree, value)
+                companion.write_text(json.dumps(report))
+            value['pr13_layer']['excluded_games'] = sorted(board.GAME_DIRS)
+            with self.assertRaises(ValueError):
+                board.check_mode(value)
+
+    def test_trimmed_identity_is_independent_of_the_descriptor_and_manifest(self):
+        raw, wire, digest = example()
+        expected = dict(trimmed_sha256=digest, raw_bytes=len(raw), excluded_files=3, excluded_bytes=27)
+        with host_work.session() as tmp, patch.object(board, 'TRIMMED', expected):
+            source = tmp/'trimmed.z'
+            source.write_bytes(wire)
+            companion = board._layer_meta_path(source)
+            build = tmp/'build'
+            build.mkdir()
+            tree = Tree()
+            tree.file('bin/load-pack', b'/etc/pr13.pages')
+            plan, info = layer.inspect(io.BytesIO(wire), board.PIN, size=len(raw), expected_raw_sha256=digest)
+            info.update(expected, excluded_games=sorted(board.GAME_DIRS))
+            for bad in ([], {}, info | dict(retail_sha256='a'*64), info | dict(raw_bytes=layer.PAGE),
+                        info | dict(page_count=1), info | dict(excluded_games=['opt/other']),
+                        info | dict(excluded_bytes=0), info | dict(excluded_files=False),
+                        info | dict(sha256='b'*64), info | dict(plan_sha256='c'*64),
+                        info | dict(trimmed_sha256='d'*64)):
+                companion.write_text(json.dumps(bad))
+                with self.subTest(descriptor=bad), self.assertRaises(ValueError):
+                    board.stage(source, build, tree)
+                self.assertEqual(list(build.iterdir()), [])
+            companion.write_text(json.dumps(info))
+            value = meta(wire)
+            value['pr13_layer'] = board.stage(source, build, tree)
+            self.assertEqual(value['pr13_layer'], info)
+            self.assertEqual(tree.resolve(board.PLAN), plan)
+            companion.unlink()
+            board.verify(build, tree, value)
+            # Change all the untrusted inputs together, including the page table.
+            altered = b'b'*layer.PAGE
+            page = zlib.compress(altered)
+            other = layer.LENGTH.pack(len(page)) + page + layer.LENGTH.pack(0)
+            new_plan, forged = layer.inspect(io.BytesIO(other), board.PIN, size=len(raw),
+                                             expected_raw_sha256=sha(altered+layer.ZERO))
+            forged.update(excluded_games=sorted(board.GAME_DIRS), excluded_files=3, excluded_bytes=27)
+            companion.write_text(json.dumps(forged))
+            source.write_bytes(other)
+            (build/board.NAME).write_bytes(other)
+            new_tree = Tree()
+            new_tree.file('bin/load-pack', b'/etc/pr13.pages')
+            new_tree.file(board.PLAN, new_plan, 0o400)
+            with self.assertRaises(ValueError):
+                board.verify(build, new_tree, value | dict(pr13_layer=forged))
+            with self.assertRaises(ValueError):
+                board.verify(build, new_tree, value)
+            failed = tmp/'failed'
+            failed.mkdir()
+            with self.assertRaises(ValueError):
+                board.stage(source, failed, Tree())
+            self.assertEqual(list(failed.iterdir()), [])
 
     def test_untrusted_length_data_and_extra_stream(self):
         raw, wire, digest = example()
@@ -435,26 +515,31 @@ class Overlay(unittest.TestCase):
                 plan, info = layer.inspect(stream, board.PIN, size=len(raw), expected_raw_sha256=digest)
             self.assertEqual(info['page_count'], 2)
             self.assertEqual(info['trimmed_sha256'], digest)
+            trim = dict(raw_bytes=len(raw), trimmed_sha256=digest, excluded_files=3, excluded_bytes=27)
+            self.enterContext(patch.object(board, 'TRIMMED', trim))
+            info.update(trim, excluded_games=sorted(board.GAME_DIRS))
             value = meta(wire)
             value['pr13_layer'] = info
+            whiteouts = board.exclusions.whiteout_paths()
+            count = len(whiteouts)
             value['pr13_overlay'] = dict(
                 overlay_module_sha256='1'*64,
-                whiteouts=81,
-                whiteouts_sha256='2'*64,
+                whiteouts=count,
+                whiteouts_sha256=sha(('\n'.join(whiteouts)+'\n').encode('ascii')),
                 dbus_translated=37,
                 dbus_overrides=41,
-                excluded_games=['opt/gof2'],
+                excluded_games=sorted(board.GAME_DIRS),
                 offline=True,
             )
             self.assertIs(board.check_mode(value), info)
+            mounted = f'PR13 overlay=1 pages=2 whiteouts={count} merged=1 ms=1000 first_us=20\n'
             text = ('\nPACK ready\nPR13 request=1\nPACK result=0\nPR13 loader_kib=400000\n'
                     f'PR13 ext4=ro pages=2 wire={len(wire)} allocated={layer.PAGE} ms=1000 first_us=20\n'
-                    'PR13 overlay=1 pages=2 whiteouts=81 merged=1 ms=1000 first_us=20\n'
-                    'MODE desktop=ready\n')
+                    f'{mounted}MODE desktop=ready\n')
             self.assertEqual(board.receipt(text, value), 1000)
             for bad in (
-                text.replace('whiteouts=81', 'whiteouts=80'),
-                text.replace('PR13 overlay=1 pages=2 whiteouts=81 merged=1 ms=1000 first_us=20\n', ''),
+                text.replace(f'whiteouts={count}', f'whiteouts={count-1}'),
+                text.replace(mounted, ''),
                 text.replace('pages=2', 'pages=1024', 1),
             ):
                 with self.assertRaises(ValueError):
@@ -470,27 +555,76 @@ class Overlay(unittest.TestCase):
             debugfs = layer.find_e2fsprogs_tool('debugfs')
         except ValueError:
             self.skipTest('e2fsprogs not installed')
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)/'src'
-            (root/'opt/gof2').mkdir(parents=True)
-            (root/'opt/gof2/big.dat').write_bytes(b'G'*65536)
+        with host_work.session() as tmp:
+            root = tmp/'src'
+            for directory in board.GAME_DIRS:
+                (root/directory/'data').mkdir(parents=True)
+                (root/directory/'data'/'big file.dat').write_bytes(b'G'*65536)
             (root/'usr/share/applications').mkdir(parents=True)
             (root/'usr/share/applications/defaults.list').write_bytes(b'keep=yes\n')
-            ext4 = Path(tmp)/'retail.ext4'
+            (root/'opt/keep').write_bytes(b'persistent\n')
+            (root/'opt/keep').chmod(0o751)
+            (root/'opt/link').symlink_to('keep')
+            os.link(root/'opt/keep', root/'opt/other')
+            ext4 = tmp/'retail.ext4'
             subprocess.run([mke2fs, '-q', '-t', 'ext4', '-b', '4096', '-d', str(root),
                             str(ext4), '16M'], check=True)
-            pin = hashlib.sha256(ext4.read_bytes()).hexdigest()
-            out = Path(tmp)/'trimmed.z'
-            info = layer.pack_trimmed(ext4, out, pin, exclude=('opt/gof2',), headroom_pages=1)
-            self.assertEqual(info['excluded_games'], ['opt/gof2'])
-            self.assertEqual(info['excluded_files'], 1)
-            self.assertGreaterEqual(info['excluded_bytes'], 65536)
+            pin = layer.file_sha(ext4)
+            out = tmp/'trimmed.z'
+            for exclude in (('opt/../usr',), ('opt/missing',), board.GAME_DIRS * 2):
+                with self.subTest(exclude=exclude), self.assertRaises(ValueError):
+                    layer.pack_trimmed(ext4, out, pin, exclude=exclude)
+                self.assertFalse(out.exists())
+            with self.assertRaisesRegex(ValueError, 'wrong original'):
+                layer.pack_trimmed(ext4, out, '0'*64, exclude=board.GAME_DIRS)
+            self.assertFalse(out.exists())
+            info = layer.pack_trimmed(ext4, out, pin, exclude=board.GAME_DIRS)
+            self.assertEqual(info['excluded_games'], sorted(board.GAME_DIRS))
+            self.assertEqual(info['excluded_files'], 3)
+            self.assertEqual(info['excluded_bytes'], 3*65536)
             self.assertEqual(info['raw_bytes'] % layer.PAGE, 0)
+            trimmed = tmp/'trimmed.ext4'
+            with out.open('rb') as stream, trimmed.open('xb') as disk:
+                for _ in range(info['page_count']):
+                    size, = layer.LENGTH.unpack(stream.read(layer.LENGTH.size))
+                    disk.write(zlib.decompress(stream.read(size)) if size else layer.ZERO)
+
+            def read(image, command):
+                return subprocess.check_output([debugfs, '-R', command, image], stderr=subprocess.PIPE)
+
+            # unlink + e2fsck -y used to reconnect the games as /lost+found/#inode.
+            self.assertEqual(read(trimmed, 'ls -p /lost+found'), read(ext4, 'ls -p /lost+found'))
+            before = read(ext4, 'ls -p /opt').splitlines()
+            after = read(trimmed, 'ls -p /opt').splitlines()
+            games = {d.split('/')[1].encode() for d in board.GAME_DIRS}
+            self.assertEqual([line for line in before if line and line.split(b'/')[5] not in games],
+                             [line for line in after if line])
+            self.assertEqual(read(trimmed, 'cat /usr/share/applications/defaults.list'), b'keep=yes\n')
+            self.assertEqual(read(trimmed, 'cat /opt/other'), b'persistent\n')
+            self.assertEqual(layer.file_sha(ext4), pin)
             with out.open('rb') as stream:
                 _, verified = layer.inspect(
                     stream, pin, size=info['raw_bytes'], expected_raw_sha256=info['trimmed_sha256'])
             self.assertEqual(verified['sha256'], info['sha256'])
             self.assertEqual(verified['plan_sha256'], info['plan_sha256'])
+            # Rebuild independently through the CLI's publication path.
+            other = tmp/'other.z'
+            expected = {key: info[key] for key in board.TRIMMED}
+            with patch.multiple(board, PIN=pin, TRIMMED=expected), \
+                    patch.object(board.host_resources, 'reserve_space') as reserve:
+                self.assertEqual(board.pack_layer(ext4, other, full=False), info)
+                reserve.assert_called_once_with(other, board.SPACE_GIB + 8, retained=board.SPACE_GIB)
+                self.assertEqual(json.loads(board._layer_meta_path(other).read_bytes()), info)
+                with self.assertRaisesRegex(ValueError, 'fresh'):
+                    board.pack_layer(ext4, other, full=False)
+                other.unlink()
+                with self.assertRaisesRegex(ValueError, 'fresh'):
+                    board.pack_layer(ext4, other, full=True)
+                rejected = tmp/'wrong.z'
+                with patch.dict(board.TRIMMED, trimmed_sha256='f'*64), self.assertRaisesRegex(ValueError, '--full'):
+                    board.pack_layer(ext4, rejected, full=False)
+                self.assertFalse(rejected.exists())
+                self.assertFalse(board._layer_meta_path(rejected).exists())
 
 
 if __name__ == '__main__':

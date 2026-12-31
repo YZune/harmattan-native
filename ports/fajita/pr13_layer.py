@@ -10,7 +10,7 @@ import shutil
 from image import require, sha
 import linux739
 from core.pr13 import dbus_subtractive, exclusions
-from tools.host import retail_layer
+from tools.host import host_resources, host_work, retail_layer
 
 NAME = 'retail.z'
 PLAN = 'etc/pr13.pages'
@@ -20,6 +20,11 @@ OVERLAY_MODULE = 'modules/overlay.ko'
 PIN = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_rootfs']
 SECONDS = 120
 SPACE_GIB = retail_layer.WIRE_LIMIT / (1 << 30)
+GAME_DIRS = tuple(item.path for item in exclusions.OPTIONAL_GAMES)
+# Reproduced from PIN with e2fsprogs 1.47.4, independent of the descriptor
+# and transport compression. Untrimmed images retain the original lock.
+TRIMMED = dict(trimmed_sha256='a4b3a792802849124926418adbb1b2ac0a5dcedab9ed7d738d14dcf4a0b689d1',
+               raw_bytes=1_447_034_880, excluded_files=2607, excluded_bytes=780_185_999)
 SESSION_SHIM = b'#!/bin/sh\nexit 0\n'
 
 
@@ -41,39 +46,79 @@ def _layer_meta_path(source: Path) -> Path:
     return source.with_suffix(source.suffix + '.json')
 
 
-def _inspect_layer(source: Path, *, trimmed_meta: dict | None = None):
+def pack_layer(rootfs: Path, out: Path, *, full: bool) -> dict:
+    companion = _layer_meta_path(out)
+    require(not os.path.lexists(out) and not os.path.lexists(companion),
+            'expected a fresh layer and descriptor path')
+    # A private clone and a cleaned sparse image may each need up to 4 GiB.
+    scratch = 0 if full else 2 * retail_layer.SIZE / host_resources.GIB
+    with host_resources.reserve_space(out, SPACE_GIB + scratch, retained=SPACE_GIB):
+        if full:
+            return retail_layer.pack(rootfs, out, PIN, size=retail_layer.SIZE) | dict(retail_sha256=PIN)
+        with host_work.session(out.parent) as work:
+            pending = work/NAME
+            info = retail_layer.pack_trimmed(rootfs, pending, PIN, exclude=GAME_DIRS)
+            _check_trimmed(info)
+            descriptor = work/'layer.json'
+            descriptor.write_text(json.dumps(info, indent=2, sort_keys=True) + '\n')
+            descriptor.chmod(0o600)
+            os.link(descriptor, companion)
+            try:
+                os.link(pending, out)
+            except BaseException:
+                companion.unlink()
+                raise
+            return info
+
+
+def _check_trimmed(info):
+    expected = TRIMMED | dict(retail_sha256=PIN, excluded_games=sorted(GAME_DIRS),
+                              page_count=TRIMMED['raw_bytes'] // retail_layer.PAGE)
+    require(isinstance(info, dict) and all(type(info.get(k)) is type(v) and info[k] == v
+                                           for k, v in expected.items()),
+            'unexpected PR1.3 trim identity or exclusions. Rebuild with e2fsprogs 1.47.4 or --full')
+
+
+def _inspect_layer(source: Path, *, trimmed: bool):
     with source.open('rb') as stream:
-        if trimmed_meta is not None:
-            return retail_layer.inspect(
-                stream,
-                PIN,
-                size=trimmed_meta['raw_bytes'],
-                expected_raw_sha256=trimmed_meta['trimmed_sha256'],
-            )
-        return retail_layer.inspect(stream, PIN)
+        if not trimmed:
+            return retail_layer.inspect(stream, PIN, size=retail_layer.SIZE)
+        plan, info = retail_layer.inspect(stream, PIN, size=TRIMMED['raw_bytes'],
+                                          expected_raw_sha256=TRIMMED['trimmed_sha256'])
+        return plan, info | TRIMMED | dict(excluded_games=sorted(GAME_DIRS))
 
 
 def stage(source, folder, tree, *, meta_path: Path | None = None):
     target = folder/NAME
     require(source.is_file() and 0 < source.stat().st_size <= retail_layer.WIRE_LIMIT, 'wrong retail input')
-    trimmed = None
+    descriptor = None
+    trimmed = False
     companion = meta_path or _layer_meta_path(source)
-    if companion.is_file():
-        data = json.loads(companion.read_text())
-        if 'trimmed_sha256' in data:
-            trimmed = data
+    if meta_path is not None or os.path.lexists(companion):
+        require(companion.is_file() and companion.stat().st_size < 4096, 'invalid retail layer descriptor')
+        descriptor = json.loads(companion.read_bytes())
+        require(isinstance(descriptor, dict), 'invalid retail layer descriptor')
+        trimmed = 'trimmed_sha256' in descriptor
+        if trimmed:
+            _check_trimmed(descriptor)
+        else:
+            # --full prints a page count. Older full manifests omit it.
+            require(descriptor.get('retail_sha256') == PIN and descriptor.get('raw_bytes') == retail_layer.SIZE and
+                    descriptor.pop('page_count', retail_layer.MAX_PAGES) == retail_layer.MAX_PAGES,
+                    'invalid full retail layer descriptor')
     import image_store
-    # Private independent inode even if the source is replaced for the next trial.
-    if not image_store.clone_private(source, target):
-        with source.open('rb') as stream, target.open('xb') as output:
-            shutil.copyfileobj(stream, output)
-    plan, info = _inspect_layer(target, trimmed_meta=trimmed)
-    if trimmed is not None:
-        info['excluded_games'] = trimmed['excluded_games']
-        info['excluded_files'] = trimmed['excluded_files']
-        info['excluded_bytes'] = trimmed['excluded_bytes']
-    tree.file(PLAN, plan, 0o400)
-    return info
+    # Inspect a private copy. Publish only after transport and plan agree.
+    with host_work.session(folder) as work:
+        pending = work/NAME
+        if not image_store.clone_private(source, pending):
+            with source.open('rb') as stream, pending.open('xb') as output:
+                os.fchmod(output.fileno(), 0o600)
+                shutil.copyfileobj(stream, output)
+        plan, info = _inspect_layer(pending, trimmed=trimmed)
+        require(descriptor is None or descriptor == info, 'PR1.3 layer descriptor does not match transport')
+        tree.file(PLAN, plan, 0o400)
+        os.link(pending, target)
+        return info
 
 
 def stage_overlay(source, folder, tree, retail, *, overlay_module: Path, offline: bool = True):
@@ -144,13 +189,18 @@ def check_mode(meta):
             type(layer.get('raw_bytes')) is int and
             0 < layer['raw_bytes'] <= retail_layer.SIZE and
             layer['raw_bytes'] % retail_layer.PAGE == 0 and
-            (layer['raw_bytes'] == retail_layer.SIZE or re.fullmatch('[0-9a-f]{64}', layer.get('trimmed_sha256', ''))) and
             type(layer.get('nonempty_page_bytes')) is int and
             0 < layer['nonempty_page_bytes'] <= layer['raw_bytes'] and
             layer['nonempty_page_bytes'] % retail_layer.PAGE == 0 and
             type(layer.get('bytes')) is int and 0 < layer['bytes'] <= retail_layer.WIRE_LIMIT and
             all(re.fullmatch('[0-9a-f]{64}', layer.get(k, '')) for k in ('sha256', 'plan_sha256')),
             'expected an isolated offline PR1.3 RAM desktop')
+    if 'trimmed_sha256' in layer:
+        _check_trimmed(layer)
+    else:
+        require(layer['raw_bytes'] == retail_layer.SIZE and
+                not {'page_count', 'excluded_games', 'excluded_files', 'excluded_bytes'}.intersection(layer),
+                'unexpected PR1.3 full layer metadata')
     if overlay is not None:
         require(type(overlay.get('whiteouts')) is int and overlay['whiteouts'] > 0 and
                 type(overlay.get('dbus_translated')) is int and overlay['dbus_translated'] >= 0 and
@@ -175,15 +225,7 @@ def verify(folder, tree, meta):
             'media replay needs the original actions')
     if present:
         layer = check_mode(meta)
-        trimmed_meta = None
-        if 'trimmed_sha256' in layer:
-            trimmed_meta = dict(raw_bytes=layer['raw_bytes'], trimmed_sha256=layer['trimmed_sha256'])
-        with (folder/NAME).open('rb') as stream:
-            plan, info = _inspect_layer(stream, trimmed_meta=trimmed_meta)
-        if 'excluded_games' in layer:
-            for key in ('excluded_games', 'excluded_files', 'excluded_bytes'):
-                if key in layer:
-                    info[key] = layer[key]
+        plan, info = _inspect_layer(folder/NAME, trimmed='trimmed_sha256' in layer)
         if 'media' in layer:
             from core.pr13.media_actions import ALIAS
             loader = tree.resolve('bin/load-pack')
@@ -413,12 +455,5 @@ if __name__ == '__main__':
                       help='keep the full 4 GiB locked retail ext4 including the 3 /opt games')
     args = parser.parse_args()
     os.umask(0o077)
-    from shared import host_resources
-    with host_resources.reserve_space(args.out, SPACE_GIB):
-        if args.full:
-            info = retail_layer.pack(args.rootfs, args.out, PIN)
-            info['retail_sha256'] = PIN
-        else:
-            info = retail_layer.pack_trimmed(args.rootfs, args.out, PIN)
-            _layer_meta_path(args.out).write_text(json.dumps(info, indent=2, sort_keys=True) + '\n')
+    info = pack_layer(args.rootfs, args.out, full=args.full)
     print(json.dumps(info, indent=2, sort_keys=True))

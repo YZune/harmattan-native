@@ -4,7 +4,9 @@
 
 ## 减法式 OverlayFS RAM 根目录（`--pr13-overlay`）
 
-为了从逐项加法打包转向完整 PR1.3 减法基线，`pr13_layer.py` 现默认启用 `--trim-games`（如需保留含 3 个 `/opt` 游戏在内的完整 4 GiB 镜像，显式传入 `--full`）。剥离仅通过 `e2fsprogs`（`debugfs -w`、`e2fsck -f -y`、`resize2fs`、`e2image -ra`）直接在克隆的 ext4 上完成，不解包到 macOS APFS，从而完整保留其余原版元数据，并生成配套 `.json` 描述记录 `trimmed_sha256`、`raw_bytes`、`page_count` 与已剥离游戏目录。
+`pr13_layer.py` 默认在锁定原版 ext4 的私有克隆上移除[三款可选游戏的目录](../../core/pr13/exclusions.py)。用 `--full` 可保留完整的 4 GiB。裁剪时预留 9.25 GiB，其中 1.25 GiB 用于保留传输文件。请将生成的 `.z.json` 与裁剪文件放在一起。组装和验证分别用独立锁定的摘要核对解码内容。如结果不一致，请用 e2fsprogs 1.47.4 或加 `--full` 重建。
+
+**2027 年 1 月 1 日主机检查。** 原先的 `debugfs unlink` 会留下仍占用空间的游戏文件，自动修复时会把它们重新链接到 `lost+found`。现在用 `debugfs rm` 删除，缩容前及生成 `e2image -ra` 稀疏副本后均用 `e2fsck -f -n` 只读检查。两次构建的 345 页镜像逐字节相同，解码后 1,447,034,880 字节，传输 461,138,718 字节。对比原盘，仅移除这三个目录下及目录本身共 2,623 个路径。其余 49,262 个路径的类型和权限、UID、GID、大小、常规文件内容、符号链接目标及硬链接关系均一致。本次比对未测时间戳、扩展属性和设备启动。
 
 Rust 分页加载器（`retail_layer/lib.rs`）支持任意 `1..=1024` 个 4 MiB 页。启用 `--pr13-overlay`（需 `build_linux739.py --overlay` 导出的 `overlay.ko`，或通过 `--overlay-module PATH` 指定）后，`load-pack` 将只读 loop ext4 挂载到 `/run/pr13/lower`，将板级覆盖层 `/pr13-board`（含转换后的 D-Bus 策略、`aegis-exec`/`aegis-session` 垫片及由 `/etc/pr13.whiteouts` 生成的字符设备 `0/0` whiteout）作为上层只读 lowerdir，再叠挂有界 512 MiB 易失 tmpfs upperdir 到 `/run/pr13/merged`，校验被屏蔽路径返回 `ENOENT` 且 `defaults.list` 可读，并输出 `PR13 overlay=1 pages=... whiteouts=... merged=1 ...`。`up_child()` 中原版 `/sbin/init --verbose` 通过 `chroot` 进入 `/run/pr13/merged`。
 
@@ -61,7 +63,7 @@ python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/reta
 4. 仅在正常返回后用下面后两条命令复核自动专项和文件清单。人工模式不用 `--probe media`。普通配对回退使用原先的镜像和匹配配置。整层、绑定和测试数据随 RAM 会话结束消失，未向手机持久分区写入。
 
 ```sh
-python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/retail.z"
+python3.12 -B ports/fajita/pr13_layer.py --full --rootfs "$ROOTFS" --out "$PRIVATE/retail.z"
 python3.12 -B ports/fajita/verify.py "$RUN" --rootfs "$ROOTFS" --check-shader \
   --capture "$RUN/status" --require-hardware --probe media
 python3.12 -B ports/fajita/audit_pr13.py --rootfs "$ROOTFS" --measure-groups \
