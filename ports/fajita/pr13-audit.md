@@ -24,6 +24,10 @@ When comparing a core replay with the ordinary offline desktop from the same tre
 
 With `--baseline`, a previously projected route that becomes missing or unresolved appears in `summary.json` under `action_regressions` and fails the comparison. Images with `pr13_media=true` must pass all three media routes including original associations, clients, playlist extractor, libmagic data and relative link. Add `--require-media` to extend this to all images except the baseline, including the read-only experiment.
 
+**[Offline overlay builds 15 and 16](pr13-layer.md).** Both retained 67/67 application `.desktop` files and 125/125 session and 15/15 system bus `.service` declarations. All 108 default keys in `defaults.list` and 159 candidate keys in `mimeinfo.cache` kept their mappings. All 18 default targets and 34 candidate targets were present.
+
+Of the 18 default routes, 3 passed the static checks (`projected`). For 14 (`unresolved`), the retail session bus wildcard `own="*"` falls outside the checker's explicit ownership rules. The one `gap`, `showmessage`, retains the Telepathy declarations and lacks the older offline profile's narrow allowlist. The overlay explicitly denies `MessagingIf.sendSMS`. This inventory cannot establish runtime dispatch, UI behavior or message delivery. Both `--capture` rechecks failed. Their `observations` record individual findings only and do not grant acceptance.
+
 **Ordinary offline image after the first media batch.** Twelve targets passed the static checks. Six targets covering twelve keys remain. Group them by the evidence needed next.
 
 | Target | Keys | Findings beyond the missing entry and next check |
