@@ -65,7 +65,8 @@ class DbusSubtractiveTests(unittest.TestCase):
         self.assertNotIn(policy, before)
         self.assertEqual(set(after), {db.SYSTEM_CONF, db.SYSTEM_LOCAL, db.SESSION_CONF, db.SESSION_LOCAL, policy})
         self.assertEqual({p for p in after if after[p] != before.get(p)}, {db.SYSTEM_CONF, policy})
-        self.assertEqual(set(exclusions.DBUS_ADAPTATIONS), {db.SYSTEM_CONF, policy, db.OHM_POLICY})
+        self.assertEqual(set(exclusions.DBUS_ADAPTATIONS),
+                         {db.SYSTEM_CONF, policy, db.OHM_POLICY, db.NETWORK_MANAGER_POLICY})
         self.assertFalse(set(exclusions.DBUS_ADAPTATIONS) & set(exclusions.whiteout_paths()))
         self.assertEqual(after[db.SYSTEM_CONF], before[db.SYSTEM_CONF].replace(
             b'/usr/lib/dbus-1.0/dbus-daemon-launch-helper', b'/usr/bin/aegis-dbus-launch'))
@@ -157,6 +158,31 @@ class DbusSubtractiveTests(unittest.TestCase):
                 db.project_dbus_tree(retail | {ohm: retail[ohm].replace(callback, invalid)}, jobs=jobs)
         with self.assertRaisesRegex(ValueError, 'missing Unix owner'):
             db.project_dbus_tree(retail | {sensor: b'<busconfig/>'}, jobs=jobs)
+
+    def test_only_offline_icd2_handoff_moves_the_network_manager_name(self):
+        path = db.NETWORK_MANAGER_POLICY
+        key = 'etc/init/xsession/icd2.conf'
+        jobs = self.handoffs()
+        name = 'org.freedesktop.NetworkManager'
+        own = f'<allow own="{name}"/>'.encode()
+        source = (b'<busconfig><policy context="default"><allow send_destination="org.freedesktop.NetworkManager"/>'
+                  b'</policy><policy user="root">'+own+b'<allow own="other.name"/></policy>'
+                  b'<limit name="max_replies_per_connection">512</limit></busconfig>')
+        retail = {db.SYSTEM_CONF: SYSTEM_XML, db.SESSION_CONF: SESSION_XML, path: source}
+        before = db.project_dbus_tree(retail)
+        for command in (b'', b'exec /usr/sbin/icd2 -l2', b'# '+jobs[key], jobs[key]+b' -l2',
+                        b'exec /init /usr/sbin/bluetoothd'):
+            with self.subTest(command=command):
+                self.assertEqual(db.project_dbus_tree(retail, jobs=jobs | {key: command}), before)
+        projected = db.project_dbus_tree(retail, jobs=jobs)
+        actual = ET.fromstring(projected.pop(path))
+        self.assertEqual(projected, before)
+        self.assertEqual([r.attrib for r in actual.findall('policy[@user="user"]/*')], [dict(own=name)])
+        actual.remove(actual.find('policy[@user="user"]'))
+        self.assertEqual(ET.tostring(actual), ET.tostring(ET.fromstring(source.replace(own, b''))))
+        for invalid in (source.replace(own, b''), source.replace(own, own*2), source.replace(b'"root"', b'"user"')):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, 'Unix owner'):
+                db.project_dbus_tree(retail | {path: invalid}, jobs=jobs)
 
     def test_offline_bluez_keeps_only_adapter_enumeration(self):
         path = db.SYSTEM_D+'bluetooth.conf'

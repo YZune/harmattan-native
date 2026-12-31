@@ -376,6 +376,10 @@ DBUS_ADAPTATIONS: dict[str, Exclusion] = _entries((
      'OHM runs as user. The retail player needs the grant method on its first resource set, '
      'but only root can send that callback under the original rules.',
      'Remove the user grant when OHM can send the callback under its original identity.'),
+    ('etc/dbus-1/system.d/NetworkManager.conf', 'aegis-security',
+     'The retail ICD2 NetworkManager plugin runs in the isolated user process. '
+     'Only root could own org.freedesktop.NetworkManager under the original rule.',
+     'Restore the original owner when ICD2 no longer needs the offline user handoff.'),
 ))
 
 EXCLUDED_DBUS_SYSTEM_CONFS: dict[str, Exclusion] = _entries((

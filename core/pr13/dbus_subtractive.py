@@ -14,6 +14,7 @@ RETAIL_HELPER = '/usr/lib/dbus-1.0/dbus-daemon-launch-helper'
 SYSTEM_INFO_HELPER = '/usr/bin/aegis-dbus-launch'
 SYSTEM_INFO_POLICY = SYSTEM_D+'sysinfod.conf'
 OHM_POLICY = SYSTEM_D+'ohm.conf'
+NETWORK_MANAGER_POLICY = SYSTEM_D+'NetworkManager.conf'
 RESOURCE_CLIENT = 'org.maemo.resource.client'
 
 # The retail system jobs for CSD, MCE, NPED, SSC and timed exec directly
@@ -45,6 +46,7 @@ USER_HANDOFFS = {
     'sensord': '/usr/sbin/sensord',
     'ohmd': '/usr/sbin/ohmd',
     'xsession/bluetoothd': '/usr/sbin/bluetoothd',
+    'xsession/icd2': '/usr/sbin/icd2',
 }
 OWNER_JOBS = {
     'csd-base::csd-base': 'csd', 'mce::mce': 'mce',
@@ -55,6 +57,9 @@ UNIX_OWNERS = {
     OHM_POLICY: ('ohmd', ('org.freedesktop.ohm', 'org.maemo.resource.manager',
                           'com.nokia.NonGraphicFeedback1')),
     SYSTEM_D+'bluetooth.conf': ('xsession/bluetoothd', ('org.bluez',)),
+    # libicd_network_nm.so requests this fourth name in the ICD2 process.
+    # The other three names already use the original icd2.conf defaults.
+    NETWORK_MANAGER_POLICY: ('xsession/icd2', ('org.freedesktop.NetworkManager',)),
 }
 BATTERY = SYSTEM_D+'hald-addon-bme.conf'
 BME = 'com.nokia.bme'

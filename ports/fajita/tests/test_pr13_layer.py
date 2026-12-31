@@ -628,6 +628,15 @@ class Overlay(unittest.TestCase):
         self.assertEqual(sha(json.dumps(policy.manifest(), sort_keys=True).encode()), board.POLICY_SHA256)
         self.assertEqual(sum(p.startswith('etc/dbus-1/') for p in files), board.DBUS_TRANSLATED+4)
         self.assertIn(board.dbus_subtractive.SYSTEM_INFO_POLICY, files)
+        import connectivity
+        nm = ET.fromstring(files[board.dbus_subtractive.NETWORK_MANAGER_POLICY])
+        self.assertEqual([p.attrib for p in nm if p.find('allow[@own]') is not None], [{'user': 'user'}])
+        self.assertEqual([r.attrib for r in nm.findall('policy[@user="user"]/*')],
+                         [{'own': connectivity.SERVICES[-1]}])
+        self.assertNotIn('etc/dbus-1/system.d/icd2.conf', files)
+        icd = ET.fromstring(retail.read('cat "/etc/dbus-1/system.d/icd2.conf"'))
+        self.assertEqual({r.get('own') for r in icd.findall('policy[@context="default"]/allow[@own]')},
+                         set(connectivity.SERVICES[:-1]))
         ohm = ET.fromstring(files[board.dbus_subtractive.OHM_POLICY])
         grants = ohm.findall('policy[@user="user"]/allow[@send_interface]')
         self.assertEqual([r.attrib for r in grants], [

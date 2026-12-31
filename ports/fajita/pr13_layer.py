@@ -36,8 +36,8 @@ BOARD_EVENTS = dict(session='fajita-session-requested', mode='fajita-mode-ready'
                     desktop='fajita-desktop-ready')
 # A paired check may only have the private image. Pin paths, modes and
 # contents of the deterministic output, including unchanged parent directories.
-POLICY_SHA256 = 'ddf8897a2d9ff3b45098021748c007e5986c0ac3c68f4bc09f377314ca44a63b'
-DBUS_TRANSLATED = 42
+POLICY_SHA256 = '72b6da2ea5b31806d9f48dfb492534a5547d6cf5394927f38391df03b8448d27'
+DBUS_TRANSLATED = 43
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
 
@@ -146,6 +146,9 @@ def _policy_files(retail):
     _system_info_inputs(retail)
     _touchsense_input(retail)
     bus = dbus_subtractive.project_dbus_tree(_read_dbus_tree(retail), jobs=jobs, system_info=True)
+    require(dbus_subtractive.NETWORK_MANAGER_POLICY in bus and
+            dbus_subtractive.NETWORK_MANAGER_POLICY in exclusions.DBUS_ADAPTATIONS,
+            'missing offline ICD2 NetworkManager owner handoff')
     # Keep retail plugin discovery and every other plugin's defaults.
     scripts = {CSD_SCRIPT: upstart.csd_script(files[CSD_SCRIPT]), CSD_GPRS: _offline_gprs(retail)}
     return jobs | accounts | bus | scripts | _offline_mce(retail)
