@@ -23,8 +23,8 @@ from tools.host import host_work, retail_layer as layer
 from core.pr13 import media_actions as media
 
 
-def example():
-    data = b'a' * layer.PAGE + layer.ZERO
+def example(fill=b'a'):
+    data = fill * layer.PAGE + layer.ZERO
     wire = zlib.compress(data[:layer.PAGE])
     return data, struct.pack('<I', len(wire)) + wire + bytes(4), hashlib.sha256(data).hexdigest()
 
@@ -142,6 +142,46 @@ class Pages(unittest.TestCase):
             with self.assertRaises(ValueError):
                 board.stage(source, failed, Tree())
             self.assertEqual(list(failed.iterdir()), [])
+
+    def test_legacy_trim_is_for_existing_images_only(self):
+        def fixture(fill, excluded):
+            raw, wire, digest = example(fill)
+            lock = dict(trimmed_sha256=digest, raw_bytes=len(raw), excluded_files=excluded, excluded_bytes=27)
+            plan, info = layer.inspect(io.BytesIO(wire), board.PIN, size=len(raw), expected_raw_sha256=digest)
+            info.update(lock, excluded_games=sorted(board.GAME_DIRS))
+            tree = Tree()
+            tree.file('bin/load-pack', b'/etc/pr13.pages')
+            tree.file(board.PLAN, plan, 0o400)
+            return lock, wire, info, tree
+
+        current, wire, info, tree = fixture(b'a', 3)
+        legacy, old_wire, old_info, old_tree = fixture(b'b', 4)
+        with host_work.session() as tmp, patch.multiple(board, TRIMMED=current, LEGACY_TRIMMED=legacy):
+            source = tmp/board.NAME
+            target = tmp/'new'
+            target.mkdir()
+            for data, manifest, archive, other in ((wire, info, tree, legacy),
+                                                   (old_wire, old_info, old_tree, current)):
+                source.write_bytes(data)
+                value = meta(data) | dict(pr13_layer=manifest)
+                self.assertIs(board.check_mode(value), manifest)
+                board.verify(tmp, archive, value)
+                with self.assertRaises(ValueError):
+                    mixed = manifest | dict(excluded_files=other['excluded_files'])
+                    board.check_mode(value | dict(pr13_layer=mixed))
+                # The other complete identity still cannot authenticate this transport and page table.
+                with self.assertRaisesRegex(ValueError, 'wrong retail layer identity'):
+                    board.verify(tmp, archive, value | dict(pr13_layer=manifest | other))
+            source.write_bytes(old_wire)
+            for descriptor, reason in ((old_info, 'trim identity'), (info, 'wrong retail layer identity')):
+                board._layer_meta_path(source).write_text(json.dumps(descriptor))
+                with self.assertRaisesRegex(ValueError, reason):
+                    board.stage(source, target, Tree())
+            with patch.object(board.host_resources, 'reserve_space'), \
+                    patch.object(layer, 'pack_trimmed', return_value=old_info), \
+                    self.assertRaisesRegex(ValueError, 'trim identity'):
+                board.pack_layer(source, target/board.NAME, full=False)
+            self.assertEqual(list(target.iterdir()), [])
 
     def test_untrusted_length_data_and_extra_stream(self):
         raw, wire, digest = example()
@@ -804,7 +844,7 @@ class Overlay(unittest.TestCase):
             (root/'opt/link').symlink_to('keep')
             os.link(root/'opt/keep', root/'opt/other')
             ext4 = tmp/'retail.ext4'
-            subprocess.run([mke2fs, '-q', '-t', 'ext4', '-b', '4096', '-d', str(root),
+            subprocess.run([mke2fs, '-q', '-t', 'ext4', '-b', '4096', '-I', '256', '-d', str(root),
                             str(ext4), '16M'], check=True)
             pin = layer.file_sha(ext4)
             out = tmp/'trimmed.z'
@@ -862,6 +902,127 @@ class Overlay(unittest.TestCase):
                     board.pack_layer(ext4, rejected, full=False)
                 self.assertFalse(rejected.exists())
                 self.assertFalse(board._layer_meta_path(rejected).exists())
+
+
+class Ext4Times(unittest.TestCase):
+    # Include the high seconds bit, all epoch bits and the last valid
+    # nanosecond. Compare raw stat words, independent of host time_t.
+    fields = (('atime', 0x12345678, 0x22), ('mtime', 0x80000001, 0xee6b27ff),
+              ('ctime', 0xada00000, 0x1000001), ('crtime', 0x5f000000, 0x13))
+    kept = ('/', '/opt', '/opt/shared', '/alias')
+
+    def setUp(self):
+        try:
+            self.mk = layer.find_e2fsprogs_tool('mke2fs')
+            self.debug = layer.find_e2fsprogs_tool('debugfs')
+        except ValueError:
+            self.skipTest('e2fsprogs not installed')
+        self.folder = self.enterContext(host_work.session())
+        self.source = self.folder/'input.ext4'
+        self.target = self.folder/'output.z'
+
+    def edit(self, image, commands):
+        result = subprocess.run([self.debug, '-w', '-f', '-', image], cwd=self.folder,
+                                input='\n'.join(commands)+'\n', text=True, capture_output=True, check=True)
+        self.assertRegex(result.stderr, r'^debugfs [0-9][^\n]*\n$')
+
+    def words(self, path):
+        inode = '/opt/shared' if path in ('/copy one', '/opt/game/shared') else path
+        i = self.kept.index(inode)
+        return [(name, seconds+i, extra-4*i) for name, seconds, extra in self.fields]
+
+    def set_times(self, commands, path):
+        for name, seconds, extra in self.words(path):
+            commands += [f'sif "{path}" {name} {seconds:#x}', f'sif "{path}" {name}_extra {extra:#x}']
+
+    def create(self, size=256):
+        # Small block groups force resize2fs to relocate retained inodes
+        # after the files filling groups 0 and 1 have been removed.
+        subprocess.run([self.mk, '-q', '-F', '-t', 'ext4', '-b', '4096', '-I', str(size),
+                        '-g', '1024', '-N', '384', self.source, '24M'], capture_output=True, check=True)
+        (self.folder/'empty').touch()
+        (self.folder/'data').write_bytes(b'kept\n')
+        commands = ['mkdir /opt', 'mkdir /opt/game',
+                    *(f'write empty /opt/game/{i}' for i in range(132)),
+                    'write data /opt/shared', 'ln /opt/shared "/copy one"',
+                    'ln /opt/shared /opt/game/shared', 'sif /opt/shared links_count 3',
+                    'symlink /alias /opt/shared']
+        if size == 256:
+            for path in self.kept:
+                self.set_times(commands, path)
+        self.edit(self.source, commands)
+
+    def stat(self, image, path, links=None):
+        raw = subprocess.check_output([self.debug, '-R', f'stat "{path}"', image],
+                                      text=True, stderr=subprocess.PIPE)
+        for name, seconds, extra in self.words(path):
+            self.assertRegex(raw, rf'(?m)^ *{name}: 0x{seconds:08x}:{extra:08x} -- ', path)
+        if links:
+            self.assertIn(f'\nLinks: {links} ', raw)
+        return int(raw.split()[1])
+
+    def test_raw_words_follow_the_path_after_inode_relocation(self):
+        self.create()
+        pin = layer.file_sha(self.source)
+        before = self.stat(self.source, '/opt/shared', 3)
+        self.assertEqual(before, self.stat(self.source, '/copy one', 3))
+        self.assertEqual(before, self.stat(self.source, '/opt/game/shared', 3))
+        info = layer.pack_trimmed(self.source, self.target, pin, exclude=('opt/game',))
+        image = self.folder/'decoded.ext4'
+        with self.target.open('rb') as stream, image.open('xb') as disk:
+            for _ in range(info['page_count']):
+                size, = layer.LENGTH.unpack(stream.read(layer.LENGTH.size))
+                disk.write(zlib.decompress(stream.read(size)) if size else layer.ZERO)
+        self.assertEqual(layer.file_sha(self.source), pin)
+        self.assertEqual(layer.file_sha(image), info['trimmed_sha256'])
+        self.assertEqual(self.stat(image, '/'), 2)
+        self.stat(image, '/opt')
+        self.stat(image, '/alias')
+        after = self.stat(image, '/opt/shared', 2)
+        self.assertNotEqual(before, after)
+        self.assertEqual(after, self.stat(image, '/copy one', 2))
+
+    def reject(self, reason='invalid or incomplete ext4 inode timestamps'):
+        pin = layer.file_sha(self.source)
+        with self.assertRaisesRegex(ValueError, reason):
+            layer.pack_trimmed(self.source, self.target, pin, exclude=('opt/game',))
+        self.assertFalse(self.target.exists())
+        self.assertEqual(layer.file_sha(self.source), pin)
+
+    def test_reject_missing_extra_words(self):
+        self.create(128)
+        self.reject()
+
+    def test_reject_impossible_nanoseconds(self):
+        self.create()
+        self.edit(self.source, ['sif /opt/shared mtime_extra 0xee6b2803'])
+        self.reject()
+
+    def reject_after_cleanup(self, change):
+        self.create()
+        run = layer._e2fs
+
+        def drift(tool, *args, **kwargs):
+            result = run(tool, *args, **kwargs)
+            if Path(tool).name == 'e2image':
+                change(args[-1])
+            return result
+
+        with patch.object(layer, '_e2fs', drift):
+            self.reject('changed ext4 inode metadata or timestamps')
+
+    def test_reject_subsecond_drift_in_cleaned_output(self):
+        # Change only one nanosecond, leaving the epoch unchanged.
+        self.reject_after_cleanup(lambda image: self.edit(image, ['sif / mtime_extra 0xee6b27fb']))
+
+    def test_reject_independent_copy_with_identical_timestamps(self):
+        def split(image):
+            commands = ['unlink "/copy one"', 'sif /opt/shared links_count 1', 'write data "/copy one"']
+            for path in ('/', '/opt/shared', '/copy one'):
+                self.set_times(commands, path)
+            self.edit(image, commands)
+            self.assertNotEqual(self.stat(image, '/opt/shared', 1), self.stat(image, '/copy one', 1))
+        self.reject_after_cleanup(split)
 
 
 if __name__ == '__main__':

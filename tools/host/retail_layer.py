@@ -1,5 +1,6 @@
 """Bounded, independently authenticated pages of a byte-exact, sparse PR1.3 image."""
 from hashlib import sha256
+from itertools import batched
 import os
 from pathlib import Path
 import re
@@ -147,6 +148,78 @@ def _walk_ext4_subtree(debugfs: str, image: Path, rel: str):
     return files, dirs, file_bytes
 
 
+def _inode_queries(debugfs, image, command, inodes):
+    """Batch read-only queries by number. No retail names enter the command stream."""
+    for group in batched(inodes, 512):
+        queries = [f'{command} <{ino}>' for ino in group]
+        output = _debugfs(debugfs, '-f', '-', image, commands='\n'.join(queries)+'\n')
+        replies = re.split(r'^debugfs: (.+)\n', output, flags=re.M)
+        require(not replies[0].strip() and replies[1::2] == queries, 'unexpected debugfs inode replies')
+        yield from zip(group, replies[2::2], strict=True)
+
+
+def _inode_timestamps(debugfs, image, exclude=()):
+    """Key each inode by all retained names and their directory entry metadata."""
+    directories = {2: ''}
+    visited = {2}
+    excluded = set()
+    paths = set()
+    entries = {}
+    while directories:
+        current, directories = directories, {}
+        for parent, listing in _inode_queries(debugfs, image, 'ls -p', current):
+            rows = listing.strip().splitlines()
+            require(rows and rows[0].startswith(f'/{parent}/') and rows[0].endswith('/.//'),
+                    'missing ext4 directory inode')
+            for row in rows:
+                fields = row.split('/')
+                require(len(fields) == 8 and fields[0] == fields[-1] == '', 'invalid ext4 inode entry')
+                _, number, mode, uid, gid, name, size, _ = fields
+                if number == '0' or name == '..' or (name == '.' and parent != 2):
+                    continue
+                ino = int(number)
+                path = '' if name == '.' else current[parent]+name
+                require(ino > 0 and name and path not in paths, 'invalid or duplicate ext4 inode path')
+                paths.add(path)
+                if name != '.' and stat.S_ISDIR(int(mode, 8)):
+                    require(ino not in visited, 'repeated ext4 directory inode')
+                    visited.add(ino)
+                    if path in exclude:
+                        excluded.add(path)
+                        continue
+                    directories[ino] = path+'/'
+                entries.setdefault(ino, []).append((path, mode, uid, gid, size))
+    require(excluded == set(exclude), 'missing excluded ext4 directory')
+    result = {}
+    for ino, record in _inode_queries(debugfs, image, 'stat', entries):
+        # Keep the raw seconds and extra word. The latter carries two
+        # epoch bits and 30 nanosecond bits. Ignore formatted local times.
+        stamps = re.findall(r'^ *(atime|mtime|ctime|crtime): (0x[0-9a-fA-F]{8}):([0-9a-fA-F]{8}) -- ',
+                            record, re.M)
+        require(record.startswith(f'Inode: {ino} ') and len(stamps) == 4 and
+                len({key for key, _, _ in stamps}) == 4 and
+                all(int(extra, 16) >> 2 < 1_000_000_000 for _, _, extra in stamps),
+                'invalid or incomplete ext4 inode timestamps, use --full')
+        result[tuple(sorted(entries[ino]))] = ino, {key: (low, extra) for key, low, extra in stamps}
+    return result
+
+
+def _restore_timestamps(debugfs, image, original):
+    # resize2fs -M can renumber inodes and rewrite ctime and mtime, even
+    # for directories that kept their numbers. Update the private clone
+    # only after every path and hard-link group maps one-to-one.
+    resized = _inode_timestamps(debugfs, image)
+    require(resized.keys() == original.keys(), 'changed ext4 inode paths, metadata or hard links')
+    commands = []
+    for group, (ino, current) in resized.items():
+        for field, (low, extra) in original[group][1].items():
+            if current[field] != (low, extra):
+                commands.append(f'set_inode_field <{ino}> {field}_lo {low}\n')
+                commands.append(f'set_inode_field <{ino}> {field}_extra 0x{extra}\n')
+    if commands:
+        _debugfs(debugfs, '-w', '-f', '-', image, commands=''.join(commands))
+
+
 def _clone_file(source: Path, dest: Path):
     """Copy a large ext4 image into managed scratch (clonefile on macOS when available)."""
     try:
@@ -184,8 +257,8 @@ def pack_trimmed(
 ) -> dict:
     """Prune optional directories directly on a cloned ext4, shrink, zero free blocks, and pack.
 
-    Manipulates ext4 exclusively through e2fsprogs so all remaining original files,
-    inodes, ownership, modes, symlinks, hardlinks, timestamps, and xattrs stay intact.
+    Use e2fsprogs on a private clone. Preserve the retained hard-link groups
+    and timestamps across inode renumbering.
     """
     require(not target.exists(), f'refusing to overwrite existing layer {target}')
     require(headroom_pages >= 0, 'headroom_pages must be non-negative')
@@ -217,6 +290,7 @@ def pack_trimmed(
             commands.extend(f'rm "{path}"\n' for path in files)
             commands.extend(f'rmdir "{path}"\n' for path in dirs)
 
+        original = _inode_timestamps(debugfs, cloned, exclude)
         _debugfs(debugfs, '-w', '-f', '-', cloned, commands=''.join(commands))
         _e2fs(e2fsck, '-f', '-n', cloned)
         _e2fs(resize2fs, '-M', cloned)
@@ -231,9 +305,14 @@ def pack_trimmed(
 
         _e2fs(resize2fs, cloned, str(aligned_blocks))
         require(_block_count(dumpe2fs, cloned) == aligned_blocks, 'wrong aligned ext4 length')
+        _restore_timestamps(debugfs, cloned, original)
         _e2fs(e2image, '-ra', cloned, cleaned)
         require(cleaned.stat().st_size == aligned_bytes, 'wrong cleaned ext4 length')
         _e2fs(e2fsck, '-f', '-n', cleaned)
+        final = _inode_timestamps(debugfs, cleaned)
+        require(final.keys() == original.keys() and
+                all(final[group][1] == stamps for group, (_, stamps) in original.items()),
+                'changed ext4 inode metadata or timestamps, use --full')
 
         trimmed_digest = file_sha(cleaned)
         info = _pack_stream(cleaned, target, trimmed_digest, aligned_bytes)
