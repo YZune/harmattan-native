@@ -18,6 +18,7 @@ import audit_pr13 as audit
 from image import Tree, sha
 import media_pack
 import pr13_layer as board
+import wcn_station
 from tools.host import host_work, retail_layer as layer
 from core.pr13 import media_actions as media
 
@@ -506,6 +507,136 @@ class Projection(unittest.TestCase):
 
 
 class Overlay(unittest.TestCase):
+    def mce_fixture(self):
+        keys = (b'Master', b'Cellular', b'WLAN', b'Bluetooth', b'NFC', b'FMTX')
+        raw = b''.join(key+b'RadioState=true\n' for key in keys)
+        self.enterContext(patch.dict(wcn_station.PINS, {wcn_station.RADIOS: ('/fixture', sha(raw))}))
+        expected = b'MasterRadioState=true\n'+b''.join(key+b'RadioState=false\n' for key in keys[1:])
+        return raw, expected
+
+    def test_mce_uses_identical_offline_defaults_and_has_no_initial_state(self):
+        raw, expected = self.mce_fixture()
+        config = wcn_station.RADIOS
+        entries = {'/'+config: (1, 0o100644, len(raw)), '/var/lib/mce': (2, 0o40755, 0)}
+        contents = {}
+        retail = SimpleNamespace(lookup=entries.get, read=lambda _: raw.decode(), listing=lambda _: contents)
+        self.assertEqual(board._offline_mce(retail), {config: expected})
+        for path in entries:
+            with self.subTest(path=path), patch.dict(entries, {path: (1, 0o120777, 4)}), self.assertRaises(ValueError):
+                board._offline_mce(retail)
+        with patch.dict(contents, {'other': (3, 0o100600, 0)}), self.assertRaises(ValueError):
+            board._offline_mce(retail)
+        retail.read = lambda _: raw.decode()+'\n'
+        with self.assertRaisesRegex(ValueError, 'MCE defaults'):
+            board._offline_mce(retail)
+        t = Tree()
+        t.file(wcn_station.ORIGINAL, raw)
+        prefixes = ('', board.BOARD_DIR+'/')
+        for prefix in prefixes:
+            t.file(prefix+config, expected)
+        board._check_offline_mce(t)
+        for prefix in prefixes:
+            with self.subTest(prefix=prefix), patch.dict(t.rows), self.assertRaisesRegex(ValueError, 'MCE defaults'):
+                del t.rows[prefix+config]
+                t.file(prefix+config, raw)
+                board._check_offline_mce(t)
+            for state in ('online', 'offline'):
+                with patch.dict(t.rows), self.assertRaisesRegex(ValueError, 'preloaded MCE state'):
+                    t.file(prefix+'var/lib/mce/radio_states.'+state, b'1')
+                    board._check_offline_mce(t)
+
+    def test_only_locked_offline_gprs_defaults_can_change(self):
+        with self.assertRaisesRegex(ValueError, 'offline RAM'):
+            board.stage_overlay(None, None, Tree(), None, overlay_module=None, offline=False)
+        path = '/etc/default/csd-gprs'
+        original = b'# ENABLE=1\nENABLE=1\n#ARGS=""\n'
+        entries = {path: (1, 0o100644, len(original))}
+        retail = SimpleNamespace(lookup=entries.get, read=lambda _: original.decode())
+        with self.assertRaisesRegex(ValueError, 'changed retail CSD GPRS'):
+            board._offline_gprs(retail)
+        with patch.object(board, 'CSD_GPRS_SHA256', sha(original)):
+            self.assertEqual(board._offline_gprs(retail), b'# ENABLE=1\nENABLE=0\n#ARGS=""\n')
+            for key in (path, '/usr/lib/csd/variant-settings/csd-gprs'):
+                with self.subTest(key=key), patch.dict(entries, {key: (2, 0o120777, 4)}), self.assertRaises(ValueError):
+                    board._offline_gprs(retail)
+            with patch.dict(board.exclusions.SCRIPT_ADAPTATIONS, clear=True), self.assertRaises(ValueError):
+                board._offline_gprs(retail)
+        duplicate = original+b'ENABLE=1\n'
+        retail.read = lambda _: duplicate.decode()
+        with patch.object(board, 'CSD_GPRS_SHA256', sha(duplicate)), self.assertRaises(ValueError):
+            board._offline_gprs(retail)
+
+    def test_touchsense_requires_the_existing_retail_link_and_parameter(self):
+        import feedback
+        link = '/'+feedback.PARAM
+        target = feedback.PINS[feedback.LINKS[feedback.PARAM]]
+        path, size = target['source'], target['size']
+        entries = {link: (1, 0o120777, len(Path(path).name)), path: (2, 0o100644, size)}
+        retail = SimpleNamespace(fs=Path('fixture'), lookup=entries.get, resolve=lambda _: (path, 2, size))
+        with patch('core.pr13.retail.read_originals', return_value=[target['sha256']]) as originals:
+            board._touchsense_input(retail)
+            originals.assert_called_once_with(retail.fs, [(2, size)], hashes=True)
+            for item, bad in ((link, None), (link, entries[path]), (path, entries[link]), (path, None)):
+                with self.subTest(item=item, bad=bad), patch.dict(entries, {item: bad}), self.assertRaises(ValueError):
+                    board._touchsense_input(retail)
+            with patch.object(retail, 'resolve', return_value=(path, 3, size)), self.assertRaises(ValueError):
+                board._touchsense_input(retail)
+            originals.return_value = ['0'*64]
+            with self.assertRaisesRegex(ValueError, 'changed retail TouchSense'):
+                board._touchsense_input(retail)
+
+    def test_systeminfo_requires_the_locked_declaration_program_and_fallback(self):
+        import desktop
+        db = board.dbus_subtractive
+        executable = '/'+desktop.SYSINFO
+        declaration = ('[D-BUS Service]\nName='+desktop.INFO_BUS+'\nExec='+executable+'\nUser=root\n').encode()
+        entries = {desktop.INFO_SOURCE: (1, 0o100644, len(declaration)),
+                   executable: (2, 0o100755, 123), db.RETAIL_HELPER: (3, 0o100755, 456)}
+        retail = SimpleNamespace(lookup=entries.get, fs=Path('fixture'), read=lambda _: declaration.decode())
+        hashes = [desktop.PINS[desktop.SYSINFO], board.HELPER_SHA256]
+        with patch('core.pr13.retail.read_originals', return_value=hashes) as originals:
+            board._system_info_inputs(retail)
+            originals.assert_called_once_with(retail.fs, [(executable, 123), (db.RETAIL_HELPER, 456)], hashes=True)
+            for path in (*entries, db.SYSTEM_INFO_HELPER):
+                with self.subTest(path=path), patch.dict(entries, {path: (1, 0o120777, 1)}), self.assertRaises(ValueError):
+                    board._system_info_inputs(retail)
+            for index in range(2):
+                originals.return_value = hashes.copy()
+                originals.return_value[index] = '0'*64
+                with self.subTest(index=index), self.assertRaisesRegex(ValueError, 'changed retail SystemInfo'):
+                    board._system_info_inputs(retail)
+            for key in (b'Name=', b'Exec=', b'User='):
+                bad = declaration.replace(key, key+b'other')
+                retail.read = lambda _: bad.decode()
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'original SystemInfo declaration'):
+                    board._system_info_inputs(retail)
+
+    @unittest.skipUnless(os.environ.get('HARMATTAN_TEST_ROOTFS'), 'needs the locked retail ext4')
+    def test_policy_lock_keeps_both_original_programs_and_activation_declarations(self):
+        from core.pr13.retail import Retail
+        retail = Retail(Path(os.environ['HARMATTAN_TEST_ROOTFS']), board.PIN)
+        files = board._policy_files(retail)
+        policy = Tree()
+        for path, data in files.items():
+            self.assertTrue(path.startswith('etc/') or path == board.CSD_SCRIPT)
+            policy.file(path, data, 0o755 if path == board.CSD_SCRIPT else 0o644)
+        self.assertEqual(sha(json.dumps(policy.manifest(), sort_keys=True).encode()), board.POLICY_SHA256)
+        self.assertEqual(sum(p.startswith('etc/dbus-1/') for p in files), board.DBUS_TRANSLATED+4)
+        self.assertIn(board.dbus_subtractive.SYSTEM_INFO_POLICY, files)
+        self.assertFalse(any(p.startswith('etc/immvibed/') for p in files))
+        self.assertNotIn('etc/dbus-1/system.d/ngfd.conf', files)
+        self.assertEqual({p for p in files if p.startswith(('etc/default/', 'usr/lib/csd/'))},
+                         {board.CSD_SCRIPT, 'etc/default/csd-gprs'})
+        original = retail.read('cat "/etc/default/csd-gprs"').encode()
+        self.assertEqual(files[board.CSD_GPRS], original.replace(b'\nENABLE=1\n', b'\nENABLE=0\n'))
+        self.assertEqual(sum(a != b for a, b in zip(original, files[board.CSD_GPRS], strict=True)), 1)
+        self.assertIn(b'for PLUGIN in $PLUGINDIR/libcsd-*.so ', files[board.CSD_SCRIPT])
+        self.assertIn(b'. "${DEFAULTS}-${PLUGIN}"', files[board.CSD_SCRIPT])
+        defaults = files[wcn_station.RADIOS]
+        self.assertIn(b'MasterRadioState=true\n', defaults)
+        self.assertEqual(defaults.count(b'=true'), 1)
+        self.assertEqual(defaults.count(b'=false'), 5)
+
     def test_overlay_metadata_and_receipt(self):
         raw, wire, digest = example()
         with tempfile.TemporaryDirectory() as tmp:

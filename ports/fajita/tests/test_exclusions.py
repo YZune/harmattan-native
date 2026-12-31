@@ -14,6 +14,13 @@ from tools.host.checks import sha
 
 
 class ExclusionsTests(unittest.TestCase):
+    def test_gprs_default_switch_keeps_the_plugin_job_and_bus_policy_visible(self):
+        path = 'etc/default/csd-gprs'
+        self.assertEqual(exclusions.SCRIPT_ADAPTATIONS[path].category, 'hardware-incompatible')
+        self.assertEqual({p for p in exclusions.SCRIPT_ADAPTATIONS if p.startswith('etc/default/csd-')}, {path})
+        self.assertTrue({path, 'usr/lib/csd/plugins/libcsd-gprs.so', 'etc/init/csd.conf',
+                         'etc/dbus-1/system.d/aegis.csd-gprs.conf'}.isdisjoint(exclusions.whiteout_paths()))
+
     def test_all_excluded_jobs_belong_to_retail_inventory(self):
         retail_jobs = set(audit.review_queues())
         self.assertEqual(len(retail_jobs), 147)
@@ -42,6 +49,7 @@ class ExclusionsTests(unittest.TestCase):
             *exclusions.MASKED_PATHS.values(),
             *exclusions.UPSTART_ADAPTATIONS.values(),
             *exclusions.SCRIPT_ADAPTATIONS.values(),
+            *exclusions.MCE_ADAPTATIONS.values(),
             *exclusions.DBUS_ADAPTATIONS.values(),
         )
         for item in all_entries:

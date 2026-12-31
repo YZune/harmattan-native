@@ -287,6 +287,18 @@ SCRIPT_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('usr/lib/csd/csd.sh', 'radio-policy',
      'Remove N9 cmt-reset on a stale PID and the OOM write already owned by Upstart.',
      'Revisit only with an approved modem recovery path and a single OOM policy owner.'),
+    ('etc/default/csd-gprs', 'hardware-incompatible',
+     'The offline 6T kernel lacks AF_PHONET. GPRS initialization can unregister a null D-Bus path on failure.',
+     'Restore ENABLE=1 when GPRS can initialize or defer its channel safely in the isolated offline session.'),
+))
+
+MCE_ADAPTATIONS: dict[str, Exclusion] = _entries((
+    ('etc/mce/mce-radio-states.ini', 'radio-policy',
+     'The N9 enables cellular and WLAN by default. Use the 6T offline master-only defaults in the merged root.',
+     'Remove when retail defaults leave all individual radios off in the isolated session.'),
+    ('var/lib/mce', 'board-superseded-early',
+     'The original MCE plugin discards defaults if the session user cannot save them in the empty RAM directory.',
+     'Remove when the retail MCE identity can save its own settings in the isolated RAM root.'),
 ))
 
 # These declarations remain visible and supervised by retail init. Register

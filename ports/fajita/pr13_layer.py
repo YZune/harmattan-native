@@ -9,7 +9,7 @@ import shutil
 
 from image import require, sha
 import linux739
-from core.pr13 import dbus_subtractive, exclusions
+from core.pr13 import dbus_subtractive, exclusions, identities, overlay_jobs
 from tools.host import host_resources, host_work, retail_layer
 
 NAME = 'retail.z'
@@ -28,6 +28,19 @@ TRIMMED = dict(trimmed_sha256='a4b3a792802849124926418adbb1b2ac0a5dcedab9ed7d738
 SESSION_SHIM = b'#!/bin/sh\nexit 0\n'
 
 
+CSD_SCRIPT = 'usr/lib/csd/csd.sh'
+CSD_GPRS = 'etc/default/csd-gprs'
+CSD_GPRS_SHA256 = '4aff01f5a75779aeac0b49cacef29fb2b22fe96812bfb905e400b8a708ebdc91'
+BOARD_EVENTS = dict(session='fajita-session-requested', mode='fajita-mode-ready',
+                    sensors='fajita-sensors-ready', panel='fajita-x-ready',
+                    desktop='fajita-desktop-ready')
+# A paired check may only have the private image. Pin paths, modes and
+# contents of the deterministic output, including unchanged parent directories.
+POLICY_SHA256 = 'a2432328239c43d9aeb83470ad2640b7cf376155275334bdc9ad48a68c639735'
+DBUS_TRANSLATED = 42
+HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
+
+
 def _read_dbus_tree(retail) -> dict[str, bytes]:
     """Read all original retail D-Bus policies directly from the locked ext4."""
     files: dict[str, bytes] = {}
@@ -40,6 +53,102 @@ def _read_dbus_tree(retail) -> dict[str, bytes]:
                 rel = directory + name
                 files[rel] = retail.read(f'cat "/{rel}"').encode('utf-8')
     return files
+
+
+def _system_info_inputs(retail):
+    """The dispatcher must see the unmodified declaration and both original executables."""
+    import desktop
+    from core.pr13.retail import read_originals
+    require(retail.lookup(dbus_subtractive.SYSTEM_INFO_HELPER) is None,
+            'SystemInfo adapter would hide a retail file')
+    service = retail.lookup(desktop.INFO_SOURCE)
+    require(service and service[1] == 0o100644, 'missing original SystemInfo declaration')
+    declaration = retail.read(f'cat "{desktop.INFO_SOURCE}"').encode()
+    require(sha(declaration) == desktop.INFO_DIGEST and declaration.splitlines() ==
+            [b'[D-BUS Service]', ('Name='+desktop.INFO_BUS).encode(), ('Exec=/'+desktop.SYSINFO).encode(),
+             b'User=root'], 'unexpected original SystemInfo declaration')
+    programs = {'/'+desktop.SYSINFO: desktop.PINS[desktop.SYSINFO], dbus_subtractive.RETAIL_HELPER: HELPER_SHA256}
+    requests = []
+    for path in programs:
+        entry = retail.lookup(path)
+        require(entry and entry[1] == 0o100755, 'missing original SystemInfo executable '+path)
+        requests.append((path, entry[2]))
+    require(read_originals(retail.fs, requests, hashes=True) == list(programs.values()),
+            'changed retail SystemInfo service or launch helper')
+
+
+def _touchsense_input(retail):
+    """Verify the original parameter link used when no product key is available."""
+    import feedback
+    from core.pr13.retail import read_originals
+    link = '/'+feedback.PARAM
+    target = feedback.PINS[feedback.LINKS[feedback.PARAM]]
+    original = retail.lookup(link)
+    parameter = retail.lookup(target['source'])
+    require(original and original[1:] == (0o120777, len(Path(target['source']).name)) and
+            parameter and parameter[1:] == (0o100644, target['size']) and
+            retail.resolve(link) == (target['source'], parameter[0], target['size']),
+            'unexpected retail TouchSense parameter link or target')
+    require(read_originals(retail.fs, [(parameter[0], target['size'])], hashes=True) == [target['sha256']],
+            'changed retail TouchSense parameter file')
+
+
+def _offline_gprs(retail):
+    """Use the launcher's own per-plugin switch. A later variant would override it."""
+    entry = retail.lookup('/'+CSD_GPRS)
+    require(CSD_GPRS in exclusions.SCRIPT_ADAPTATIONS and entry and entry[1] == 0o100644 and
+            retail.lookup('/usr/lib/csd/variant-settings/csd-gprs') is None,
+            'unexpected retail CSD GPRS defaults or variant')
+    data = retail.read(f'cat "/{CSD_GPRS}"').encode()
+    require(sha(data) == CSD_GPRS_SHA256 and data.count(b'\nENABLE=1\n') == 1,
+            'changed retail CSD GPRS defaults')
+    return data.replace(b'\nENABLE=1\n', b'\nENABLE=0\n', 1)
+
+
+def _offline_mce(retail):
+    import wcn_station
+    config = wcn_station.RADIOS
+    store = 'var/lib/mce'
+    original = retail.lookup('/'+config)
+    directory = retail.lookup('/'+store)
+    require({config, store} == exclusions.MCE_ADAPTATIONS.keys() and
+            original and original[1] == 0o100644 and directory and directory[1] == 0o40755 and
+            not retail.listing('/'+store),
+            'unexpected retail MCE defaults or state directory')
+    return {config: wcn_station.ram_radios(retail.read(f'cat "/{config}"').encode())}
+
+
+def _check_offline_mce(tree):
+    import wcn_station
+    expected = wcn_station.ram_radios(tree.resolve(wcn_station.ORIGINAL))
+    for prefix in ('', BOARD_DIR+'/'):
+        name = prefix+wcn_station.RADIOS
+        require(name in tree.rows and tree.rows[name].mode == 0o100644 and tree.rows[name].data == expected,
+                'wrong offline MCE defaults in '+name)
+        store = prefix+'var/lib/mce'
+        require(not any(p == store or p.startswith(store+'/') for p in tree.rows),
+                'unexpected preloaded MCE state')
+
+
+def _policy_files(retail):
+    """Project the registered offline 6T overrides onto the retail layer."""
+    for path in exclusions.whiteout_paths():
+        parent, name = path.rsplit('/', 1)
+        require(name in retail.listing('/'+parent), 'missing retail exclusion '+path)
+    import upstart
+    names = (*overlay_jobs.INPUTS, 'etc/passwd', 'etc/group', CSD_SCRIPT)
+    retail.prefetch(f'cat "/{path}"' for path in names)
+    files = {path: retail.read(f'cat "/{path}"').encode() for path in names}
+    # The merged root already has all retail modules in their original location.
+    command = upstart.OVERLAY_PULSE_COMMAND
+    jobs = overlay_jobs.project(files, pulse_command=command, **BOARD_EVENTS)
+    accounts = identities.project_accounts(files['etc/passwd'], files['etc/group'])
+    _system_info_inputs(retail)
+    _touchsense_input(retail)
+    bus = dbus_subtractive.project_dbus_tree(_read_dbus_tree(retail), jobs=jobs, system_info=True)
+    # Keep retail plugin discovery and every other plugin's defaults.
+    scripts = {CSD_SCRIPT: upstart.csd_script(files[CSD_SCRIPT]), CSD_GPRS: _offline_gprs(retail)}
+    return jobs | accounts | bus | scripts | _offline_mce(retail)
 
 
 def _layer_meta_path(source: Path) -> Path:
@@ -124,6 +233,7 @@ def stage(source, folder, tree, *, meta_path: Path | None = None):
 def stage_overlay(source, folder, tree, retail, *, overlay_module: Path, offline: bool = True):
     """Stage a subtractive OverlayFS RAM root over the trimmed (or full) PR1.3 layer."""
     import moduleinfo
+    require(offline is True, 'subtractive PR1.3 requires offline RAM')
     require(overlay_module.is_file(), f'missing overlay.ko: {overlay_module}')
     ko_bytes = overlay_module.read_bytes()
     ko_info = moduleinfo.validate(OVERLAY_MODULE, ko_bytes, linux739.RELEASE)
