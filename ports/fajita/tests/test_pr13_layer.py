@@ -232,6 +232,10 @@ class Pages(unittest.TestCase):
                     text+'PR13 mounted=10\n']:
             with self.assertRaises(ValueError):
                 board.receipt(bad, value)
+        with self.assertRaisesRegex(ValueError, '^duplicate PR1.3 receipt marker PR13 mounted=$'):
+            board.receipt(text.replace('MODE desktop', 'PR13 mounted=10\n'*2+'MODE desktop'), value)
+        with self.assertRaisesRegex(ValueError, '^out-of-order PR1.3 receipt marker MODE desktop=ready$'):
+            board.receipt(text+'PR13 mounted=10\n', value)
 
 
 class Dispatch(unittest.TestCase):
@@ -674,11 +678,24 @@ class Overlay(unittest.TestCase):
             mounted = f'PR13 overlay=1 pages=2 whiteouts={count} merged=1 ms=1000 first_us=20\n'
             text = ('\nPACK ready\nPR13 request=1\nPACK result=0\nPR13 loader_kib=400000\n'
                     f'PR13 ext4=ro pages=2 wire={len(wire)} allocated={layer.PAGE} ms=1000 first_us=20\n'
-                    f'{mounted}MODE desktop=ready\n')
+                    f'{mounted}SESSION_BUS=PASS\nMODE desktop=ready\n')
             self.assertEqual(board.receipt(text, value), 1000)
+            markers = ('PACK ready', 'PR13 request=1', 'PACK result=0', 'PR13 loader_kib=', 'PR13 ext4=ro',
+                       'PR13 overlay=1', 'SESSION_BUS=PASS', 'MODE desktop=ready')
+            for line, marker in zip(text.splitlines(keepends=True)[1:], markers, strict=True):
+                for reason, replacement in (('missing', 'unrelated report line\n'), ('duplicate', line*2)):
+                    with self.subTest(marker=marker, reason=reason):
+                        with self.assertRaises(ValueError) as failure:
+                            board.receipt(text.replace(line, replacement), value)
+                        self.assertEqual(str(failure.exception), f'{reason} PR1.3 receipt marker {marker}')
+            for left, right in (('SESSION_BUS=PASS\n', 'MODE desktop=ready\n'),
+                                (mounted, 'SESSION_BUS=PASS\n'), ('PACK ready\n', 'PR13 request=1\n')):
+                with self.subTest(first=left), self.assertRaisesRegex(ValueError, '^out-of-order PR1.3 receipt marker'):
+                    board.receipt(text.replace(left+right, right+left), value)
             for bad in (
                 text.replace(f'whiteouts={count}', f'whiteouts={count-1}'),
                 text.replace(mounted, ''),
+                text.replace('SESSION_BUS=PASS', 'SESSION_BUS=FAIL'),
                 text.replace('pages=2', 'pages=1024', 1),
             ):
                 with self.assertRaises(ValueError):

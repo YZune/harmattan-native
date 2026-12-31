@@ -393,10 +393,32 @@ def receipt(text, meta):
         return
     info = check_mode(meta)
     expected_pages = info['raw_bytes'] // retail_layer.PAGE
-    require(len(rows) > 1 and re.fullmatch(r'loader_kib=[1-9]\d*', rows[1]), 'missing loader memory reading')
-    rows.pop(1)
     overlay = meta.get('pr13_overlay')
     expected = ['mounted='+str(len(info['media']))] if 'media' in info else []
+
+    def position(marker):
+        # Only quote the fixed marker in errors, never a supplied report line.
+        token = '\n'+marker
+        first = text.find(token)
+        require(first >= 0, 'missing PR1.3 receipt marker '+marker.rstrip())
+        require(text.find(token, first+1) < 0, 'duplicate PR1.3 receipt marker '+marker.rstrip())
+        return first
+
+    position('PACK result=0\n')
+    sequence = ['PACK ready\n', 'PR13 request=1\n', 'PR13 loader_kib=', 'PR13 ext4=ro ']
+    if overlay is not None:
+        sequence.extend(('PR13 overlay=1 ', 'SESSION_BUS=PASS\n'))
+    if expected:
+        sequence.append('PR13 mounted=')
+    sequence.append('MODE desktop=ready\n')
+    previous = -1
+    for marker in sequence:
+        current = position(marker)
+        require(current > previous, 'out-of-order PR1.3 receipt marker '+marker.rstrip())
+        previous = current
+
+    require(len(rows) > 1 and re.fullmatch(r'loader_kib=[1-9]\d*', rows[1]), 'invalid loader memory reading')
+    rows.pop(1)
     if overlay is not None:
         require(len(rows) == 3 and rows[0] == 'request=1', 'incomplete PR1.3 overlay receipt')
         ov_match = re.fullmatch(r'overlay=1 pages=(\d+) whiteouts=(\d+) merged=1 ms=(\d+) first_us=(\d+)', rows[2])
@@ -406,16 +428,8 @@ def receipt(text, meta):
         require(len(rows) >= 2 and rows[0] == 'request=1' and rows[2:] == expected, 'incomplete PR1.3 mount receipt')
     match = re.fullmatch(r'ext4=ro pages=(\d+) wire=(\d+) allocated=(\d+) ms=(\d+) first_us=(\d+)', rows[1])
     require(match and int(match[1]) == expected_pages and int(match[2]) == info['bytes'] and
-            0 < int(match[3]) <= info['nonempty_page_bytes'] and 0 < int(match[4]) <= SECONDS*1000 and
-            text.count('\nPACK result=0\n') == 1 and
-            text.index('\nPACK ready\n') < text.index('\nPR13 request=1\n') < text.index('\nPR13 loader_kib=') <
-            text.index('\nPR13 ext4=ro ') < text.index('\nMODE desktop=ready\n'),
+            0 < int(match[3]) <= info['nonempty_page_bytes'] and 0 < int(match[4]) <= SECONDS*1000,
             'unverified PR1.3 RAM filesystem')
-    if overlay is not None:
-        require(text.index('\nPR13 ext4=ro ') < text.index('\nPR13 overlay=1 ') < text.index('\nMODE desktop=ready\n'),
-                'late overlay mount')
-    if expected:
-        require(text.index('\nPR13 mounted=') < text.index('\nMODE desktop=ready\n'), 'late action mounts')
     return int(match[4])
 
 
