@@ -17,7 +17,7 @@
 #include <unistd.h>
 
 extern int aegis_parse(int argc, char **argv, uint32_t *uid, uint32_t *gid,
-                       int *login_shell, int *cmd_index, int *relay);
+                       const char **shell_argv0, int *cmd_index, int *relay);
 extern int aegis_activate(int argc, char **argv);
 extern int aegis_relay(void);
 extern int prctl(int, ...);
@@ -125,8 +125,9 @@ int main(int argc, char **argv) {
     if (!strcmp(name, "aegis-dbus-launch"))
         return aegis_activate(argc, argv);
     uint32_t uid = 0, gid = 0;
-    int login_shell = 0, cmd_index = 0, relay = 0;
-    int rc = aegis_parse(argc, argv, &uid, &gid, &login_shell, &cmd_index, &relay);
+    const char *shell_argv0 = NULL;
+    int cmd_index = 0, relay = 0;
+    int rc = aegis_parse(argc, argv, &uid, &gid, &shell_argv0, &cmd_index, &relay);
     if (rc)
         return 126;
     if (uid != 0) {
@@ -144,7 +145,7 @@ int main(int argc, char **argv) {
         setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
     if (relay && aegis_relay())
         return 126;
-    if (login_shell) {
+    if (shell_argv0) {
         if (cmd_index + 1 < argc) {
             /* Combine trailing words if caller split them across argv. */
             size_t total = 1;
@@ -159,9 +160,9 @@ int main(int argc, char **argv) {
                     strcat(cmd, " ");
                 strcat(cmd, argv[i]);
             }
-            execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+            execl("/bin/sh", shell_argv0, "-c", cmd, (char *)NULL);
         } else {
-            execl("/bin/sh", "sh", "-c", argv[cmd_index], (char *)NULL);
+            execl("/bin/sh", shell_argv0, "-c", argv[cmd_index], (char *)NULL);
         }
         return 127;
     }

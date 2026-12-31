@@ -6,9 +6,9 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod activation;
 #[path = "../upstart/session_address.rs"]
 mod session_address;
-mod activation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Publication<'a> {
@@ -77,6 +77,18 @@ pub struct Parsed {
     pub gid: u32,
     pub login_shell: bool,
     pub cmd_index: usize,
+}
+
+impl Parsed {
+    fn shell_argv0(self) -> Option<&'static core::ffi::CStr> {
+        // The retail -l prefix makes /bin/sh read /etc/profile. It publishes
+        // DISPLAY for user jobs such as the original Qt clipboard manager.
+        match (self.login_shell, self.uid) {
+            (true, USER_UID) => Some(c"-sh"),
+            (true, _) => Some(c"sh"),
+            (false, _) => None,
+        }
+    }
 }
 
 fn map_user(name: &[u8]) -> Option<(u32, u32)> {
@@ -257,7 +269,7 @@ mod ffi {
         argv: *const *const c_char,
         out_uid: &mut u32,
         out_gid: &mut u32,
-        out_shell: &mut i32,
+        out_shell: &mut *const c_char,
         out_index: &mut i32,
         relay: &mut i32,
     ) -> i32 {
@@ -280,7 +292,9 @@ mod ffi {
                 *relay = i32::from(activation::session_command(job, &slices[..count]));
                 *out_uid = parsed.uid;
                 *out_gid = parsed.gid;
-                *out_shell = i32::from(parsed.login_shell);
+                *out_shell = parsed
+                    .shell_argv0()
+                    .map_or(core::ptr::null(), |s| s.as_ptr());
                 *out_index = parsed.cmd_index as i32;
                 0
             }
@@ -347,6 +361,38 @@ mod tests {
         ] {
             assert!(publication(bad, b"72\n").is_none());
         }
+    }
+
+    #[test]
+    fn only_user_login_jobs_read_the_retail_profile() {
+        for (user, name) in [
+            (b"user".as_slice(), c"-sh"),
+            (b"pulse", c"sh"),
+            (b"root", c"sh"),
+        ] {
+            let login = parse_args(&[
+                b"aegis-exec",
+                b"-s",
+                b"-u",
+                user,
+                b"-l",
+                b"exec /usr/bin/clipboard",
+            ])
+            .unwrap();
+            assert_eq!(login.shell_argv0(), Some(name));
+            let direct =
+                parse_args(&[b"aegis-exec", b"-s", b"-u", user, b"/usr/bin/clipboard"]).unwrap();
+            assert_eq!(direct.shell_argv0(), None);
+        }
+        let bus = parse_args(&[
+            b"aegis-exec",
+            b"-u",
+            b"user",
+            b"-l",
+            b"exec dbus-daemon --session --nofork --print-address=5 --print-pid=6",
+        ])
+        .unwrap();
+        assert_eq!(bus.shell_argv0(), Some(c"-sh"));
     }
 
     #[test]
