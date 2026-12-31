@@ -639,6 +639,13 @@ class Hardware(unittest.TestCase):
         self.run_native('events', '-DPR13_LAYER_SECONDS=120')
         self.run_native('events', '-DPR13_LAYER_SECONDS=120', '-DPR13_OVERLAY=1')
 
+    def test_completed_overlay_loader_is_drained_before_the_session_bus(self):
+        prefix = 'PR13 request=1\nPACK result=0\n'
+        mounted = 'PR13 loader_kib=42\nPR13 ext4=ro pages=300\n'
+        self.assertEqual(self.run_native('loader_events', '-DPR13_OVERLAY=1', capture=True),
+                         prefix+mounted+'PR13 overlay=1 pages=300\nSESSION_BUS=PASS\nhardware-start\n')
+        self.assertEqual(self.run_native('loader_events', capture=True), prefix+'hardware-start\n'+mounted)
+
     def test_manual_station_and_lease_lifecycle(self):
         self.run_native('station')
 
