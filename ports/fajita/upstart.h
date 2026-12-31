@@ -97,6 +97,44 @@ static int up_bind_rw(const char *src, const char *dst) {
     return !mount(src, dst, NULL, MS_BIND, NULL);
 }
 
+/* /etc/gconf/2/path names one writable XML store. Change only the five
+ * original entries in the fresh merged view, before any guest can write.
+ * Retail BusyBox stat lacks -c. No privileged script runs on respawn. */
+static int up_gconf_database(void) {
+    static const char *const paths[] = {
+        "/etc/osso-af-init/gconf-dir",
+        "/etc/osso-af-init/gconf-dir/meegotouch",
+        "/etc/osso-af-init/gconf-dir/meegotouch/theme",
+        "/etc/osso-af-init/gconf-dir/meegotouch/%gconf.xml",
+        "/etc/osso-af-init/gconf-dir/meegotouch/theme/%gconf.xml",
+    };
+    for (size_t i = 0; i < sizeof paths / sizeof *paths; ++i) {
+        struct stat st;
+        if (lstat(paths[i], &st) || S_ISLNK(st.st_mode) || lchown(paths[i], 1000, 1000))
+            return 0;
+    }
+    return 1;
+}
+
+/* The retail MCE plugin saves the offline defaults itself. Hand over
+ * only its empty directory in the merged RAM root, before any guest job. */
+static int up_mce_store(void) {
+    int fd = open("/var/lib/mce", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    DIR *dir = fdopendir(fd);
+    if (!dir)
+        return close(fd), 0;
+    errno = 0;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) && (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")))
+        continue;
+    struct stat st;
+    int ok = !entry && !errno && !fstat(fd, &st) && !st.st_uid && !st.st_gid &&
+             (st.st_mode & 07777) == 0755 && !fchown(fd, 1000, 1000);
+    return !closedir(dir) && ok;
+}
+
 static int up_overlay_chroot(void) {
     const char *root = "/run/pr13/merged";
     if (!up_bind_rw("/run", "/run/pr13/merged/run") ||
@@ -136,7 +174,7 @@ static int up_overlay_chroot(void) {
         mknod("/run/pr13/merged/dev/fb0", S_IFREG | 0600, 0) ||
         !up_bind_rw("/dev/shm", "/run/pr13/merged/dev/shm"))
         return 0;
-    if (chdir(root) || chroot(".") || chdir("/"))
+    if (chdir(root) || chroot(".") || chdir("/") || !up_gconf_database() || !up_mce_store())
         return 0;
     return 1;
 }
