@@ -440,7 +440,17 @@ def overlay_job_receipt(text):
                  '[OK] Lock plugin ', 'UP init=session ', 'UP end=session', '[OK] PR1.3 bus owners ',
                  'XSESSION ready=1 ', 'MODE desktop=ready', 'EXIT bridge=0', '[OK] Offline final ',
                  '[OK] Networks final ', '[OK] First use ', 'UP init=final ', 'UP end=stopped',
-                 'SESSION cleared=1', 'VIEWER_EXIT=finished', 'END status=0 ')
+                 'SESSION cleared=1', 'VIEWER_EXIT=finished')
+    # monitor_panel reads /tmp/graphics in order. It can drain xbridge's
+    # final lines before PID 1 reaps it or after PID 1 finishes shutdown,
+    # never during the synchronous checks between those two markers.
+    tail = ('KMS flips=', 'GPU direct=', 'END ', 'GPU shared_reads=', 'GPU completed=')
+    observed = [m for m in tail if m == 'END ' or '\n'+m in text]
+    report.order('MODE desktop=ready', *observed)
+    shutdown = text[text.index('\nEXIT bridge=0'):text.index('\nVIEWER_EXIT=finished')]
+    require(not text.startswith(tail) and
+            all(text.count('\n'+m) == 1 and '\n'+m not in shutdown for m in observed),
+            'wrong overlay observation order')
     return owners
 
 

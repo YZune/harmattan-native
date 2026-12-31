@@ -267,6 +267,50 @@ class OverlayJobReceipt(unittest.TestCase):
             ('END status=0 updates=9', 'END status=0 header=x'),
             ('END status=0 updates=9', 'END status=0 updates=9\nEND status=0 updates=9'))
 
+    def test_panel_end_can_be_read_before_bridge_reap_or_after_viewer_exit(self):
+        # xbridge writes MODE and END into the same file. The periodic
+        # reader may collect the tail before waitpid, or at the next drain
+        # after synchronous final checks and shutdown have finished.
+        end = 'END status=0 updates=9 touch=0 swipes=0 cancelled=0 errors=0\n'
+        base = self.report.removesuffix(end)
+        self.assertNotEqual(base, self.report)
+        kms = 'KMS flips=9 readbacks=1 restored=1\n'
+        direct = 'GPU direct=9 targets=3\n'
+        reads = 'GPU shared_reads=17\n'
+        completed = 'GPU completed=9 dispatch_ms=20 fallback=0\n'
+        tail = kms+direct+end+reads+completed
+        early = base.replace('EXIT bridge=0\n', tail+'EXIT bridge=0\n')
+        split = base.replace('EXIT bridge=0\n', kms+direct+'EXIT bridge=0\n') + end+reads+completed
+        for text in (early, base+tail, split):
+            self.assertEqual(audit.overlay_job_receipt(text), self.owners)
+
+        for marker in ('MODE desktop=ready', '[OK] Offline final ', 'UP init=final ',
+                       'SESSION cleared=1', 'VIEWER_EXIT=finished'):
+            with self.subTest(before=marker), self.assertRaisesRegex(ValueError, 'order'):
+                audit.overlay_job_receipt(base.replace(marker, tail+marker, 1))
+
+        # The two reads can straddle teardown, but a single file cannot
+        # deliver END before page restoration or after the GPU counters.
+        for wrong in (end+kms+direct+reads+completed, kms+end+direct+reads+completed,
+                      kms+direct+reads+end+completed, kms+direct+reads+completed+end):
+            with self.subTest(tail=wrong), self.assertRaisesRegex(ValueError, 'order'):
+                audit.overlay_job_receipt(early.replace(tail, wrong))
+        for marker in (kms, direct, reads, completed):
+            with self.subTest(duplicate=marker), self.assertRaises(ValueError):
+                audit.overlay_job_receipt(early.replace(marker, marker*2))
+            for text in (self.report, early):
+                with self.subTest(first=marker, duplicate=marker in text), self.assertRaises(ValueError):
+                    audit.overlay_job_receipt(marker+text)
+
+        late_exit = early.replace('EXIT bridge=0\n', '').replace(
+            'UP init=final ', 'EXIT bridge=0\nUP init=final ')
+        for bad in (base, early+end, early.replace('EXIT bridge=0', 'EXIT bridge=11'),
+                    early.replace('END status=0', 'END status=11'), early.replace('errors=0', 'errors=1'),
+                    late_exit, early.replace('SESSION cleared=1\nVIEWER_EXIT=finished',
+                                             'VIEWER_EXIT=finished\nSESSION cleared=1')):
+            with self.assertRaises(ValueError):
+                audit.overlay_job_receipt(bad)
+
     def test_namespace_and_job_replacement(self):
         self.changes(
             ('UP owner=system job=dbus outer=1000', 'UP owner=system job=dbus outer=1111'),
