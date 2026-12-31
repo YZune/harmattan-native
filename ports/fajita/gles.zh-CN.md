@@ -113,7 +113,7 @@ python3.12 -B "$P/check_gles.py" --extended --index
 
 下文的构建和配对命令使用同一场景名。以下命令只列出清单，不操作手机。
 
-22 轮中有 8 轮使用离线、已配置的原版 Upstart。按清单顺序执行 `motion`、`interaction`、`settings`、连续四次 `desktop` 和 `apps`。按离线桌面的要求提供核验过的蓝牙包，并在私有配置中锁定 `"upstart": "networks"`。无线保持关闭。除原有手势、时序、像素检查外，还须核对原版任务、双总线、服务归属、启动器放行、`INIT_DONE` 和正常收尾。其余 14 轮列为专项诊断，Power 单独执行。旧启动方式的离线复验不能签收新启动链。仅这五项在显示桥、外层看门狗和配对接收器中为启动额外预留 30 秒，其中 Settings 预留 45 秒。Settings 还要等原版启动器派发最后一项预启动请求，仍在脚本第 8,650 毫秒点击图标，第 11,300 毫秒采集设置页。保留 150 秒的脚本配置、Home 看门狗、手势间隔和帧时阈值。
+22 轮中有 8 轮使用离线、已配置的原版 Upstart。当前顺序为 `motion`、`interaction`、`settings`、`apps` 和连续四次 `desktop`。按离线桌面的要求提供核验过的蓝牙包，并在私有配置中锁定 `"upstart": "networks"`。无线保持关闭。除原有手势、时序、像素检查外，还须核对原版任务、双总线、服务归属、启动器放行、`INIT_DONE` 和正常收尾。其余 14 轮列为专项诊断，Power 单独执行。旧启动方式的离线复验不能签收新启动链。仅这五项在显示桥、外层看门狗和配对接收器中为启动额外预留 30 秒，其中 Settings 预留 45 秒。Settings 还要等原版启动器派发最后一项预启动请求，仍在脚本第 8,650 毫秒点击图标，第 11,300 毫秒采集设置页。保留 150 秒的脚本配置、Home 看门狗、手势间隔和帧时阈值。
 
 Motion、Desktop 和 Apps 的时钟首次取样仍限 60 秒，只扣除面板 Home 到 `INIT_DONE` 实测等待的整秒数，等待上限 30 秒。两次启动器取样须间隔 90 至 150 秒，且与设备轨迹的间隔相差不超过一秒。两张图都要核对时钟像素。对照客体 `INIT_DONE` 检查首次输入和读回时间。原版启动器先启动两个网络应用和五个预启动应用。Motion 复用联系人，冷启动计算器和时钟。
 
@@ -126,14 +126,15 @@ python3.12 -B ports/fajita/check_gles.py --plan-739 core
 python3.12 -B ports/fajita/check_gles.py --plan-739
 ```
 
-| 截止阶段 | 执行顺序 | 累计 RAM 启动次数 |
+| 计划 | 执行顺序 | RAM 启动次数 |
 | --- | --- | ---: |
+| `targeted` | 按 `--impact` 选取受影响的消费者，或用 `--cases` 指定场景 | 按选择计 |
 | `quick` | AppGL、Motion | 2 |
 | `graphics` | 再加 Raster 和 Retina | 4 |
 | `core` | 按清单顺序单跑已配置的核心 RAM 回放 | 8 |
 | `full`（默认） | 完成全部 25 个专项和七轮完整回放，其中 Desktop 连续四轮 | 22 |
 
-开发时可停在能回答当前问题的阶段。修改公共路径后，先固定候选版本，按完整清单运行一次，再单独[演练 Power](#单独演练-power)。前两阶段是完整清单的开头。每轮使用独立的镜像、配对配置、一次性请求和采集目录。手机执行上一轮时，可在新目录构建并离线核验下一份镜像。遇到失败即停。运行代码、输入、采集或场景变化后，按[分级验证要求](README.zh-CN.md#分级验证与证据复用)重新执行受影响的项目。开发对照不能替代正式 AppGL 专项。
+减法式适配优先[专项验收](#专项验收)。按需选一份计划即可。`quick` 和 `graphics` 是完整清单的开头。里程碑冻结候选，执行一次完整清单并单独[演练 Power](#单独演练-power)。第 2 版把 Apps、Wallpaper 和 History 前移到第 11–13 轮，让相关问题在连续四轮 Desktop（第 14–17 轮）之前暴露。下文 12 月 31 日的结果及其他无版本号的存档仍按原顺序复核。每轮使用独立的镜像、配对配置、一次性请求和采集目录。手机执行上一轮时，可在新目录构建并离线核验下一份镜像。遇到失败即停。运行代码、输入、采集或场景变化后，按[分级验证要求](README.zh-CN.md#分级验证与证据复用)重新执行受影响的项目。开发对照不能替代正式 AppGL 专项。
 
 完整清单中的五套[固定组合](probe_groups.py)各自复用开场桌面、解锁和横滑记录，每项仍单独核对画面、进程和状态切换。
 
@@ -207,9 +208,48 @@ AppGL 会注入工作进程故障，Feedback 需要额外硬件输入，密度�
 
 两组合计采集 32 张画面。原先的 51 个观察点均能匹配到对应的前台程序和锁屏状态。合并后复用了 20 个重复的开场观察点和一次计算器初始画面，增加两次回到桌面的确认。同步、分享、传输及计算器首次打开、恢复和再次唤起时，状态栏以下的画面均与单项逐像素一致。测试还会对照[单项脚本](probe_steps.h)核对操作顺序、触点坐标和相对时间。
 
+## 专项验收
+
+按[影响范围](README.zh-CN.md#减法式适配的提交与里程碑)选择原版消费者。开发时先用一到三个最能暴露问题的场景，专项收口前补齐所有受影响的消费者、生命周期、恢复和硬件检查。以下命令只列清单。指定 `--out` 时还会为全新的私有批次检查可用空间。
+
+```sh
+python3.12 -B ports/fajita/check_gles.py --plan-739 targeted --impact phone
+python3.12 -B ports/fajita/acceptance.py plan --stage targeted --cases desktop interaction apps
+python3.12 -B ports/fajita/acceptance.py plan --stage targeted --impact tracker --cases history --out "$BATCH"
+```
+
+[影响范围建议](replay_plan.py)用于选择首批场景。`session` 选 Desktop、Interaction、Apps，`phone` 选 Desktop、History、Navigation/Comms。可在 `--impact` 后列出多个范围，另用 `--cases` 追加具名场景。建议项在前，同名场景只保留首次出现的位置。组合专项与单项冷启动视为不同场景。特殊包另走 [Power](#单独演练-power)、[相机](desktop.zh-CN.md)及[只读层媒体](pr13-layer.zh-CN.md)流程。
+
+对照 `runs`、`sessions` 和 `topics`，确认共享服务有已配置 RAM 下的消费者。场景清单无法证明首次请求者身份和客户端恢复情况。`estimated_device_seconds` 按 12 月 31 日的配对返回耗时估算，不含构建、主机检查和额外轮次。有未测时长的场景时总计为 null。估时不影响任何超时阈值。
+
+### 在配对 6T 上执行
+
+[前台执行器](replay_driver.py)读取 [acceptance.py](acceptance.py) 冻结的计划。遵守[真机边界](README.zh-CN.md#真机边界)，使用[已核验的构建输入](#构建一份-739-ram-镜像)。设置 `P=ports/fajita`，将 `BATCH` 设为全新私有目录，`FASTBOOT` 指向可执行文件。将 `PHONE` 指向只含独立核实的 `model`、`serial_sha256`、`panel_usb_id`、`ab` 四个字段的私有 JSON 文件，禁止提交到 Git。
+
+**以下命令会请求临时离线启动。** Tracker 示例依次执行 Desktop、Apps、Search 和 History。里程碑验收时，将计划和执行命令中的整段选择参数换成 `--stage full`。执行器逐轮核验构建，在新配对配置中锁定镜像与负载，检查手机并发出一次性请求。请求落盘后，一个后台工作线程最多提前构建下一份镜像，并用 `--compare-with` 独立比对本轮。配对返回与离线工作均通过后才预检下一轮。失败即停，保留全部证据。
+
+```sh
+python3.12 -B "$P/acceptance.py" run --stage targeted --impact tracker --cases history --out "$BATCH" -- \
+  python3.12 -B "$P/replay_driver.py" --paired-offline --phone "$PHONE" --fastboot "$FASTBOOT" \
+  --linux-739 "$D/k739/bundle" --rootfs "$ROOTFS" --packages "$D/packages" --hardware "$D/hw-cache" \
+  --power-context "$D/headers" --touch-context "$D/headers" \
+  --mcompositor "$D/mesa/install/usr" --xorg-inputs "$DUMMY_INPUTS"
+```
+
+即使执行器中止，也要离线复核原目录。每次复核选用新文件名。
+
+```sh
+python3.12 -B "$P/acceptance.py" review --stage targeted --out "$BATCH" --rootfs "$ROOTFS" > "$BATCH/review.json"
+python3.12 -B "$P/acceptance.py" review --out "$BATCH" --rootfs "$ROOTFS" --only 01-desktop > "$BATCH/desktop-recheck.json"
+```
+
+- `review` 读取已记录的选择。重复传入选择参数时，要求场景和顺序相同。新退出回执绑定原计划摘要。复用证据前仍要核对镜像、输入、采集逻辑与场景。原生源码摘要已包含 AppGL、EGLImage 和音频测试客户端，单凭摘要不能证明二进制一致。
+- `prepared` 表示已记录构建，尚未生成一次性票据，也没有采集记录。`incomplete` 表示已消耗票据或已有请求但缺少返回。`failed` 包括核验错误。缺轮仍记为 `untested`。脚本正常退出且所选场景全部通过，才可得到 `replays_complete`。
+- `--only` 后接一个或多个准确的轮次目录名，仅复验选定存档。即使原批次中止，也按 `recheck_complete` 单独返回结果，不计整批通过。只有完整的 `full` 复审才可得到 `full_matrix_complete`。L4 仍需独立比对和所有受影响项的检查。保留原判，禁止跨批拼接。
+
 ## 管理批量回放空间
 
-在 Git 工作区中用 [acceptance.py](acceptance.py) 管理前台批次。`run` 和 `review` 都通过 Git 列出已跟踪文件和未跟踪源码，用于计算候选指纹。将 `BATCH` 设为全新的私有目录，`DRIVER` 指向本地脚本。两条命令都会按一次只构建一份镜像，检查整批运行所需空间。完整计划包括连续四轮 Desktop 和独立 Power 演练。小范围验证可选 `quick`、`graphics`、`core` 或 `power`。额外保留的轮次用 `--extra N` 计入预算。
+在 Git 工作区中用 [acceptance.py](acceptance.py) 管理前台批次。`run` 和 `review` 都通过 Git 计算工作区源码指纹，包含未跟踪源码。可用上面的[配对执行器](#在配对-6t-上执行)，也可将 `DRIVER` 指向读取已记录计划的本地脚本。`BATCH` 始终使用全新私有目录。`plan --out` 预检空间，`run` 为整批预约空间，一次只构建一份镜像。里程碑执行一次 `full`，包括连续四轮 Desktop 和独立 Power 演练。小范围验证可选[专项](#专项验收)、`quick`、`graphics`、`core` 或 `power`。额外留存的轮次用 `--extra N` 计入预算。
 
 ```sh
 python3.12 -B "$P/acceptance.py" plan --stage full --out "$BATCH"

@@ -28,6 +28,8 @@ python3.12 -B scripts/check-public-tree.py --index
 - List the [validation level](ports/fajita/README.md#validation-levels-and-evidence-reuse), host and tool versions, commands, failures, skips and remaining checks. Separate host tests, archive rechecks, new paired runs and hands-on observations. If you have no hardware, say so. Maintainers review the patch and complete required device checks before merging. Never reduce a threshold to get a passing run.
 - Include provenance and applicable license terms for imports. Submit only changes you have the right to contribute under the applicable file license. Follow the [sharing policy](LEGAL.md) and [private reporting process](SECURITY.md). Review tool-generated changes as carefully as handwritten code.
 
+For [incremental PR1.3 porting on the 6T](docs/pr13-port-plan.md#how-to-validate-each-change), you may commit after the affected checks pass. Record the scope and outstanding milestone L4 checks. Review and merge requirements still apply.
+
 ## From proposal to merge
 
 1. For a [roadmap task](ROADMAP.md), look for a discussion by task ID and post your plan there. If none exists, use the [proposal form](https://github.com/YZune/harmattan-native/issues/new?template=proposal.yml). Link related work so that reviewers can help split overlapping changes.

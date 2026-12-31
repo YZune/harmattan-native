@@ -11,6 +11,7 @@ import tempfile
 import time
 
 from shared import host_resources
+from replay_plan import STAGES, add_selection, estimate, replay_cases
 import toolchain
 
 SRC = Path(__file__).resolve().parent
@@ -53,6 +54,7 @@ EXTENDED = {
                         'test_startup_audio', 'test_xserver', 'test_xsession'),
     'Replay and transport': ('test_desktop_boot', 'test_thread_metrics',
                              'test_workload', 'test_port.Transport'),
+    'Batch planning and review': ('test_acceptance', 'test_replay_driver'),
     'Image inputs': ('test_original_media', 'test_port.SourceOnly.test_compiler_input_ids',
                      'test_port.SourceOnly.test_compare_retail_rejects_invalid_source_and_changed_extraction',
                      'test_port.SourceOnly.test_parallel_xz_multiblock', 'test_port.SourceOnly.test_boot_geometry'),
@@ -117,49 +119,23 @@ def replay(captures):
         return result.stdout.strip()
 
 
-STAGES = ('quick', 'graphics', 'core', 'full')
-
-
-def replay_cases(through='full'):
-    """Prefixes of one candidate's matrix. Never schedule a grouped member twice."""
-    import probe_groups
-    from retail_ui import REPLAY_739
-
-    priority = ('appgl', 'motion', 'raster', 'retina')
-    if through in ('quick', 'graphics'):
-        return priority[:2] if through == 'quick' else priority
-    if through == 'core':
-        from retail_ui import CORE_REPLAYS
-        return tuple(case for case in replay_cases() if case in CORE_REPLAYS)
-    if through != 'full':
-        raise ValueError('unknown replay stage')
-    covered = set(priority)
-    cases = list(priority)
-    # Prefer the longest compatible chain. Keep the two shorter pairs
-    # available for independent troubleshooting.
-    for name, members in sorted(probe_groups.GROUPS.items(), key=lambda item: -len(item[1])):
-        if covered.isdisjoint(members):
-            covered.update(members)
-            cases.append(name)
-    for name in REPLAY_739:
-        # Camera needs its separate hardware pack. Keep targeted replays out of the default matrix.
-        if name in probe_groups.OFFLINE_ICD or name in ('angrybirds', 'terminal', 'camera', 'media'):
-            continue
-        if name not in covered and name not in probe_groups.GROUPS:
-            cases.extend([name] * (4 if name == 'desktop' else 1))
-    return tuple(cases)
-
-
-def replay_plan(through):
+def replay_plan(through, *, cases=None, impact=None):
     """Print one checklist without scheduling any boots or reusing a receipt."""
     import probe_groups
     from itertools import groupby
 
     from retail_ui import CORE_REPLAYS
-    cases = replay_cases(through)
+    cases = replay_cases(through, cases=cases, impact=impact)
     print(f'Linux 7.3.9 RAM checklist ({len(cases)} boots). No device access.')
     core = list(dict.fromkeys(c for c in cases if c in CORE_REPLAYS))
-    print('Offline configured Upstart through INIT_DONE: '+', '.join(core)+'. Other cases are isolated diagnostics.')
+    if core:
+        print('Offline configured Upstart through INIT_DONE: '+', '.join(core)+'.')
+        if set(cases) - CORE_REPLAYS:
+            print('Other cases are isolated diagnostics.')
+    else:
+        print('Isolated diagnostics only.')
+    seconds = estimate(cases)['estimated_device_seconds']
+    print('Estimated RAM device time: '+(f'{seconds} s' if seconds is not None else 'unknown'))
     plan = ((case, len(list(group))) for case, group in groupby(cases))
     for name, runs in plan:
         members = probe_groups.GROUPS.get(name)
@@ -167,6 +143,8 @@ def replay_plan(through):
         print(f'{runs} x --replay-739 {name}{suffix}')
     if through == 'full':
         print('Also run the separate USB-only Power rehearsal before L4 acceptance.')
+    elif through == 'targeted':
+        print('Targeted checks only. Record affected consumers and leave milestone L4 pending.')
     else:
         print('Development feedback only. L4 requires the full matrix and Power.')
 
@@ -186,12 +164,18 @@ def main(argv=None):
                         help='also check the staged public tree after the tests pass')
     parser.add_argument('--plan-739', nargs='?', const='full', choices=STAGES,
                         help='only list 7.3.9 RAM replays through the selected stage (default full)')
+    add_selection(parser)
     args = parser.parse_args(argv)
+    if (args.cases or args.impact) and args.plan_739 != 'targeted':
+        parser.error('--cases and --impact require --plan-739 targeted')
     focused = args.scanout is not None or args.touch or args.egl
     if args.plan_739:
         if args.extended or args.index or focused:
             parser.error('--plan-739 only lists replays and cannot run checks')
-        replay_plan(args.plan_739)
+        try:
+            replay_plan(args.plan_739, cases=args.cases, impact=args.impact)
+        except ValueError as exc:
+            parser.error(str(exc))
         return
     os.umask(0o077)
     start = time.monotonic()

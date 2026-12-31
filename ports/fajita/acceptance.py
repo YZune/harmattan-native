@@ -15,6 +15,7 @@ import host_io
 from shared import host_resources, host_work
 from tools.host import artifacts
 import image_store
+import replay_plan
 from image import file_sha, require, sha
 
 
@@ -25,17 +26,24 @@ def expected_session(case):
     return 'configured-ram' if case in CORE_REPLAYS else 'isolated-ram'
 
 
-def plan(stage, extra=0):
-    from check_gles import replay_cases
-    require(extra >= 0, 'extra replay count must be nonnegative')
-    cases = () if stage == 'power' else replay_cases(stage)
+def plan(stage, extra=0, *, cases=None, impact=None, version=replay_plan.VERSION):
+    require(type(extra) is int and extra >= 0, 'extra replay count must be nonnegative')
+    if stage == 'power':
+        require(cases is None and impact is None, 'Power requires a separate stage')
+        require(type(version) is int and version in replay_plan.ORDERS, 'unknown replay checklist version')
+        cases = ()
+    else:
+        cases = replay_plan.replay_cases(stage, cases=cases, impact=impact, version=version)
     if stage in ('power', 'full'):
         cases += ('power',)
     # No assumed sharing. Allow a 64 MiB boot image, a 128 MiB payload
     # and 192 MiB of capture/review data per retained run, plus one build.
     runs = [f'{i:02}-{name}' for i, name in enumerate(cases, 1)]
     sessions = {run: expected_session(case) for run, case in zip(runs, cases, strict=True)}
-    return dict(stage=stage, runs=runs, sessions=sessions, extra=extra, retained_mib=384*(len(runs)+extra),
+    selection = dict(cases=list(cases), impact=list(impact or ())) if stage == 'targeted' else {}
+    return dict(stage=stage, checklist_version=version, runs=runs, sessions=sessions,
+                topics=replay_plan.topics(cases), **selection, **replay_plan.estimate(cases),
+                extra=extra, retained_mib=384*(len(runs)+extra),
                 work_mib=512, cache_mib=0 if stage == 'power' and not extra else host_resources.cache_mib(),
                 reserve_mib=1024*host_resources.RESERVE)
 
@@ -52,15 +60,19 @@ def candidate():
     """Include local edits to build, device and checker sources, even before commit."""
     root = Path(__file__).resolve().parents[2]
     paths = subprocess.check_output(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
-                                     '--', 'core', 'adapters', 'ports/fajita', 'tools', 'scripts'], cwd=root)
+                                     '--', 'common', 'core', 'adapters', 'ports/fajita', 'tools', 'scripts'], cwd=root)
+    # toolchain.py compiles these clients into the AppGL, Apps and game images.
+    clients = {'ports/fajita/tests/'+n for n in ('appgl.c', 'egl_image_test.c', 'game_audio.c')}
     items = {}
     for name in sorted(os.fsdecode(paths).split('\0')):
-        if not name or name.endswith('.md') or 'tests' in Path(name).parts:
+        if not name or name.endswith('.md') or ('tests' in Path(name).parts and name not in clients):
             continue
         path = root/name
         items[name] = file_sha(path) if path.is_file() else None
     require(items.get('ports/fajita/verify.py'), 'missing acceptance sources')
+    native = {k: v for k, v in items.items() if not k.endswith('.py')}
     return dict(source=sha(json.dumps(items, sort_keys=True).encode()),
+                native_sources=sha(json.dumps(native, sort_keys=True).encode()),
                 verifier=items['ports/fajita/verify.py'], builder=items['ports/fajita/build.py'])
 
 
@@ -72,18 +84,22 @@ def batch(out, budget, command):
         out.mkdir(mode=0o700, parents=True)
         out = out.resolve()
         record(out/'plan.json', budget | dict(candidate=candidate(), started=int(time.time())))
+        frozen = file_sha(out/'plan.json')
         with host_work.session(out, 'batch') as work:
             env = os.environ | host_work.environment(work) | lease
-            env.update(HARMATTAN_BATCH=str(out), HARMATTAN_CACHE=str(work/'cache'))
+            env.update(HARMATTAN_BATCH=str(out), HARMATTAN_CACHE=str(work/'cache'),
+                       HARMATTAN_PLAN_SHA256=frozen)
             status = host_work.execute(command, env=env)
         # A missing exit record means interrupted or incomplete. Never infer a
         # device pass from the supervisor or resume a previous batch.
         retained = artifacts.used(artifacts.inventory(base=out))
         excess = retained - (budget['retained_mib'] << 20)
+        receipt = dict(driver_status=status, plan_sha256=frozen)
         if excess > 0:
-            record(out/'exit.json', dict(driver_status=status, retention_overrun_bytes=excess))
-            raise ValueError('batch retention estimate exceeded, evidence kept. Review the plan and --extra.')
-        record(out/'exit.json', dict(driver_status=status))
+            receipt['retention_overrun_bytes'] = excess
+        record(out/'exit.json', receipt)
+        require(excess <= 0, 'batch retention estimate exceeded, evidence kept. Review the plan and --extra.')
+        require(file_sha(out/'plan.json') == frozen, 'batch plan changed during execution')
         return status
 
 
@@ -209,23 +225,20 @@ def startup_observation(folder, rootfs, manifest):
                 slots_unchanged=paired['slots_unchanged'], elapsed=paired['elapsed'])
 
 
-def review_run(folder, case, identity, rootfs, *, observations=None):
-    """Revalidate original inputs, request, capture, A/B return and scenario before taking credit."""
-    import paired_boot
-    import retail_ui
-    import verify
-    status = folder/'status'
-    manifest = folder/'manifest.json'
-    digest = file_sha(manifest)
+def recorded_manifest(folder, case, identity):
+    manifest = (folder/'manifest.json').read_bytes()
+    digest = sha(manifest)
     require(json.loads((folder/'candidate.json').read_bytes()) ==
             dict(candidate=identity, case=case, manifest=digest), 'wrong candidate or case')
-    meta = json.loads(manifest.read_bytes())
+    return json.loads(manifest), digest
+
+
+def check_session(meta, case):
+    """Apply the same session boundaries before a paired request and during review."""
+    import retail_ui
     hw = meta['hardware']
-    require((folder/'ui-check-requested').read_text() == meta['sha256']+'\n' and
-            meta['mode'] == 'ui-check' and hw['wifi'] is False and 'wcn739' not in hw and
-            meta.get('chinese') is True and hw['seconds'] == retail_ui.CHECK_SECONDS,
-            'wrong one-use ticket or session')
-    args = [str(folder), '--capture', str(status), '--rootfs', str(rootfs), '--check-shader', '--require-hardware']
+    require(meta['mode'] == 'ui-check' and hw['wifi'] is False and 'wcn739' not in hw and
+            meta.get('chinese') is True and hw['seconds'] == retail_ui.CHECK_SECONDS, 'wrong session')
     if case == 'power':
         require(meta.get('power_check') is True and hw.get('resident') is True and
                 hw['rom']['source'] == 'usb', 'expected the USB Power rehearsal')
@@ -233,13 +246,26 @@ def review_run(folder, case, identity, rootfs, *, observations=None):
         require(retail_ui.replay_case(meta) == case and not hw.get('resident') and
                 not {'performance', 'power_check', 'gles_reference', 'pr13_layer'}.intersection(meta),
                 'wrong 7.3.9 RAM replay')
-        if meta.get('probe'):
-            args.extend(['--probe', meta['probe']])
     if expected_session(case) == 'isolated-ram':
         require('upstart' not in meta, 'wrong diagnostic session')
     else:
         require(meta.get('upstart') == 'networks' and meta.get('pr13_setup') == 'configured',
                 'expected configured Upstart')
+
+
+def review_run(folder, case, identity, rootfs, *, observations=None):
+    """Revalidate original inputs, request, capture, A/B return and scenario before taking credit."""
+    import paired_boot
+    import retail_ui
+    import verify
+    status = folder/'status'
+    meta, digest = recorded_manifest(folder, case, identity)
+    hw = meta['hardware']
+    require((folder/'ui-check-requested').read_text() == meta['sha256']+'\n', 'wrong one-use ticket')
+    check_session(meta, case)
+    args = [str(folder), '--capture', str(status), '--rootfs', str(rootfs), '--check-shader', '--require-hardware']
+    if case != 'power' and meta.get('probe'):
+        args.extend(['--probe', meta['probe']])
     with redirect_stdout(io.StringIO()):
         try:
             result = verify.main(args)
@@ -267,17 +293,49 @@ def review_run(folder, case, identity, rootfs, *, observations=None):
                 started=request['host_utc'], elapsed=result['paired_return']['elapsed'])
 
 
-def review(out, rootfs, *, stage=None):
-    """A clean driver exit alone never establishes replay coverage."""
-    budget = json.loads((out/'plan.json').read_bytes())
-    require(stage is None or stage == budget['stage'], 'requested stage differs from recorded plan')
-    expected = plan(budget['stage'])
+def checked_plan(budget):
+    """Validate the recorded expansion. Later suggestions cannot change archived cases."""
+    version = budget.get('checklist_version', 1)
+    expected = plan(budget['stage'], budget['extra'], cases=budget.get('cases'), version=version)
     require(budget['runs'] == expected['runs'] and budget['sessions'] == expected['sessions'],
             'changed replay checklist')
+    if version != 1:
+        require(budget.get('topics') == expected['topics'] and budget.get('cases') == expected.get('cases'),
+                'changed replay coverage')
+    if budget['stage'] == 'targeted':
+        require(isinstance(budget.get('impact'), list) and all(isinstance(k, str) for k in budget['impact']),
+                'invalid recorded impact')
+    else:
+        require('impact' not in budget, 'unexpected impact')
+    return expected
+
+
+def review(out, rootfs, *, stage=None, cases=None, impact=None, only=None):
+    """A clean driver exit alone never establishes replay coverage."""
+    raw = (out/'plan.json').read_bytes()
+    budget = json.loads(raw)
+    require(stage is None or stage == budget['stage'], 'requested stage differs from recorded plan')
+    expected = checked_plan(budget)
+    version = expected['checklist_version']
+    if cases is not None or impact is not None:
+        requested = plan('targeted', cases=cases, impact=impact)
+        require(budget['stage'] == 'targeted' and requested['runs'] == expected['runs'],
+                'requested cases differ from recorded plan')
+    if only is not None:
+        require(only and len(set(only)) == len(only) and set(only) <= set(expected['runs']),
+                'select distinct recorded run names for an offline recheck')
+    receipt = json.loads((out/'exit.json').read_bytes()) if (out/'exit.json').is_file() else None
+    success = dict(driver_status=0)
+    if version != 1:
+        success['plan_sha256'] = sha(raw)
+        require(receipt is None or isinstance(receipt, dict) and receipt.get('plan_sha256') == sha(raw),
+                'changed batch plan')
     identity = budget['candidate']
     end = budget['started']
     runs, images = {}, set()
     for name in expected['runs']:
+        if only is not None and name not in only:
+            continue
         folder = out/name
         planned = dict(expected_session=expected['sessions'][name])
         if not folder.is_dir():
@@ -285,46 +343,72 @@ def review(out, rootfs, *, stage=None):
             continue
         observations = {}
         try:
-            row = review_run(folder, name.split('-', 1)[1], identity, rootfs, observations=observations)
+            # A one-build lookahead can leave an unused image after a stop.
+            case = name.split('-', 1)[1]
+            ticket, status = folder/'ui-check-requested', folder/'status'
+            if not ticket.exists() and not status.exists() and (folder/'candidate.json').is_file():
+                recorded_manifest(folder, case, identity)
+                runs[name] = planned | dict(status='prepared')
+                continue
+            if (ticket.exists() or (status/'request.json').exists()) and not (status/'return.json').is_file():
+                runs[name] = planned | dict(status='incomplete', reason='missing paired return')
+                continue
+            row = review_run(folder, case, identity, rootfs, observations=observations)
             require(row['image'] not in images and row['started'] >= end, 'repeated image or wrong run order')
             images.add(row['image'])
             end = row['started'] + row['elapsed']
             runs[name] = planned | row | dict(status='passed')
         except REVIEW_ERRORS as error:
             runs[name] = planned | observations | dict(status='failed', reason=str(error))
-    clean = (out/'exit.json').is_file() and json.loads((out/'exit.json').read_bytes()) == {'driver_status': 0}
+    clean = receipt == success
+    passed = all(v['status'] == 'passed' for v in runs.values())
+    complete = only is None and clean and passed
     return dict(candidate=identity, checker=candidate(), stage=budget['stage'], runs=runs,
-                replays_complete=clean and all(v['status'] == 'passed' for v in runs.values()),
+                checklist_version=version, planned_topics=expected['topics'], impact=budget.get('impact', []),
+                recheck_only=only is not None, recheck_complete=only is not None and passed,
+                replays_complete=complete, full_matrix_complete=complete and budget['stage'] == 'full',
                 driver_completed=clean, extra_unassessed=budget['extra'])
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=('plan', 'run', 'review'))
-    parser.add_argument('--stage', choices=('quick', 'graphics', 'core', 'full', 'power'))
+    parser.add_argument('--stage', choices=(*replay_plan.STAGES, 'power'))
+    replay_plan.add_selection(parser)
     parser.add_argument('--extra', type=int, default=0, help='additional retained targeted runs')
-    parser.add_argument('--out', type=Path, required=True, help='private batch directory')
+    parser.add_argument('--out', type=Path, help='private batch directory, omit for a plan without space checks')
     parser.add_argument('--rootfs', type=Path, help='locked retail filesystem for a batch review')
+    parser.add_argument('--only', nargs='+', metavar='RUN',
+                        help='review just these recorded runs offline, without credit for the batch')
     args_list = list(sys.argv[1:] if argv is None else argv)
     split = args_list.index('--') if '--' in args_list else len(args_list)
     args = parser.parse_args(args_list[:split])
     command = args_list[split+1:]
+    if args.action != 'plan' and not args.out:
+        parser.error('run and review require --out')
+    if args.cases or args.impact:
+        if args.stage not in (None, 'targeted'):
+            parser.error('--cases and --impact require a targeted batch')
+        args.stage = 'targeted'
     if bool(command) != (args.action == 'run'):
         parser.error('only run takes a foreground driver after --')
     if bool(args.rootfs) != (args.action == 'review'):
         parser.error('review requires --rootfs, plan and run do not use it')
+    if args.only and args.action != 'review':
+        parser.error('--only is for offline review')
     if args.action == 'review':
         if args.extra:
             parser.error('review reads extra runs from the recorded plan')
-        report = review(args.out, args.rootfs, stage=args.stage)
+        report = review(args.out, args.rootfs, stage=args.stage, cases=args.cases, impact=args.impact, only=args.only)
         print(json.dumps(report, indent=2))
-        return 0 if report['replays_complete'] else 1
-    budget = plan(args.stage or 'full', args.extra)
+        return 0 if report['replays_complete'] or report['recheck_complete'] else 1
+    budget = plan(args.stage or 'full', args.extra, cases=args.cases, impact=args.impact)
     print(json.dumps(budget, indent=2), flush=True)
     if command:
         return batch(args.out, budget, command)
-    space = sum(budget[k] for k in ('retained_mib', 'work_mib', 'cache_mib'))/1024
-    host_resources.check_space(args.out, space, retained=budget['retained_mib']/1024)
+    if args.out:
+        space = sum(budget[k] for k in ('retained_mib', 'work_mib', 'cache_mib'))/1024
+        host_resources.check_space(args.out, space, retained=budget['retained_mib']/1024)
 
 
 if __name__ == '__main__':
