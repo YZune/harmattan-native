@@ -2,7 +2,11 @@
 
 [简体中文](pr13-audit.zh-CN.md) · [Porting plan](../../docs/pr13-port-plan.md) · [Original services](services.md) · [Host audit](audit_pr13.py)
 
-**Current audit.** Read the five samples below as a historical baseline. For each verified build compare the retail graph with the actual `etc/board-jobs` files in `effective-jobs.tsv`. Track unchanged bytes, adaptations, board additions and unmatched declarations separately. Record the startup mode and setup state. Read browser and Mission Control overrides in `activation-overrides.tsv`, changed mappings in `association-changes.tsv` and missing keys by profile in `summary.json`. A packaged file alone gives no runtime credit.
+**Offline RAM audit.** For `--pr13-overlay`, compare the locked filesystem with the guest view before transient runtime mounts. The audit subtracts the recorded game directories, checks the packaged whiteouts against [the registry](../../core/pr13/exclusions.py) and applies `pr13-board/`. In `coverage-<profile>.tsv` each path is retained from retail, pruned, masked, overridden or added. `effective-jobs.tsv` reads the resulting `/etc/init`. Historical images use `etc/board-jobs`.
+
+Check `overlay-job-gaps.tsv` for missing mandatory paths, lost event sources and starts of absent jobs. The first required gap per consumer appears in `summary.json` under `overlay_coverage`. Optional starts, alternatives and load-launcher attempts are separate. A literal in the supervisor may indicate a board event source. Confirm emission and service ownership on the phone. D-Bus include files and wildcard declarations give static evidence only.
+
+The five samples below are historical. Compare setup states, service overrides in `activation-overrides.tsv`, association changes in `association-changes.tsv` and missing keys per profile in `summary.json`.
 
 Compare each default key and its target. A media projection must resolve the approved keys without losing or remapping unrelated entries. Previously missing targets can become available independently. Keep the historical totals as observations. For each exception record the retail trigger, board condition, provider, consumer, reason, affected profiles, review condition and positive and negative checks.
 

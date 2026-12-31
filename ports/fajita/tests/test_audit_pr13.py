@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import audit_pr13 as audit
-from core.pr13 import action_routes, local_actions as local, media_actions as media, session_services
+from core.pr13 import action_routes, exclusions, local_actions as local, media_actions as media, session_services
 
 
 def file(data=b'a', mode=0o644):
@@ -107,6 +107,20 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual({row['state'] for row in self.rows().values()}, {'isolated'})
         self.facts.update(upstart='system')
         self.assertEqual(self.rows()['Mapper']['state'], 'partial-upstart')
+
+    def test_overlay_stock_declarations_and_wildcards_do_not_prove_runtime(self):
+        self.facts['overlay'] = {}
+        self.data['etc/init/xsession/group-desktop.conf'] = 'start xsession/dbus || true'
+        self.data[self.bus] = ('<busconfig><standard_session_servicedirs/>'
+                               '<policy context="default"><allow own="*"/></policy></busconfig>')
+        self.files.update(self.retail)
+        rows = self.rows()
+        self.assertEqual(rows['session_started']['trigger'], 'xsession/group-desktop.conf')
+        self.assertEqual(rows['Mapper']['state'], 'declared')
+        self.assertEqual(rows['TrackerStore']['state'], 'declared')
+        self.assertEqual(set(audit.observed_handoffs({}, rows).values()), {'unobserved'})
+        self.data.pop('etc/init/xsession/group-desktop.conf')
+        self.assertIn('trigger', self.rows()['session_started']['gaps'])
 
     def test_each_handoff_requires_a_retail_client_input(self):
         for key, client in (('session_started', 'usr/bin/timed'), ('runlevel_switch_done', 'lib/dsme/state.so'),
@@ -536,6 +550,108 @@ class LocalActionsTest(unittest.TestCase):
         self.assertEqual(self.rows()[local.MESSAGE]['first_gap'], 'transport:'+local.MESSAGING)
 
 
+class OverlayTest(unittest.TestCase):
+    def setUp(self):
+        self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.masks = exclusions.whiteout_paths()
+        self.games = sorted(e.path for e in exclusions.OPTIONAL_GAMES)
+        self.service = 'usr/share/dbus-1/services/sample.service'
+        self.policy = 'etc/dbus-1/session.d/sample.conf'
+        self.target = media.APPS+'sample.desktop'
+        self.texts = {
+            'etc/init.conf': 'mandatory /etc/init/bme.conf\nmandatorybinary /sbin/reboot',
+            'etc/init/sysconfig-early.conf': 'start on startup',
+            'etc/init/group-console.conf': 'start on stopped sysconfig-early\nstart tracker-init || true',
+            'etc/init/runlevel-switch.conf': 'initctl emit --no-wait ohm-running',
+            'etc/init/group-dbus.conf': 'start on runlevel [25]\nstart sysconfig-middle\nstart no-bme || true',
+            'etc/init/group-x.conf': 'start on started stserver-normal\nstart sgx\nstart xomap',
+            'etc/init/tracker-init.conf': 'task',
+            'etc/init/xomap.conf': 'respawn',
+            'etc/init/xsession.conf': 'start on started xomap and stopped tracker-init',
+            'etc/init/xsession/mwelcome.conf': 'start on CELLUI_READY and ohm-running and GROUP_DESKTOP_DONE',
+            'etc/init/xsession/group-load-launcher.conf': '/etc/init/xsession/load-launcher.sh 0 1 xsession bugreporter',
+            'etc/dbus-1/system.conf': '<busconfig><includedir>system.d</includedir></busconfig>',
+            'etc/dbus-1/system.d/hal.conf': '<busconfig><policy><allow own="masked"/></policy></busconfig>',
+            'etc/dbus-1/session.conf': '<busconfig><standard_session_servicedirs/><includedir>session.d</includedir>'
+                                      '<include ignore_missing="yes">session-local.conf</include></busconfig>',
+            self.policy: '<busconfig><policy><allow own="old"/></policy></busconfig>',
+            self.service: 'Name=sample\nExec=/usr/bin/sample',
+            self.target: 'Exec=/usr/bin/sample',
+            media.DEFAULTS: 'x/test=sample.desktop\n', media.CACHE: 'x/test=sample.desktop;\n',
+            'var/lib/dpkg/status': '',
+        }
+        self.retail = {path: file() for path in self.masks}
+        self.retail.update({path: file(text.encode()) for path, text in self.texts.items()})
+        self.retail.update({'usr/bin/sample': file(mode=0o755), self.games[0]+'/data': file(),
+                            self.games[0]+'-other/data': file()})
+        self.data = {
+            'etc/board-jobs/xsession.conf': 'start on outer-only',
+            'etc/pr13.whiteouts': '\n'.join(self.masks)+'\n',
+            'pr13-board/etc/init.conf': 'mandatory /etc/init/group-dbus.conf\nmandatorybinary /usr/bin/sample',
+            'pr13-board/'+self.policy: '<busconfig><policy><allow own="sample"/></policy></busconfig>',
+            'pr13-board/etc/dbus-1/session-local.conf': '<busconfig><policy><allow own="local"/></policy></busconfig>',
+            'pr13-board/'+self.service: 'Name=sample\nExec=/usr/bin/other',
+            'pr13-board/etc/init/group-dbus.conf': self.texts['etc/init/group-dbus.conf']+'\n# board',
+        }
+        self.files = {path: file(text.encode()) for path, text in self.data.items()}
+        self.facts = dict(layer=dict(excluded_games=self.games), upstart='networks',
+                          overlay=dict(whiteouts=len(self.masks), excluded_games=self.games))
+        self.image = (self.files, {'bin/outer-only': 'usr/bin/sample'}, self.data, self.facts)
+
+    def test_inventory_uses_merged_root_for_jobs_policies_services_and_apps(self):
+        self.facts['native_event_markers'] = audit.native_event_markers(
+            b'runlevel\0RUNLEVEL=2\0PREVLEVEL=N\0ohm-running\0/run/up-ohm\0fajita-x-ready\0')
+        self.assertEqual(self.facts['native_event_markers'], ['fajita-x-ready', 'ohm-running', 'runlevel'])
+        self.assertFalse(audit.native_event_markers(b'runlevel\0ohm-running\0fajita-x-ready-later\0'))
+        result = audit.inventory(self.out, self.retail, self.texts, {}, len(self.retail), {'ram': self.image})
+        self.assertNotIn('etc/board-jobs/xsession.conf', self.files)
+        self.assertNotIn('bin/outer-only', self.image[1])
+        self.assertEqual(result['effective_jobs']['ram']['adapted'], 1)
+        self.assertEqual(result['activation']['session']['ram']['declared_with_rule'], 1)
+        self.assertEqual(result['activation']['system']['ram']['explicit'], 0)
+        self.assertEqual(read_rows(self.out, 'activation-overrides')[0]['effective_exec'], '/usr/bin/other')
+        self.assertEqual(result['associations']['defaults.list']['ram']['no_target'], 0)
+        self.assertEqual(result['action_routes']['ram']['sample.desktop']['source'], 'retail-lower')
+        placement = {r['path']: r['placement'] for r in read_rows(self.out, 'coverage-ram')}
+        self.assertEqual(placement[self.games[0]+'/data'], 'pruned-game')
+        self.assertEqual(placement[self.games[0]+'-other/data'], 'retail-lower')
+        self.assertEqual(placement['etc/init/bme.conf'], 'whiteout')
+        self.assertEqual(placement[self.policy], 'board-override')
+        self.assertEqual(placement['etc/dbus-1/session-local.conf'], 'board-added')
+        self.assertEqual({r.get('own') for r in audit.bus_config(self.data, 'session').iter('allow')},
+                         {'sample', 'local'})
+        first = self.facts['first_job_gaps']
+        self.assertNotIn('etc/init.conf', first)
+        self.assertEqual(first['startup']['missing'], 'sysconfig-early')
+        self.assertEqual(first['group-dbus']['missing'], 'sysconfig-middle')
+        self.assertEqual(first['group-x']['condition'], 'started stserver-normal')
+        self.assertEqual(first['xsession']['missing'], 'group-console')
+        self.assertEqual(first['xsession/mwelcome']['missing'], 'runlevel-switch')
+        self.assertEqual(first['xsession/mwelcome']['init_marker'], 'ohm-running')
+        self.assertEqual(first['xsession']['init_marker'], '')
+        skipped = {r['missing_job_reference']: r['relation'] for r in read_rows(self.out, 'overlay-job-gaps')
+                   if not r['first']}
+        self.assertEqual(skipped['no-bme'], 'optional-start')
+        self.assertEqual(skipped['xsession/bugreporter'], 'launcher')
+
+    def test_mandatory_and_lost_event_edges_follow_actual_overrides(self):
+        self.files.pop('pr13-board/etc/init.conf')
+        audit.project_overlay(self.retail, self.texts, self.image)
+        self.data['etc/init/adapter.conf'] = 'start on startup\nstart tracker-init\ninitctl emit ohm-running'
+        gaps = list(audit.overlay_job_gaps(self.files, self.texts, self.data))
+        self.assertEqual([(k, p) for name, k, p, _ in gaps if name == 'etc/init.conf'],
+                         [('mandatory', 'etc/init/bme.conf'), ('mandatorybinary', 'sbin/reboot')])
+        self.assertFalse({'startup', 'xsession', 'xsession/mwelcome'} & {name for name, *_ in gaps})
+
+    def test_unreviewed_mask_or_board_collision_is_not_counted_as_coverage(self):
+        with patch.dict(self.data, {'etc/pr13.whiteouts': self.data['etc/pr13.whiteouts']+'usr/bin/sample\n'}):
+            with self.assertRaisesRegex(ValueError, 'whiteouts'):
+                audit.project_overlay(self.retail, self.texts, self.image)
+        self.files['pr13-board/etc/init/bme.conf'] = file()
+        with self.assertRaisesRegex(ValueError, 'excluded path'):
+            audit.project_overlay(self.retail, self.texts, self.image)
+
+
 class InventoryTest(unittest.TestCase):
     def test_inode_walk_and_non_ascii_names(self):
         fs = Mock()
@@ -592,6 +708,9 @@ class InventoryTest(unittest.TestCase):
 
     def test_job_chain_and_dynamic_launch(self):
         self.assertEqual(len(audit.review_queues()), 147)
+        self.assertEqual(audit.job('start   on  startup\n/etc/init/xsession/load-launcher.sh\t0   1 xsession \\\n'
+                                   '\talpha  beta\ninitctl   start\t--no-wait  direct || true')[0:4],
+                         ['startup', '', '', 'direct|xsession/alpha|xsession/beta'])
         self.assertEqual(audit.job('start on A and B\nstop on C\nrespawn\nstart --no-wait xsession/p\n'
                                    '# start phantom\ninitctl emit --no-wait DONE'),
                          ['A and B', 'C', 'DONE', 'xsession/p', 'yes'])

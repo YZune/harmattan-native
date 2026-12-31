@@ -18,13 +18,17 @@ import zlib
 
 import hardware
 import image
+import pr13_layer
 import resident_xz
 import verify
 import wcn739
 from core.pr13.retail import Retail, read_originals
-from core.pr13 import action_routes, local_actions as local, media_actions as media, session_services, upstart as original
+from core.pr13 import action_routes, exclusions, local_actions as local, media_actions as media, session_services
+from core.pr13 import upstart as original
 from tools.host.checks import require, sha
 from tools.host.elf import elf_reports
+
+GAME_PREFIXES = tuple(game+'/' for game in pr13_layer.GAME_DIRS)
 
 
 # Review queues for this port. These are not Upstart instructions or runtime
@@ -136,6 +140,8 @@ def archive_links(fs, links):
 def descriptor(path):
     if path.startswith('etc/init/') and path.endswith('.conf'):
         return 'upstart'
+    if path.startswith('etc/dbus-1/') and path.endswith('.conf'):
+        return 'dbus-config'
     if path.startswith('usr/share/dbus-1/') and path.endswith('.service'):
         return 'system-bus' if '/system-services/' in path else 'session-bus'
     if path.endswith('.desktop'):
@@ -154,14 +160,15 @@ def descriptor(path):
 
 
 def keep_text(path):
-    return (descriptor(path) or (path.startswith('etc/board-jobs/') and path.endswith(('.conf', '.sh'))) or
+    return (descriptor(path) or path in (pr13_layer.WHITEOUTS, 'etc/init.conf') or
+            (path.startswith(('etc/init/', 'etc/board-jobs/')) and path.endswith(('.conf', '.sh'))) or
             path in ('usr/share/applications/defaults.list',
             'usr/share/applications/mimeinfo.cache', 'var/lib/dpkg/status') or
             (path.startswith('var/lib/dpkg/info/') and path.endswith('.list')))
 
 
 def storage_group(path):
-    if path.startswith(('opt/ea-mobile-nfsshift/', 'opt/gof2/', 'opt/realgolf2011/')):
+    if path.startswith(GAME_PREFIXES):
         return 'optional-games'
     if path.startswith(('usr/share/locale/', 'usr/share/l10n/', 'usr/share/mlocale/', 'usr/lib/locale/')):
         return 'locale'
@@ -232,6 +239,18 @@ def handoff_markers(init, screen):
                 manual_launch_markers=[log for _, _, log in SESSION_CLIENTS.values() if log.encode() in init])
 
 
+def native_event_markers(init):
+    """Literal strings in the outer supervisor. Only a capture can show an actual emission."""
+    markers = {
+        'runlevel': ('RUNLEVEL=2', 'PREVLEVEL=N'),
+        'ohm-running': ('/run/up-ohm',),
+        'fajita-session-requested': (), 'fajita-mode-ready': (), 'fajita-sensors-ready': (),
+        'fajita-x-ready': (), 'fajita-desktop-ready': (),
+    }
+    return sorted(name for name, context in markers.items()
+                  if all(token.encode()+b'\0' in init for token in (name, *context)))
+
+
 def desktop(folder, rootfs):
     """Count the on-disk boot archive AND the records loaded by bin/load-pack."""
     manifest = sha((folder/'manifest.json').read_bytes())
@@ -249,7 +268,7 @@ def desktop(folder, rootfs):
     def record(path, mode, data):
         require(path not in files, 'duplicate boot or extension entry: '+path)
         files[path] = File(mode, len(data), sha(data), data.decode() if stat.S_ISLNK(mode) else '')
-        if stat.S_ISREG(mode) and keep_text(path):
+        if stat.S_ISREG(mode) and keep_text(path.removeprefix(pr13_layer.BOARD_DIR+'/')):
             text[path] = data.decode('utf-8', 'replace')
 
     for path, entry in tree.rows.items():
@@ -284,6 +303,7 @@ def desktop(folder, rootfs):
         facts['layer'] = meta['pr13_layer']
     if 'pr13_overlay' in meta:
         facts['overlay'] = meta['pr13_overlay']
+        facts['native_event_markers'] = native_event_markers(tree.resolve('init'))
     for key in ('pr13_media', 'pr13_local_actions'):
         if key in meta:
             facts[key] = meta[key]
@@ -353,16 +373,28 @@ def values(data, key):
     return result
 
 
+def job_starts(lines):
+    """Keep source order and separate the stock launcher's best-effort starts."""
+    for line in lines:
+        for m in re.finditer(r'(?:^|[;&|]\s*)(?:initctl\s+)?start\s+(?:--no-wait\s+)?(?!on\b)([\w./-]+)', line):
+            tail = line[m.end():].split(';', 1)[0]
+            yield m[1], 'optional-start' if re.search(r'\|\|\s*true\b', tail) else 'start'
+        launch = re.search(r'/load-launcher\.sh\s+\d+\s+\d+\s+(\w+)\s+(.+)', line)
+        if launch and all(re.fullmatch(r'[\w][\w-]*', token) for token in launch[2].split()):
+            for token in launch[2].split():
+                yield launch[1]+'/'+token, 'launcher'
+
+
 def job(data):
     # Record literal declarations. Conditions, shell variables and event
     # ordering still require inspection of the original job.
-    lines = [line.strip() for line in data.splitlines() if not line.lstrip().startswith('#')]
-    script = '\n'.join(lines).replace('\\\n', ' ')
+    # lines() joins continuations, folds whitespace and removes comments.
+    lines = list(original.lines(data))
+    script = '\n'.join(lines)
     emits = re.findall(r'\binitctl\s+emit\s+(?:--no-wait\s+)?([\w-]+)', script)
-    starts = re.findall(r'(?:^|[;&|]\s*)(?:initctl\s+)?start\s+(?:--no-wait\s+)?(?!on\b)([\w./-]+)', script, re.M)
-    for prefix, args in re.findall(r'/load-launcher\.sh\s+\d+\s+\d+\s+(\w+)[ \t]+(.+)', script):
-        if all(re.fullmatch(r'[\w][\w-]*', token) for token in args.split()):
-            starts.extend(prefix+'/'+token for token in args.split())
+    # Preserve the historical TSV's direct starts before load-launcher entries.
+    calls = list(job_starts(lines))
+    starts = (name for deferred in (False, True) for name, kind in calls if (kind == 'launcher') == deferred)
     return [join(re.findall('^'+name+r'\s+(.+)$', script, re.M)) for name in ('start on', 'stop on')] + [
         join(emits), join(starts), 'yes' if 'respawn' in lines else '']
 
@@ -398,33 +430,99 @@ def bus_names(texts, bus):
     return names
 
 
+def overlay_job_gaps(files, texts, data):
+    """Find direct lost edges only. External events and conditional branches can still exist."""
+    def jobs(index):
+        return {p[len(original.PREFIX):-5]: text for p, text in index.items() if descriptor(p) == 'upstart'}
+
+    def producers(index):
+        starts, emits = defaultdict(set), defaultdict(set)
+        for name, body in index.items():
+            trigger, _, events, targets, _ = job(body)
+            if trigger:
+                starts[name].add(name)
+            for target in filter(None, targets.split('|')):
+                starts[target].add(name)
+            for event in filter(None, events.split('|')):
+                emits[event].add(name)
+        return starts, emits
+
+    stock, current = jobs(texts), jobs(data)
+    starts, emits = producers(stock)
+    effective_starts, effective_emits = producers(current)
+    for line in original.lines(data.get('etc/init.conf', '')):
+        match = re.fullmatch(r'(mandatory(?:binary)?) /(\S+)', line)
+        if match:
+            path = resolve(files, match[2])
+            if not path or (match[1] == 'mandatorybinary' and not files[path].mode & 0o111):
+                yield 'etc/init.conf', match[1], match[2], match[2]
+    if not any(job(body)[0] == 'startup' for body in current.values()):
+        for name, body in sorted(stock.items()):
+            if job(body)[0] == 'startup':
+                yield 'startup', 'lost-listener', name, name
+    for name, body in sorted(current.items()):
+        trigger = job(body)[0]
+        for condition in re.split(r'\s+(?:and|or)\s+', trigger):
+            words = condition.strip('() ').split()
+            if not words:
+                continue
+            relation = 'alternative' if ' or ' in trigger else 'trigger'
+            if words[0] in ('started', 'starting', 'stopped', 'stopping') and len(words) > 1:
+                target = words[1]
+                if target not in current:
+                    yield name, relation, condition, target
+                elif starts[target] and not effective_starts[target]:
+                    yield name, relation+'-lost-starter', condition, join(sorted(starts[target]))
+            elif emits[words[0]] and not effective_emits[words[0]]:
+                yield name, relation+'-lost-emitter', condition, join(sorted(emits[words[0]]))
+        for target, relation in dict.fromkeys(job_starts(original.lines(body))):
+            if target not in current:
+                yield name, relation, target, target
+
+
 def effective_jobs(out, retail, texts, images):
     """Compare the mounted directory with the locked root, independent of job generation."""
     stock = {p.removeprefix('etc/init/'): p for p in texts if descriptor(p) == 'upstart'}
-    rows, counts = [], {}
+    rows, counts, gaps = [], {}, []
     for label, (files, _, data, facts) in images.items():
-        board = {p.removeprefix('etc/board-jobs/'): p for p in files
-                 if p.startswith('etc/board-jobs/') and p.endswith('.conf')}
+        overlay = 'overlay' in facts
+        root = original.PREFIX if overlay else 'etc/board-jobs/'
+        board = {p.removeprefix(root): p for p in files if p.startswith(root) and p.endswith('.conf')}
         require(bool(board) == bool(facts.get('upstart')), 'job directory and supervisor disagree')
+        if overlay:
+            first = {}
+            for consumer, relation, condition, missing in overlay_job_gaps(files, texts, data):
+                marker = condition if condition in facts.get('native_event_markers', ()) else ''
+                required = relation not in ('optional-start', 'launcher') and not relation.startswith('alternative')
+                mark = required and consumer not in first
+                if mark:
+                    first[consumer] = dict(relation=relation, condition=condition, missing=missing, init_marker=marker)
+                gaps.append([label, consumer, relation, condition, missing, marker, 'yes' if mark else ''])
+            facts['first_job_gaps'] = first
         counts[label] = Counter()
         for name in sorted(stock.keys() | board.keys()):
             source, path = stock.get(name), board.get(name)
-            original = retail[source].digest if source else ''
+            expected = retail[source].digest if source else ''
             current = files[path].digest if path else ''
             if path:
                 require(files[path].kind == '-' and path in data, 'invalid job file '+path)
-            if not path:
+            if not path and overlay and source in exclusions.EXCLUDED_JOBS:
+                state = 'whiteout'
+            elif not path:
                 state = 'unmatched' if board else 'no-upstart'
             elif not source:
                 state = 'board-only'
             else:
-                state = 'identical' if original == current else 'adapted'
+                state = 'identical' if expected == current else 'adapted'
             counts[label][state] += 1
-            rows.append([label, name[:-5], state, original, current,
+            rows.append([label, name[:-5], state, expected, current,
                          *job(texts[source] if source else ''), *job(data[path] if path else '')])
     attributes = ('start_on', 'stop_on', 'emit', 'start', 'respawn')
     table(out, 'effective-jobs', ['profile', 'job', 'comparison', 'retail_sha256', 'board_sha256',
           *('retail_'+k for k in attributes), *('board_'+k for k in attributes)], rows)
+    if any('overlay' in image[3] for image in images.values()):
+        table(out, 'overlay-job-gaps', ['profile', 'consumer', 'relation', 'condition', 'missing_job_reference',
+                                       'init_marker', 'first'], gaps)
     return counts
 
 
@@ -433,6 +531,12 @@ def activation_overrides(out, texts, images):
     import upstart
     rows = []
     for label, (files, _, data, facts) in images.items():
+        if 'overlay' in facts:
+            for path, text in sorted(data.items()):
+                if descriptor(path).endswith('-bus') and texts.get(path) != text:
+                    rows.append([label, path, pr13_layer.BOARD_DIR+'/'+path, join(values(text, 'Name')),
+                                 join(values(texts.get(path, ''), 'Exec')), join(values(text, 'Exec'))])
+            continue
         require((upstart.MESSAGING_RAM in files) == (facts.get('pr13_local_actions') is True),
                 'wrong Messaging override profile')
         for path, override in ((upstart.BROWSER, upstart.BROWSER_RAM), (ACTIVATION, upstart.MISSION_RAM),
@@ -452,6 +556,38 @@ def activation_overrides(out, texts, images):
     return Counter(row[0] for row in rows)
 
 
+def bus_config(data, bus):
+    """Collect declarations from the actual includes, without simulating D-Bus rule precedence."""
+    directory = 'etc/dbus-1/'
+    root = ET.fromstring(data[directory+bus+'.conf'])
+    for child in list(root):
+        if child.tag not in ('include', 'includedir') or child.get('if_selinux_enabled') == 'yes':
+            continue
+        path = posixpath.normpath(posixpath.join('/', directory, child.text)).lstrip('/')
+        if child.tag == 'includedir':
+            paths = sorted(p for p in data if posixpath.dirname(p) == path and p.endswith('.conf'))
+        elif path not in data and child.get('ignore_missing') == 'yes':
+            continue
+        else:
+            paths = [path]
+        for included in paths:
+            require(included in data, 'missing D-Bus include '+included)
+            fragment = ET.fromstring(data[included])
+            require(fragment.tag == 'busconfig' and not any(e.tag in ('include', 'includedir') for e in fragment),
+                    'unexpected nested D-Bus configuration '+included)
+            root.extend(fragment)
+    return root
+
+
+def session_directory(config, overlay):
+    return ((overlay and config.find('standard_session_servicedirs') is not None) or
+            [e.text for e in config.findall('servicedir')] == ['/'+media.BUS.rstrip('/')])
+
+
+def declares_owner(config, name):
+    return any(rule.get('own') in ('*', name) for rule in config.iter('allow'))
+
+
 def activation(out, texts, images):
     rows, counts = [], {}
     for bus in ('system', 'session'):
@@ -460,11 +596,12 @@ def activation(out, texts, images):
         counts[bus] = {}
         for label, (_, _, data, _) in images.items():
             services = bus_names(data, bus)
-            policy = ET.fromstring(data['etc/dbus-1/'+bus+'.conf'])
+            policy = bus_config(data, bus)
             own = {node.get('own') for node in policy.iter('allow') if node.get('own')}
             records[label] = services, own
             counts[bus][label] = dict(declared=len(services), shared=len(stock.keys() & services.keys()),
                                       explicit=len(stock.keys() & own),
+                                      wildcard_own='*' in own,
                                       declared_with_rule=len(services.keys() & own))
         for name in sorted(set(stock).union(*(s for s, _ in records.values()))):
             fields = [bus, name, join(stock.get(name, []))]
@@ -524,30 +661,40 @@ def static_handoffs(retail, texts, desktop):
     """Inspect packaged inputs, independent of the generated jobs and any capture."""
     import upstart
     files, _, data, facts = desktop
-    board = {p.removeprefix(upstart.ROOT): list(original.lines(text))
-             for p, text in data.items() if p.startswith(upstart.ROOT)}
-    system = ET.fromstring(data['etc/dbus-1/system.conf'])
-    session = ET.fromstring(data['etc/dbus-1/session.conf'])
+    overlay = 'overlay' in facts
+    root = original.PREFIX if overlay else upstart.ROOT
+    board = {p.removeprefix(root): list(original.lines(text)) for p, text in data.items() if p.startswith(root)}
+    system = bus_config(data, 'system')
+    session = bus_config(data, 'session')
     setup = facts.get('pr13_setup')
     rows = {}
 
-    def executable(path, source=None):
+    def executable(path, source=None, *, library=False):
         source = source or path
         return (path in files and source in retail and files[path].kind == '-' and
-                files[path].mode & 0o111 and files[path].digest == retail[source].digest)
+                files[path].mode & (0o444 if library else 0o111) and files[path].digest == retail[source].digest)
 
     def record(key, bus, declaration, trigger, provider, client, policy, stop, manual, marker, checks):
         source = 'usr/lib/libcontentaction.so.0.0.0' if client == 'lib/libcontentaction.so.0' else client
-        checks.update(policy=policy, manual=not manual, marker=marker in board, client_input=executable(client, source))
+        if overlay and client == 'lib/libcontentaction.so.0':
+            client = lookup(files, 'libcontentaction.so.0')
+        checks.update(policy=policy, manual=not manual,
+                      client_input=executable(client, source, library=overlay and '.so' in source))
+        if not overlay:
+            checks['marker'] = marker in board
         gaps = join(name for name, ok in checks.items() if not ok)
-        if not setup:
+        if overlay:
+            # A visible policy fragment or stock command does not establish a
+            # bus owner, a successful signal or the 6T's instrumented handoff.
+            state = 'gap' if gaps else 'declared'
+        elif not setup:
             state = 'isolated' if not facts.get('upstart') else 'partial-upstart'
         elif marker not in board and manual:
             state = 'legacy'
         else:
             state = 'gap' if gaps else 'projected'
         rows[key] = dict(setup=setup or '', bus=bus, declaration=declaration, trigger=trigger, provider=provider,
-                         client_input=client, policy='matched' if policy else 'gap',
+                         client_input=client, policy=('declared' if overlay else 'matched') if policy else 'gap',
                          stop_contract=stop, manual=join(manual), gaps=gaps, state=state)
 
     bus_send, level = original.startup_publications(lambda name: texts[original.PREFIX+name+'.conf'])
@@ -567,19 +714,32 @@ def static_handoffs(retail, texts, desktop):
         senders = [p for p, lines in board.items() for line in lines
                    if 'dbus-send' in line and 'com.nokia.startup.signal.'+key in line]
         body = '\n'.join(commands).partition('post-start script\n')[2].partition('\nend script')[0].splitlines()
-        trigger = job(data.get(upstart.ROOT+name, ''))[0]
+        trigger = job(data.get(root+name, ''))[0]
         manual = ['bin/screen-service'] if key in facts['screen_signals'] else []
-        record(key, 'system', original.PREFIX+name, trigger, '|'.join(senders), client, signal_policy(system, key),
-               '', manual, monitor+'.conf',
-               dict(publisher=senders == [name], trigger=trigger == start,
-                    command=any(body[i:i+len(expected)] == expected for i in range(len(body))),
-                    sender=executable('usr/bin/dbus-send'), observer=observer))
+        checks = dict(publisher=senders == [name], sender=executable('usr/bin/dbus-send'))
+        if overlay:
+            policy = any(rule.get('send_member') == key and rule.get('send_interface') == 'com.nokia.startup.signal'
+                         for rule in system.findall("policy[@user='root']/allow"))
+            checks['command'] = commands == list(original.lines(texts[original.PREFIX+name]))
+            if not trigger:
+                trigger = join(p for p, lines in board.items()
+                               if any(target+'.conf' == name for target, _ in job_starts(lines)))
+            checks['trigger'] = bool(trigger) and name[:-5] not in facts.get('first_job_gaps', {})
+        else:
+            policy = signal_policy(system, key)
+            checks.update(trigger=trigger == start, observer=observer,
+                          command=any(body[i:i+len(expected)] == expected for i in range(len(body))))
+        record(key, 'system', original.PREFIX+name, trigger, '|'.join(senders), client, policy,
+               '', manual, monitor+'.conf', checks)
 
     stock, current = (bus_names(index, 'session') for index in (texts, data))
     opposite = bus_names(data, 'system')
     bus_job = board.get('xsession/dbus.conf', [])
     daemon = ('exec /init /bin/dbus-daemon' in bus_job and 'stop on stopped xsession' in bus_job and
               executable('bin/dbus-daemon', 'usr/bin/dbus-daemon'))
+    if overlay:
+        daemon = (bus_job == list(original.lines(texts[original.PREFIX+'xsession/dbus.conf'])) and
+                  executable('usr/bin/dbus-daemon'))
     end = original.TRACKER_STOP
     control = 'exec /'+original.TRACKER_CONTROL+' -t > /dev/null'
     retail_stop = list(original.lines(texts[original.PREFIX+end+'.conf']))
@@ -593,7 +753,7 @@ def static_handoffs(retail, texts, desktop):
                 'unexpected retail activation '+name)
         paths = current.get(name, [])
         providers = [value for p in paths for value in values(data[p], 'Exec')]
-        policy = session_policy(session, name)
+        policy = declares_owner(session, name) if overlay else session_policy(session, name)
         manual = ['init:'+log] if log in facts['manual_launch_markers'] else []
         binary = re.compile(r'(?<![\w.-])'+re.escape(posixpath.basename(command))+r'(?![\w.-])')
         destination = re.compile(r'(?<![\w.-])'+re.escape(name)+r'(?![\w.-])')
@@ -602,13 +762,16 @@ def static_handoffs(retail, texts, desktop):
         checks = dict(declaration=paths == [source] and not opposite.get(name) and
                       providers == [command] and data.get(source) == texts[source],
                       target=executable(target),
-                      directory=[e.text for e in session.findall('servicedir')] == ['/usr/share/dbus-1/services'],
+                      directory=session_directory(session, overlay),
                       session=daemon)
         stop = 'session bus exit'
         if role == 'TrackerStore':
-            checks.update(stop=board.get(end+'.conf') == retail_stop[:-1]+['exec /init --launch'] and
-                          board.get(end+'.sh') == [control] and executable(original.TRACKER_CONTROL),
-                          receipt='start on stopped '+end in board.get(upstart.TRACKER_RESULT+'.conf', []))
+            if overlay:
+                checks['stop'] = board.get(end+'.conf') == retail_stop and executable(original.TRACKER_CONTROL)
+            else:
+                checks.update(stop=board.get(end+'.conf') == retail_stop[:-1]+['exec /init --launch'] and
+                              board.get(end+'.sh') == [control] and executable(original.TRACKER_CONTROL),
+                              receipt='start on stopped '+end in board.get(upstart.TRACKER_RESULT+'.conf', []))
             stop = end+' on stopped xsession'
         record(role, 'session', source, name, '|'.join(providers), client, policy, stop, manual, end+'.conf', checks)
     return rows
@@ -698,8 +861,8 @@ def compare_startup(out, images, baseline):
     """Compare the packaged startup inputs without regenerating the jobs."""
     def selected(files):
         return {p: f for p, f in files.items() if
-                p.startswith('etc/board-') or p in ('etc/dbus-1/system.conf', 'etc/dbus-1/session.conf') or
-                descriptor(p) in ('system-bus', 'session-bus')}
+                p.startswith(('etc/board-', 'etc/init/')) or p == 'etc/init.conf' or
+                descriptor(p) in ('system-bus', 'session-bus', 'dbus-config')}
 
     def describe(entry):
         if entry is None:
@@ -832,10 +995,11 @@ def default_routes(out, retail, texts, needed, images):
     routes = dict(action_routes.declarations(texts, keys))
     stock = bus_names(texts, 'session')
     profiles = {}
-    for label, (files, _, data, facts) in images.items():
+    for label, (files, sources, data, facts) in images.items():
+        overlay = 'overlay' in facts
         actual = associations(data.get(media.DEFAULTS, ''))
         actual_cache = associations(data.get(media.CACHE, ''))
-        session = ET.fromstring(data['etc/dbus-1/session.conf'])
+        session = bus_config(data, 'session')
         current, opposite = bus_names(data, 'session'), bus_names(data, 'system')
         providers = action_routes.plugins(data)
         bound = facts.get('layer', {}).get('media', ())
@@ -884,11 +1048,16 @@ def default_routes(out, retail, texts, needed, images):
                 if current.get(name) != paths or opposite.get(name):
                     gaps.append('activation:'+name)
                 check_file('activation', source)
-                if [e.text for e in session.findall('servicedir')] != ['/'+media.BUS.rstrip('/')]:
+                if not session_directory(session, overlay):
                     gaps.append('directory:'+name)
                 limited = name == local.MESSAGING and facts.get('radio', 'offline') == 'offline'
                 if not session_policy(session, name, local_message=limited):
-                    gaps.append('policy:'+name)
+                    if overlay and not limited and declares_owner(session, name):
+                        # The full retail policy is outside the narrow board
+                        # checker. A wildcard or a translated allow is only a declaration.
+                        unknown.append('policy:'+name)
+                    else:
+                        gaps.append('policy:'+name)
                 if limited:
                     remote = set(message_bus.SMS_NAMES) - {name}
                     if ((message_bus.SMS.keys() - {source}) & files.keys() or current.keys() & remote or
@@ -965,10 +1134,13 @@ def default_routes(out, retail, texts, needed, images):
                         files[media.ALIAS].link != retail[media.ALIAS].link or
                         resolve(files, media.ALIAS) != media.MAGIC):
                     gaps.append('link:'+media.ALIAS)
+            source = 'read-only-bind' if path in bound else 'packaged' if path in files else 'absent'
+            if overlay and path in files:
+                source = 'retail-lower' if path in sources else 'board-override'
             profiles[label][target] = dict(
                 keys=join(keys[target]), mime_keys=join(mimes[target]), resolved=resolve(files, path) or '',
                 app_service=local.APP_NAMES.get(target, ''), rule=rule, clients=join(clients),
-                source='read-only-bind' if path in bound else 'packaged' if path in files else 'absent',
+                source=source,
                 method=route.method, match=route.match, service=route.service, candidates=join(route.candidates),
                 xml=route.xml, plugin=route.plugin, activation=join(stock.get(route.service, ())),
                 desktop_exec=route.command or '', programs=join(programs), retail_unresolved=join(unknown),
@@ -999,9 +1171,54 @@ def dependencies(out, retail, needed, images, originals):
                             for i, label in enumerate(('retail', *images))})
 
 
-def project_layer(retail, texts, needed, image):
-    """Only bind-mounted files join the predicted desktop namespace."""
+def removed_games(retail, games):
+    prefixes = tuple(game+'/' for game in games)
+    return {p for p in retail if p in games or p.startswith(prefixes)}
+
+
+def project_overlay(retail, texts, image):
+    """Replace the outer archive view with the merged root before transient mounts."""
     files, sources, data, facts = image
+    overlay = facts['overlay']
+    games = facts['layer'].get('excluded_games', [])
+    require('media' not in facts['layer'] and overlay['excluded_games'] == games and
+            (not games or games == sorted(pr13_layer.GAME_DIRS)),
+            'unexpected OverlayFS game selection or media bindings')
+    removed = removed_games(retail, games)
+    whiteouts = exclusions.whiteout_paths(set(retail))
+    require(data.get(pr13_layer.WHITEOUTS) == '\n'.join(whiteouts)+'\n' and
+            len(whiteouts) == overlay['whiteouts'], 'packaged whiteouts differ from reviewed exclusions')
+    placement = dict.fromkeys(retail, 'retail-lower')
+    placement.update(dict.fromkeys(removed, 'pruned-game'))
+    placement.update(dict.fromkeys(whiteouts, 'whiteout'))
+    merged = {path: entry for path, entry in retail.items() if placement[path] == 'retail-lower'}
+    content = {path: text for path, text in texts.items() if path in merged}
+    prefix = pr13_layer.BOARD_DIR+'/'
+    for path, entry in files.items():
+        if not path.startswith(prefix):
+            continue
+        dest = path.removeprefix(prefix)
+        require(dest not in removed and dest not in whiteouts, 'board overrides excluded path '+dest)
+        placement[dest] = 'board-override' if dest in retail else 'board-added'
+        merged[dest] = entry
+        content.pop(dest, None)
+        if keep_text(dest) and entry.kind == '-':
+            require(path in data, 'unreadable board declaration '+dest)
+            content[dest] = data[path]
+    files.clear()
+    files.update(merged)
+    data.clear()
+    data.update(content)
+    sources.clear()
+    sources.update((p, p) for p, entry in files.items() if entry.kind == '-' and placement[p] == 'retail-lower')
+    return placement
+
+
+def project_layer(retail, texts, needed, image):
+    """Select the guest view. Legacy read-only experiments bind individual media files."""
+    files, sources, data, facts = image
+    if 'overlay' in facts:
+        return project_overlay(retail, texts, image)
     settings = facts.get('layer', {})
     bindings = settings.get('media', [])
     if not bindings:
@@ -1063,10 +1280,10 @@ def inventory(out, retail, texts, needed, unique, images):
                    regular_bytes=sum(r.size for r in retail.values() if r.kind == '-'),
                    inode_bytes=sum({r.inode: r.size for r in retail.values() if r.kind == '-'}.values()),
                    installed=len(versions), profiles={})
-    originals, destinations = {}, defaultdict(list)
+    originals, destinations, placements = {}, defaultdict(list), {}
     packed, groups, pkg_rows = [], [], []
     for label, (files, sources, _, facts) in images.items():
-        project_layer(retail, texts, needed, images[label])
+        placements[label] = project_layer(retail, texts, needed, images[label])
         all_paths.update(files)
         selected = set()
         for path, origin in sources.items():
@@ -1093,6 +1310,8 @@ def inventory(out, retail, texts, needed, unique, images):
         bound = set(facts['layer'].get('media', ()))
 
         def disposition(path):
+            if 'overlay' in facts:
+                return placements[label][path]
             if path in bound:
                 return 'read-only-bind'
             if path in originals[label]:
@@ -1101,8 +1320,8 @@ def inventory(out, retail, texts, needed, unique, images):
                 return 'desktop-existing'
             return 'private-only'
 
-        rows = [(path, storage_group(path), disposition(path), compare(entry, files.get(path)),
-                 join(sorted(destinations.get((label, path), [])))) for path, entry in sorted(retail.items())]
+        rows = [(path, storage_group(path), disposition(path), compare(retail.get(path), files.get(path)),
+                 join(sorted(destinations.get((label, path), [])))) for path in sorted(placements[label] or retail)]
         table(out, 'coverage-'+label, ['path', 'group', 'placement', 'desktop', 'targets'], rows)
         results['profiles'][label]['placement'] = Counter(row[2] for row in rows)
 
@@ -1146,21 +1365,16 @@ def inventory(out, retail, texts, needed, unique, images):
 
 def overlay_coverage(retail, facts):
     """Summarize effective subtractive PR1.3 coverage for an OverlayFS image."""
-    from core.pr13 import exclusions
     overlay = facts.get('overlay')
     if not overlay:
         return None
-    excluded_games = tuple(overlay.get('excluded_games', ()))
-    game_prefixes = tuple(g.rstrip('/') + '/' for g in excluded_games)
-    whiteouts = set(exclusions.whiteout_paths())
-    total = len(retail)
-    in_games = sum(1 for p in retail if p in excluded_games or p.startswith(game_prefixes))
-    masked = sum(1 for p in retail if p in whiteouts and not (p in excluded_games or p.startswith(game_prefixes)))
+    in_games = removed_games(retail, overlay.get('excluded_games', []))
+    masked = (retail.keys() & exclusions.whiteout_paths()) - in_games
     return {
-        'retail_paths': total,
-        'excluded_game_paths': in_games,
-        'whiteout_paths': masked,
-        'effective_paths': total - in_games - masked,
+        'retail_paths': len(retail),
+        'excluded_game_paths': len(in_games),
+        'whiteout_paths': len(masked),
+        'effective_paths': len(retail) - len(in_games) - len(masked),
         'exclusions': exclusions.summary(),
     }
 
@@ -1217,8 +1431,10 @@ def main(argv=None):
         require(sum(r['bytes'] for r in sizes.values()) == results['inode_bytes'], 'incorrect storage groups')
         results['storage_groups'] = sizes
     results['retail_sha256'] = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_rootfs']
-    overlay_cov = {label: overlay_coverage(retail, images[label][3])
-                   for label in images if images[label][3].get('overlay')}
+    overlay_cov = {label: overlay_coverage(retail, facts) | dict(
+                       placement=results['profiles'][label]['placement'], first_job_gaps=facts['first_job_gaps'],
+                       scope='static-upstart-declarations', native_event_markers=facts.get('native_event_markers', []))
+                   for label, (_, _, _, facts) in images.items() if 'overlay' in facts}
     if overlay_cov:
         results['overlay_coverage'] = overlay_cov
     (args.out/'summary.json').write_text(json.dumps(results, ensure_ascii=False, indent=2, sort_keys=True)+'\n')

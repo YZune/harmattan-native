@@ -2,7 +2,11 @@
 
 [English](pr13-audit.md) · [后续移植方案](../../docs/pr13-port-plan.zh-CN.md) · [原版服务](services.zh-CN.md) · [主机审计程序](audit_pr13.py)
 
-**当前审计。** 下列五份样本保留为历史基线。对每份核验过的镜像，在 `effective-jobs.tsv` 中对照原版任务与实包的 `etc/board-jobs`，分列字节相同、已适配、板级新增及无同名实现的声明。记录启动模式与首启状态，在 `activation-overrides.tsv` 核对浏览器与 Mission Control 激活覆盖，在 `association-changes.tsv` 查改写的关联，在 `summary.json` 查各配置缺失的键。单凭打包文件不能确认运行结果。
+**离线 RAM 审计。** 对于 `--pr13-overlay`，把锁定原盘与运行时临时挂载前的合并根比较。审计从原盘扣除已登记的游戏目录，按[排除表](../../core/pr13/exclusions.py)核对实包白化清单，再叠加 `pr13-board/`。`coverage-<profile>.tsv` 逐路径区分原版保留、游戏剥离、白化、板级覆盖和新增。`effective-jobs.tsv` 读取合并后的 `/etc/init`，历史镜像仍读取 `etc/board-jobs`。
+
+在 `overlay-job-gaps.tsv` 查看必需路径缺失、事件来源丢失和指向不存在任务的启动命令。`summary.json` 的 `overlay_coverage` 按调用方列出首个必需依赖缺口。允许失败的启动、备选条件及 load-launcher 尝试单列。外层监督进程里的字符串可提示板级事件来源，实际发射和服务归属须在手机上核实。D-Bus 引入的策略文件与通配声明只作静态证据。
+
+下列五份样本保留为历史基线。比较启动模式与首启状态，在 `activation-overrides.tsv` 核对服务激活覆盖，在 `association-changes.tsv` 查改写的关联，在 `summary.json` 查各配置缺失的键。
 
 逐键核对默认关联和目标。媒体投影须补齐获准的键，其他项不得丢失或改写。允许其他缺失目标独立补齐。历史总数仅作观察记录。每项例外记录原触发、板级条件、提供方、消费者、原因、适用配置、复查条件与正反例。
 
