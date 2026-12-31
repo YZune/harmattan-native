@@ -145,6 +145,7 @@ NETWORK_JOBS = {
     ICD: ('Internet', '/usr/sbin/icd2'),
 }
 ROOT = 'etc/board-jobs/'
+TRACKER_RESULT = 'fajita-tracker-result'
 EXECUTABLES = {path.replace(original.PREFIX, ROOT): pin for path, pin in original.EXECUTABLES.items()}
 DEVICE_TRIGGER = 'start on started group-dsme and fajita-sensors-ready\nstop on core_shutdown\n'
 COMMON = 'console output\nenv PATH=/sbin:/usr/sbin:/usr/bin:/bin\n'
@@ -153,6 +154,8 @@ COMMON = 'console output\nenv PATH=/sbin:/usr/sbin:/usr/bin:/bin\n'
 def select(retail, *, hal=True, networks=False, setup=None, wireless=False):
     if setup:
         from core.pr13 import first_use
+        for path in original.TRACKER_STOP_INPUTS:
+            retail.include('/'+path, executable=path == original.TRACKER_CONTROL)
         directory = retail.lookup('/'+boot.APPS_DIR)
         require(directory and directory[1] == 0o40755 and not retail.listing('/'+boot.APPS_DIR),
                 'unexpected retail third-party job directory')
@@ -186,7 +189,34 @@ def select(retail, *, hal=True, networks=False, setup=None, wireless=False):
             retail.include('/'+path, executable=path == original.OHM_PLUGIN)
 
 
-def system_jobs(result, job, ohm, setup=None):
+def session_activation(meta):
+    """Retained images with the old two manual launchers have neither job."""
+    entries = meta.get('entries', {})
+    present = STARTUP_CONF in entries
+    components = (*original.TRACKER_STOP_INPUTS, ROOT+original.TRACKER_STOP+'.conf',
+                  ROOT+original.TRACKER_STOP+'.sh', ROOT+TRACKER_RESULT+'.conf')
+    require(all((path in entries) == present for path in components) and
+            (not present or meta.get('pr13_setup') in SETUP_MODES), 'unexpected Tracker stop profile')
+    return present
+
+
+def tracker_jobs(result, job, scripts):
+    name = original.TRACKER_STOP
+    command = 'exec /usr/bin/tracker-control -t > /dev/null\n'
+    original_command = command.replace('exec ', 'exec /usr/bin/aegis-exec -s -u user ')
+    data = job(name)
+    require(data.endswith('start on stopped xsession\n\nconsole output\ntask\n\n'+original_command)
+            and sha(data.encode()) == original.TRACKER_STOP_INPUTS[original.PREFIX+name+'.conf'],
+            'wrong original Tracker stop task')
+    # The same UID-1000 bridge as other session scripts. Only a separate
+    # stopped listener receives RESULT from PR1.3. Keep duplicate events.
+    result[name] = data.removesuffix(original_command)+'exec /init --launch\n'
+    scripts[ROOT+name+'.sh'] = command.encode()
+    result[TRACKER_RESULT] = (COMMON+'start on stopped '+name+'\ntask\n'
+                              'script\n  echo "$RESULT" >> /run/tracker-result\nend script\n')
+
+
+def system_jobs(result, job, ohm, setup=None, *, publication=None):
     """Keep the retail control flow where the corresponding board prerequisite exists."""
     for name, command in (
         ('dbus', '/usr/bin/dbus-daemon --system --nofork'),
@@ -230,7 +260,9 @@ def system_jobs(result, job, ohm, setup=None):
         '      [ -n "$address" ] && [ -n "$pid" ] || exit 1\n'
         '      /bin/busybox rm -f /tmp/session_bus_address.user\n'
         '      set -C\n'
-        '      echo "export DBUS_SESSION_BUS_ADDRESS=$address" > /tmp/session_bus_address.user\n'
+        '      echo "export DBUS_SESSION_BUS_ADDRESS=$address" > /tmp/session_bus_address.user\n'+
+        ('      '+publication+'\n'
+         '      printf "%s %s" "$UPSTART_JOB" "$pid" >> /run/session-published\n' if publication else '')+
         '      exit 0\n    fi\n    /bin/busybox sleep 1\n  done\n  exit 1\nend script\n'
         'post-stop exec /bin/busybox rm -f /tmp/session_bus_address.user /tmp/dbus-info-address /tmp/dbus-info-pid\n')
     result['group-dbus'] = (COMMON+'start on runlevel [25]\nstop on core_shutdown\n'
@@ -488,6 +520,8 @@ CHERRY_FINISHED = b'999/0/1/3\n'
 CHERRY_STOP = 'fajita-cherry-stopped'
 BOOT_APPLETS = ('bin/dd', 'usr/bin/md5sum')
 INIT_SIGNAL = 'fajita-init-signal'
+STARTUP_MONITOR = 'fajita-startup-signals'
+STARTUP_CONF = ROOT+STARTUP_MONITOR+'.conf'
 BOOT_EVENTS = {
     'fajita-load-done': 'LOAD_LAUNCHER_DONE',
     'fajita-operator-done': 'OPERATOR_STARTUP_DONE',
@@ -508,7 +542,7 @@ def load_queue(data, sound):
     return ' '.join(n.split('/')[1] for n in selected)
 
 
-def completion_jobs(result, job, scripts, level):
+def completion_jobs(result, job, scripts, level, *, startup_signals=True):
     """Keep PR1.3 event producers and joins inside the Upstart namespace."""
     load = job(LOAD)
     require('LOAD_LAUNCHER_DONE' in load and 'start on GROUP_DESKTOP_DONE' in load, 'wrong load launcher')
@@ -602,9 +636,17 @@ def completion_jobs(result, job, scripts, level):
     # End the log at the INIT_DONE record. The release queries and N9
     # pmconfig governor write between it and the counter are board-specific.
     result[boot.INIT_DONE] = level+final[:final.index('  echo "----')]+final[final.index('  # Maintain bootcount'):]
-    result[INIT_SIGNAL] = (COMMON+'start on BASE_BOOT_DONE\nstop on stopping xsession\ntask\n'
-                           'script\n  exec /init --launch > /run/init-signal\nend script\n')
-    scripts[ROOT+INIT_SIGNAL+'.sh'] = b'exec /bin/bus-check init-signal\n'
+    if startup_signals:
+        # "starting" and expect stop hold the session bus until AddMatch
+        # succeeds. No session connection, polling delay or fallback sender.
+        result[STARTUP_MONITOR] = (COMMON+'start on starting xsession/dbus\nstop on stopping xsession\n'
+                                   'expect stop\nscript\n  exec /init --launch > /run/startup-signals\nend script\n')
+        scripts[ROOT+STARTUP_MONITOR+'.sh'] = b'exec /bin/bus-check startup-signals\n'
+    else:
+        # Reconstruct retained images with the old INIT_DONE-only observer.
+        result[INIT_SIGNAL] = (COMMON+'start on BASE_BOOT_DONE\nstop on stopping xsession\ntask\n'
+                               'script\n  exec /init --launch > /run/init-signal\nend script\n')
+        scripts[ROOT+INIT_SIGNAL+'.sh'] = b'exec /bin/bus-check init-signal\n'
 
 
 def first_use_jobs(result, job, scripts, setup):
@@ -751,7 +793,8 @@ def launch_script(source, target):
             '  test "$i" -eq 3 || /bin/busybox sleep 5\ndone\nexit 1\n').encode()
 
 
-def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False, fifo=False, cell=False, setup=None):
+def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False, fifo=False, cell=False, setup=None,
+                 publication=None):
     """Use the retail X session events without pretending the SGX or cellular stack ran."""
     for name, (_, program) in GRAPHICS.items():
         source = job(name)
@@ -792,7 +835,14 @@ def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False, fifo=
     result['group-x'] = (COMMON+'start on fajita-x-ready\nstop on core_shutdown\n'
                          'post-start exec /sbin/start xomap\n')
     result['xsession'] = (COMMON+'start on started xomap and stopped tracker-init RESULT=ok and fajita-desktop-ready\n'
-                          'stop on stopping xomap\npost-start exec /sbin/initctl emit --no-wait XSESSION_DEFAULT_STARTING\n')
+                          'stop on stopping xomap\n')
+    if publication:
+        # The board emits fajita-desktop-ready asynchronously. Original
+        # initctl can wait here while the board hands off graphics channels.
+        result['xsession'] += ('post-start script\n  '+'\n  '.join(publication)+'\n'
+                               '  printf "%s %s" "$UPSTART_JOB" "$RUNLEVEL" >> /run/runlevel-published\nend script\n')
+    else:
+        result['xsession'] += 'post-start exec /sbin/initctl emit --no-wait XSESSION_DEFAULT_STARTING\n'
 
     # Retain the N9 job order, normal (non-first-use) waits and two real
     # desktop events. The adapter hands over each channel at device readiness.
@@ -861,7 +911,7 @@ def desktop_jobs(result, job, *, shell=False, haptics=False, policy=False, fifo=
         result[name] = result[name].replace('start on fajita-home-started', 'start on GROUP_DESKTOP_DONE')
 
 
-def projection(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, wireless=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None):
+def projection(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, wireless=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None, startup_signals=True):
     def job(name):
         return tree.resolve(original.PREFIX+name+'.conf').decode()
 
@@ -891,8 +941,9 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
     result[LOAD] = (trigger+'task\nexec /'+original.LAUNCHER+' 0 1 xsession '+
                     sequence+'\n')
     result[NETWORK] = trigger+'post-start exec /sbin/start xsession/feedengine\n'
+    bus_signal, runlevel = original.startup_publications(job) if setup and startup_signals else (None, None)
     if system:
-        system_jobs(result, job, ohm, setup)
+        system_jobs(result, job, ohm, setup, publication=bus_signal)
     if hal:
         require(cell, 'HAL group requires Cell UI')
         hal_jobs(result, job, sound)
@@ -909,7 +960,8 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
     require((not shell or desktop) and (not (haptics or policy) or shell), 'wrong shell generation')
     if desktop:
         require(system, 'desktop requires the system service generation')
-        desktop_jobs(result, job, shell=shell, haptics=haptics, policy=policy, fifo=fifo, cell=cell, setup=setup)
+        desktop_jobs(result, job, shell=shell, haptics=haptics, policy=policy, fifo=fifo, cell=cell, setup=setup,
+                     publication=runlevel)
     if wireless and not modem:
         require(fifo and cell == hal, 'wrong live desktop service group')
         # The PR1.3 reader is the only consumer. Let conndlgs use the
@@ -957,7 +1009,10 @@ def projection(tree, *, system=False, desktop=False, shell=False, haptics=False,
     if setup:
         require(networks and setup in SETUP_MODES, 'wrong first-use profile')
         first_use_jobs(result, job, scripts, setup)
-        completion_jobs(result, job, scripts, 'env RUNLEVEL=2\nenv PREVLEVEL=N\n')
+        completion_jobs(result, job, scripts, 'env RUNLEVEL=2\nenv PREVLEVEL=N\n', startup_signals=startup_signals)
+        if startup_signals:
+            require(original.TRACKER_CONTROL in tree.rows, 'missing Tracker control binary')
+            tracker_jobs(result, job, scripts)
         selected += ['mandatorybinary /usr/bin/mstartup-checker', 'mandatorybinary /usr/bin/mstartup']
     selected += ['mandatory /etc/init/'+n+'.conf' for n in result]
     manifest = [line for line in selected if line in mandatory]
@@ -1226,10 +1281,15 @@ def verify(tree, meta):
         require(b'--wait-icd' not in tree.resolve('init') and b'/usr/bin/eapd.real' not in tree.resolve('init')
                 and b'/run/icd-wlan-only' not in tree.resolve('bin/bus-check')
                 and tree.rows['usr/bin/eapd'].mode == 0o100755, 'unexpected daily network launcher')
-    if daily_desktop(meta):
+    if setup:
         screen = tree.resolve('bin/screen-service')
-        require(all(name+b'\0' not in screen for name in (b'desktop_visible', b'base_boot_done', b'init_done')),
-                'duplicate daily desktop completion signals')
+        current = STARTUP_CONF in tree.rows
+        require((STARTUP_CONF in meta.get('entries', {})) == current and
+                (b'startup-signals\0' in tree.resolve('bin/bus-check')) == current and
+                (b'/etc/init/fajita-startup-signals.sh\0' in tree.resolve('init')) == current and
+                all((name.encode()+b'\0' in screen) == (not current and name in
+                    ('session_started', 'runlevel_switch_done')) for name in original.STARTUP_SIGNALS),
+                'wrong startup signal publishers or observer')
     require((b'HCI phase=' in tree.resolve('init')) == controller(meta) and
             all((k in tree.rows) == (networks or wireless and k in ICD_INPUTS) for k in original.NETWORK_INPUTS) and
             (b'/run/networks-started' in tree.resolve('init')) == (networks or wireless) and
@@ -1329,6 +1389,13 @@ def verify(tree, meta):
     require((b'fajita-desktop-ready' in tree.resolve('init')) == desktop, 'wrong desktop job generation')
     require((b'fajita-sensors-ready' in tree.resolve('init')) == system, 'wrong Upstart job generation')
     inputs = original.INPUTS | (original.SYSTEM_INPUTS if system else {}) | (original.DESKTOP_INPUTS if desktop else {})
+    activated = session_activation(meta)
+    for path in original.TRACKER_STOP_INPUTS:
+        mode = 0o100755 if path == original.TRACKER_CONTROL else 0o100644
+        require((path in tree.rows) == activated and (not activated or tree.rows[path].mode == mode),
+                'wrong Tracker stop input '+path)
+    if activated:
+        inputs |= original.TRACKER_STOP_INPUTS
     if shell:
         inputs |= original.SHELL_INPUTS
         require((b'/proc/1/root/dev/input/gpio-keys' in tree.resolve('init')) == policy, 'wrong policy generation')
@@ -1373,7 +1440,8 @@ def verify(tree, meta):
 
 
 def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False, policy=False, ohm=False, fifo=False, cell=False, wireless=False, hal=False, modem=False, networks=False, bluetooth=False, setup=None):
-    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, wireless=wireless, hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup)
+    active = projection(tree, system=system, desktop=desktop, shell=shell, haptics=haptics, policy=policy, ohm=ohm, fifo=fifo, cell=cell, wireless=wireless, hal=hal, modem=modem, networks=networks, bluetooth=bluetooth, setup=setup,
+                        startup_signals=STARTUP_CONF in tree.rows)
     for alias in ('sbin/start', 'sbin/stop'):
         require(alias in tree.rows and tree.rows[alias].mode == 0o120777 and
                 tree.target(alias) == 'sbin/initctl', 'unbound initctl alias')
@@ -2096,7 +2164,33 @@ def setup_receipt(text, setup, owners, process, once, *, mission_acl=False):
     return dict(branch=setup, completed=True, applications=list(launches), elapsed_ms=end-start)
 
 
-def boot_receipt(text, setup, owners, process, once):
+def startup_receipt(setup, session_pid, once):
+    """Join job publications to the unprivileged system-bus observer."""
+    once('SETUP session-published=', f'xsession/dbus {session_pid}')
+    once('SETUP runlevel-published=', 'xsession 2')
+    record = once('SETUP startup-signals=', r'pid=(\d+) (.+)')
+    observer = int(record[1])
+    require(1 < observer < session_pid, 'startup observer did not precede session bus')
+    expected = dict(session_started='-', runlevel_switch_done='2')
+    if setup == 'configured':
+        expected.update(desktop_visible='-', base_boot_done='-', init_done='2')
+    senders, observed = set(), {}
+    for item in record[2].split(' '):
+        row = re.fullmatch(r'([a-z_]+)=(:\d+\.\d+)/(-|2)', item)
+        require(row and row[1] not in observed and row[2] not in senders and expected.get(row[1]) == row[3],
+                'duplicate or invalid startup signal')
+        observed[row[1]] = original.STARTUP_SIGNALS[row[1]]
+        senders.add(row[2])
+    # The stock desktop job queues DESKTOP_VISIBLE before dbus-send.
+    # Its signal and the end of the desktop group can race other jobs.
+    order = list(observed)
+    require(observed.keys() == expected.keys() and order[0] == 'session_started' and
+            ('init_done' not in observed or order.index('base_boot_done') < order.index('init_done')),
+            'missing or out-of-order startup signal')
+    return observer, observed
+
+
+def boot_receipt(text, setup, owners, process, once, *, startup_signals=False):
     """Check the joins, the user applications and the actual pidfd handoff."""
     visible = setup == 'configured'
     cherry = setup in ('fresh', 'cherry')
@@ -2139,7 +2233,7 @@ def boot_receipt(text, setup, owners, process, once):
     external = event('EXT_APPS_STARTED', visible)
     done = event('INIT_DONE', visible)
     optional('fajita-result-group-ext-apps', visible, 'ok *')
-    optional('init-signal', visible, '2')
+    optional('init-signal', visible and not startup_signals, '2')
     once('SETUP boot-complete=', str(int(visible)))
     normal = optional('launcher-normal', visible, rf'(\d+\.\d{{2}}) {launcher} BASE_BOOT_DONE')
     welcome = launch('start-cherry', setup == 'cherry')
@@ -2219,6 +2313,10 @@ def receipt(text, meta):
     from core.pr13.first_use import APPLICATIONS, START, WIZARD, FEED
     setup = meta.get('pr13_setup')
     fresh = setup == 'fresh'
+    startup_signals = STARTUP_CONF in meta.get('entries', {})
+    require((not startup_signals or setup) and startup_signals ==
+            bool(re.search(r'^SETUP (?:startup-signals|session-published|runlevel-published)=', text, re.M)),
+            'wrong startup signal receipt generation')
     require(bool(re.search(r'^SETUP ', text, re.M)) == bool(setup), 'wrong setup evidence generation')
     if not networks:
         require(not re.search(r'^(?:HCI (?:setup=|phase=)|NETWORK |(?:PROCESS|OWNER) (?:BlueZ|Internet(?:Network|Policy|GPRS)?) )',
@@ -2299,7 +2397,9 @@ def receipt(text, meta):
         if hal:
             groups += ('group-hal',)
     if setup:
-        groups += (*boot.JOBS, CHERRY_STOP, INIT_SIGNAL, *BOOT_EVENTS)
+        groups += (*boot.JOBS, CHERRY_STOP, STARTUP_MONITOR if startup_signals else INIT_SIGNAL, *BOOT_EVENTS)
+        if session_activation(meta):
+            groups += (original.TRACKER_STOP, TRACKER_RESULT)
         groups += (START, WIZARD, WIZARD_STOP, VKB, *SETUP_EVENTS, *SETUP_STOPS, *(n for n in APPLICATIONS if n != FEED or fresh))
         if fresh:
             services.pop(FEED)
@@ -2527,6 +2627,8 @@ def receipt(text, meta):
             if name == 'manual':
                 recovery['start'] = (None, state)
             recovery[name] = (f'UP clipboard={step} outer={outer} inner={inner}', state)
+    if startup_signals:
+        observer, publications = startup_receipt(setup, owners['xsession/dbus'][1], once)
     panel = ('panel', 'x') if desktop else ()
     early = ('request', 'buses', *panel, 'mode', 'dsme', 'samples', 'devices') if system else ()
     if ohm:
@@ -2594,6 +2696,8 @@ def receipt(text, meta):
             wanted = 'stop/waiting'
             if name in active:
                 wanted = 'start/running, process '+str(current[name][1])
+            elif startup_signals and name == STARTUP_MONITOR and 'xsession/dbus' in active:
+                wanted = 'start/running, process '+str(observer)
             elif shell and name == PLAYER and phase == 'session':
                 require(state in ('stop/waiting', 'start/running, process '+str(player)), 'wrong animation owner')
                 continue
@@ -2715,7 +2819,9 @@ def receipt(text, meta):
     if setup:
         result['setup'] = setup_receipt(text, setup, owners, process, once,
                                         mission_acl=MISSION_RAM in meta.get('entries', {}))
-        result['boot'] = boot_receipt(text, setup, owners, process, once)
+        result['boot'] = boot_receipt(text, setup, owners, process, once, startup_signals=startup_signals)
+        if startup_signals:
+            result['startup_signals'] = publications
     if haptics:
         result['feedback_owner'] = owners['xsession/immvibed']
     return result

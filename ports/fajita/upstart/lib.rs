@@ -123,10 +123,13 @@ fn launch_script(job: &[u8]) -> Option<&'static core::ffi::CStr> {
             Some(c"/etc/init/xsession/swipe-tutorial.sh")
         }
         b"xsession/mstartup" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/mstartup.sh"),
+        b"xsession/tracker-stop" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/tracker-stop.sh"),
         b"xsession/ui-startup/start-suw" if cfg!(pr13_setup) => {
             Some(c"/etc/init/xsession/ui-startup/start-suw.sh")
         }
-        b"fajita-init-signal" if cfg!(pr13_setup) => Some(c"/etc/init/fajita-init-signal.sh"),
+        b"fajita-startup-signals" if cfg!(pr13_setup) => {
+            Some(c"/etc/init/fajita-startup-signals.sh")
+        }
         b"fajita-update-vkb" if cfg!(pr13_setup) => Some(c"/etc/init/fajita-update-vkb.sh"),
         b"xsession/msyncd" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/msyncd.sh"),
         b"xsession/conndlgs" if cfg!(pr13_setup) => Some(c"/etc/init/xsession/conndlgs.sh"),
@@ -339,15 +342,39 @@ fn publication(pid: i32, number: &[u8], address: &[u8], export: &[u8]) -> bool {
         && session_info(pid, number, address)
 }
 
-fn session_info(pid: i32, pid_file: &[u8], address: &[u8]) -> bool {
+fn session_address(address: &[u8]) -> bool {
     let Some(name) = address.strip_prefix(b"unix:path=/tmp/bus") else {
         return false;
     };
-    let valid = name.is_empty()
+    name.is_empty()
         || name
             .strip_prefix(b",guid=")
-            .is_some_and(|id| id.len() == 32 && id.iter().all(|v| v.is_ascii_hexdigit()));
-    valid
+            .is_some_and(|id| id.len() == 32 && id.iter().all(|v| v.is_ascii_hexdigit()))
+}
+
+// dbus-daemon adds these only for its activated child. Do not publish
+// the process environment, even when the evidence is malformed.
+fn session_starter(env: &[u8]) -> bool {
+    let (mut kind, mut address) = (false, false);
+    for entry in env.split(|b| *b == 0) {
+        if let Some(value) = entry.strip_prefix(b"DBUS_STARTER_BUS_TYPE=") {
+            if kind || value != b"session" {
+                return false;
+            }
+            kind = true;
+        }
+        if let Some(value) = entry.strip_prefix(b"DBUS_STARTER_ADDRESS=") {
+            if address || !session_address(value) {
+                return false;
+            }
+            address = true;
+        }
+    }
+    kind && address && env.ends_with(&[0])
+}
+
+fn session_info(pid: i32, pid_file: &[u8], address: &[u8]) -> bool {
+    session_address(address)
         && pid > 1
         && core::str::from_utf8(pid_file)
             .ok()
@@ -842,6 +869,12 @@ mod native {
     #[unsafe(no_mangle)]
     unsafe extern "C" fn up_bus_slot(data: *const u8, len: usize) -> i32 {
         bus_slot(unsafe { core::slice::from_raw_parts(data, len) })
+    }
+
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn up_session_starter(data: *const u8, len: usize) -> i32 {
+        // SAFETY: the caller passes the initialized bytes read from procfs.
+        session_starter(unsafe { core::slice::from_raw_parts(data, len) }) as i32
     }
 
     // SAFETY: the caller supplies the exact number of bytes read by readlink.
@@ -1384,6 +1417,23 @@ mod tests {
     const GCONF: &[u8] = b"PPid:\t34\nNSpid:\t88\t5\n";
 
     #[test]
+    fn only_the_session_daemon_may_start_a_desktop_service() {
+        let env = b"X=1\0DBUS_STARTER_ADDRESS=unix:path=/tmp/bus\0DBUS_STARTER_BUS_TYPE=session\0";
+        assert!(session_starter(env));
+        assert!(!session_starter(&env[..env.len() - 1]));
+        assert!(!session_starter(&[&env[..], &env[..]].concat()));
+        assert!(!session_starter(
+            b"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\0"
+        ));
+        assert!(!session_starter(
+            b"DBUS_STARTER_ADDRESS=unix:path=/tmp/bus\0DBUS_STARTER_BUS_TYPE=system\0"
+        ));
+        assert!(!session_starter(
+            b"DBUS_STARTER_ADDRESS=unix:path=/tmp/bus2\0DBUS_STARTER_BUS_TYPE=session\0"
+        ));
+    }
+
+    #[test]
     fn distinguish_the_same_binary_and_authenticate_the_address() {
         let published = b"export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus";
         assert!(publication(5, b"5", b"unix:path=/tmp/bus", published));
@@ -1796,7 +1846,8 @@ mod tests {
     #[test]
     fn only_setup_exposes_completion_jobs_and_only_the_exact_paths() {
         for name in [
-            "fajita-init-signal",
+            "xsession/tracker-stop",
+            "fajita-startup-signals",
             "xsession/cherryui",
             "xsession/ui-startup/start-cherry",
             "xsession/swipe-tutorial",

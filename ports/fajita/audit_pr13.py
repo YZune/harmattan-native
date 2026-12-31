@@ -2,9 +2,11 @@
 """Compare a locked PR1.3 filesystem with verified 6T desktop images. Host only."""
 import argparse
 from collections import Counter, defaultdict
+from contextlib import redirect_stdout
 import csv
 from dataclasses import dataclass
 from itertools import batched
+import io
 import json
 from pathlib import Path
 import posixpath
@@ -20,6 +22,7 @@ import resident_xz
 import verify
 import wcn739
 from core.pr13.retail import Retail, read_originals
+from core.pr13 import session_services, upstart as original
 from tools.host.checks import require, sha
 from tools.host.elf import elf_reports
 
@@ -151,7 +154,7 @@ def descriptor(path):
 
 
 def keep_text(path):
-    return (descriptor(path) or (path.startswith('etc/board-jobs/') and path.endswith('.conf')) or
+    return (descriptor(path) or (path.startswith('etc/board-jobs/') and path.endswith(('.conf', '.sh'))) or
             path in ('usr/share/applications/defaults.list',
             'usr/share/applications/mimeinfo.cache', 'var/lib/dpkg/status') or
             (path.startswith('var/lib/dpkg/info/') and path.endswith('.list')))
@@ -215,9 +218,25 @@ def unpack_extension(plan, raw, wire):
     require(offset == len(raw), 'unassigned hardware bytes')
 
 
+SIGNAL_CLIENTS = {'session_started': 'usr/bin/timed', 'runlevel_switch_done': 'lib/dsme/state.so'}
+SESSION_CLIENTS = {
+    session_services.MAPPER: ('Mapper', 'lib/libcontentaction.so.0', '/tmp/mapper.log'),
+    session_services.STORE: ('TrackerStore', 'usr/lib/tracker/tracker-miner-fs', '/tmp/store.log'),
+}
+
+
+def handoff_markers(init, screen):
+    # PID 1 also needs the executable paths to check real owners. Only the
+    # old launchers opened these log files. Keep this a binary clue, not a trace.
+    return dict(screen_signals=[name for name in SIGNAL_CLIENTS if name.encode()+b'\0' in screen],
+                manual_launch_markers=[log for _, _, log in SESSION_CLIENTS.values() if log.encode() in init])
+
+
 def desktop(folder, rootfs):
     """Count the on-disk boot archive AND the records loaded by bin/load-pack."""
+    manifest = sha((folder/'manifest.json').read_bytes())
     meta, _, count = verify.check_retail_build(folder, rootfs, check_shader=True)
+    require(manifest == sha((folder/'manifest.json').read_bytes()), 'changed desktop manifest')
     info = meta['hardware']
     require(info.get('desktop') and info.get('mcompositor') and meta['kernel_release'].startswith('7.3.9-'),
             'expected a verified 7.3.9 desktop')
@@ -253,6 +272,7 @@ def desktop(folder, rootfs):
     require(sources.keys() <= files.keys(), 'incomplete desktop')
     facts = dict(kernel=meta['kernel_release'], radio=info.get('wcn739', 'offline'),
                  mode=meta['mode'], upstart=meta.get('upstart'), pr13_setup=meta.get('pr13_setup'),
+                 manifest=manifest, **handoff_markers(tree.resolve('init'), tree.resolve('bin/screen-service')),
                  chinese=meta['chinese'], seconds=info['seconds'], extension=info.get('rom', {}).get('source', 'ram'),
                  resident=bool(info.get('resident')), boot_bytes=len(boot), wire_bytes=len(wire),
                  raw_bytes=len(raw), sources=count, boot_entries=len(tree.rows),
@@ -442,6 +462,205 @@ def activation(out, texts, images):
     return counts
 
 
+def signal_policy(bus, member):
+    """Check the projected subset of D-Bus policy, including rule order."""
+    target = dict(send_type='signal', send_interface='com.nokia.startup.signal',
+                  send_path='/com/nokia/startup/signal', send_member=member)
+    default, root = [], []
+    for policy in bus.findall('policy'):
+        for rule in policy:
+            if any(key in rule.attrib for key in target) and all(
+                    rule.get(key, '*') in ('*', value) for key, value in target.items()):
+                if policy.get('user') == 'root':
+                    root.append((rule.tag, rule.attrib))
+                elif policy.get('context') == 'default':
+                    default.append((rule.tag, rule.attrib))
+                elif rule.tag == 'allow':
+                    return False
+    return (bus.find("policy[@context='default']/allow[@user='root']") is not None and
+            default[-1:] == [('deny', dict(send_type='signal', send_interface=target['send_interface']))] and
+            root == [('deny', dict(send_type='signal')), ('allow', target)])
+
+
+def static_handoffs(retail, texts, desktop):
+    """Inspect packaged inputs, independent of the generated jobs and any capture."""
+    import upstart
+    files, _, data, facts = desktop
+    board = {p.removeprefix(upstart.ROOT): list(original.lines(text))
+             for p, text in data.items() if p.startswith(upstart.ROOT)}
+    system = ET.fromstring(data['etc/dbus-1/system.conf'])
+    session = ET.fromstring(data['etc/dbus-1/session.conf'])
+    setup = facts.get('pr13_setup')
+    rows = {}
+
+    def executable(path, source=None):
+        source = source or path
+        return (path in files and source in retail and files[path].kind == '-' and
+                files[path].mode & 0o111 and files[path].digest == retail[source].digest)
+
+    def record(key, bus, declaration, trigger, provider, client, policy, stop, manual, marker, checks):
+        source = 'usr/lib/libcontentaction.so.0.0.0' if client == 'lib/libcontentaction.so.0' else client
+        checks.update(policy=policy, manual=not manual, marker=marker in board, client_input=executable(client, source))
+        gaps = join(name for name, ok in checks.items() if not ok)
+        if not setup:
+            state = 'isolated' if not facts.get('upstart') else 'partial-upstart'
+        elif marker not in board and manual:
+            state = 'legacy'
+        else:
+            state = 'gap' if gaps else 'projected'
+        rows[key] = dict(setup=setup or '', bus=bus, declaration=declaration, trigger=trigger, provider=provider,
+                         client_input=client, policy='matched' if policy else 'gap',
+                         stop_contract=stop, manual=join(manual), gaps=gaps, state=state)
+
+    bus_send, level = original.startup_publications(lambda name: texts[original.PREFIX+name+'.conf'])
+    monitor = upstart.STARTUP_MONITOR
+    observer = ('start on starting xsession/dbus' in board.get(monitor+'.conf', []) and
+                'expect stop' in board[monitor+'.conf'] and
+                board.get(monitor+'.sh') == ['exec /bin/bus-check startup-signals'])
+    for key, client in SIGNAL_CLIENTS.items():
+        name = original.STARTUP_SIGNALS[key]+'.conf'
+        commands = board.get(name, [])
+        if key == 'session_started':
+            expected = ['echo "export DBUS_SESSION_BUS_ADDRESS=$address" > /tmp/session_bus_address.user', bus_send]
+            start = 'fajita-session-requested'
+        else:
+            expected = list(level)
+            start = 'started xomap and stopped tracker-init RESULT=ok and fajita-desktop-ready'
+        senders = [p for p, lines in board.items() for line in lines
+                   if 'dbus-send' in line and 'com.nokia.startup.signal.'+key in line]
+        body = '\n'.join(commands).partition('post-start script\n')[2].partition('\nend script')[0].splitlines()
+        trigger = job(data.get(upstart.ROOT+name, ''))[0]
+        manual = ['bin/screen-service'] if key in facts['screen_signals'] else []
+        record(key, 'system', original.PREFIX+name, trigger, '|'.join(senders), client, signal_policy(system, key),
+               '', manual, monitor+'.conf',
+               dict(publisher=senders == [name], trigger=trigger == start,
+                    command=any(body[i:i+len(expected)] == expected for i in range(len(body))),
+                    sender=executable('usr/bin/dbus-send'), observer=observer))
+
+    stock, current = (bus_names(index, 'session') for index in (texts, data))
+    opposite = bus_names(data, 'system')
+    bus_job = board.get('xsession/dbus.conf', [])
+    daemon = ('exec /init /bin/dbus-daemon' in bus_job and 'stop on stopped xsession' in bus_job and
+              executable('bin/dbus-daemon', 'usr/bin/dbus-daemon'))
+    end = original.TRACKER_STOP
+    control = 'exec /'+original.TRACKER_CONTROL+' -t > /dev/null'
+    retail_stop = list(original.lines(texts[original.PREFIX+end+'.conf']))
+    require('start on stopped xsession' in retail_stop and
+            control.replace('exec ', 'exec /usr/bin/aegis-exec -s -u user ') in retail_stop,
+            'unexpected retail Tracker stop')
+    for name, (source, target) in session_services.SERVICES.items():
+        role, client, log = SESSION_CLIENTS[target]
+        command = '/'+target
+        require(stock[name] == [source] and values(texts[source], 'Exec') == [command],
+                'unexpected retail activation '+name)
+        paths = current.get(name, [])
+        providers = [value for p in paths for value in values(data[p], 'Exec')]
+        policy = (session.find("policy[@context='default']/allow[@user='user']") is not None and
+                  session.find("policy[@context='default']/allow[@send_destination='*']") is not None and
+                  len(session.findall(f"policy[@context='default']/allow[@own='{name}']")) == 1 and
+                  session.find(".//allow[@own='*']") is None and
+                  not any(rule.get(k) in (name, '*') for rule in session.iter('deny')
+                          for k in ('own', 'send_destination')))
+        manual = ['init:'+log] if log in facts['manual_launch_markers'] else []
+        binary = re.compile(r'(?<![\w.-])'+re.escape(posixpath.basename(command))+r'(?![\w.-])')
+        destination = re.compile(r'(?<![\w.-])'+re.escape(name)+r'(?![\w.-])')
+        manual += [p for p, lines in board.items() if any(binary.search(line) or
+                   ('StartServiceByName' in line and destination.search(line)) for line in lines)]
+        checks = dict(declaration=paths == [source] and not opposite.get(name) and
+                      providers == [command] and data.get(source) == texts[source],
+                      target=executable(target),
+                      directory=[e.text for e in session.findall('servicedir')] == ['/usr/share/dbus-1/services'],
+                      session=daemon)
+        stop = 'session bus exit'
+        if role == 'TrackerStore':
+            checks.update(stop=board.get(end+'.conf') == retail_stop[:-1]+['exec /init --launch'] and
+                          board.get(end+'.sh') == [control] and executable(original.TRACKER_CONTROL),
+                          receipt='start on stopped '+end in board.get(upstart.TRACKER_RESULT+'.conf', []))
+            stop = end+' on stopped xsession'
+        record(role, 'session', source, name, '|'.join(providers), client, policy, stop, manual, end+'.conf', checks)
+    return rows
+
+
+def observed_handoffs(ui, rows):
+    """Only the verifier's publisher and activation receipts count as observations."""
+    signals = ui.get('upstart', {}).get('startup_signals', {})
+    services = ui.get('buses', {}).get('activation', {})
+    observed = {}
+    for key, row in rows.items():
+        if row['state'] != 'projected':
+            observed[key] = 'unobserved'
+        elif key in SIGNAL_CLIENTS:
+            require(signals.get(key) == original.STARTUP_SIGNALS[key], 'wrong startup publisher')
+            observed[key] = 'published'
+        else:
+            service = services[key]
+            if service['state'] == 'idle':
+                require(key == 'Mapper' and not service['ready'] and service['pid'] == 0 and service['exited'] is False,
+                        'unexpected idle owner')
+                observed[key] = 'idle'
+            else:
+                require(service['state'] == 'active' and service['pid'] > 1 and service['exited'] is True,
+                        'missing service exit')
+                observed[key] = 'ready+exited' if service['ready'] else 'later+exited'
+            if key == 'TrackerStore':
+                require(service['ready'] and services['tracker_stop'] == 'ok', 'missing Tracker stop')
+                observed[key] += '+stop'
+            elif services['resolved']:
+                require(service['state'] == 'active', 'unexpected result without Mapper')
+                observed[key] += '+resolved'
+    return observed
+
+
+def capture_handoffs(folder, status, rootfs, facts, rows):
+    """Reject foreign evidence before attributing any check to this image."""
+    state = 'rejected'
+    try:
+        manifest = (folder/'manifest.json').read_bytes()
+        require(sha(manifest) == facts['manifest'], 'changed image')
+        meta = json.loads(manifest)
+        require(meta['mode'] in ('panel', 'ui-check'), 'not a paired desktop')
+        mode = hardware.launch_mode(meta)
+        if mode is None and 'pr13_layer' in meta:
+            mode = 'pr13'
+        if meta.get('feedback_test'):
+            mode = 'feedback'
+        if mode in (*wcn739.LAUNCHES, 'ui-check', 'driver-desk', 'pr13', 'feedback'):
+            require((folder/(mode+'-requested')).read_text() == meta['sha256']+'\n', 'wrong one-use ticket')
+        verify.check_paired_return(meta, folder, status)
+        argv = [str(folder), '--rootfs', str(rootfs), '--capture', str(status), '--check-shader', '--require-hardware']
+        if meta.get('probe'):
+            argv.extend(['--probe', meta['probe']])
+        state = 'failed'
+        with redirect_stdout(io.StringIO()):
+            result = verify.main(argv)
+        state = 'rejected'
+        require((folder/'manifest.json').read_bytes() == manifest and result['paired_return']['slots_unchanged'],
+                'changed image or failed return')
+        state = 'failed'
+        return 'verified', observed_handoffs(result['retail_ui'], rows)
+    except FileNotFoundError:
+        return 'missing', {}
+    except (ValueError, OSError, KeyError, TypeError, SystemExit):
+        return state, {}
+
+
+def handoffs(out, retail, texts, images, locations, captures, rootfs):
+    fields = ['setup', 'bus', 'declaration', 'trigger', 'provider', 'client_input', 'policy', 'stop_contract',
+              'manual', 'gaps', 'state', 'capture', 'runtime']
+    profiles, records = {}, []
+    for label, image in images.items():
+        rows = static_handoffs(retail, texts, image)
+        state, evidence = 'not-requested', {}
+        if label in captures:
+            state, evidence = capture_handoffs(locations[label], captures[label], rootfs, image[3], rows)
+        for key, row in rows.items():
+            row.update(capture=state, runtime=evidence.get(key, 'unobserved'))
+            records.append([label, key, *(row[field] for field in fields)])
+        profiles[label] = rows
+    table(out, 'handoffs', ['profile', 'item', *fields], records)
+    return profiles
+
+
 def compare_startup(out, images, baseline):
     """Compare the packaged startup inputs without regenerating the jobs."""
     def selected(files):
@@ -460,7 +679,7 @@ def compare_startup(out, images, baseline):
     for label, (files, _, _, profile) in images.items():
         if label == baseline:
             continue
-        for key in ('upstart', 'pr13_setup', 'radio'):
+        for key in ('upstart', 'pr13_setup', 'radio', 'screen_signals', 'manual_launch_markers'):
             if facts.get(key) != profile.get(key):
                 rows.append([label, key, 'configuration', facts.get(key), profile.get(key)])
         current = selected(files)
@@ -721,22 +940,31 @@ def inventory(out, retail, texts, needed, unique, images):
     return results
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--rootfs', type=Path, required=True)
     ap.add_argument('--image', action='append', metavar='LABEL=DIR', required=True)
+    ap.add_argument('--capture', action='append', metavar='LABEL=DIR', default=[],
+                    help='recheck a paired capture against its verified desktop and one-use request')
+    ap.add_argument('--require-handoffs', action='store_true',
+                    help='require both projected startup signals and both session services outside the baseline')
     ap.add_argument('--baseline', metavar='LABEL', help='reject new default association gaps against this image')
     ap.add_argument('--same-startup', action='store_true',
                     help='require the same startup files and profile as --baseline')
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--measure-groups', action='store_true', help='measure zlib per unique regular inode')
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     locations = {}
     for pair in args.image:
         label, sep, path = pair.partition('=')
         require(sep and path and re.fullmatch('[a-z][a-z0-9-]*', label) and label not in locations
                 and label != 'retail', 'expected a distinct profile label followed by =DIR')
         locations[label] = Path(path)
+    captures = {}
+    for pair in args.capture:
+        label, sep, path = pair.partition('=')
+        require(sep and path and label in locations and label not in captures, 'expected one capture per known label')
+        captures[label] = Path(path)
     if args.baseline is not None:
         require(args.baseline in locations and len(locations) >= 2, 'baseline needs a named reference and a candidate')
     if args.same_startup and args.baseline is None:
@@ -746,6 +974,7 @@ def main():
     sizes = {} if args.measure_groups else None
     retail, texts, needed, unique = scan(args.rootfs, sizes)
     results = inventory(args.out, retail, texts, needed, unique, images)
+    results['handoffs'] = handoffs(args.out, retail, texts, images, locations, captures, args.rootfs)
     if args.baseline is not None:
         results['baseline'] = args.baseline
         results['defaults_delta'] = compare_defaults(args.out, texts, images, args.baseline)
@@ -755,6 +984,13 @@ def main():
         results['storage_groups'] = sizes
     results['retail_sha256'] = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_rootfs']
     (args.out/'summary.json').write_text(json.dumps(results, ensure_ascii=False, indent=2, sort_keys=True)+'\n')
+    for label, rows in results['handoffs'].items():
+        if label in captures:
+            require(all(row['capture'] == 'verified' for row in rows.values()),
+                    'capture not verified for '+label+', see handoffs.tsv')
+        if args.require_handoffs and label != args.baseline:
+            require(all(row['state'] == 'projected' for row in rows.values()),
+                    'incomplete handoffs for '+label+', see handoffs.tsv')
     require(not results.get('defaults_delta', {}).get('new'), 'new default association gaps, see defaults-delta.tsv')
     require(not args.same_startup or not results['startup_delta'],
             'different startup configuration or files, see startup-delta.tsv')

@@ -5,6 +5,7 @@ import re
 import stat
 
 from image import require, sha
+from core.pr13 import session_services
 import video
 import accounts
 import mail
@@ -18,7 +19,7 @@ import probe_groups
 CONTACTS = 'usr/bin/contacts'
 GALLERY = 'usr/bin/gallery'
 GUIDE = 'usr/bin/userguide'
-STORE = 'usr/lib/tracker/tracker-store'
+STORE = session_services.STORE
 MINER = 'usr/lib/tracker/tracker-miner-fs'
 EXTRACT = 'usr/lib/tracker/tracker-extract'
 ACTION_DATA = {
@@ -55,8 +56,7 @@ TRACKER_DATA = {
         '852aa3a66b631d81b370e5b6d219ffb497331da5a3d13e3d667f9c7bd8a051c1',
     'usr/share/dbus-1/services/org.freedesktop.Tracker1.Miner.Files.service':
         '098fe39a468e84cc144e47711614952647510bfe600e31ef3fae80866b2edd27',
-    'usr/share/dbus-1/services/org.freedesktop.Tracker1.service':
-        '4191c603b3815bfb461478ac9ba9155b5908cfa7d46941a84719b99b0f70f799',
+    session_services.STORE_SERVICE: session_services.INPUTS[session_services.STORE_SERVICE],
 }
 TRACKER_LIBS = {
     'lib/libtracker-miner-0.10.so.0': 'a6088d7ab84a4effeee1f76139d1f0d008d48ea2973ced412b72525d1efe81f3',
@@ -170,7 +170,7 @@ PINS = {
         '61512e6f4a620cce1a0fa5fd571302e4f0c0b85aa27a23b48fa53243ba096afb',
     'usr/lib/tracker-0.10/extract-modules/libextract-mp3.so':
         'c97edca0f03371d4574d1a8359ea5500f0061d0791cd6591ac6396fc3d654743',
-    STORE: 'fa51d39ca10302af9998d548062674565fd8155b254a4ef3caab2b46cb0000cb',
+    STORE: session_services.INPUTS[STORE],
     QUERY: 'b17696495d400f32e0d1e48ebd3774144ce34770e2b224037141b8408872f633',
     'usr/lib/qt4/plugins/sparqldrivers/libqsparqltracker.so':
         '1d461f8c88074a008ed2685d53753ec1efc38dd349156d0c2bc81271cb29e804',

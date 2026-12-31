@@ -1,5 +1,6 @@
 """Offline PR1.3 inventory. Use tiny synthetic filesystems and no private inputs."""
 import csv
+import json
 from pathlib import Path
 import stat
 import sys
@@ -22,6 +23,193 @@ def link(target):
 def read_rows(directory, name):
     with (directory/(name+'.tsv')).open() as stream:
         return list(csv.DictReader(stream, delimiter='\t'))
+
+
+class HandoffTest(unittest.TestCase):
+    def setUp(self):
+        self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = 'etc/board-jobs/'
+        self.dbus = self.root+'xsession/dbus.conf'
+        self.session = self.root+'xsession.conf'
+        self.stop = self.root+'xsession/tracker-stop.conf'
+        self.mapper = 'usr/share/dbus-1/services/com.nokia.mservicefw.service'
+        store = 'usr/share/dbus-1/services/org.freedesktop.Tracker1.service'
+        self.bus = 'etc/dbus-1/session.conf'
+        self.system = 'etc/dbus-1/system.conf'
+        send = 'dbus-send --system --type=signal /com/nokia/startup/signal com.nokia.startup.signal.'
+        address = 'echo "export DBUS_SESSION_BUS_ADDRESS=$address" > /tmp/session_bus_address.user\n'
+        default = 'RUNLEVEL=2\nXEVENT="XSESSION_DEFAULT_STARTING"\n'
+        emit = 'initctl emit "$XEVENT"\n'
+        level = send+'runlevel_switch_done "int32:$RUNLEVEL"\nend script\n'
+        control = 'exec /usr/bin/tracker-control -t > /dev/null'
+        self.stock = {
+            self.mapper: 'Name=com.nokia.MServiceFw\nExec=/usr/bin/mservicemapper',
+            store: 'Name=org.freedesktop.Tracker1\nExec=/usr/lib/tracker/tracker-store',
+            'etc/init/xsession/dbus.conf': 'post-start script\n'+address+'/usr/bin/aegis-session --set-dbus\n'+
+                send+'session_started || true\nend script\n',
+            'etc/init/xsession.conf': 'post-start script\nelse\n'+default+'fi\n'+emit+
+                'echo "runlevel switched to $RUNLEVEL"\n'+level,
+            'etc/init/xsession/tracker-stop.conf': 'start on stopped xsession\ntask\n'+
+                control.replace('exec ', 'exec /usr/bin/aegis-exec -s -u user '),
+        }
+        self.data = self.stock | {
+            self.dbus: 'start on fajita-session-requested\nstop on stopped xsession\nexec /init /bin/dbus-daemon\npost-start script\n'+
+                address+send+'session_started\nend script\n',
+            self.session: 'start on started xomap and stopped tracker-init RESULT=ok and fajita-desktop-ready\n'
+                'post-start script\n'+default+emit+level,
+            self.root+'fajita-startup-signals.conf': 'start on starting xsession/dbus\nexpect stop\nexec /init --launch',
+            self.root+'fajita-startup-signals.sh': 'exec /bin/bus-check startup-signals',
+            self.stop: 'start on stopped xsession\ntask\nexec /init --launch',
+            self.stop.replace('.conf', '.sh'): control,
+            self.root+'fajita-tracker-result.conf': 'start on stopped xsession/tracker-stop',
+            self.bus: '<busconfig><servicedir>/usr/share/dbus-1/services</servicedir><policy context="default">'
+                '<allow user="user"/><allow send_destination="*"/>'
+                '<allow own="com.nokia.MServiceFw"/><allow own="org.freedesktop.Tracker1"/>'
+                '</policy></busconfig>',
+            self.system: '<busconfig><policy context="default"><allow user="root"/><deny send_type="signal" '
+                'send_interface="com.nokia.startup.signal"/></policy><policy user="root"><deny send_type="signal"/>'+
+                ''.join('<allow send_type="signal" send_path="/com/nokia/startup/signal" '
+                        f'send_interface="com.nokia.startup.signal" send_member="{name}"/>'
+                        for name in ('session_started', 'runlevel_switch_done'))+'</policy></busconfig>',
+        }
+        self.retail = {path: file(mode=0o755) for path in ('usr/bin/dbus-send', 'usr/bin/dbus-daemon', 'usr/bin/tracker-control',
+                        'usr/bin/mservicemapper', 'usr/lib/tracker/tracker-store', 'usr/bin/timed',
+                        'lib/dsme/state.so', 'usr/lib/libcontentaction.so.0.0.0', 'usr/lib/tracker/tracker-miner-fs')}
+        self.files = self.retail.copy()
+        self.files['bin/dbus-daemon'] = self.files.pop('usr/bin/dbus-daemon')
+        self.files['lib/libcontentaction.so.0'] = self.files.pop('usr/lib/libcontentaction.so.0.0.0')
+        self.facts = dict(upstart='networks', pr13_setup='configured', **audit.handoff_markers(b'', b''))
+        self.image = (self.files, {}, self.data, self.facts)
+
+    def rows(self):
+        return audit.static_handoffs(self.retail, self.stock, self.image)
+
+    def test_projection_does_not_claim_runtime_or_count_the_consumer_as_a_launcher(self):
+        self.facts.update(audit.handoff_markers(b'/usr/bin/mservicemapper\0/usr/lib/tracker/tracker-store', b''))
+        self.data[self.root+'sample.sh'] = ('# /usr/bin/mservicemapper\n'
+                                           'dbus-send StartServiceByName string:org.freedesktop.Tracker1.Miner.Files\n'
+                                           'exec /usr/lib/tracker/tracker-miner-fs')
+        report = audit.handoffs(self.out, self.retail, self.stock, {'after': self.image}, {}, {}, None)
+        self.assertEqual(len(report['after']), 4)
+        for row in read_rows(self.out, 'handoffs'):
+            self.assertEqual((row['state'], row['capture'], row['runtime']), ('projected', 'not-requested', 'unobserved'))
+
+    def test_historical_isolated_and_first_use_are_distinct(self):
+        self.facts.update(pr13_setup='fresh')
+        self.assertEqual({(row['setup'], row['state']) for row in self.rows().values()}, {('fresh', 'projected')})
+        self.facts.update(audit.handoff_markers(b'/tmp/mapper.log /tmp/store.log',
+                                                b'session_started\0runlevel_switch_done\0'))
+        self.data.pop(self.root+'fajita-startup-signals.conf')
+        self.data.pop(self.stop)
+        self.assertEqual({row['state'] for row in self.rows().values()}, {'legacy'})
+        self.facts.update(upstart=None, pr13_setup=None)
+        self.assertEqual({row['state'] for row in self.rows().values()}, {'isolated'})
+        self.facts.update(upstart='system')
+        self.assertEqual(self.rows()['Mapper']['state'], 'partial-upstart')
+
+    def test_each_handoff_requires_a_retail_client_input(self):
+        for key, client in (('session_started', 'usr/bin/timed'), ('runlevel_switch_done', 'lib/dsme/state.so'),
+                            ('Mapper', 'lib/libcontentaction.so.0'), ('TrackerStore', 'usr/lib/tracker/tracker-miner-fs')):
+            with self.subTest(key=key), patch.dict(self.files):
+                self.files.pop(client)
+                row = self.rows()[key]
+                self.assertEqual((row['state'], row['gaps'], row['client_input']), ('gap', 'client_input', client))
+                self.files[client] = file(b'wrong', mode=0o755)
+                self.assertEqual(self.rows()[key]['gaps'], 'client_input')
+
+    def test_signal_order_owner_payload_and_permissions(self):
+        for path, old, new, key, gap in (
+                (self.session, 'RUNLEVEL=2', 'RUNLEVEL=5', 'runlevel_switch_done', 'command'),
+                (self.session, 'int32:', 'string:', 'runlevel_switch_done', 'command'),
+                (self.dbus, 'session_bus_address.user', 'later', 'session_started', 'command'),
+                (self.dbus, 'fajita-session-requested', 'startup', 'session_started', 'trigger'),
+                (self.system, 'user="root"', 'user="user"', 'session_started', 'policy'),
+                (self.system, 'deny send_type', 'allow send_type', 'runlevel_switch_done', 'policy')):
+            with self.subTest(old=old), patch.dict(self.data, {path: self.data[path].replace(old, new)}):
+                self.assertIn(gap, self.rows()[key]['gaps'].split('|'))
+        self.data[self.root+'duplicate.sh'] = self.data[self.dbus]
+        self.assertIn('publisher', self.rows()['session_started']['gaps'])
+        self.facts['screen_signals'] = ['runlevel_switch_done']
+        self.assertEqual(self.rows()['runlevel_switch_done']['state'], 'gap')
+
+    def test_activation_declaration_target_rule_stop_and_duplicate_launch(self):
+        for path, value, key, gap in (
+                (self.mapper, self.data[self.mapper]+' --wrapped', 'Mapper', 'declaration'),
+                (self.mapper+'.service', self.data[self.mapper], 'Mapper', 'declaration'),
+                (self.bus, self.data[self.bus].replace('MServiceFw', 'Other'), 'Mapper', 'policy'),
+                (self.bus, self.data[self.bus].replace('allow send_', 'deny send_'), 'Mapper', 'policy'),
+                (self.bus, self.data[self.bus].replace('services', 'other'), 'TrackerStore', 'directory'),
+                (self.dbus, self.data[self.dbus].replace('stopped', 'stopping'), 'Mapper', 'session'),
+                (self.stop, self.data[self.stop].replace('stopped', 'stopping'), 'TrackerStore', 'stop'),
+                (self.stop.replace('.conf', '.sh'), 'exec /usr/bin/tracker-control', 'TrackerStore', 'stop'),
+                (self.root+'manual.sh', 'dbus-send StartServiceByName string:com.nokia.MServiceFw', 'Mapper', 'manual'),
+                (self.root+'manual.conf', 'exec /usr/lib/tracker/tracker-store', 'TrackerStore', 'manual')):
+            with self.subTest(path=path), patch.dict(self.data, {path: value}):
+                self.assertIn(gap, self.rows()[key]['gaps'].split('|'))
+        self.files['usr/bin/mservicemapper'] = file(b'other', mode=0o755)
+        self.files.pop('usr/bin/tracker-control')
+        self.assertIn('target', self.rows()['Mapper']['gaps'])
+        self.assertIn('stop', self.rows()['TrackerStore']['gaps'])
+
+    def test_paired_capture_rejects_misbound_stale_missing_and_failed_receipts(self):
+        manifest = json.dumps(dict(mode='ui-check', sha256='image', probe='example')).encode()
+        self.facts['manifest'] = audit.sha(manifest)
+        (self.out/'manifest.json').write_bytes(manifest)
+        ticket = self.out/'ui-check-requested'
+        activation = dict(Mapper=dict(pid=20, state='active', exited=True, ready=False), resolved=True, tracker_stop='ok',
+                          TrackerStore=dict(pid=15, state='active', exited=True, ready=True))
+        ui = dict(upstart=dict(startup_signals=audit.original.STARTUP_SIGNALS), buses=dict(activation=activation))
+        result = dict(paired_return=dict(slots_unchanged=True), retail_ui=ui)
+        args = self.out, self.out/'status', self.out/'rootfs', self.facts, self.rows()
+        with patch.object(audit.hardware, 'launch_mode', return_value='ui-check'), \
+                patch.object(audit.verify, 'check_paired_return') as paired, \
+                patch.object(audit.verify, 'main', return_value=result) as review:
+            self.assertEqual(audit.capture_handoffs(*args), ('missing', {}))
+            ticket.write_text('other\n')
+            self.assertEqual(audit.capture_handoffs(*args), ('rejected', {}))
+            ticket.write_text('image\n')
+            paired.side_effect = ValueError('wrong return')
+            self.assertEqual(audit.capture_handoffs(*args), ('rejected', {}))
+            review.assert_not_called()
+            paired.side_effect = None
+            state, observations = audit.capture_handoffs(*args)
+            self.assertEqual(state, 'verified')
+            paired.assert_called_with(json.loads(manifest), self.out, self.out/'status')
+            self.assertEqual(review.call_args.args[0], [str(self.out), '--rootfs', str(self.out/'rootfs'),
+                             '--capture', str(self.out/'status'), '--check-shader', '--require-hardware',
+                             '--probe', 'example'])
+            self.assertEqual(observations, dict(session_started='published', runlevel_switch_done='published',
+                             Mapper='later+exited+resolved', TrackerStore='ready+exited+stop'))
+            activation.update(Mapper=dict(pid=0, state='idle', exited=False, ready=False), resolved=False)
+            self.assertEqual(audit.capture_handoffs(*args)[1]['Mapper'], 'idle')
+            activation['tracker_stop'] = 'error'
+            self.assertEqual(audit.capture_handoffs(*args), ('failed', {}))
+            review.side_effect = ValueError('hardware failed')
+            self.assertEqual(audit.capture_handoffs(*args), ('failed', {}))
+            (self.out/'manifest.json').write_bytes(manifest+b'\n')
+            self.assertEqual(audit.capture_handoffs(*args), ('rejected', {}))
+
+    def test_required_projection_exempts_only_the_baseline_and_preserves_reports(self):
+        args = ['--rootfs', 'rootfs', '--image', 'before=a', '--image', f'after={self.out}/image',
+                '--baseline', 'before', '--require-handoffs']
+        before = (*self.image[:3], self.facts | dict(pr13_setup=None))
+        with patch.object(audit, 'desktop', side_effect=[before, self.image]*3), \
+                patch.object(audit, 'scan', return_value=(self.retail, self.stock, {}, 0)), \
+                patch.object(audit, 'inventory', return_value=dict(retail_entries=1)), \
+                patch.object(audit, 'compare_defaults', return_value={}), \
+                patch.object(audit, 'compare_startup', return_value={}), patch('builtins.print'):
+            audit.main(args+['--out', str(self.out/'ok')])
+            with self.assertRaisesRegex(ValueError, 'capture not verified'):
+                audit.main(args+['--capture', 'after=missing', '--out', str(self.out/'missing')])
+            result = json.loads((self.out/'missing/summary.json').read_bytes())
+            self.assertEqual(result['handoffs']['after']['Mapper']['capture'], 'missing')
+            self.files.pop('usr/bin/timed')
+            with self.assertRaisesRegex(ValueError, 'incomplete handoffs'):
+                audit.main(args+['--out', str(self.out/'gap')])
+            self.assertTrue((self.out/'gap/handoffs.tsv').is_file())
+            for extra in (['other=c'], ['after=a', 'after=b']):
+                with self.assertRaisesRegex(ValueError, 'one capture'):
+                    audit.main(args+['--out', str(self.out/'bad')]+[f'--capture={item}' for item in extra])
 
 
 class InventoryTest(unittest.TestCase):

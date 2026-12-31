@@ -1230,6 +1230,8 @@ int main(void) {
                     say("%s\n", peers);
                 run("Networks final", (char *[]){"/bin/bus-check", "networks", "final", NULL}, "NETWORK phase=final ");
 #ifdef PR13_SETUP
+                run("Activation final", (char *[]){"/bin/bus-check", "activation", "final", NULL}, NULL);
+                say("TRACKER_STOP waiting=%d\n", access("/run/tracker-result", F_OK) && errno == ENOENT);
                 up_setup_report();
                 run("First use", (char *[]){"/bin/bus-check", "first-use", NULL}, NULL);
 #endif
@@ -1241,6 +1243,10 @@ int main(void) {
                 say("SESSION cleared=%d\n", access("/tmp/session_bus_address.user", F_OK) && errno == ENOENT &&
                     access("/tmp/dbus-info-address", F_OK) && errno == ENOENT &&
                     access("/tmp/dbus-info-pid", F_OK) && errno == ENOENT);
+#ifdef PR13_SETUP
+            if (up_pid > 1)
+                up_tracker_result();
+#endif
 #endif
             say("VIEWER_EXIT=finished\n");
 #ifdef WITH_USB

@@ -10,6 +10,23 @@
 
 核对核心回放与同一源码的普通离线桌面时，在基线命令中加 `--same-startup`。监督方式、首启分支、无线配置、板级任务及辅助文件、预启动配置、总线激活文件和双总线策略出现差异时也会失败。先看 `startup-delta.tsv` 再判断两份构建能否互相对照。对有意不同的配置省略 `--same-startup`，保留启动差异供分析。运行时归属另验。
 
+### 启动信号和会话服务激活
+
+按镜像及首启分支查 `handoffs.tsv` 或 `summary.json` 的 `handoffs`。加 `--require-handoffs` 后，除具名基线外，每份镜像的四项都须达到 `projected`，只核对实包文件。`gap` 列出未通过的检查，`legacy` 代表旧启动路径，`partial-upstart` 代表没有首启链的会话，`isolated` 代表未启用 Upstart 的隔离诊断。分别记录这些配置。`--same-startup` 也会比较旧版二进制标记。
+
+| 项目 | 静态核对内容 | 原版客户端样例 |
+|---|---|---|
+| `session_started` | `xsession/dbus` 写好会话地址后发布 | `timed` |
+| `runlevel_switch_done` | `xsession` 发出 USER 会话事件，再以整数发送运行级别 2 | DSME 的 `state.so` |
+| `Mapper` | `com.nokia.MServiceFw` 在会话总线上激活 `mservicemapper`，随总线关闭核对退出 | `libcontentaction.so.0` |
+| `TrackerStore` | `org.freedesktop.Tracker1` 激活 `tracker-store`。`stopped xsession` 触发 `xsession/tracker-stop` 和 `tracker-control -t` | `tracker-miner-fs` |
+
+逐项核对原版声明、投影命令、信号唯一发布方、会话总线启动前的观察器、仅限 root 的发送权限、会话服务名唯一性、名称持有授权和程序字节。`client_input` 列出预期的原版文件，缺失或改写都会记为缺口。文件存在不能证明客户端已调用服务或收到信号。`manual` 列出 `screen-service` 中的旧信号名、PID 1 中的旧启动日志路径或匹配的板级命令。PID 1 还要用程序路径核对进程身份，单有路径字符串不足以判定手工启动。
+
+离线复核时，给基线对比命令加 `--capture after="$AFTER/status"`。每份记录须对应一个镜像标签。审计重新核验清单、适用的单次凭据、写入主机时间的启动请求、返回后的 A/B 状态和[硬件验证](verify.py)。缺文件（`missing`）、证据不匹配（`rejected`）或复核失败（`failed`）都会在保存报告后报错。只查静态文件时省略 `--capture`。历史记录通过核验仍可标为 `runtime=unobserved`。新回执可区分已发布（`published`）、Mapper 空闲、就绪检查时已有属主（`ready`）、之后才观察到属主（`later`）、进程已退出、Desktop 两次解析成功（`resolved`）及 Tracker 停止结果（`stop`）。这些检查无法确定哪个应用最先发出请求，也不能替代真机验收。
+
+### 历史测量
+
 **2026 年 12 月 31 日，已核验的中文构建。** 普通离线桌面、五类已配置核心回放和一份 USB Power 演练存档各含 9,832 个已核验原版输入和 98 个任务文件。以普通离线桌面为基线，其余六份样本的启动文件与配置、默认目标和关联映射均无差异。147 个原版任务中，3 个字节一致，70 个有同名适配，74 个没有同名文件。另有 25 个板级新增文件。日常 RAM 样本另含 `xsession/wlancond` 同名适配。Mission Control 的激活覆盖单独改变了启动命令。实际服务数须以运行记录为准。较早的普通离线版同样有 60 个缺少目标的默认键，启动文件却有六处差异。隔离媒体专项补齐获准的 48 个键，余下 12 个，能否打开内容仍需客户端实测。
 
 **2026-12-29 · 第一阶段，离线。** 最值得先恢复的是跨应用调用。图库、音乐等应用已经在镜像中，原版用来打开内容的隐藏入口却有缺口。三个媒体入口涉及 48 个默认关联键。系统级的主要差异是启动责任从 Upstart 转到 6T 的 PID 1。恢复原版任务时，需要同时解决事件来源、权限、数据目录和进程归属。
@@ -172,6 +189,7 @@ python3.12 -B -m unittest discover -s ports/fajita/tests -p test_audit_pr13.py
 | `summary.json` | 最后生成。含样本参数、输入摘要、各项总数和找不到的默认目标 |
 | `files.tsv`、`packed.tsv` | 从原路径查 inode、摘要、模式、属主、链接、归属包、各镜像状态与另址取用。反向查每份镜像实际安装位置和来源 |
 | `effective-jobs.tsv`、`activation-overrides.tsv` | 将原版声明与实包的板级任务、两项可能的激活覆盖对照 |
+| `handoffs.tsv` | 每份镜像四行，分列启动触发条件、提供方、预期客户端、授权、停机、缺口和独立的运行记录 |
 | `association-changes.tsv` | 每个改写键的原版目标与包内目标 |
 | `defaults-delta.tsv`、`startup-delta.tsv` | 各镜像对选定基线的差异，仅在指定 `--baseline` 时生成 |
 | `packages.tsv`、`directories.tsv` | 查各包的已选普通文件数。目录表只计直接子文件，汇总子树需累加下级目录 |

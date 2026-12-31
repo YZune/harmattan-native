@@ -159,7 +159,7 @@ class MessageBus(unittest.TestCase):
             self.assertNotIn(name.encode(), build.session_bus(True, True))
             self.assertNotIn(name.encode(), ET.tostring(system))
 
-    def test_owner_proof_uses_distinct_daemons_and_matches_loaded_modules(self):
+    def owner_rows(self):
         roles = set(bus.PROCESSES).union(*(v.values() for v in bus.ROUTES.values()))
         pids = {role: pid for pid, role in enumerate(sorted(roles), 120)}
         lines = ['[OK] PR1.3 '+label+' rc=0' for label in
@@ -180,6 +180,10 @@ class MessageBus(unittest.TestCase):
         for side, routes in bus.ROUTES.items():
             for name, role in routes.items():
                 lines.append(f'BUS {side} {name} pid={pids[role]} other=0')
+        return lines, pids
+
+    def test_owner_proof_uses_distinct_daemons_and_matches_loaded_modules(self):
+        lines, pids = self.owner_rows()
         text = '\n'.join(lines)+'\n'
         self.assertEqual(bus.check_runtime(text), {'system': 11, 'session': 14})
         extra = (f'OWNER Notification pid=700 uid=1000 gid=1000\n'
@@ -218,3 +222,114 @@ class MessageBus(unittest.TestCase):
                     text.replace(lines[-1], '')):
             with self.assertRaises(ValueError):
                 bus.check_runtime(bad)
+
+    def activated(self, *, desktop=False, mapper=False, fresh=False):
+        original, pids = self.owner_rows()
+        active = ['TrackerStore']
+        if mapper or desktop:
+            active.insert(0, 'Mapper')
+        excluded = ('[OK] PR1.3 service mapper', 'BUS session com.nokia.MServiceFw ',
+                    'BUS session org.freedesktop.Tracker1 ')
+        if fresh:
+            excluded += ('OWNER FeedEngine ', 'PROCESS FeedEngine ', 'BUS session com.nokia.FeedEngine ')
+        if 'Mapper' not in active:
+            excluded += ('OWNER Mapper ', 'PROCESS Mapper ')
+        lines = [line for line in original if not line.startswith(excluded)]
+
+        def activation(phase):
+            rows = []
+            for name in bus.session_services.SERVICES:
+                role = bus.ROUTES['session'][name]
+                live = phase != 'cold' and (role == 'TrackerStore' or mapper or (desktop and phase == 'final'))
+                rows.append(f'SESSION_ACTIVATION {phase} {name} pid={pids[role] if live else 0} available=1 other=0')
+            return rows
+
+        index = lines.index('[OK] PR1.3 bus owners rc=0')
+        lines[index:index] = ['[OK] Activation cold rc=0', *activation('cold'), 'PANEL_INPUT setup=1',
+                              'UP end=session']
+        lines.extend(activation('ready'))
+        if desktop:
+            lines.extend(('[OK] PR1.3 pictures rc=0', '[OK] PR1.3 photo metadata rc=0'))
+        lines.append('[OK] Activation final rc=0')
+        if desktop:
+            lines.extend(f'SESSION_RESOLVE com.nokia.maemo.meegotouch.{name} pid={pids["Mapper"]}'
+                         for name in ('Contacts', 'ContentSearch'))
+        lines.extend(activation('final'))
+        lines.append('TRACKER_STOP waiting=1')
+        lines.extend(f'SESSION_STARTER {role} pid={pids[role]} session=1 pinned=1' for role in active)
+        lines.extend(('UP init=final outer=20 inner=1 parent=1', 'UP end=stopped', 'SESSION cleared=1'))
+        lines.extend(f'SESSION_EXIT {role} exited=1' for role in active)
+        lines.extend(('TRACKER_STOP result=1', 'VIEWER_EXIT=finished'))
+        return '\n'.join(lines)+'\n'
+
+    def test_activation_distinguishes_idle_ready_and_desktop_lookups(self):
+        for options in ({}, dict(fresh=True), dict(mapper=True), dict(desktop=True),
+                        dict(mapper=True, desktop=True)):
+            with self.subTest(options=options):
+                text = self.activated(**options)
+                desktop, fresh = options.get('desktop', False), options.get('fresh', False)
+                result = bus.check_runtime(text, fresh=fresh, activation=True, desktop_replay=desktop)
+                active = desktop or options.get('mapper', False)
+                self.assertEqual(result['session'], 13 + active - fresh)
+                self.assertEqual(result['activation']['resolved'], desktop)
+                self.assertEqual(result['activation']['Mapper']['state'], 'active' if active else 'idle')
+                self.assertTrue(result['activation']['TrackerStore']['exited'])
+                self.assertRaises(ValueError, bus.check_runtime, text, fresh=fresh)
+                self.assertRaises(ValueError, bus.check_runtime, text, fresh=fresh, activation=True,
+                                  desktop_replay=not desktop)
+
+    def test_activation_rejects_early_launch_wrong_owner_and_incomplete_stop(self):
+        text = self.activated(desktop=True)
+        for old, new in (
+                ('cold com.nokia.MServiceFw pid=0', 'cold com.nokia.MServiceFw pid=4'),
+                ('ready org.freedesktop.Tracker1 pid=', 'ready org.freedesktop.Tracker1 pid=8'),
+                ('final com.nokia.MServiceFw pid=', 'final com.nokia.MServiceFw pid=9'),
+                ('available=1', 'available=0'), ('available=1 other=0', 'available=1 other=1'),
+                ('OWNER TrackerStore pid=', 'OWNER TrackerStore pid=4'), ('libtracker-data.so=1', 'libtracker-data.so=0'),
+                ('SESSION_STARTER Mapper pid=', 'SESSION_STARTER Mapper pid=9'),
+                ('session=1 pinned=1', 'session=0 pinned=1'), ('pinned=1', 'pinned=0'),
+                ('meegotouch.ContentSearch pid=', 'meegotouch.ContentSearch pid=4'),
+                ('meegotouch.ContentSearch pid=', 'meegotouch.Contacts pid='),
+                ('TRACKER_STOP waiting=1', 'TRACKER_STOP waiting=0'),
+                ('TRACKER_STOP result=1', 'TRACKER_STOP result=0'),
+                ('TRACKER_STOP result=1', 'TRACKER_STOP result=1\nTRACKER_STOP result=1'),
+                ('SESSION_EXIT Mapper exited=1', 'SESSION_EXIT Mapper exited=0'),
+                ('SESSION_EXIT TrackerStore exited=1', ''), ('SESSION cleared=1', 'SESSION cleared=0'),
+                ('UP end=stopped', ''), ('VIEWER_EXIT=finished', '[OK] PR1.3 service mapper rc=0\nVIEWER_EXIT=finished')):
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, text)
+                self.assertRaises(ValueError, bus.check_runtime, text.replace(old, new, 1),
+                                  activation=True, desktop_replay=True)
+        self.assertRaises(ValueError, bus.check_runtime, self.activated()+'OWNER Mapper pid=10 uid=1000 gid=1000\n',
+                          activation=True)
+
+    def test_session_activation_declares_one_unmodified_exec_per_name(self):
+        from dataclasses import replace
+        from tools.host.newc import Tree
+        original = bus.session_services
+        tree = Tree()
+        pins = {}
+        programs = []
+        for name, (service, program) in original.SERVICES.items():
+            data = f'[D-BUS Service]\nName={name}\nExec=/{program}\n'.encode()
+            self.assertEqual(image.sha(data), original.INPUTS[service])
+            tree.file(service, data)
+            tree.file(program, b'program', 0o755)
+            programs.append('/'+program)
+            pins[program] = image.sha(b'program')
+        tree.file('init', ('\0'.join(programs)+'\0').encode(), 0o755)
+        with patch.dict(original.INPUTS, pins):
+            meta = dict(sources={n: dict(source='/'+n, sha256=pin) for n, pin in original.INPUTS.items()})
+            bus.verify_session_services(tree, meta)
+            init = tree.rows['init']
+            for program in programs:
+                tree.rows['init'] = replace(init, data=init.data.replace(program.encode(), b''))
+                with self.assertRaisesRegex(ValueError, 'missing session process observer'):
+                    bus.verify_session_services(tree, meta)
+            tree.rows['init'] = replace(init, data=init.data+b'/tmp/store.log')
+            with self.assertRaisesRegex(ValueError, 'manual session launcher'):
+                bus.verify_session_services(tree, meta)
+            tree.rows['init'] = init
+            tree.file('usr/share/dbus-1/services/duplicate.service', b'Name = com.nokia.MServiceFw\nExec=/tmp/bad')
+            with self.assertRaisesRegex(ValueError, 'ambiguous session activation'):
+                bus.verify_session_services(tree, meta)

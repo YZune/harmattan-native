@@ -10,6 +10,23 @@ To gate a change, add `--baseline before` to a run with `--image before="$BEFORE
 
 When comparing a core replay with the ordinary offline desktop from the same tree, add `--same-startup` to the baseline command. It also rejects differences in supervisor, setup branch, radio profile, board jobs and helpers, prestart settings, bus activation files and both bus policies. Inspect `startup-delta.tsv` before treating two builds as equivalent. For intentionally different configurations, omit `--same-startup` to keep those differences informational. Check runtime ownership separately.
 
+### Startup signals and session activation
+
+Read `handoffs.tsv` or `summary.json` → `handoffs` by image and setup branch. `--require-handoffs` requires all four rows to be `projected` for every image except the named baseline. This checks the files in the image. A `gap` lists the failed checks. `legacy` records the former launcher, `partial-upstart` a session without the setup chain and `isolated` a diagnostic without Upstart. Keep these profiles separate. `--same-startup` also compares the old binary markers.
+
+| Item | Static checks | Example retail client input |
+|---|---|---|
+| `session_started` | `xsession/dbus` publishes after writing the session address | `timed` |
+| `runlevel_switch_done` | `xsession` emits the USER session event, then sends runlevel 2 as an integer | DSME `state.so` |
+| `Mapper` | `com.nokia.MServiceFw` activates `mservicemapper` on the session bus. Check exit at bus shutdown | `libcontentaction.so.0` |
+| `TrackerStore` | `org.freedesktop.Tracker1` activates `tracker-store`. `stopped xsession` triggers `xsession/tracker-stop` and `tracker-control -t` | `tracker-miner-fs` |
+
+The audit checks the original declarations, projected commands, one publisher per signal, the observer before session bus startup, root-only signal permissions, unique session service names, ownership rules and executable bytes. `client_input` names the expected retail file. A missing or changed client adds a gap. Its presence cannot establish that the client used the service or received a signal. `manual` lists the old signal names in `screen-service`, old launcher log paths in PID 1 or matching board commands. PID 1 also uses the executable paths to identify processes, so those strings alone carry no launch evidence.
+
+For an offline recheck, add `--capture after="$AFTER/status"` to the baseline comparison. Each capture must match one image label. The audit rechecks the manifest, applicable one-use ticket, clock-stamped boot request, returned A/B state and [hardware verification](verify.py). It saves the report before failing on missing files (`missing`), rejected evidence (`rejected`) or a failed recheck (`failed`). Omit `--capture` for static work. A verified historical capture can still have `runtime=unobserved`. Only the new receipts can show `published`, an idle Mapper, an owner at the ready check (`ready`) or first seen later (`later`), process exit, both Desktop lookups (`resolved`) and the Tracker stop result (`stop`). These checks cannot establish which application made the first request or replace device acceptance.
+
+### Earlier measurements
+
 **31 December 2026, verified Chinese builds.** The offline desktop, the five configured core replays and an archived USB Power rehearsal each had 9,832 verified original inputs and 98 job files. All six comparisons with the desktop matched the startup files and profile, default targets and association mappings. Of the 147 retail jobs, 3 matched byte for byte, 70 had adapted files and 74 had no same-name file. The remaining 25 files were board additions. The daily RAM sample also included `xsession/wlancond`. Its separate Mission Control override changed the activation command. The service count must come from runtime evidence. A previous offline desktop with the same 60 unresolved default keys differed in six startup files. The isolated media sample resolved the approved 48 keys, leaving 12. Opening content still requires a client test.
 
 **2026-12-29 · Phase 1, offline.** Cross-application actions are the first priority. Gallery and Music are present, yet three hidden media handlers account for 48 default association keys with missing targets. The main system change is the transfer of startup from Upstart to the 6T PID 1. Restoring jobs requires their event sources, permissions, data directories and process ownership.
@@ -172,6 +189,7 @@ python3.12 -B -m unittest discover -s ports/fajita/tests -p test_audit_pr13.py
 | `summary.json` | Written last. Includes profile settings, retail digest, totals and missing association targets |
 | `files.tsv`, `packed.tsv` | Look up retail inode, digest, permissions, ownership, link, packages, per-image state and relocated copies. Reverse lookup by destination |
 | `effective-jobs.tsv`, `activation-overrides.tsv` | Compare the retail declarations with the packaged board jobs and the two possible activation overrides |
+| `handoffs.tsv` | Four rows per image with the startup trigger, provider, expected client, policy, shutdown, gaps and separate capture evidence |
 | `association-changes.tsv` | Original and packaged targets of each modified key |
 | `defaults-delta.tsv`, `startup-delta.tsv` | Per-image differences from the selected baseline. Generated only with `--baseline` |
 | `packages.tsv`, `directories.tsv` | Selected regular files by package or directory. Directory rows count immediate files. Add descendants for subtree totals |

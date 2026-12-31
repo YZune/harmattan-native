@@ -118,6 +118,17 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 | Home 预启动三秒后 | 发出 `DESKTOP_READY`，启动 `celluid PAR1=-prestart`，等一秒。在反馈回放和在线诊断中依次启动 `immvibed`、`ngfd` 和 `mfeedbackd`，最后两次各等一秒，发出 `GROUP_DESKTOP_DONE`。 | 这两种镜像都提供 6T 振动驱动和对应的设备节点。在线诊断只检查进程归属和马达的初末状态。 |
 | `GROUP_DESKTOP_DONE` | 原版加载脚本依次启动文件索引、OHM 会话代理、contactsd、commhistoryd、剪贴板、SmartSearch 和 Tonegend。未启用 `--pr13-setup` 时还会启动离线 FeedEngine。 | 仅未开启首启实验的模式用这个事件代替 `BASE_BOOT_DONE` 触发 `signal-applauncherd`。首启实验将 FeedEngine 延后到原版网络应用组，等待原版的三个事件到齐才释放启动器。 |
 
+### 系统总线启动信号
+
+新构建的已配置桌面和首启流程由两个原版作业的 post-start 脚本发送早期信号。构建时核对锁定作业中的命令和位置。6T 仍须在加载离线扩展包前启动会话总线。
+
+1. `xsession/dbus` 读到地址和进程号后，先发布会话地址，再发送无参数的 `session_started`。跳过 Aegis，离线传输仍须通过独立的总线握手。
+2. Xorg 已启动、Tracker 初始化成功且板级图形通道准备就绪后，`xsession` 选择 USER 运行级别 2，设置 `XEVENT=XSESSION_DEFAULT_STARTING`，等待 `initctl emit "$XEVENT"` 返回，再发送带一个 32 位有符号整数 2 的 `runlevel_switch_done`。板级异步放行桌面，桌面组启动期间可以继续交接图形通道。
+
+系统总线默认禁止发布启动信号。UID 0 只允许完成总线握手，并在原版路径和接口上发送这两个信号以及 `desktop_visible`、`base_boot_done`、`init_done`。缺少首启链的独立诊断保留单独的屏幕服务行为。
+
+UID 1000 的 `fajita-startup-signals` 在 `starting xsession/dbus` 时订阅，Upstart 等待其 `expect stop` 握手。验收核对观察进程号、两份 post-start 记录、会话总线进程号，以及实际消息顺序、不同的发送者唯一名和参数。要求每个信号只出现一次，`session_started` 最先出现，`base_boot_done` 早于 `init_done`。向导、Cherry 或教程仍在等待时，只能出现前两个信号。原版桌面任务先异步发出事件，再发送信号，其他任务可以并行推进。这些证据能确认发布，不能证明 DSME 或 timed 如何处理。原版桌面组在启动会话总线之后才请求启动 timed。只观察 `init_done` 的历史存档仍可复核，单独保留原有结论。
+
 ### 让 Upstart 启动桌面
 
 构建器按顺序核对锁定的 `group-desktop` 脚本和所选命令。N9 的 26 个直接启动项中，基础实验有 14 个在组内执行，反馈回放为 17 个，首启流程为 19 个。会话总线提前启动，Xorg 按 N9 的分工放在 `group-x`。早期桌面实验的 29 个常驻服务（反馈回放为 32 个）不含后续网络与首启作业，启动动画播放器单独核对。
@@ -215,7 +226,7 @@ Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。RAM 和常驻�
 1. `group-load-launcher` 保留原版紧急状态判断、运行级别和发出 `LOAD_LAUNCHER_DONE` 的收尾逻辑。队列第七项 Tonegend 可能在动画结束后启动。仍须在 `VIDEO_END` 前检查 HAL 和锁屏插件。若 FIFO 回执早于会话快照，则要求播放器已退出、动画结束事件已触发且 Cell UI 启动任务已执行。最终快照再核对两个启动任务及 `DEVICE_LOCK_DONE`。网络应用启动后，原版 `start-operator` 启动 `operator-startup`。这版 PR1.3 有作业，没有可选的 `/usr/bin/operator-startup`。原版自己检查可执行文件并跳过命令，在 post-stop 发出 `OPERATOR_STARTUP_DONE`。
 2. `cherryui` 在原版桌面组的预启动位置运行原版检查器。6T 用用户身份交接代替 Aegis 包装，交给 uid 1000 运行原版 `ovi-startup`。`start-cherry` 同时等待 `OPERATOR_STARTUP_DONE` 和原版连接对话框经 FIFO 发来的 `CONNDLGS_READY`。检查结果为否时可直接继续。结果为是时，要求激活成功、正常退出并写入状态。RAM 镜像没有激活短信发送程序，也未提供数据连接。
 3. `CHERRYUI_DONE` 触发原版滑动教程作业。已有完成标记时，作业自行发出 `SWIPE_TUTORIAL_DONE`。没有标记时，由教程负责完成。`start-desktop` 在 pre-start 发起原版会话总线调用，保证切换用户时仍是 Upstart 的直接子进程。收到成功答复后，post-start 才能写入标记、发出 `DESKTOP_VISIBLE` 和 `desktop_visible` 信号。
-4. 未修改的 `base-boot-done` 作业同时要求 `LOAD_LAUNCHER_DONE`、`DESKTOP_VISIBLE` 和 `NETWORK_APPS_STARTED`。它先发出系统总线信号 `base_boot_done`，再发出 `BASE_BOOT_DONE`。root 连接只允许总线握手及三个启动信号 `desktop_visible`、`base_boot_done` 和 `init_done`。验收对照启动器原始 PID 核实唯一一次 `SIGUSR1` 送达。包括离线反馈回放在内，所有首启模式都只由该事件触发放行。
+4. 未修改的 `base-boot-done` 作业同时要求 `LOAD_LAUNCHER_DONE`、`DESKTOP_VISIBLE` 和 `NETWORK_APPS_STARTED`。它先发出系统总线信号 `base_boot_done`，再发出 `BASE_BOOT_DONE`。验收对照启动器原始 PID 核实唯一一次 `SIGUSR1` 送达。包括离线反馈回放在内，所有首启模式都只由该事件触发放行。
 
 原版启动器在开机模式下暂不初始化缓存，重建 booster 时也不等待。进入 Home 后继续保持开机模式，便签虽在 256 毫秒内打开，Maliit 却没有映射键盘窗口。上一批随网络应用组完成退出开机模式后，原版待机队列中浏览器的启动请求又让便签等了 4.20 秒，超过原有 3.9 秒时限。降低 CPU 负载阈值没有解决排队问题，已撤销。
 
@@ -234,7 +245,7 @@ Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。RAM 和常驻�
 普通 RAM 桌面和启用 `--pr13-setup` 的诊断都由 `BASE_BOOT_DONE` 分别放行应用启动器、触发最后一个应用组。后续两个完成事件都由原版任务发出，屏幕观察服务不再重复发送。
 
 1. `xsession/group-ext-apps` 保留原版脚本，检查运行级别、等待 3 秒、枚举 `/etc/init/apps/`，再执行 `exec /etc/init/xsession/load-launcher.sh 0 1 apps …`。此版 PR1.3 的原始目录为空。选取时核对目录模式与内容，验收时要求活动作业树中的同名目录只读且为空。主机用两个临时作业名和可控负载数据执行相同脚本，记录启动请求。两个测试作业均不进入镜像。
-2. 加载器失败时，应用组的 post-stop 也会发出 `EXT_APPS_STARTED`，因此另查 Upstart 的正常退出结果。随后 `xsession/init-done` 在系统总线上发送 `com.nokia.startup.signal.init_done`，发出 `INIT_DONE`，记录事件并更新启动计数。uid 1000 的客户端从 `BASE_BOOT_DONE` 起订阅原版信号路径，读取唯一一个 32 位有符号整数。验收要求运行级别为 2、事件顺序正确、计数匹配且最终作业状态正确。启动器无需等候此信号。
+2. 加载器失败时，应用组的 post-stop 也会发出 `EXT_APPS_STARTED`，因此另查 Upstart 的正常退出结果。随后 `xsession/init-done` 在系统总线上发送 `com.nokia.startup.signal.init_done`，发出 `INIT_DONE`，记录事件并更新启动计数。启动观察进程在原版信号路径上读取唯一一个 32 位有符号整数。验收要求运行级别为 2、事件顺序正确、计数匹配且最终作业状态正确。启动器无需等候此信号。
 3. 每个 RAM 镜像初始均无启动计数文件，即使已有用户设置标记也一样。`startup` 触发 `sysconfig-early` 的计数段，记一次启动并创建 `/var/run/first-boot`。原版 `group-desktop` 在此分支等待 5 秒，后续普通启动只等 1 秒。欢迎信号分别按 10 至 12 秒或 6 至 8 秒的窗口检查，均不含上界。影片和总播放时限不变。`group-mce` 在 MCE 前启动 `sysconfig-late` 的启动标识生成段。完成时要求只记一次完成、本地标识一致且首启标记已移除。报告只保留比对结果。
 4. 设备、熵源、FIFO 与 CPU 调频仍由板级管理。略去 N9 的 `rcS`、sysctl、软件包更新、额外版本记录和调频写入。计数及标识只保存在 RAM 中。向导、Cherry 或教程仍在等待时，计数必须保持未完成，不能出现末段事件或信号回执。
 

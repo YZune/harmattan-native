@@ -450,6 +450,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                    'lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DPR13_UPSTART=1' in flags:
             bus_flags.append('-DPR13_UPSTART=1')
+            if {'-DPR13_SETUP=1', '-DDESKTOP_CHECK=1', '-DPR13_OFFLINE_DESKTOP=1'} <= set(flags):
+                bus_flags.append('-DSESSION_RESOLVE=1')
             bus_flags.extend(f for f in flags if f in ('-DPR13_NETWORKS=1', '-DPR13_BLUETOOTH=1', '-DPR13_OFFLINE_DESKTOP=1', '-DPR13_SETUP=1', '-DPR13_FRESH=1'))
             if wireless:
                 bus_flags.append('-DPR13_LIVE_ICD=1')

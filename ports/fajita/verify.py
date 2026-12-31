@@ -36,6 +36,7 @@ import resident
 import linux739
 import llvm739
 import wcn739
+from core.pr13 import session_services
 
 from image import PAGE, check_dtb, require, sha, verified_tree
 from receiver import check_ui_report_space, decode, interactive_report, modem_report, report_limit, wide_ui_report
@@ -478,12 +479,11 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             require(b'XCompositeRedirectSubwindows' in owner and b'_NET_CLIENT_LIST_STACKING' in owner,
                     'wrong original window manager')
         require('xl/lib/libXcomposite.so.1' in tree.rows, 'missing XComposite library')
-    if meta.get('service_mapper') or 'usr/bin/mservicemapper' in tree.rows:
-        require(sha(tree.resolve('usr/bin/mservicemapper')) ==
-                '449ce8905eee2760c7cdec6383cb7e34e210dadd2b76b7c30fedbf666bf61e43',
+    if meta.get('service_mapper') or session_services.MAPPER in tree.rows:
+        require(sha(tree.resolve(session_services.MAPPER)) == session_services.INPUTS[session_services.MAPPER],
                 'changed PR1.3 service mapper')
-        require(b'Name=com.nokia.MServiceFw\n' in
-                tree.resolve('usr/share/dbus-1/services/com.nokia.mservicefw.service'),
+        require(sha(tree.resolve(session_services.MAPPER_SERVICE)) ==
+                session_services.INPUTS[session_services.MAPPER_SERVICE],
                 'unexpected service mapper configuration')
     required = RETAIL | (IME if meta['keyboard'] else {})
     if meta.get('qt_im_switcher'):
@@ -1440,7 +1440,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             first_boot=bool(meta.get('pr13_setup')))
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = retail_ui.feedback.enabled(meta)
-        result['retail_ui']['buses'] = message_bus.check_runtime(text, sound=upstart.supervised_audio(meta), haptics=haptics, fresh=meta.get('pr13_setup') == 'fresh')
+        result['retail_ui']['buses'] = message_bus.check_runtime(
+            text, sound=upstart.supervised_audio(meta), haptics=haptics, fresh=meta.get('pr13_setup') == 'fresh',
+            activation=upstart.session_activation(meta), desktop_replay=bool(meta.get('desktop_check')))
         if upstart_info is not None:
             result['retail_ui']['upstart'] = upstart_info
         retail_ui.xsession.check_search_peer(text, query=meta.get('probe') == 'search')

@@ -506,6 +506,67 @@ static int connectivity(QDBusConnection system, QDBusConnection session, const c
 }
 #endif
 
+#ifdef PR13_SETUP
+// The normal snapshots address only the daemon. Looking up the registered
+// owner of an absent name must never cause a cold service to start.
+static bool activation(QDBusConnection session, QDBusConnection system, const char *phase) {
+    QDBusConnectionInterface *bus = session.interface();
+    if (!bus || !system.interface())
+        return false;
+    const char *names[] = {"com.nokia.MServiceFw", "org.freedesktop.Tracker1"};
+    QDBusMessage query = QDBusMessage::createMethodCall(QLatin1String("org.freedesktop.DBus"),
+        QLatin1String("/org/freedesktop/DBus"), QLatin1String("org.freedesktop.DBus"),
+        QLatin1String("ListActivatableNames"));
+    QDBusReply<QStringList> available = session.call(query, QDBus::Block, 1500);
+    for (int i = 0; i < 2; ++i) {
+        const QString name = QLatin1String(names[i]);
+        QDBusReply<bool> registered = bus->isServiceRegistered(name);
+        QDBusReply<bool> shadow = system.interface()->isServiceRegistered(name);
+        if (!available.isValid() || available.value().count(name) != 1 ||
+            !registered.isValid() || !shadow.isValid() || shadow.value())
+            return false;
+        uint pid = 0;
+        if (registered.value()) {
+            QDBusReply<QString> owner = bus->serviceOwner(name);
+            if (!owner.isValid() || !owner.value().startsWith(QLatin1Char(':')))
+                return false;
+            pid = bus->servicePid(owner.value()).value();
+            if (pid < 2 || bus->serviceUid(owner.value()).value() != 1000 ||
+                bus->serviceOwner(name).value() != owner.value())
+                return false;
+        }
+        printf("SESSION_ACTIVATION %s %s pid=%u available=1 other=0\n", phase, names[i], pid);
+    }
+    return true;
+}
+#ifdef SESSION_RESOLVE
+// Offline Desktop only. Resolve two real interfaces after the UI replay.
+// Neither lookup launches the mapped application.
+static bool resolve_services(QDBusConnection session) {
+    const QString mapper = QLatin1String("com.nokia.MServiceFw");
+    const char *services[] = {"com.nokia.maemo.meegotouch.Contacts",
+                              "com.nokia.maemo.meegotouch.ContentSearch"};
+    if (!session.interface())
+        return false;
+    for (int i = 0; i < 2; ++i) {
+        QDBusMessage request = QDBusMessage::createMethodCall(mapper, QLatin1String("/"),
+            QLatin1String("com.nokia.MServiceFwIf"), QLatin1String("serviceName"));
+        const QString service = QLatin1String(services[i]);
+        request << (service + QLatin1String("Interface"));
+        QDBusMessage answer = session.call(request, QDBus::Block, 2500);
+        QDBusReply<QString> reply = answer;
+        if (!reply.isValid() || reply.value() != service ||
+            !answer.service().startsWith(QLatin1Char(':')) ||
+            session.interface()->serviceOwner(mapper).value() != answer.service())
+            return false;
+        printf("SESSION_RESOLVE %s pid=%u\n", services[i],
+               session.interface()->servicePid(answer.service()).value());
+    }
+    return true;
+}
+#endif
+#endif
+
 static bool owners(QDBusConnection connection, QDBusConnectionInterface *other,
                    const char *side, const char *const *names) {
     QDBusConnectionInterface *bus = connection.interface();
@@ -611,45 +672,64 @@ static int gallery_watch() {
 
 #ifdef PR13_SETUP
 #include <dbus/dbus.h>
+#include <signal.h>
 
-/* Read the actual PR1.3 system-bus payload without activating a service.
- * The host checks the runlevel against the event and counter receipts. */
-static int init_signal() {
-    alarm(10);
+/* Subscribe before Upstart releases xsession/dbus. Record the wire order,
+ * unique sender and payload. The host checks them against the job receipts. */
+static int startup_signals() {
     DBusConnection *bus = dbus_bus_get_private(DBUS_BUS_SYSTEM, NULL);
     if (!bus)
         return 1;
     DBusError error;
     dbus_error_init(&error);
     dbus_bus_add_match(bus, "type='signal',path='/com/nokia/startup/signal',"
-                       "interface='com.nokia.startup.signal',member='init_done'", &error);
+                       "interface='com.nokia.startup.signal'", &error);
     if (dbus_error_is_set(&error))
         return 2;
+    if (printf("pid=%d", (int)getpid()) < 0 || fflush(stdout) || raise(SIGSTOP))
+        return 3;
     while (dbus_connection_read_write(bus, -1)) {
         while (DBusMessage *m = dbus_connection_pop_message(bus)) {
-            if (dbus_message_is_signal(m, "com.nokia.startup.signal", "init_done") &&
+            if (dbus_message_get_type(m) == DBUS_MESSAGE_TYPE_SIGNAL &&
+                    dbus_message_has_interface(m, "com.nokia.startup.signal") &&
                     dbus_message_has_path(m, "/com/nokia/startup/signal")) {
+                const char *sender = dbus_message_get_sender(m);
+                if (!sender || printf(" %s=%s/", dbus_message_get_member(m), sender) < 0)
+                    return 4;
                 dbus_int32_t level;
-                if (!dbus_message_has_signature(m, "i") ||
-                    !dbus_message_get_args(m, NULL, DBUS_TYPE_INT32, &level, DBUS_TYPE_INVALID))
-                    return 3;
-                printf("%d\n", level);
-                return 0;
+                if (dbus_message_has_signature(m, ""))
+                    putchar('-');
+                else if (dbus_message_has_signature(m, "i") &&
+                         dbus_message_get_args(m, NULL, DBUS_TYPE_INT32, &level, DBUS_TYPE_INVALID))
+                    printf("%d", level);
+                else
+                    return 5;
+                if (fflush(stdout))
+                    return 6;
             }
             dbus_message_unref(m);
         }
     }
-    return 4;
+    return 7;
 }
 #endif
 
 int main(int argc, char **argv) {
 #ifdef PR13_SETUP
-    if (argc == 2 && getuid() == 1000 && !strcmp(argv[1], "init-signal"))
-        return init_signal();
+    if (argc == 2 && getuid() == 1000 && !strcmp(argv[1], "startup-signals"))
+        return startup_signals();
 #endif
     QCoreApplication app(argc, argv);
 #ifdef PR13_SETUP
+    if (argc == 3 && getuid() == 1000 && !strcmp(argv[1], "activation") &&
+        (!strcmp(argv[2], "cold") || !strcmp(argv[2], "final"))) {
+        QDBusConnection session = QDBusConnection::sessionBus();
+#ifdef SESSION_RESOLVE
+        if (!strcmp(argv[2], "final") && !resolve_services(session))
+            return 5;
+#endif
+        return activation(session, QDBusConnection::systemBus(), argv[2]) ? 0 : 6;
+    }
     if (argc == 2 && getuid() == 1000 && !strcmp(argv[1], "first-use")) {
         QDBusConnection system = QDBusConnection::systemBus();
         QDBusConnection session = QDBusConnection::sessionBus();
@@ -848,7 +928,10 @@ int main(int argc, char **argv) {
         NULL
     };
     const char *const clients[] = {
-        "com.nokia.MServiceFw", "org.freedesktop.Tracker1", "org.freedesktop.Tracker1.Miner.Files",
+#ifndef PR13_SETUP
+        "com.nokia.MServiceFw", "org.freedesktop.Tracker1",
+#endif
+        "org.freedesktop.Tracker1.Miner.Files",
         "org.freedesktop.Tracker1.Miner.Files.Index", "org.freedesktop.Tracker1.Miner.Applications",
         "org.freedesktop.Tracker1.Miner.Userguides", "com.nokia.systemui.ScreenLock",
         "org.maemo.mcompositor.context", "org.freedesktop.ohm_session_agent", playback, contacts,
@@ -861,6 +944,9 @@ int main(int argc, char **argv) {
     bool ok = owners(system, session.interface(), "system", services);
     bool ready = session_ready(session.interface());
     ok &= owners(session, system.interface(), "session", clients);
+#ifdef PR13_SETUP
+    ok &= activation(session, system, "ready");
+#endif
     printf("XSESSION ready=%d mute=%d imports=%d recover=%d text=%u media=%u\n",
            int(ready), state.mute, state.imports, state.recover, state.text, state.media);
     return ok && ready && state.mute >= 0 && state.imports == 0 ? 0 : 4;

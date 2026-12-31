@@ -1,6 +1,12 @@
 #include "locale_mode.h"
 #include "../../adapters/graphics/canvas.h"
-static pid_t xpid, cpid, bridge, mapper;
+static pid_t xpid, cpid, bridge;
+#ifndef PR13_SETUP
+static pid_t mapper;
+#ifdef WITH_RETAIL_UI
+static pid_t store;
+#endif
+#endif
 #ifdef WITH_RETAIL_UI
 #include <sched.h>
 #include <sys/resource.h>
@@ -78,7 +84,7 @@ static void pass_card_socket(int end) {
         close(fd);
 }
 
-static pid_t screen_service, timed_pid, store, renderer;
+static pid_t screen_service, timed_pid, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #ifdef PROBE_CONNECTIVITY
 static pid_t icd_pid;
@@ -780,6 +786,9 @@ static void start_view(void) {
                    "org.freedesktop.DBus", "/org/freedesktop/DBus",
                    "org.freedesktop.DBus.ListNames", 0},
         "org.gnome.GConf");
+#ifdef PR13_SETUP
+    run("Activation cold", (char *[]){"/bin/bus-check", "activation", "cold", NULL}, NULL);
+#else
     mapper = launch("/tmp/mapper.log", (char *[]){"/usr/bin/mservicemapper", 0});
 #ifdef WITH_RETAIL_UI
     store = launch("/tmp/store.log", (char *[]){"/usr/lib/tracker/tracker-store", 0});
@@ -793,6 +802,7 @@ static void start_view(void) {
         (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
                    "org.freedesktop.DBus.ListNames", 0},
         "com.nokia.MServiceFw");
+#endif
 #ifdef WITH_RETAIL_UI
     if (mkdir("/var/log", 0700) || chown("/var/log", 1000, 1000) || !panel_input()) {
         say("PANEL_INPUT setup=0 errno=%d\n", errno);
@@ -1224,7 +1234,9 @@ static void start_view(void) {
 #if !defined(PR13_SETUP) || !defined(UI_CHECK)
     start_sensor_check();
 #endif
+#ifndef PR13_SETUP
     process_report(store, "TrackerStore", "libtracker-data.so");
+#endif
 #ifdef WCN739_MOBILE
     if (
 #ifndef WCN739_MOBILE_LIVE
@@ -1417,7 +1429,9 @@ static void check_view(void) {
 #ifndef PR13_UPSTART
     child_status(&config_pid, "gconf");
 #endif
+#ifndef PR13_SETUP
     child_status(&mapper, "mapper");
+#endif
 #ifdef PROBE_CONNECTIVITY
     child_status(&icd_pid, "icd2");
 #endif
@@ -1454,7 +1468,9 @@ static void check_view(void) {
 #ifndef PR13_UPSTART
     child_status(&system_ui, "System UI");
 #endif
+#ifndef PR13_SETUP
     child_status(&store, "tracker-store");
+#endif
     poll_session_jobs();
     if (!renderer && !access("/run/loaded", R_OK)) {
         renderer = launch("/dev/null", (char *[]){"/usr/bin/qmafw-dbus-wrapper",
@@ -2025,7 +2041,9 @@ static void check_view(void) {
         boosted("/usr/bin/calc", "MotionCalc", "libmeegotouchcore");
         boosted("/usr/bin/contacts", "MotionContacts", "libqtcontacts_tracker.so");
 #elif defined(DESKTOP_CHECK)
+#ifndef PR13_SETUP
         process_report(store, "Store", "libtracker-data.so");
+#endif
         boosted("/usr/bin/contacts", "BookInput", "libminputcontext.so");
         boosted("/usr/bin/contacts", "AddressBook", "libqtcontacts_tracker.so");
         boosted("/usr/bin/gallery", "Gallery", "libgallerycore.so");

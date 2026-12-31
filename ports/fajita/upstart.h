@@ -424,6 +424,45 @@ int up_scan(struct up_snapshot *s) {
 }
 
 #ifdef PR13_SETUP
+/* Pin each observed process until the stopped snapshot. These descriptors
+ * are read-only witnesses and never used to signal the service. */
+static int mapper_fd = -1, store_fd = -1;
+extern int up_session_starter(const void *, size_t);
+static void up_activation_owner(int pid, int *slot, const char *role, const char *module) {
+    if (*slot >= 0)
+        close(*slot);
+    *slot = syscall(SYS_pidfd_open, pid, 0);
+    char path[64], env[8192];
+    snprintf(path, sizeof path, "/proc/%d/environ", pid);
+    FILE *file = fopen(path, "re");
+    size_t n = file ? fread(env, 1, sizeof env, file) : 0;
+    int starter = file && feof(file) && !ferror(file) && up_session_starter(env, n);
+    if (file)
+        fclose(file);
+    process_report(pid, role, module);
+    say("SESSION_STARTER %s pid=%d session=%d pinned=%d\n", role, pid, starter, *slot >= 0);
+}
+
+static void up_activation_exit(const char *role, int fd) {
+    if (fd < 0)
+        return;
+    struct pollfd watch = {.fd = fd, .events = POLLIN};
+    int exited = poll(&watch, 1, 1000) == 1 && (watch.revents & POLLIN);
+    close(fd);
+    say("SESSION_EXIT %s exited=%d\n", role, exited);
+}
+
+static void up_tracker_result(void) {
+    up_activation_exit("Mapper", mapper_fd);
+    up_activation_exit("TrackerStore", store_fd);
+    char result[4];
+    int fd = open("/run/tracker-result", O_RDONLY | O_CLOEXEC);
+    ssize_t n = fd < 0 ? -1 : read(fd, result, sizeof result);
+    if (fd >= 0)
+        close(fd);
+    say("TRACKER_STOP result=%d\n", n == 3 && !memcmp(result, "ok\n", 3));
+}
+
 static void up_setup_report(void) {
     const char *files[] = {"suw-check", "start-suw", "MSTARTUP_DONE", "NETWORK_APPS_STARTED",
         "nw-msyncd", "nw-conndlgs", "nw-mission-control", "nw-feedengine", "nw-active-syncd",
@@ -433,7 +472,8 @@ static void up_setup_report(void) {
         "fajita-result-ombengine", "cherry-check", "start-cherry", "start-desktop",
         "LOAD_LAUNCHER_DONE", "OPERATOR_STARTUP_DONE", "CONNDLGS_READY", "CHERRYUI_DONE",
         "SWIPE_TUTORIAL_DONE", "DESKTOP_VISIBLE", "BASE_BOOT_DONE", "launcher-normal",
-        "fajita-result-group-ext-apps", "EXT_APPS_STARTED", "INIT_DONE", "init-signal", NULL};
+        "fajita-result-group-ext-apps", "EXT_APPS_STARTED", "INIT_DONE",
+        "session-published", "runlevel-published", "startup-signals", NULL};
     for (int i = 0; files[i]; ++i) {
         char path[96], stamp[192];
         snprintf(path, sizeof path, "/run/%s", files[i]);
@@ -462,6 +502,8 @@ static void up_setup_report(void) {
     /* Observe the real process behind invoker and D-Bus activation as
      * well as the job wrapper visible to initctl. */
     static const struct { const char *exe, *role, *module; } apps[] = {
+        {"/usr/bin/mservicemapper", "Mapper", "libQtDBus.so"},
+        {"/usr/lib/tracker/tracker-store", "TrackerStore", "libtracker-data.so"},
         {"/usr/bin/mstartup", "Wizard", "libmeegotouchcore.so"},
         {"/usr/bin/ovi-startup", "Cherry", "libphoneactivation.so"},
         {"/usr/bin/swipe-tutorial", "Tutorial", "libQtDeclarative.so"},
@@ -506,9 +548,19 @@ static void up_setup_report(void) {
                 fclose(maps);
             }
         }
-        for (unsigned i = 0; i < sizeof apps / sizeof *apps; ++i)
-            if (!strcmp(exe, apps[i].exe))
+        for (unsigned i = 0; i < sizeof apps / sizeof *apps; ++i) {
+            if (strcmp(exe, apps[i].exe))
+                continue;
+            if (!strcmp(apps[i].role, "Mapper"))
+                up_activation_owner(pid, &mapper_fd, apps[i].role, apps[i].module);
+            else if (!strcmp(apps[i].role, "TrackerStore")) {
+                up_activation_owner(pid, &store_fd, apps[i].role, apps[i].module);
+#ifdef DESKTOP_CHECK
+                process_report(pid, "Store", apps[i].module);
+#endif
+            } else
                 process_report(pid, apps[i].role, apps[i].module);
+        }
     }
     closedir(dir);
 }
