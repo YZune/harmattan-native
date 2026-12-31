@@ -23,7 +23,7 @@ def rustc():
     return compiler
 
 
-def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, wireless=False, networks=False, bluetooth=False, setup=False, fresh=False, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False, resident=False):
+def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, wireless=False, networks=False, bluetooth=False, setup=False, fresh=False, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False, resident=False, overlay=False):
     """Build from scratch. The link cache hashes this archive like any other input."""
     if name in ('egl', 'gles'):
         return bridge.library(scratch, rustc(), name, target)
@@ -37,6 +37,7 @@ def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, wireless=F
                     '--remap-path-prefix='+str(SRC)+'=ports/fajita',
                     *(['--target', target] if target else []),
                     *(['--cfg', 'pr13_upstart'] if upstart else []),
+                    *(['--cfg', 'pr13_overlay'] if overlay else []),
                     *(['--cfg', 'pr13_wireless'] if wireless else []),
                     *(['--cfg', 'pr13_networks'] if networks else []),
                     *(['--cfg', 'pr13_bluetooth'] if bluetooth else []),
@@ -652,7 +653,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     adapter = [rust_library(scratch, 'wcn739')]
             if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:
                 if any(f.startswith('-DPR13_LAYER_SECONDS=') for f in flags):
-                    adapter = [rust_library(scratch, 'retail_layer')]
+                    adapter = [rust_library(scratch, 'retail_layer', overlay='-DPR13_OVERLAY=1' in flags)]
                     if '-DPR13_MEDIA=1' in flags:
                         opts.append(media_entries())
                 if '-DPR13_OVERLAY=1' in flags:

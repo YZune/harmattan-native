@@ -57,68 +57,25 @@ static long layer_us(void) {
 }
 
 #ifdef PR13_OVERLAY
-static int mkdirs(const char *path, mode_t mode) {
-    char tmp[512];
-    size_t len = strlen(path);
-    if (!len || len >= sizeof tmp)
-        return -1;
-    memcpy(tmp, path, len + 1);
-    for (char *p = tmp + 1; *p; ++p) {
-        if (*p == '/') {
-            *p = '\0';
-            if (mkdir(tmp, mode) && errno != EEXIST)
-                return -1;
-            *p = '/';
-        }
-    }
-    return (!mkdir(tmp, mode) || errno == EEXIST) ? 0 : -1;
+/* Rust owns each directory descriptor and validates the complete list
+ * before applying it. No symlink is followed, including a final leaf. */
+extern size_t pr13_whiteouts(int, const unsigned char *, size_t, bool);
+
+int layer_mkdir(int parent, const char *name) {
+    return mkdirat(parent, name, 0755) ? errno : 0;
 }
 
-static int apply_whiteouts(const char *root, size_t *out_count, char *sample, size_t sample_size) {
-    FILE *list = fopen("/etc/pr13.whiteouts", "re");
-    if (!list)
-        return -1;
-    char line[256];
-    size_t count = 0;
-    while (fgets(line, sizeof line, list)) {
-        size_t len = strlen(line);
-        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r'))
-            line[--len] = '\0';
-        if (!len)
-            continue;
-        if (line[0] == '/' || strstr(line, "..")) {
-            fclose(list);
-            return -1;
-        }
-        char full[512];
-        int n = snprintf(full, sizeof full, "%s/%s", root, line);
-        if (n <= 0 || n >= (int)sizeof full) {
-            fclose(list);
-            return -1;
-        }
-        char *slash = strrchr(full, '/');
-        if (!slash) {
-            fclose(list);
-            return -1;
-        }
-        *slash = '\0';
-        if (mkdirs(full, 0755)) {
-            fclose(list);
-            return -1;
-        }
-        *slash = '/';
-        if (mknod(full, S_IFCHR | 0000, makedev(0, 0))) {
-            fclose(list);
-            return -1;
-        }
-        if (!count && sample && sample_size)
-            snprintf(sample, sample_size, "/%s", line);
-        ++count;
-    }
-    fclose(list);
-    if (out_count)
-        *out_count = count;
-    return count > 0 ? 0 : -1;
+int layer_child(int parent, const char *name) {
+    return openat(parent, name, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+}
+
+bool layer_whiteout(int parent, const char *name) {
+    return !mknodat(parent, name, S_IFCHR, makedev(0, 0));
+}
+
+int layer_lstat(int parent, const char *name) {
+    struct stat st;
+    return fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) ? errno : 0;
 }
 
 static int mount_overlay_root(size_t page_count, long begin, long first, long end) {
@@ -129,9 +86,18 @@ static int mount_overlay_root(size_t page_count, long begin, long first, long en
         return 44;
     if (mount("/pr13-board", LAYER_BOARD, NULL, MS_BIND, NULL))
         return 45;
-    size_t whiteouts = 0;
-    char sample[256] = {0};
-    if (apply_whiteouts(LAYER_BOARD, &whiteouts, sample, sizeof sample))
+    /* Reuse the decode buffer after the verified ext4 transfer. Keep
+     * exactly the same bytes for the second pass through the merged tree. */
+    int list = open("/etc/pr13.whiteouts", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    struct stat st;
+    if (list < 0 || fstat(list, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+        (size_t)st.st_size > sizeof plain_page ||
+        read(list, plain_page, (size_t)st.st_size) != st.st_size || close(list))
+        return 46;
+    size_t size = (size_t)st.st_size;
+    size_t whiteouts = pr13_whiteouts(open(LAYER_BOARD, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC),
+                                     plain_page, size, false);
+    if (!whiteouts)
         return 46;
     if (mount(NULL, LAYER_BOARD, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL))
         return 47;
@@ -140,14 +106,10 @@ static int mount_overlay_root(size_t page_count, long begin, long first, long en
     if (mount("overlay", LAYER_MERGED, "overlay", MS_NODEV | MS_NOSUID, opts))
         return 48;
     struct statvfs fs;
-    if (statvfs(LAYER_MERGED, &fs))
+    if (statvfs(LAYER_MERGED, &fs) || (fs.f_flag & ST_RDONLY))
         return 49;
-    struct stat st;
-    if (!sample[0])
-        return 50;
-    char masked[512];
-    snprintf(masked, sizeof masked, LAYER_MERGED "%s", sample);
-    if (!lstat(masked, &st) || errno != ENOENT)
+    if (pr13_whiteouts(open(LAYER_MERGED, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC),
+                       plain_page, size, true) != whiteouts)
         return 50;
     if (stat(LAYER_MERGED "/usr/share/applications/defaults.list", &st) || !S_ISREG(st.st_mode))
         return 51;

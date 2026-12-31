@@ -904,7 +904,7 @@ int main(void) {
     module("/fajita_ams641rw.ko");
 #endif
 #ifdef PR13_OVERLAY
-    module("/modules/overlay.ko");
+    int overlay_loaded = !module("/modules/overlay.ko");
 #endif
     module("/gpi.ko");
     module("/rmi_core.ko");
@@ -965,6 +965,9 @@ int main(void) {
               "libc=2.10.1 Qt=4.7.4 pointer=4");
     ok &= run("Qt threads + timer", (char *[]){"/bin/qt-smoke", 0}, "HARMATTAN_QTCORE_OK");
 
+#ifdef PR13_OVERLAY
+    ok &= overlay_loaded;
+#endif
     say("CORE=%s\n", ok ? "PASS" : "FAIL");
 #ifdef WITH_RETAIL_UI
     session_environment();

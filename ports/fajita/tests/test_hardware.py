@@ -636,6 +636,8 @@ class Hardware(unittest.TestCase):
 
     def test_hardware_event_fragments(self):
         self.run_native('events')
+        self.run_native('events', '-DPR13_LAYER_SECONDS=120')
+        self.run_native('events', '-DPR13_LAYER_SECONDS=120', '-DPR13_OVERLAY=1')
 
     def test_manual_station_and_lease_lifecycle(self):
         self.run_native('station')

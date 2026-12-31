@@ -8,9 +8,11 @@
 
 **2027 年 1 月 1 日主机检查。** 原先的 `debugfs unlink` 会留下仍占用空间的游戏文件，自动修复时会把它们重新链接到 `lost+found`。现在用 `debugfs rm` 删除，缩容前及生成 `e2image -ra` 稀疏副本后均用 `e2fsck -f -n` 只读检查。两次构建的 345 页镜像逐字节相同，解码后 1,447,034,880 字节，传输 461,138,718 字节。对比原盘，仅移除这三个目录下及目录本身共 2,623 个路径。其余 49,262 个路径的类型和权限、UID、GID、大小、常规文件内容、符号链接目标及硬链接关系均一致。本次比对未测时间戳、扩展属性和设备启动。
 
-Rust 分页加载器（`retail_layer/lib.rs`）支持任意 `1..=1024` 个 4 MiB 页。启用 `--pr13-overlay`（需 `build_linux739.py --overlay` 导出的 `overlay.ko`，或通过 `--overlay-module PATH` 指定）后，`load-pack` 将只读 loop ext4 挂载到 `/run/pr13/lower`，将板级覆盖层 `/pr13-board`（含转换后的 D-Bus 策略、`aegis-exec`/`aegis-session` 垫片及由 `/etc/pr13.whiteouts` 生成的字符设备 `0/0` whiteout）作为上层只读 lowerdir，再叠挂有界 512 MiB 易失 tmpfs upperdir 到 `/run/pr13/merged`，校验被屏蔽路径返回 `ENOENT` 且 `defaults.list` 可读，并输出 `PR13 overlay=1 pages=... whiteouts=... merged=1 ...`。`up_child()` 中原版 `/sbin/init --verbose` 通过 `chroot` 进入 `/run/pr13/merged`。
+Rust 分页加载器（`retail_layer/lib.rs`）支持任意 `1..=1024` 个 4 MiB 页。启用 `--pr13-overlay`（需 `build_linux739.py --overlay` 导出的 `overlay.ko`，或通过 `--overlay-module PATH` 指定）后，`load-pack` 将只读 loop ext4 挂载到 `/run/pr13/lower`，将板级覆盖层 `/pr13-board`（含转换后的 D-Bus 策略、`aegis-exec`/`aegis-session` 垫片及由 `/etc/pr13.whiteouts` 生成的字符设备 `0/0` whiteout）作为上层只读 lowerdir，再叠挂有界 512 MiB 易失 tmpfs upperdir 到 `/run/pr13/merged`，逐项校验所有屏蔽路径均返回 `ENOENT` 且 `defaults.list` 可读，并输出 `PR13 overlay=1 pages=... whiteouts=... merged=1 ...`。`up_child()` 中原版 `/sbin/init --verbose` 通过 `chroot` 进入 `/run/pr13/merged`。
 
 离线 D-Bus 适配保留原版激活目录、系统总线账户（`messagebus`）、认证与启动助手。原版 77 个配置中有 37 个需要转换 Aegis 规则。保留原有拒绝规则，仅按实际调用方的 Unix 身份授权已适配的例外。两份主配置均有调整，最后加载两份强制本地策略。账户适配保留全部 39 个用户和 67 个组，锁定密码登录，只把桌面用户和 PulseAudio 的身份映射到板级 ID。静态核对无法证明实际获得总线名称的是哪个进程。
+
+**2027 年 1 月 1 日配对 RAM 挂载。** 使用整合中的开发镜像（源码指纹 `d458137533ec`），手机用 38,027 毫秒将 345 页原版文件系统只读挂载，在合并根逐项核实了全部 80 个登记的屏蔽路径。两条总线均有应答。随后 ContextKit、GConf 写入和显示交接失败，没有桌面帧。设备已返回 fastboot，A/B 状态不变。此处只确认传输和挂载，L4 待验。
 
 ```sh
 python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/retail-trimmed.z"

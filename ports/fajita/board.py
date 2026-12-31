@@ -719,10 +719,11 @@ def load_plan(mode, groups=None):
             _fail(f'board: duplicate planned module {path}')
         plan.append((stage, path, logical))
 
-    direct = ['fajita_ams641rw'] if mode.ams else []
-    direct.extend(('gpi', 'rmi_core', 'rmi_i2c',
-                   'bq27xxx_battery', 'bq27xxx_battery_i2c'))
-    for name in direct:
+    if mode.ams:
+        add('init', 'fajita_ams641rw.ko', 'fajita_ams641rw')
+    if mode.overlay:
+        add('init', 'modules/overlay.ko', 'overlay')
+    for name in ('gpi', 'rmi_core', 'rmi_i2c', 'bq27xxx_battery', 'bq27xxx_battery_i2c'):
         add('init', name + '.ko', name)
     if mode.hardware and not mode.embedded:
         add('early', 'algif_hash.ko', 'algif_hash')
@@ -731,8 +732,6 @@ def load_plan(mode, groups=None):
     if mode.power_modules:
         for name in POWER_MODULES:
             add('power', name + '.ko', name)
-    if mode.overlay:
-        add('early', 'modules/overlay.ko', 'overlay')
     if mode.hardware:
         if mode.release == linux739.RELEASE:
             order = ['common'] + (['sensors'] if 'sensors' in groups else []) + ['audio']

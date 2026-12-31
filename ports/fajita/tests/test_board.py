@@ -1312,7 +1312,7 @@ class BoardTests(unittest.TestCase):
             RELEASE, info_for(RELEASE), ams=True, panel_state=True,
             haptics=True, kernel_power=False, overlay=True)
         plan = board.load_plan(mode, board.expected_groups(mode))
-        self.assertIn(('early', 'modules/overlay.ko', 'overlay'), plan)
+        self.assertEqual(plan[1], ('init', 'modules/overlay.ko', 'overlay'))
         cfg = config_values(RELEASE)
         cfg.update({'OVERLAY_FS': 'm', 'EXT4_FS': 'y', 'BLK_DEV_LOOP': 'y', 'TMPFS': 'y'})
         board.verify_config_values(cfg, mode)
