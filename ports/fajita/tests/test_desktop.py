@@ -329,6 +329,73 @@ class Desktop(unittest.TestCase):
             return '\n'.join(lines) + '\n'
         base = report()
         replay.check_keyboard_sources(base)
+        # A different tick leaves the shadow over the first probe.
+        # Preserve all eight fixed observations and the unmodified RGB
+        # over the changing Contacts indicator.
+        moving = '88141414,ff1c1c1c,00000000'
+        alternate = key_frames[:-2] + [(30546, moving), key_frames[-1]]
+        panels = display_frames[:9] + [
+            (30546, 'b8b8b9,1c1c1c,f0f0f1'),
+            (30562, '616161,1c1c1c,f0f0f1'),
+            (30579, '5e5e5f,1c1c1c,f2f2f2'),
+            (30596, '5d5d5d,1c1c1c,f3f3f3')] + display_frames[13:]
+        still = panels[12][1]
+        case = report(keys=alternate, displays=panels,
+                      samples=[(30818, moving, old, still)] + sample_data[1:])
+        with self.assertRaisesRegex(ValueError, 'missing original composited'):
+            replay.check_keyboard_sources(case)
+        # First nonzero shadow row at y=545. At 5/16 interpolation
+        # the last ramp pixel at y=553 is 0x88141414. The keyboard
+        # and the two remaining probes all translate by seven rows.
+        gradient = ['01000000', '02000000', '05000000', '0a000000', '12000000',
+                    '1d000000', '2b000000', '41000000', '88141414']
+        def strip(col):
+            result = []
+            for y in range(33):
+                if col == 1:
+                    pixel, base, rgb = 'ff1c1c1c', 'b0b1b1', '1c1c1c'
+                else:
+                    r = y+(17 if col == 0 else 0)-25
+                    pixel = '00000000' if r < 0 else gradient[r] if r < 9 else 'fa000000'
+                    base = 'b0b1b1' if col == 0 else 'f3f3f3'
+                    a, *channels = bytes.fromhex(pixel)
+                    rgb = bytes((v*a + b*(255-a) + 127)//255
+                                for b, v in zip(bytes.fromhex(base), channels)).hex()
+                result.append(pixel+base+rgb)
+            return result
+
+        bands = [strip(i) for i in range(3)]
+        def attachment(data):
+            return ''.join(f'WM KS 12 30596 {i} {"".join(row)}\n' for i, row in enumerate(data))
+
+        proof = attachment(bands)
+        replay.check_keyboard_sources(case+proof)
+        # The band at 30596 is exactly at the 50 ms composition
+        # deadline. A stale source or an earlier display cannot supply it.
+        late = case.replace('key_frame=5 ms=30546', 'key_frame=5 ms=30545')
+        with self.assertRaisesRegex(ValueError, 'late keyboard band'):
+            replay.check_keyboard_sources(late+proof)
+        # Alpha 251 also produces 030303 on this background. A
+        # different source at either end of the four rows must fail.
+        for row in (20, 23):
+            shifted = [band.copy() for band in bands]
+            shifted[0][row] = 'fb000000b0b1b1030303'
+            with self.assertRaisesRegex(ValueError, 'translated Maliit edge'):
+                replay.check_keyboard_sources(case+attachment(shifted))
+        for damaged in (proof+proof, attachment(bands[:2]), proof.replace('30596', '30597'),
+                        proof.replace('KS 12', 'KS 11'), proof.replace(' 2 ', ' 1 '),
+                        proof.replace('88141414', '8814141', 1)):
+            with self.assertRaisesRegex(ValueError, 'keyboard band'):
+                replay.check_keyboard_sources(case+damaged)
+        for i, row, channel in ((0, 16, 1), (1, 16, 9), (2, 16, 15), (2, 25, 0),
+                                (0, 11, 1), (2, 31, 1), (0, 20, 1), (0, 23, 16),
+                                (1, 22, 9), (1, 22, 15), (2, 23, 15)):
+            altered = [band.copy() for band in bands]
+            raw = list(altered[i][row])
+            raw[channel] = '0' if raw[channel] != '0' else '1'
+            altered[i][row] = ''.join(raw)
+            with self.subTest(strip=i, row=row, channel=channel), self.assertRaises(ValueError):
+                replay.check_keyboard_sources(case+attachment(altered))
         # Emit the same observations in the order used by this fixture.
         # Keep the historical text checks, including all negative cases below.
         compact = base
@@ -506,6 +573,26 @@ class Desktop(unittest.TestCase):
                 changed[row*1440] = 1
                 with self.assertRaises(ValueError):
                     replay.check_render('form', changed)
+
+    def test_status_rows_are_bound_to_the_session(self):
+        flight = bytes(480*854*3)
+        disconnected = bytearray(flight)
+        disconnected[250*1440] = 1
+        with patch.dict(replay.SLIDERS, menu=ui.sha(flight[36*1440:202*1440]),
+                        muted=ui.sha(flight[36*1440:202*1440])), \
+                patch.object(replay, 'CONNECTIONS', ui.sha(flight[202*1440:382*1440])), \
+                patch.object(replay, 'DISCONNECTED', ui.sha(disconnected[202*1440:382*1440])), \
+                patch.object(replay, 'SHADED_HOME', ui.sha(flight[382*1440:])):
+            for check, label in ((replay.check_render, 'menu'), (apps.check_render, 'muted')):
+                for configured, frame in ((True, disconnected), (False, flight)):
+                    check(label, frame, configured=configured)
+                    with self.assertRaisesRegex(ValueError, 'Bluetooth row'):
+                        check(label, frame, configured=not configured)
+                    for row in (201, 202, 260, 381, 382):
+                        changed = bytearray(frame)
+                        changed[row*1440] = 1
+                        with self.assertRaises(ValueError):
+                            check(label, changed, configured=configured)
 
     def test_no_extra_status_controls_or_detached_ringer(self):
         blank = bytes(480*854*3)
@@ -729,6 +816,66 @@ class Desktop(unittest.TestCase):
                     broken[point] ^= 1
                     self.assertRaises(ValueError, apps.progress, broken, redirected=True)
 
+    def test_one_second_overlay_checks_the_full_strip_and_original_edges(self):
+        proof = 'WM player=playing id=2a00011 strip=67e25d9b top=f78e2050 bottom=b4072e90\n'
+        apps.check_redirected_track(proof, '2a00011', 33)
+        self.assertRaises(ValueError, apps.check_redirected_track, proof, '2a00011', 79)
+        frame = bytearray(480*854*3)
+        top, bottom = (y*1440+30*3 for y in (724, 731))
+        frame[top:top+81] = pixels.TRACK_TOP*27
+        frame[bottom:bottom+81] = pixels.TRACK_END*27
+        with patch.object(apps, 'ONE_SECOND', pixels.sha(frame[694*1440:784*1440])):
+            self.assertRaises(ValueError, apps.progress, frame, redirected=True)
+            with patch.dict(pixels.TRACK_EDGES, {27: pixels.sha(pixels.TRACK_TOP*27 + pixels.TRACK_END*27)}):
+                self.assertEqual(apps.progress(frame, redirected=True), 33)
+                frame[760*1440+21] ^= 1
+                self.assertRaises(ValueError, apps.progress, frame, redirected=True)
+
+    def test_three_second_overlay_binds_exact_window_and_blanco_edges(self):
+        proof = 'WM player=playing id=2a00011 strip=0f818455 top=3289aa23 bottom=c1b4cc40\n'
+        apps.check_redirected_track(proof, '2a00011', 79)
+        for position in (55, 56, 78, 80):
+            self.assertRaises(ValueError, apps.check_redirected_track, proof, '2a00011', position)
+        frame = bytearray(480*854*3)
+        top, bottom = (y*1440+30*3 for y in (724, 731))
+        frame[top:top+219] = pixels.TRACK_TOP*73
+        for offset in (45, 47, 49, 51, 62, 64, 66):
+            frame[top+offset*3:top+offset*3+3] = bytes.fromhex('a22e96')
+        frame[bottom:bottom+219] = pixels.TRACK_END*73
+        with patch.object(apps, 'THREE_SECONDS', pixels.sha(frame[694*1440:784*1440])):
+            self.assertRaises(ValueError, apps.progress, frame, redirected=True)
+            with patch.dict(pixels.TRACK_EDGES, {73: pixels.sha(pixels.TRACK_TOP*73 + pixels.TRACK_END*73)}):
+                self.assertEqual(apps.progress(frame, redirected=True), 79)
+                for offset in (top+186, bottom+195, 751*1440+55*3):
+                    bad = frame.copy()
+                    bad[offset] ^= 1
+                    self.assertRaises(ValueError, apps.progress, bad, redirected=True)
+
+    def test_configured_music_needs_renderer_stream_and_muted_output(self):
+        rows = ('MAIN_VOLUME read=1\nMAIN_VOLUME set=0\n'
+                'AUDIO silence=48128\nAUDIO silence=96256\nAUDIO silence=144384\n'
+                'UI_TEST image=33 label=songs front=music-suite\n'
+                'MUSIC stream=3 rate=44100 channels=2 frames=48128\n'
+                'AUDIO silence=192512\nAUDIO silence=240640\nAUDIO silence=288768\n'
+                'MUSIC stream=3 rate=44100 channels=2 frames=96256\n'
+                'PROCESS Player /usr/bin/qmafw-dbus-wrapper pid=48 QtGui=1\n'
+                '[OK] PR1.3 Music playback rc=0\n'
+                'MUSIC stream=3 client=8 sink=0 rate=44100 channels=2 mute=0 volume=0\n'
+                'MUSIC playback_pid=48\n'
+                'MUSIC stream=3 rate=44100 channels=2 frames=144384\n'
+                'UI_TEST image=38 label=repaused front=music-suite\n')
+        positions = dict(playing=79, advanced=126, paused=149, resumed=218, repaused=241)
+        self.assertEqual(apps.check_playback(rows, positions, configured=True), 144384)
+        self.assertRaises(ValueError, apps.check_playback, rows, positions)
+        for change in (('volume=0', 'volume=1'), ('playback_pid=48', 'playback_pid=50'),
+                       ('stream=3 client', 'stream=7 client'), ('44100 channels=2 mute', '48000 channels=2 mute'),
+                       ('frames=144384', 'frames=96256'), ('silence=144384', 'muted=144384'),
+                       ('label=songs', 'label=paused'), ('silence=288768', 'silence=1'),
+                       ('rc=0', 'rc=1'), ('silence=48128', 'silence=1'), ('set=0', 'set=1')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                apps.check_playback(rows.replace(*change), positions, configured=True)
+        self.assertRaises(ValueError, apps.check_playback, rows+'AUDIO muted=48128\n', positions, configured=True)
+
     def test_music_requires_muted_nonzero_audio_and_visible_progress(self):
         report = ('MAIN_VOLUME read=1\nMAIN_VOLUME set=0\n'
                   'AUDIO muted=50176\nAUDIO muted=98304\nAUDIO muted=148480\n')
@@ -831,6 +978,12 @@ class Desktop(unittest.TestCase):
         self.assertEqual(steps.count('QUICK('), 1)
         self.assertEqual(steps.count(', 242, 655)'), 3)
         self.assertEqual(steps.count('LEAVE_UP('), 2)
+        self.assertRegex(steps, r'PRESS\(116300, 140, 686\), SNAP\(118700, songs\),\s+'
+                                r'PRESS\(118900, 166, 586\)')
+        self.assertEqual(apps.REGIONS['songs'][0], (0, 0, 480, 659))
+        self.assertIn('{122000, VOLUME_KEY, NULL, KEY_VOLUMEDOWN, 1, 0, 0}', steps)
+        self.assertIn('{122080, VOLUME_KEY, NULL, KEY_VOLUMEDOWN, 0, 0, 0}', steps)
+        self.assertIn('SNAP(122450, playing), SNAP(125200, advanced)', steps)
         for label in (*apps.REGIONS, 'switcher', 'candidates', 'committed', 'saved_zh', 'events',
                       'muted', 'playing', 'advanced', 'paused', 'resumed', 'repaused'):
             with self.subTest(label=label), self.assertRaises(ValueError):
@@ -881,6 +1034,30 @@ class Desktop(unittest.TestCase):
                'FRONT messaging-ui id=24\nBOOSTED Phone /usr/bin/call-history pid=338\n'
                'CPU phone=338 core=4 threads=15\n')
         replay.check_phone(log, '1a', '12')
+        pending = log.replace('mapped=0', 'mapped=1')
+        for desktop in (False, True):
+            launch = 7 if desktop else 6
+            steps = [('map', 0), ('step', launch+1), ('step', launch), ('step', launch+1),
+                     ('front', 0), ('unmap', 0), ('step', launch), ('map', 0), ('step', launch+1)]
+            trace = [dict(seq=i, us=i*1000, kind=k, action=a, previous=26,
+                          window=18 if k == 'front' or a == launch else 26)
+                     for i, (k, a) in enumerate(steps)]
+            for text in (log, pending):
+                replay.check_phone(text, '1a', '12', trace=trace, desktop=desktop)
+                for i, edits in ((5, dict(kind='destroy')), (5, dict(window=27)),
+                                 (5, dict(seq=7)), (6, dict(action=2)), (6, dict(window=27)),
+                                 (5, dict(us=6000)), (7, dict(window=27)),
+                                 (7, dict(seq=5)), (3, dict(window=12))):
+                    with self.subTest(i=i, edits=edits, desktop=desktop), self.assertRaises(ValueError):
+                        replay.check_phone(text, '1a', '12', desktop=desktop,
+                                           trace=[*trace[:i], trace[i] | edits, *trace[i+1:]])
+            for edits in (dict(window=22), dict(previous=27), dict(us=5000), dict(seq=6)):
+                with self.subTest(edits=edits), self.assertRaises(ValueError):
+                    replay.check_phone(pending, '1a', '12', desktop=desktop,
+                                       trace=[*trace[:4], trace[4] | edits, *trace[5:]])
+            with self.assertRaises(ValueError):
+                replay.check_phone(pending.replace('mapped=1', 'mapped=0', 1), '1a', '12',
+                                   desktop=desktop, trace=trace)
         for before, after in (('mapped=0', 'mapped=1'), ('dy=690', 'dy=0'),
                               ('FRONT messaging-ui id=24\n', ''),
                               ('FRONT home id=12', 'FRONT home id=99'),
@@ -1252,9 +1429,9 @@ WM key_edge=8 ms=35170 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2
                                     r'display_frame=9 ms=30457 display=414142,1c1c1c,eff0f0'):
             replay.check_keyboard_sources(opaque.replace('display=404041,', 'display=414142,'))
 
-    def test_keyboard_skip_and_timing_bounds(self):
+    def _slide_capture(self):
         # Based on real v452-style timings with one genuine 17 ms skipped frame.
-        base = '''WM key_map window=1000002 ms=30200
+        return '''WM key_map window=1000002 ms=30200
 WM key_frame=0 ms=30200 keys=ff000000,ff000000,ff000000
 WM book_frame=0 ms=30200 book=e0e1e2,e0e1e2,e0e1e2
 WM display_frame=0 ms=30200 display=e0e1e2,e0e1e2,e0e1e2
@@ -1283,6 +1460,62 @@ WM key_edge=6 ms=32105 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2
 WM key_edge=7 ms=32405 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
 WM key_edge=8 ms=35105 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2 display=484848,111111,040404
 '''
+
+    def test_first_shadow_and_qt_finish_are_independent_of_fixed_pixels(self):
+        short = (self._slide_capture().replace('30200', '30258').replace('30360', '30300')
+                 .replace('30795', '30564').replace('30812', '30581'))
+        with self.assertRaisesRegex(ValueError, 'slide duration'):
+            replay.check_keyboard_sources(short)
+        shadow = 'WM key_onset=1 origin=60000 argb=' + ''.join(
+            f'{alpha:02x}000000' for alpha in (0, 0, 0, 1, 2, 5, 8, 15, 25, 38, 57, 83)) + 'ff404041\n'
+        finished = 'IME_SLIDE 90253000 90622000 350 350 1 0\n'
+
+        def observed(source):
+            def clock(match):
+                i, ms = map(int, match.groups())
+                return (f'WM key_clock={i} loop={ms} begin_us={ms*1000} end_us={ms*1000+200}\n' +
+                        (shadow if i == 1 else '') + match[0])
+            return (re.sub(r'^WM key_frame=(\d+) ms=(\d+)', clock, source, flags=re.M) +
+                    'WM key_reads=151 longest_us=5000 scenes=14 waits=12\n' + finished)
+
+        trace = observed(short)
+        self.assertEqual(replay.check_keyboard_sources(trace, slide=True),
+                         dict(animation_us=369000, first_paint_us=42000, probes_us=211000,
+                              settled_us=306000, finished_us=364000))
+        # A client stall can deliver the final source after the signal.
+        late = observed(short.replace('30564', '30627').replace('30581', '30644'))
+        self.assertEqual(replay.check_keyboard_sources(late, slide=True)['settled_us'], 369000)
+        with self.assertRaisesRegex(ValueError, 'unbound'):
+            replay.check_keyboard_sources(trace)
+        invalid = {
+            'legacy': short,
+            'extra strip': trace + shadow,
+            'extra signal': trace + finished,
+            'missing strip': trace.replace(shadow, ''),
+            'missing signal': trace.replace(finished, ''),
+            'partial signal': trace.replace(finished, 'IME_SLIDE incomplete\n'),
+            'displaced strip': trace.replace(shadow, '') + shadow,
+            'wrong frame': trace.replace('onset=1', 'onset=2'),
+            'display border': trace.replace('ff404041', 'ff414142'),
+            'wrong alpha': trace.replace('53000000', '52000000'),
+            'unrelated clock': trace.replace('origin=60000', 'origin=30000'),
+            'incomplete': trace.replace('350 350', '350 349'),
+            'changed duration': trace.replace('350 350', '200 200'),
+            'running': trace.replace('350 1 0', '350 1 2'),
+            'looped': trace.replace('350 1 0', '350 2 0'),
+            'too fast': trace.replace('90622000', '90560000'),
+            'too slow': trace.replace('90622000', '90953001'),
+            'unrelated start': trace.replace('90253000', '90103000'),
+            '149 ms after first paint': observed(short.replace('30300', '30415')),
+            '299 ms after map': observed(short.replace('30258', '30265')),
+            'bad composite': trace.replace('030303,1c1c1c', '030304,1c1c1c'),
+        }
+        for case, wrong in invalid.items():
+            with self.subTest(case=case), self.assertRaises(ValueError):
+                replay.check_keyboard_sources(wrong, slide=True)
+
+    def test_keyboard_skip_and_timing_bounds(self):
+        base = self._slide_capture()
         replay.check_keyboard_sources(base)
         # 5th review counterexample: 259 ms opaque grey anomaly inserted before settle.
         for dur in (26, 34, 50, 100, 259, 500):

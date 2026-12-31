@@ -104,6 +104,10 @@ python3.12 -B "$P/verify.py" "$D/retail-ui" --rootfs "$D/retail/retail-rootfs.ex
 
 设置回放核对旋转后的画面、已加载的[原版合成器](mcompositor.zh-CN.md)和活动显示页。窗口过渡和任务编辑由单独的 `--motion-check` 会话验收。
 
+采集设置首页进程信息时，控制面板可能又启动一个实例。此前分别查找三次进程，曾在采齐 40 张截图时漏记适配库。[观察器](ui_check.h)现在随设置首页截图记录前台窗口及其所属进程。[init](session.h)核对该进程的启动器，并记录同一进程内的控制面板、亮度小程序和 `libfajita-dcp.so` 映射。缺少映射，或画面、窗口与进程对应不上，[检查器](retail_ui.py)都会判为失败。壁纸专项保留独立的窗口检查。
+
+[核心回放](gles.zh-CN.md#739-合并专项)与普通离线桌面使用同一套已配置的 Upstart 任务。两者都要提供核验过的协议模块，并在各自的私有配对配置中设置 `"upstart": "networks"`。`isolated=1` 表示隔离测试输入和 RAM 数据。启动链需另验至 `INIT_DONE`，首个动作按客体时间戳核对。旧核心回放存档仅供离线复核。
+
 [主机 X11 测试](README.zh-CN.md)在独立 Xvfb 中创建测试窗口，检查锁屏输入转发、键盘区域变化和合成层交接，并确认显示桥没有取得窗口管理权。
 
 ```sh
@@ -115,7 +119,7 @@ python3.12 -B ports/fajita/tests/run_windows.py --sanitizers --lock-stress --key
 sysuid 锁屏后面的 Home 窗口可能仍处于映射状态。[回放](ui_check.h)采集 `unlocked` 画面后，如果锁屏窗口仍在或切换尚未完成，就保留该帧并停止后续输入。复核旧记录时，[校验程序](retail_ui.py)也会先检查这一帧的锁屏窗口和状态，以免后续菜单或应用的错误掩盖解锁失败。
 
 ```sh
-fajita_hardware_build --linux-739 "$D/k739/bundle" \
+fajita_hardware_build --offline --linux-739 "$D/k739/bundle" \
     --mcompositor "$D/mesa/install/usr" --ui-check --panel-usb "$PANEL_USB_ID" \
     --session-seconds 150 --out "$D/ui-check"
 python3.12 -B "$P/verify.py" "$D/ui-check" \

@@ -1,4 +1,4 @@
-"""Pixel and transition checks for the isolated portrait motion replay."""
+"""Pixel and transition checks for the portrait motion replay."""
 import math
 import re
 import struct
@@ -38,7 +38,7 @@ MENU_FRAMES = (
 MENUS = tuple(group[0] for group in MENU_FRAMES)
 
 
-def menu_positions(shift):
+def _menu_positions(shift):
     """PR1.3 statusindicatormenu.css, top origin, 350 ms InOutQuint."""
     if not shift:
         return (0.,)
@@ -50,8 +50,27 @@ def menu_positions(shift):
         y = 394 * (16*t**5 if ms <= 175 else 1-16*(1-t)**5)
         if round(y) == shift:
             positions.append(y-shift)
+    return positions
+
+
+def menu_positions(shift):
+    positions = _menu_positions(shift)
     require(positions, 'status menu is off the original slide curve')
     return positions
+
+
+def _icon_row(top, travel):
+    """Rotated 64 px PR1.3 pixmap on the ARM Qt raster viewport."""
+    def qreal(x):
+        return struct.unpack('f', struct.pack('f', x))[0]
+
+    # Map the two ends separately in single precision. For a widened
+    # span use the 26.6 pixel grid before rounding to a scanline. Over
+    # the native ticks this only changes the upper icon at 66 ms.
+    left = qreal(top-travel)
+    if qreal(left+64)-left > 64:
+        left = round(left*64)/64
+    return math.floor(left+.5)
 
 
 def menu_raster(opened, shift, fraction):
@@ -62,7 +81,11 @@ def menu_raster(opened, shift, fraction):
     source = opened
     if fraction < 0:
         source = bytearray(opened[:382*1440])
-        for top, bottom, left, right in ((56, 81, 6, 96), (90, 109, 10, 220), (136, 161, 6, 96)):
+        regions = [(56, 81, 6, 96), (90, 109, 10, 220), (136, 161, 6, 96)]
+        for top in (230, 310):
+            if _icon_row(top, shift+fraction) == top-shift+1:
+                regions.append((top, top+64, 16, 80))
+        for top, bottom, left, right in regions:
             for row in range(top, bottom):
                 start, end = row*1440+left*3, row*1440+right*3
                 source[start+1440:end+1440] = opened[start:end]
@@ -86,7 +109,7 @@ def menu_offset(opened, closing):
         shift = 372-y
         moved = closing[36*1440:(382-shift)*1440]
         valid = []
-        for fraction in menu_positions(shift):
+        for fraction in _menu_positions(shift):
             source = menu_raster(opened, shift, fraction)
             if source == moved or all(abs(a-b) <= 2 for a, b in zip(moved, source, strict=True)):
                 valid.append(fraction)
@@ -95,15 +118,16 @@ def menu_offset(opened, closing):
     raise ValueError('stale or detached menu content')
 
 
-def menu_shadow(home, frame, edge, shade, shadow, fractions):
+def menu_shadow(home, frame, edge, shade, shadow, fractions, *, ticks=None):
     """Every channel must agree on one animation tick, including the shadow."""
-    def matches(fraction):
+    def error(fraction):
+        total = 0.
         for row, alpha in enumerate(shadow):
             y = edge + row
             if fraction < 0 and not row:
                 # The panel still covers the first row.
                 if any(frame[y*1440:(y+1)*1440]):
-                    return False
+                    return math.inf
                 continue
             adjacent = row + (1 if fraction >= 0 else -1)
             other = shadow[adjacent] if adjacent < len(shadow) else 0
@@ -111,10 +135,20 @@ def menu_shadow(home, frame, edge, shade, shadow, fractions):
             for x in range(480):
                 i = y*1440+x*3
                 gain = shade(x, y)*light
-                if any(abs(frame[c]-home[c]*gain) > 3.5 for c in range(i, i+3)):
-                    return False
-        return True
-    require(any(matches(f) for f in fractions), 'menu left pixels in its shadow')
+                for c in range(i, i+3):
+                    delta = abs(frame[c]-home[c]*gain)
+                    if delta > 3.5:
+                        return math.inf
+                    total += delta
+        return total
+
+    # Adjacent ticks can pass the per-channel bound yet put the icon
+    # on different rows. Resolve the tick from the shadow alone.
+    scores = {f: error(f) for f in (fractions if ticks is None else ticks)}
+    best = min(scores.values())
+    require(math.isfinite(best), 'menu left pixels in its shadow')
+    require(all(f in fractions for f, score in scores.items() if score == best),
+            'menu content detached from shadow')
 
 
 def menu_dimmer(home, frame, shift, masks, fractions):
@@ -136,12 +170,12 @@ def menu_dimmer(home, frame, shift, masks, fractions):
     opacity = total/samples
     # The 350 ms inoutquint fade and slide run on the same scene clock.
     # Allow the measured coverage rounding at fractional positions.
-    fractions = [q for q in fractions if abs(opacity - .893*(1-(shift+q)/394)) <= .012]
-    require(fractions, 'menu dimmer detached from slide')
+    ticks = [q for q in menu_positions(shift) if abs(opacity - .893*(1-(shift+q)/394)) <= .012]
+    require(any(q in ticks for q in fractions), 'menu dimmer detached from slide')
     def shade(x, y):
         return 1-opacity*dimmer[ys[y]+xs[x]]/255
 
-    menu_shadow(home, frame, edge, shade, shadow, fractions)
+    menu_shadow(home, frame, edge, shade, shadow, fractions, ticks=ticks)
     for y in range(edge+len(shadow), 854):
         for x in range(480):
             i = y*1440+x*3
@@ -899,7 +933,7 @@ def pan_trace(text):
     return dict(frames=count, positions=positions, left=left, right=right, max_jump=jump, pages=pages)
 
 
-def check_session(session, text, capture, *, game=True, terminal=False, bilinear=False):
+def check_session(session, text, capture, *, game=True, terminal=False, bilinear=False, configured=False):
     locks = shell.check_desktop(text)
     require('EGL status_refresh=1' in text.splitlines(), 'no live status pixmap refresh')
     clients = ui.client_owners(text, CLIENTS)
@@ -909,13 +943,13 @@ def check_session(session, text, capture, *, game=True, terminal=False, bilinear
     images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
                               swipes=5, cancelled=0)
     windows, frames, bodies = {}, {}, {}
-    clocks = ui.clock_checks(text, images, 'final_home')
+    clocks = ui.clock_checks(text, images, 'final_home', configured_case='motion' if configured else None)
     for label, window, _, rgb in ui.verified_frames(session, images, originals=capture.pngs,
                                                    clocks=clocks, bilinear=bilinear):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
         if label in MENUS:
-            shell.check_menu('menu', rgb, game=game, terminal=terminal)
+            shell.check_menu('menu', rgb, game=game, terminal=terminal, configured=configured)
         if label in ('zero', 'resumed_calc', 'clock'):
             apps.check_render('clock' if label == 'clock' else 'zero', rgb)
         if label in ('contacts', 'from_card'):

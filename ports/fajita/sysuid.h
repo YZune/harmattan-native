@@ -1,12 +1,7 @@
 /* Expose only the volume keypad under the device name used by PR1.3.
  * The kernel handles ARM32 evdev record sizes and repeat timing. Give no
  * client write access or access to touch, power or the original nodes. */
-#ifdef PR13_UPSTART
-/* Create the replay FIFO in the guest's private /dev, never on a physical keypad. */
-#define GPIO_KEYS "/proc/1/root/dev/input/gpio-keys"
-#else
-#define GPIO_KEYS "/dev/input/gpio-keys"
-#endif
+#include "volume_keys.h"
 static pid_t key_pid, policy_pid, context_pid;
 
 static int volume_input(void) {

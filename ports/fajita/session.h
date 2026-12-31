@@ -61,6 +61,10 @@ static void render_affinity(void) {
 }
 
 static int screen_pair[2] = {-1, -1};
+#if defined(APPS_CHECK) && defined(PR13_UPSTART)
+#include "player_pcm.h"
+static int player_pair[2] = {-1, -1};
+#endif
 static int card_pair[2] = {-1, -1};
 static void pass_card_socket(int end) {
     if (end < 0)
@@ -344,6 +348,11 @@ static pid_t launch(const char *name, char *const args[]) {
         if (!strcmp(args[0], LAUNCHER) && (getuid() != 1000 ||
             setenv("LD_PRELOAD", "/usr/lib/libfajita-session.so /usr/lib/libfajita-dcp.so" RASTER_EXTRA, 1)))
             _exit(125);
+#if defined(APPS_CHECK) && defined(PR13_UPSTART)
+        if (!strcmp(args[0], "/usr/bin/qmafw-dbus-wrapper") &&
+            (dup2(player_pair[1], PLAYER_PCM_FD) < 0 || fcntl(PLAYER_PCM_FD, F_SETFD, 0)))
+            _exit(125);
+#endif
         if (!strcmp(args[0], "/usr/bin/qmafw-dbus-wrapper") &&
             (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-media.so", 1) ||
              setenv("GST_PLUGIN_PATH", "/usr/lib/fajita-mpi", 1) ||
@@ -462,7 +471,7 @@ static void boosted_module(int pid, const char *app, const char *role, const cha
     process_report(pid, role, library);
 }
 
-#ifndef PROBE_WALLPAPER
+#ifndef SETTINGS_CHECK
 static int boosted(const char *app, const char *role, const char *library) {
     int pid;
     app_processes("", &app, &pid, 1);
@@ -871,6 +880,10 @@ static void start_view(void) {
     /* Failed optional card transport leaves the original Qt path usable. */
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, card_pair))
         card_pair[0] = card_pair[1] = -1;
+#if defined(APPS_CHECK) && defined(PR13_UPSTART)
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, player_pair))
+        return;
+#endif
     if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, screen_pair))
         return;
 #ifdef WITH_FEEDBACK
@@ -1455,6 +1468,12 @@ static void check_view(void) {
 #endif
     }
     child_status(&renderer, "media-service");
+#if defined(APPS_CHECK) && defined(PR13_UPSTART)
+    struct player_meter pcm;
+    while (recv(player_pair[0], &pcm, sizeof pcm, MSG_DONTWAIT) == sizeof pcm)
+        say("MUSIC stream=%u rate=%u channels=%u frames=%u\n",
+            pcm.stream, pcm.rate, pcm.channels, pcm.reported);
+#endif
 #endif
 #ifdef UI_CHECK
     static int checked;
@@ -1471,6 +1490,8 @@ static void check_view(void) {
     const char *requests[] = {"/run/ui-battery", "/run/ui-about", "/run/ui-clock", "/run/ui-twelve",
 #ifdef PROBE_WALLPAPER
                               "/run/ui-wallpaper",
+#else
+                              "/run/ui-settings",
 #endif
     };
     for (size_t i = 0; i < sizeof requests / sizeof requests[0]; ++i) {
@@ -1480,14 +1501,17 @@ static void check_view(void) {
             continue;
         if (!number(applet, &owner) || owner < 2 || app_role("", owner, &dcp, 1) != 0)
             say("UI_TEST failed=applet-owner\n");
-#ifdef PROBE_WALLPAPER
         else if (i == 4) {
+            /* Another launch can overlap inspection. Use the captured
+             * window's owner for all three mappings. */
+#ifdef PROBE_WALLPAPER
             boosted_module(owner, dcp, "Wallpaper", "libwallpaperapplet2.so");
+#else
+            boosted_module(owner, dcp, "Brightness", "libdisplayapplet.so");
+#endif
             boosted_module(owner, dcp, "DCP", "libduicontrolpanel.so");
             boosted_module(owner, dcp, "ControlPanelAdapter", "libfajita-dcp.so");
-        }
-#endif
-        else if (i == 0) {
+        } else if (i == 0) {
             boosted_module(owner, dcp, "Battery", "libbatteryapplet.so");
             boosted_module(owner, dcp, "BatteryAPI", "libqmsystem2.so.1");
             boosted_module(owner, dcp, "BatteryBackend", "libbmeipc.so.0");
@@ -1878,6 +1902,20 @@ static void check_view(void) {
         if (!get("/tmp/ime.pid", ime_id, sizeof ime_id) && number(ime_id, &ime_task) && ime_task > 1) {
             process_report(ime_task, "Keyboard", "libmeego-keyboard.so");
             process_report(ime_task, "KeyboardRaster", "libfajita-raster.so");
+#ifdef KEYBOARD_SLIDE
+            process_report(ime_task, "KeyboardSlide", "libfajita-slide-check.so");
+            FILE *log = fopen("/tmp/ime.log", "re");
+            if (log) {
+                char line[128];
+                while (fgets(line, sizeof line, log)) {
+                    if (!strncmp(line, "IME_SLIDE ", 10)) {
+                        size_t len = strspn(line + 10, "0123456789 ");
+                        say("IME_SLIDE %s", line[10+len] == '\n' ? line + 10 : "invalid\n");
+                    }
+                }
+                fclose(log);
+            }
+#endif
 #ifdef PROBE_FEEDBACK
             process_report(ime_task, "KeyboardFeedback", "libmeegofeedback.so.0");
 #endif
@@ -1998,12 +2036,19 @@ static void check_view(void) {
         boosted("/usr/bin/music-suite", "Music", "libqmafw");
         process_report(renderer, "Player", "libqmafw-gst-renderer-plugin.so");
         process_report(renderer, "PlayerPolicy", "libqmafw-maemo-renderer-policy-plugin.so");
+#ifdef PR13_UPSTART
+        process_report(renderer, "PlayerPulse", "libgstpulse.so");
+        process_report(renderer, "PlayerMeter", "libfajita-media.so");
+        char renderer_id[32];
+        snprintf(renderer_id, sizeof renderer_id, "%d", renderer);
+        run("PR1.3 Music playback", (char *[]){"/bin/music-audio", renderer_id, NULL}, "MUSIC playback_pid=");
+#endif
         boosted("/usr/bin/notes", "DailyNotes", "libminputcontext");
         boosted("/usr/bin/clock", "Clock", "libclockwidgets");
         boosted("/usr/bin/organiser", "Calendar", "liborganiser");
         boosted("/usr/bin/grob", "Browser", "libQtWebKit2experimental.so");
         boosted("/usr/bin/camera-ui", "Camera", "libqcamera.so");
-#elif !defined(PROBE_WALLPAPER)
+#elif !defined(SETTINGS_CHECK)
         boosted("/usr/bin/duicontrolpanel.launch", "DCP", "libduicontrolpanel.so");
         boosted("/usr/bin/duicontrolpanel.launch", "Brightness", "libdisplayapplet.so");
         boosted("/usr/bin/duicontrolpanel.launch", "ControlPanelAdapter", "libfajita-dcp.so");

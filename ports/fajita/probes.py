@@ -549,7 +549,7 @@ def check_follow(name, text):
                 'missing or mistimed diagnostic inspection ' + case)
 
 
-def check_session(session, text, meta):
+def check_session(session, text, meta, *, phone_trace=None):
     game = meta.get('angry_birds', False)
     terminal = 'meego_terminal' in meta
     from motion_replay import grid_tag
@@ -652,10 +652,10 @@ def check_session(session, text, meta):
         activation = pr13_layer.gallery_dispatch(text, traced=meta.get('upstart') in upstart.FIFO_MODES)
     launches = launcher['launches']
     if meta.get('pr13_setup'):
-        require(name == 'feedback' and meta['pr13_setup'] == 'configured', 'unexpected first-use replay')
-        # Two live services, then the original standby queue. Notes must
-        # still be the sole user launch, with its existing 3.9 s budget.
-        dispatch = ('conndlgs', 'applifed.x', 'call-history', 'fenix', 'contacts', 'organiser', 'grob', *dispatch)
+        require(name in ('feedback', 'interaction') and meta['pr13_setup'] == 'configured',
+                'unexpected first-use replay')
+        # Separate the original standby queue from the user launch sequence.
+        dispatch = (*ui.launcher.CONFIGURED_START, *dispatch)
         require(launcher['requests'] == len(dispatch), 'wrong first-use invoker count')
     if name == 'wallpaper':
         # DCP may boost an additional settings page in a separate process.
@@ -820,8 +820,8 @@ def check_session(session, text, meta):
             elif key == 'dense_home' and not game:
                 expected = LEGACY_DENSE_HOME
             require(frames[key]['body'] == expected, 'wrong double-resolution content '+key)
-    if 'phone' in checks or name == 'history':
-        desk.check_phone(text, windows['call-history'], windows['home'])
+    if probe_groups.checks_phone_window(name):
+        desk.check_phone(text, windows['call-history'], windows['home'], trace=phone_trace)
     for case in checks:
         if case in FLOWS:
             result[case] = FLOWS[case](text)

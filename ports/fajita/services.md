@@ -16,7 +16,7 @@ For each feature, identify the startup job, service description, plugins and act
 
 ## Two buses
 
-On a standard RAM boot [retail Upstart](upstart.md#system-and-session-jobs) starts the system bus and GConf through `/etc/init/group-dbus.conf` and `/etc/init/dbus.conf`. The 6T requests the session bus early through `/etc/init/xsession/dbus.conf`. Both daemons run in the foreground under the guest init. The [board supervisor](session.h) checks the sockets and owners before clients connect. Resident images and diagnostics built without Upstart retain their own launch path.
+On standard RAM boots, new resident candidates and core replays, [retail Upstart](upstart.md#system-and-session-jobs) starts the system bus and GConf through `/etc/init/group-dbus.conf` and `/etc/init/dbus.conf`. The 6T requests the session bus early through `/etc/init/xsession/dbus.conf`. Both daemons run in the foreground under the guest init. The [board supervisor](session.h) checks the sockets and owners before clients connect. Verify the installed version and isolated diagnostics separately.
 
 | Bus | Socket | Names checked at startup |
 |---|---|---|

@@ -46,16 +46,22 @@ static ssize_t mock_write(int group, const void *data, size_t size) {
 #undef write
 #undef open
 
+static int32_t busy(void *ctx, uint64_t *out) {
+    (void)ctx;
+    *out = 20000;
+    return 1;
+}
+
 int main(void) {
-    const struct boost_ops ops = {.set_uclamp = boost_sys_uclamp};
+    const struct boost_ops ops = {.set_uclamp = boost_sys_uclamp, .read_apps_usage_us = busy};
     const struct boost_inputs launch = {.has_release = 1, .last_release_ms = 100};
     for (fail_at = -1; fail_at < 3; ++fail_at) {
         for (int reset = -1; reset < 3; ++reset) {
             fail_reset = reset;
-            struct boost_state s = {0};
+            struct boost_state s = {.busy_primed = 1, .last_busy_ms = 100};
             writes = 0;
             memset(resets, 0, sizeof resets);
-            boost_step(&s, 100, &launch, &ops);
+            boost_step(&s, 200, &launch, &ops);
             if (fail_at == -1) {
                 assert(writes == 3 && !s.errors && !s.off && s.uclamp_applied == BOOST_LAUNCH);
                 continue;
@@ -63,12 +69,12 @@ int main(void) {
             assert(writes == fail_at + 4 && s.errors == 1 && s.off == BOOST_OFF_UCLAMP);
             assert(resets[0] == 1 && resets[1] == 1 && resets[2] == 1);
             assert(s.uclamp_applied == (fail_reset < 0 ? BOOST_IDLE : -1));
-            boost_step(&s, 101, &launch, &ops);
+            boost_step(&s, 201, &launch, &ops);
             assert(writes == fail_at + 4);
             /* A subsequent idle request retries only an uncertain restore. */
             fail_reset = -1;
             memset(resets, 0, sizeof resets);
-            boost_restore_idle(&s, 200, &ops);
+            boost_restore_idle(&s, 300, &ops);
             assert(s.uclamp_applied == BOOST_IDLE);
             assert(writes == fail_at + 4 + (reset < 0 ? 0 : 3));
         }

@@ -16,6 +16,7 @@ static int check_scaling(void) {
 }
 
 #include "ui_contacts.h"
+#include "volume_keys.h"
 
 #if defined(SETTINGS_CHECK) || defined(APPS_CHECK) || defined(DESKTOP_CHECK) || \
     defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK) || defined(PROBE_SEARCH) || defined(PROBE_TERMINAL) || \
@@ -592,15 +593,46 @@ static int replay_time(unsigned step) {
 }
 
 #ifdef DESKTOP_CHECK
-static int read_key_edges(Window target, unsigned long out[3]) {
-    XImage *image = XGetImage(d, target, 536, 5, 92, 5, AllPlanes, ZPixmap);
+/* X11 returns the three portrait columns in landscape order. Retain
+ * the original centre pixels and the 16 rows on each side. */
+enum { KEY_RADIUS = 16, KEY_HEIGHT = KEY_RADIUS*2 + 1 };
+static const int key_y[3] = {553, 611, 536};
+struct key_band {
+    unsigned keys[3][KEY_HEIGHT], book[3][KEY_HEIGHT], display[3][KEY_HEIGHT];
+    unsigned index;
+    long ms;
+};
+
+enum { KEY_SHADOW_ROWS = 13 };
+
+static int read_key_edges(Window target, unsigned long out[3], unsigned band[3][KEY_HEIGHT],
+                          char *shadow) {
+    const int first = key_y[2] - KEY_RADIUS;
+    const int limit = shadow ? HEIGHT : key_y[1]+KEY_RADIUS+1;
+    XImage *image = XGetImage(d, target, first, 7, limit-first, 3, AllPlanes, ZPixmap);
     if (!image)
         return 0;
-    out[0] = XGetPixel(image, 17, 2);
-    out[1] = XGetPixel(image, 75, 3);
-    out[2] = XGetPixel(image, 0, 4);
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < KEY_HEIGHT; ++j)
+            band[i][j] = XGetPixel(image, key_y[i]-KEY_RADIUS-first+j, i);
+        out[i] = band[i][KEY_RADIUS];
+    }
+    if (shadow) {
+        for (int i = 0; i < KEY_SHADOW_ROWS; ++i)
+            snprintf(shadow+8*i, 9, "%08lx", XGetPixel(image, HEIGHT-KEY_SHADOW_ROWS-first+i, 2));
+    }
     XDestroyImage(image);
     return 1;
+}
+
+static void report_key_band(const struct key_band *band) {
+    for (int i = 0; i < 3; ++i) {
+        char line[20*KEY_HEIGHT+1];
+        for (int j = 0; j < KEY_HEIGHT; ++j)
+            snprintf(line+20*j, 21, "%08x%06x%06x", band->keys[i][j],
+                     band->book[i][j] & 0xffffff, band->display[i][j] & 0xffffff);
+        printf("WM KS %u %ld %d %s\n", band->index, band->ms, i, line);
+    }
 }
 
 /* Observe the two original X clients and the finished scene during
@@ -622,6 +654,7 @@ static void inspect_keyboard(long now, long origin) {
 static void inspect_keyboard(long elapsed) {
 #endif
     static unsigned sample, frame, book_frame, display_frame;
+    static struct key_band last_slide;
     static Window window;
     static int have_keys, have_book, have_display, painted, settled, book_dirty, book_settled;
     static unsigned long last_keys[3], last_book[3], last_display[3];
@@ -637,6 +670,7 @@ static void inspect_keyboard(long elapsed) {
         last = worst = observations = 0;
 #endif
         sample = frame = book_frame = display_frame = 0;
+        last_slide = (struct key_band){0};
         have_keys = have_book = have_display = 0;
         painted = settled = book_dirty = book_settled = 0;
         printf("WM key_map window=%lx ms=%ld\n", keyboard, elapsed);
@@ -657,16 +691,27 @@ static void inspect_keyboard(long elapsed) {
         last = begin_us;
     }
 #endif
-    int has_keys = read_key_edges(window, keys);
-    int has_book = read_key_edges(win[front], book);
+    struct key_band band;
+    char *shadow = NULL;
+#ifdef KEYBOARD_SLIDE
+    /* While the mapped source is black, include the bottom of the
+     * existing third column in the same read as its first change. */
+    char bottom[8*KEY_SHADOW_ROWS+1];
+    if (frame == 1)
+        shadow = bottom;
+#endif
+    int has_keys = read_key_edges(window, keys, band.keys, shadow);
+    int has_book = read_key_edges(win[front], book, band.book, NULL);
 #ifdef FAJITA_LINUX_739
     long end_us = frame_us() - origin * 1000;
 #endif
-    memcpy(&display[0], previous + 4 * (553 * WIDTH + 472), sizeof(unsigned));
-    memcpy(&display[1], previous + 4 * (611 * WIDTH + 471), sizeof(unsigned));
-    memcpy(&display[2], previous + 4 * (536 * WIDTH + 470), sizeof(unsigned));
-    for (int i = 0; i < 3; ++i)
-        display[i] &= 0xffffff;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < KEY_HEIGHT; ++j) {
+            int y = key_y[i]-KEY_RADIUS+j;
+            memcpy(&band.display[i][j], previous + 4*(y*WIDTH + 472-i), sizeof(unsigned));
+        }
+        display[i] = band.display[i][KEY_RADIUS] & 0xffffff;
+    }
     if (elapsed <= 35500) {
         if (has_keys && (!have_keys || memcmp(keys, last_keys, sizeof keys))) {
             memcpy(last_keys, keys, sizeof keys);
@@ -674,6 +719,10 @@ static void inspect_keyboard(long elapsed) {
 #ifdef FAJITA_LINUX_739
             printf("WM key_clock=%u loop=%ld begin_us=%ld end_us=%ld\n",
                    frame, now - origin, begin_us, end_us);
+#ifdef KEYBOARD_SLIDE
+            if (shadow)
+                printf("WM key_onset=%u origin=%ld argb=%s\n", frame, origin, shadow);
+#endif
 #endif
             printf("WM key_frame=%u ms=%ld keys=%08lx,%08lx,%08lx\n",
                    frame++, elapsed, keys[0], keys[1], keys[2]);
@@ -685,6 +734,7 @@ static void inspect_keyboard(long elapsed) {
             }
             if (!settled && !memcmp(keys, settled_keys, sizeof keys)) {
                 settled = 1;
+                report_key_band(&last_slide);
 #ifdef FAJITA_LINUX_739
                 keyboard_until = 0;
                 printf("WM key_reads=%u longest_us=%ld scenes=%u waits=%u\n",
@@ -712,6 +762,13 @@ static void inspect_keyboard(long elapsed) {
             }
         }
         if (!have_display || memcmp(display, last_display, sizeof display)) {
+            /* Save the last display change before the existing settled
+             * event. A missed window read must leave no usable sample. */
+            if (!settled) {
+                band.index = display_frame;
+                band.ms = elapsed;
+                last_slide = has_keys && has_book ? band : (struct key_band){0};
+            }
             memcpy(last_display, display, sizeof display);
             have_display = 1;
             printf("WM KD %u %ld %06lx,%06lx,%06lx\n",
@@ -790,7 +847,7 @@ static int home_obscured(void) {
 #include "lock_preview.h"
 #endif
 
-#if defined(PR13_UPSTART) && !defined(POWER_CHECK)
+#if defined(PR13_UPSTART) && !defined(PR13_OFFLINE_DESKTOP)
 struct offline_startup { long next; unsigned long owner; long answered_at; };
 extern long offline_step(struct offline_startup *, long, const unsigned char *, unsigned long (*)(void));
 
@@ -832,10 +889,27 @@ static unsigned long flight_dialog(void) {
 
 static void ui_check(long now) {
     static long offset;
-    long elapsed = now - ready - offset;
+#if defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)
+    /* Observe the guest's own event. Leave panel readiness, the session
+     * deadline and all intervals within the input script untouched. */
+    static long origin;
+    if (!origin) {
+        if (access("/run/INIT_DONE", F_OK))
+            return;
+#ifdef PR13_REPLAY_STANDBY
+        if (access("/run/ui-standby-ready", F_OK))
+            return;
+#endif
+        origin = msec();
+        printf("WM replay_after=INIT_DONE\n");
+    }
+#else
+    long origin = ready;
+#endif
+    long elapsed = now - origin - offset;
 #ifdef DESKTOP_CHECK
 #ifdef FAJITA_LINUX_739
-    inspect_keyboard(now, ready + offset);
+    inspect_keyboard(now, origin + offset);
 #else
     inspect_keyboard(elapsed);
 #endif
@@ -850,7 +924,7 @@ static void ui_check(long now) {
         workload_tick = 0;
     }
 #endif
-#if defined(PR13_UPSTART) && !defined(POWER_CHECK)
+#if defined(PR13_UPSTART) && !defined(PR13_OFFLINE_DESKTOP)
     /* Complete the Cell UI interaction before beginning the Home replay.
      * Keep the original six-second Home budget and the total probe deadline. */
     static struct offline_startup startup;
@@ -1176,6 +1250,9 @@ static void ui_check(long now) {
 #ifdef PROBE_WALLPAPER
         if (!strcmp(op->label, "wallpaper"))
             inspect_applet(op->label, "/run/ui-wallpaper");
+#else
+        if (!strcmp(op->label, "settings"))
+            inspect_applet(op->label, "/run/ui-settings");
 #endif
         if (!strcmp(op->label, "battery"))
             inspect_applet(op->label, "/run/ui-battery");
@@ -1195,7 +1272,7 @@ static void ui_check(long now) {
          * x ms after the readback. The last wake needs its full standby
          * interval before the fixed 150 s deadline. */
         if (offset && op->x && step < sizeof steps / sizeof steps[0]) {
-            long spare = ready + offset + steps[step].when - msec() - op->x;
+            long spare = origin + offset + steps[step].when - msec() - op->x;
             if (spare > 0) {
                 long saved = spare < offset ? spare : offset;
                 offset -= saved;
@@ -1318,7 +1395,7 @@ static void ui_check(long now) {
             }
             printf("WM sound_slider=%d stable_ms=%ld tap_ms=%ld\n", slider.inset, slider.stable, elapsed);
             /* Keep the full 900 ms before readback and all later intervals. */
-            slider.delay = now - ready - offset + 900 - replay_time(step);
+            slider.delay = now - origin - offset + 900 - replay_time(step);
         }
 #endif
         ui_tap(op->x, op->y);
@@ -1334,22 +1411,10 @@ static void ui_check(long now) {
         break;
     case STROKE: ui_drag(op->x, op->y, op->dx, op->dy); break;
 #if defined(DESKTOP_CHECK) || defined(APPS_CHECK)
-    case VOLUME_KEY: {
-        /* qmkeyd2 consumes Linux input_event records from the ARM32 ABI. */
-        struct arm_event {
-            int sec, usec;
-            unsigned short type, code;
-            int value;
-        } events[2] = {{now / 1000, (now % 1000) * 1000, EV_KEY, op->x, op->y},
-                       {now / 1000, (now % 1000) * 1000, EV_SYN, SYN_REPORT, 0}};
-        int fd = open("/dev/input/gpio-keys", O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-        struct stat st;
-        if (fd < 0 || fstat(fd, &st) || !S_ISFIFO(st.st_mode) || write(fd, events, sizeof events) != sizeof events)
+    case VOLUME_KEY:
+        if (!replay_volume_key(now / 1000, (now % 1000) * 1000, op->x, op->y))
             printf("UI_TEST failed=volume-key\n");
-        if (fd >= 0)
-            close(fd);
         break;
-    }
 #endif
 #ifdef PROBE_MEDIA
     case MEDIA: {

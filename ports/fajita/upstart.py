@@ -1050,7 +1050,8 @@ def bluetooth_jobs(meta):
 
 
 def offline_desktop(meta):
-    return ((resident_desktop(meta) or meta.get('mode') == 'panel') and
+    import retail_ui
+    return ((resident_desktop(meta) or meta.get('mode') == 'panel' or retail_ui.core_replay(meta)) and
             meta.get('upstart') == 'networks' and not wireless_desktop(meta))
 
 
@@ -1096,6 +1097,18 @@ def check_mode(meta):
                      'live_session', 'rescue_copy', 'camera'}).intersection(meta),
                 'invalid live RAM desktop')
         return
+    import retail_ui
+    if retail_ui.core_replay(meta):
+        require(offline_desktop(meta) and meta.get('pr13_setup') == 'configured' and
+                meta.get('feedback') is True and meta.get('chinese') is True and
+                meta.get('kernel_release') == linux739.RELEASE and hw.get('wifi') is False and
+                hw.get('desktop') is True and hw.get('mcompositor') is True and
+                hw.get('seconds') == retail_ui.CHECK_SECONDS and meta.get('trace_version') == 2 and
+                set(hw) <= linux739.DESKTOP_INFO | {'startup_muted'} and
+                not {'maintenance', 'pr13_layer', 'companion', 'mydocs', 'live_session', 'rescue_copy',
+                     'camera', 'power_check', 'performance', 'threads', 'workload', 'feedback_test',
+                     'retina', 'gles_reference'}.intersection(meta), 'invalid configured core replay')
+        return
     if offline_desktop(meta):
         require(meta.get('pr13_setup') == 'configured' and meta.get('feedback') is True and
                 meta.get('kernel_release') == linux739.RELEASE and hw.get('wifi') is False and
@@ -1140,7 +1153,24 @@ def check_mode(meta):
 
 
 def verify(tree, meta):
+    import retail_ui
     enabled = 'upstart' in meta
+    if enabled:
+        require((b'WM replay_after=INIT_DONE' in tree.resolve('bin/xbridge')) == retail_ui.core_replay(meta),
+                'wrong replay startup gate')
+        if retail_ui.configured_replay(meta):
+            music = retail_ui.replay_case(meta) == 'apps'
+            require(('bin/music-audio' in tree.rows) == music and
+                    (b'/bin/music-audio' in tree.resolve('init')) == music and
+                    (b'player_pcm_observe' in tree.resolve('usr/lib/libfajita-media.so')) == music and
+                    (b'AUDIO silence=' in tree.resolve('bin/hardware')) == music, 'wrong playback observer')
+            keys = retail_ui.replay_case(meta) in ('desktop', 'apps')
+            require((b'/proc/1/root/dev/input/gpio-keys' in tree.resolve('bin/xbridge')) == keys,
+                    'wrong replay volume key namespace')
+        waits = retail_ui.configured_replay(meta) and retail_ui.replay_case(meta) == 'settings'
+        for binary in ('init', 'bin/xbridge'):
+            require((b'/run/ui-standby-ready' in tree.resolve(binary)) == waits,
+                    'wrong Settings standby observation')
     from core.pr13 import first_use
     setup = meta.get('pr13_setup')
     require(('pr13_setup' not in meta or (setup in SETUP_MODES and
@@ -1277,7 +1307,8 @@ def verify(tree, meta):
                 'wrong Qt key client adapter')
     history = meta['upstart'] in ('policy', 'ohm', 'fifo', 'cell', 'hal', 'networks') and meta.get('probe') == 'history'
     require((b'/proc/self/fd/%d/cpu%d/cpu_capacity' in tree.resolve('init')) == history and
-            (b'WM sample=' in tree.resolve('bin/xbridge')) == history,
+            (b'WM sample=%s id=' in tree.resolve('bin/xbridge')) == history and
+            (b'WM sample=%u x=' in tree.resolve('bin/xbridge')) == bool(meta.get('motion_check')),
             'unexpected history CPU or X observation adapter')
     recovery = meta['upstart'] in GRAPHICS_RECOVERY
     if recovery:
@@ -1461,19 +1492,8 @@ def check_phone_handoff(text, events):
     pins = re.findall(r'^CPU phone=\d+ core=([0-7]) threads=[1-9]\d*$', text, re.M)
     require(len(masks) == len(pins) == 1 and int(masks[0], 16) & (1 << int(pins[0])),
             'Phone did not inherit a high capacity core')
-    # The first two swipes leave the same client. Only the downward
-    # close must produce an UnmapNotify, before the next open request.
-    xid = int(window, 16)
-    actions = [e for e in events if e['kind'] == 'step' and e['action'] == 7 and e['window'] == xid]
-    changes = [e for e in events if e['kind'] in ('map', 'unmap', 'destroy') and e['window'] == xid]
-    require(xid and len(actions) == 3 and [e['kind'] for e in changes] == ['map', 'unmap', 'map'],
-            'missing Phone close or window replaced')
-    first, close, last = actions
-    mapped, hidden, reopened = changes
-    opens = [e for e in events if e['kind'] == 'step' and close['seq'] < e['seq'] < last['seq']]
-    require(len(opens) == 1 and opens[0]['action'] == 6 and
-            mapped['seq'] < first['seq'] < close['seq'] < hidden['seq'] < opens[0]['seq'] <
-            reopened['seq'] < last['seq'], 'wrong Phone close and reopen order')
+    import replay_trace
+    replay_trace.phone_handoff(events, int(window, 16))
 
 
 def key_delivery(text, client, old, new):
@@ -1759,7 +1779,7 @@ def cellular_receipt(text, csd, ssc, mce, plugin, status, *, bluetooth=False, wi
                 recovered_ms=next(int(r[1]) for r in rows if r.start() > mode[1].start() and r[4] == '1'))
 
 
-def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellular=False, bluetooth=False, setup=None, ram=False, power=False, daily=False, station=False, preview=False):
+def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellular=False, bluetooth=False, setup=None, ram=False, replay=False, daily=False, station=False, preview=False):
     csd, ssc, mce, cell, lock = (owners[n][1] for n in ('csd', 'sscd', 'mce', CELL, DEVLOCK))
     require(owners['dsme'][1] < csd < ssc < owners[FIFO][1], 'wrong group-hal service order')
     require(process('CellularNetwork', HAL_JOBS['csd'][1], 1000, r'libcsd-csnet\.so') == csd and
@@ -1837,7 +1857,7 @@ def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellula
         order = [text.find(label) for label in (*session_checks(text, session, plugin, setup), final, 'CELL ')]
         require(min(order) >= 0 and order == sorted(order) and
                 not re.search(r'^WM (?:flight_decline|sim_banner_ms)=', text, re.M) and
-                bool(re.search(r'^UI_TEST ', text, re.M)) == power,
+                bool(re.search(r'^UI_TEST ', text, re.M)) == replay,
                 'wrong offline desktop startup')
         return dict(sim='ModemNotReady', modem='Starting', csnet=False, radios=1, plugin='LockUIPlugin')
     prompt = once('WM flight_decline=', rf'{cell} ms=(\d+)')
@@ -2150,6 +2170,41 @@ def boot_receipt(text, setup, owners, process, once):
                       home_ms=home[1]-home[0], visible_ms=shown-network, base_ms=base-network,
                       launcher_ms=stamp(normal[1])-network)
     return result
+
+
+def check_replay_gate(text, *, settings):
+    marker = 'WM replay_after=INIT_DONE'
+    gates = re.findall(r'^WM replay_after=.*$', text, re.M)
+    require(gates == [marker] and text.index(marker) < text.find('UI_TEST '),
+            'core replay began before init completion')
+    if settings:
+        import launcher
+        matches = list(re.finditer('^'+re.escape(launcher.LAST_STANDBY)+r'[1-9]\d*$', text, re.M))
+        require(len(matches) == 1 and matches[0].start() < text.index(marker),
+                'Settings replay before final standby dispatch')
+
+
+def replay_init_us(text):
+    done = re.findall(r'^SETUP INIT_DONE=(\d+\.\d{2}) INIT_DONE$', text, re.M)
+    require(len(done) == 1, 'missing or repeated INIT_DONE timestamp')
+    return int(done[0].replace('.', '')) * 10000
+
+
+def check_replay_start(text, events):
+    """The report is buffered. Compare device clocks as well as the bridge marker."""
+    done = replay_init_us(text)
+    times = [e['us'] for e in events if e['kind'] in ('step', 'image')]
+    require(times and done <= min(times), 'scripted input or readback before INIT_DONE')
+    clocks = re.findall(r'^WM clock=\w+ image=(\d+) utc=(\d+)$', text, re.M)
+    if clocks:
+        # The bridge reads whole UTC seconds just before each traced readback.
+        images = {e['index']: e['us'] for e in events if e['kind'] == 'image'}
+        require(len(clocks) == 2 and all(int(i) in images for i, _ in clocks),
+                'missing clock readback in trace')
+        (a, start), (b, end) = clocks
+        elapsed = images[int(b)] - images[int(a)]
+        require(abs(elapsed - (int(end) - int(start)) * 1_000_000) <= 1_000_000,
+                'clock interval differs from replay trace')
 
 
 def receipt(text, meta):
@@ -2637,7 +2692,7 @@ def receipt(text, meta):
             text, owners, process, once, modem=modem, daily=daily, station=wireless and not daily,
             live=daily or meta['upstart'] in (LIVE_MODEM, *EARLY_CELL),
             cellular=meta['upstart'] in EARLY_CELL, bluetooth=controller(meta), setup=setup, ram=offline_desktop(meta),
-            power=meta.get('power_check') is True, preview=preview)
+            replay=meta.get('mode') == 'ui-check', preview=preview)
     if wireless and not preview:
         result['networks'] = wireless_receipt(text, owners, process, once, daily=daily, bluetooth=controller(meta))
     elif networks:
@@ -2653,6 +2708,10 @@ def receipt(text, meta):
             result['key_input_before_subscription'] = reopened[1] == '1'
     if rejoin:
         result['graphics_recovery'] = list(replacements)
+    import retail_ui
+    if retail_ui.core_replay(meta):
+        check_replay_gate(text, settings=retail_ui.replay_case(meta) == 'settings')
+        result['replay_after'] = 'INIT_DONE'
     if setup:
         result['setup'] = setup_receipt(text, setup, owners, process, once,
                                         mission_acl=MISSION_RAM in meta.get('entries', {}))
@@ -2687,14 +2746,13 @@ def trace(rootfs, out):
         text = data.decode('utf-8')
         refs = list(original.edges(text))
         edges.extend((name, action, target) for action, target in refs)
-        role = 'service' if name in AUDIO_JOBS | FEEDBACK | ANIMATION | NETWORK_JOBS | WLAN_JOBS else 'group' if name in (*SHELL_GROUPS, *LAUNCHES, 'group-hal', NETWORK_GROUP) else 'excluded'
         variables = sorted(set(re.findall(r'\$\{?([A-Z][A-Z0-9_]+)', '\n'.join(original.lines(text)))))
-        jobs.append((name, queues[path], role, sha(data), ' '.join(variables)))
+        jobs.append((name, queues[path], sha(data), ' '.join(variables)))
     for script in (original.RC, original.FIFO):
         data = fs.read('cat /'+script)
         edges.extend(('/'+script, action, target) for action, target in original.script_edges(script, data))
     out.mkdir(parents=True, exist_ok=False)
-    table(out, 'jobs', ['job', 'review', 'projection', 'sha256', 'variables'], jobs)
+    table(out, 'jobs', ['job', 'review', 'sha256', 'variables'], jobs)
     table(out, 'edges', ['source', 'action', 'reference'], edges)
     print(f'{len(jobs)} jobs, {len(edges)} references')
 

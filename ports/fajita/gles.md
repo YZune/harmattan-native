@@ -113,9 +113,16 @@ The [card snapshot test](tests/card_wire.c) needs System V shared memory. A host
 
 Use the same case name for the build and paired commands below. Each command here prints a checklist without touching the device.
 
+The 22 runs include eight offline configured Upstart runs. Use `motion`, `interaction`, `settings`, four consecutive `desktop` runs and `apps` in checklist order. Supply the verified Bluetooth bundle as for the offline desktop and pin `"upstart": "networks"` in the private profile. Keep radios off. Require the original jobs, both buses, service owners, launcher release, `INIT_DONE` and clean shutdown in addition to all existing gesture, timing and pixel checks. Record the remaining 14 runs as diagnostics. Run Power separately. An offline recheck of a previous launcher cannot qualify the new chain. The bridge, outer watchdog and paired receiver reserve an additional 30 seconds for startup on these cases, or 45 seconds for Settings. Settings also waits for the original launcher to dispatch the last standby request. Its first tap follows 8,650 ms into the script and the image is still due at 11,300 ms. The 150-second script setting, Home watchdog, gesture intervals and frame thresholds are unchanged.
+
+For Motion, Desktop and Apps, exclude only whole seconds observed between panel Home and `INIT_DONE` from the 60-second first clock sample budget. Cap that wait at 30 seconds. Require the two launcher samples to be 90–150 seconds apart and their interval to match the device trace to within one second. Check the clock pixels in both images. Check the first input and readback timestamps against the guest’s `INIT_DONE`. The original launcher starts two network applications and five standby apps. Motion reuses Contacts and cold-starts Calculator and Clock.
+
+Use ambient light with the proximity sensor clear. Record darkness separately and keep missing timestamped sensor samples as failures. Choose unattended observation or interaction before boot. Idle observations give no interaction credit and cannot turn a failed panel or replay into a pass. Keep the GLES minimums of 10 for normal panels and 100 for replay.
+
 ```sh
 python3.12 -B ports/fajita/check_gles.py --plan-739 quick
 python3.12 -B ports/fajita/check_gles.py --plan-739 graphics
+python3.12 -B ports/fajita/check_gles.py --plan-739 core
 python3.12 -B ports/fajita/check_gles.py --plan-739
 ```
 
@@ -123,6 +130,7 @@ python3.12 -B ports/fajita/check_gles.py --plan-739
 | --- | --- | ---: |
 | `quick` | AppGL, Motion | 2 |
 | `graphics` | Add Raster and Retina | 4 |
+| `core` | Only the configured RAM runs in checklist order | 8 |
 | `full` (default) | Finish all 25 diagnostic topics and seven complete replays, including four consecutive Desktop runs | 22 |
 
 For development, stop at the first stage that answers the question. For a shared change, freeze the candidate and run the full list once, followed by [Power](#separate-power-rehearsal). The first two stages are prefixes of that list. Keep each image, profile, one-use request and capture separate. While one run is on the phone, build and check the next image in a fresh directory. Stop on failure. If the runtime, inputs, capture or scenario change, rerun affected cases under the [validation rules](README.md#validation-levels-and-evidence-reuse). A development comparison never replaces AppGL.
@@ -184,17 +192,20 @@ The two groups captured 32 images. All 51 original observations mapped to the ex
 
 ## Manage replay storage
 
-Use [acceptance.py](acceptance.py) for a foreground batch. Set `BATCH` to a new private directory and `DRIVER` to your local script. Both commands check space for every planned run, one build at a time. The full plan includes the four consecutive Desktop boots and separate Power rehearsal. Choose `quick`, `graphics` or `power` for a smaller scope. Include extra retained runs with `--extra N`.
+Use [acceptance.py](acceptance.py) for a foreground batch. Set `BATCH` to a new private directory and `DRIVER` to your local script. Both commands check space for every planned run, one build at a time. The full plan includes the four consecutive Desktop boots and separate Power rehearsal. Choose `quick`, `graphics`, `core` or `power` for a smaller scope. Include extra retained runs with `--extra N`.
 
 ```sh
 python3.12 -B "$P/acceptance.py" plan --stage full --out "$BATCH"
 python3.12 -B "$P/acceptance.py" run --stage full --out "$BATCH" -- sh -e "$DRIVER"
 python3.12 -B scripts/scratch.py usage
+python3.12 -B "$P/acceptance.py" review --out "$BATCH" --rootfs "$ROOTFS" > "$BATCH/review.json"
 ```
 
 Allow 384 MiB per planned run including captures, plus 512 MiB for one build and the cache budget. Leave 8 GiB free on the volume. A full 23-run plan reserves 8.625 GiB for evidence. Every retry under the same top-level task in `artifacts/` or `local/` also counts against its 12 GiB limit. A serial child can use space already reserved by its supervisor. After the driver exits, the supervisor measures the batch. If the retained data exceeds the plan, it records the overrun in `exit.json`, preserves the evidence and reports failure. Review the results, register the retention reason and run `scripts/scratch.py check`.
 
 The driver runs once. Read `$HARMATTAN_BATCH/plan.json`, put each new `RUN`, profile and log under `$HARMATTAN_BATCH`, and pass `--build-cache "$HARMATTAN_CACHE"` to named replays that use cached XZ. Put disposable files in `$HARMATTAN_SCRATCH`. Stop on any failure or unexpected phone state. The supervisor never requests or retries a boot. A missing `exit.json` means an incomplete batch. Its driver status alone cannot certify acceptance.
+
+For offline review, use the exact directory names from `plan.json`, for example `RUN="$HARMATTAN_BATCH/01-appgl"` in a full batch. Keep each capture in `$RUN/status`. The supervisor fingerprints the working sources and the builder pins the case and manifest in `candidate.json`. The review reopens the image and original inputs, verifies the one-use ticket, capture, paired return, startup and actions, and checks order and distinct images. It never boots a phone. If a core replay fails, the reviewer independently rechecks startup, the trace and the paired return. It records `startup_only` or `startup_error` alongside the original failure. These fields give no replay credit. Keep the JSON private. `replays_complete` applies only to the selected checklist. Additional runs, affected hardware and hands-on checks need separate evidence. A core run uses the same assertions in both plans and does not count twice.
 
 The launcher checks space before taking a ticket and removes its stamped transfer copy after dispatch. Batch exit removes the temporary cache and scratch files even on failure. After a hard kill, the next managed command recovers abandoned work. Keep every run with its receipts and payload, including failed runs. Follow the [cleanup rules](../../docs/development.md#clean-up-after-debugging).
 
@@ -223,7 +234,7 @@ Use the verified bundle and private inputs from the [7.3.9 build](linux739.md#re
 ```sh
 CASE=appgl
 ROOTFS="$D/retail/retail-rootfs.ext4"
-python3.12 -B "$P/build.py" --linux-739 "$D/k739/bundle" --replay-739 "$CASE" \
+python3.12 -B "$P/build.py" --linux-739 "$D/k739/bundle" --offline --replay-739 "$CASE" \
   --rootfs "$ROOTFS" --packages "$D/packages" --hardware "$D/hw-cache" \
   --power-context "$D/headers" --touch-context "$D/headers" \
   --mcompositor "$D/mesa/install/usr" --xorg-inputs "$DUMMY_INPUTS" \
@@ -253,7 +264,7 @@ Only the private EGLImage test pair restarts. It runs the current worker, the re
 
 ### Separate Power rehearsal
 
-Power uses the [USB system package rehearsal](resident.md#evidence-before-installation) in addition to the 22 named replays. For a fresh 7.3.9 RAM build, keep the same kernel and inputs, omit `--replay-739 "$CASE"` and `--build-cache "$D/build-cache"`, and add `--offline --chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`. The package comes from USB and stays in RAM. Include its digest in the private profile.
+Power uses the [USB system package rehearsal](resident.md#evidence-before-installation) in addition to the 22 named replays. For a fresh 7.3.9 RAM build, keep the same kernel and inputs, omit `--replay-739 "$CASE"` and `--build-cache "$D/build-cache"`, keep `--offline` and add `--chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`. The package comes from USB and stays in RAM. Include its digest in the private profile.
 
 Verify the image and check the phone separately before the one-use request. Check the full capture after the paired return. The three previews never execute a power command. Power runs in resident rehearsal mode, so [the builder](build.py) leaves `UI_TRACE` off. Expect no `trace.bin` for this run. Check the menu previews, locked hold and shutdown sequence in the Power capture.
 
@@ -700,7 +711,7 @@ The preceding 32 accepted replays took 67 min 15 s. Including the 96 s failed ru
 
 On 20 December 2026 AppGL verified recovery from failed color and depth uploads to new textures and a failed depth upload to a reused pair. The original context and pixels survived. Texture, renderbuffer and framebuffer counts returned to zero. The ordinary ARM64 worker grew from 98,448 to 101,720 bytes and kept the same four dynamic dependencies. Both ARM32 clients were unchanged.
 
-Four consecutive Desktop runs recorded 160 screenshots, 180 readbacks and 7,760 flips. From keyboard window mapping, first paint took 198–211 ms and settling took 542–558 ms.
+Four consecutive Desktop runs recorded 160 screenshots, 180 readbacks and 7,760 flips. From keyboard window mapping, the three [fixed probes](mcompositor.md#timing-the-original-slide) first changed after 198–211 ms and settled after 542–558 ms.
 
 Motion matched all 181 Home pages and all 19 swaps each for Clock and Contacts. Home flip interval P95 was 18 ms. Frame age P95 rose from 24 to 29 ms, within the [34 ms limit](mcompositor.md#what-qualifies-as-a-pass). Compared with the first Rust stage, 25 of 44 captures matched pixel for pixel below the status bar. These included the Calculator launch, raise and Contacts restore at +273.091, −273.091 and +273.091 px. The other captures differed in live clock content, scroll indicators or sampled animation positions. The references and timing limits were unchanged.
 

@@ -425,6 +425,10 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                 web=(meta.get('hardware') or {}).get('wcn_web', False),
                 settings_check=(meta.get('hardware') or {}).get('wcn_settings_check', False))
     bridge = tree.resolve('bin/xbridge')
+    require((b'WM KS ' in bridge) == meta.get('keyboard_bands', False),
+            'wrong keyboard band observer')
+    require((b'WM key_onset=' in bridge) == meta.get('keyboard_slide', False),
+            'wrong keyboard first paint observer')
     require((b'WM ime_damage=' in bridge) == (release == linux739.RELEASE),
             'wrong input surface tracking')
     require((b'WM launch n=' in bridge) == (release == linux739.RELEASE),
@@ -953,6 +957,7 @@ def check_paired_return(meta, build, session, *, expected_ab=None):
         import pr13_layer
         transfer = pr13_layer.receipt(text, meta) // 1000
         duration += transfer
+    duration += retail_ui.boot_allowance(meta)
     minimum = duration
     if 'probe' in meta:
         import probes
@@ -1272,8 +1277,12 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     import pr13_layer
     pr13_layer.receipt(text, meta)
     import upstart
-    upstart_info = upstart.receipt(text, meta)
     require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'wrong panel run')
+    if meta['mode'] == 'ui-check':
+        # A stopped script may never request the module snapshot. Report
+        # the failed action before diagnosing the missing service receipts.
+        retail_ui.check_replay_progress(text)
+    upstart_info = upstart.receipt(text, meta)
     if meta['mode'] == 'ui-check':
         check_ui_report_space(report, limit)
     elif (meta.get('hardware') or {}).get('wcn739') == 'mobile' and not wcn739.mobile_live(
@@ -1338,9 +1347,6 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     result = dict(updates=updates, contacts=touches, swipes=swipes, kernel_errors=warnings)
     if meta['mode'] == 'ui-check':
         require(not touches, 'unexpected input during UI check')
-        # A stopped replay can leave a monitored action without its end marker.
-        # Report the original failure before validating the incomplete workload.
-        retail_ui.check_replay_progress(text)
     stream = performance.checked(meta, session, text)
     if stream:
         result['performance'] = stream.summary()
@@ -1355,6 +1361,17 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     if windows:
         result['performance']['workloads'] = windows
     filtered = meta.get('bilinear', False)
+    check_queue = release == linux739.RELEASE
+    events = [] if check_queue or 'module_trials' in meta or 'live_session' in meta else None
+    phone_trace = None
+    # Bind Phone's handoff to the same validated events as the queue and
+    # startup checks. Graphics recovery must validate after its swap count.
+    if (check_queue and meta.get('trace_version') == 2 and
+            not (upstart_info and upstart_info.get('graphics_recovery')) and
+            (meta.get('desktop_check') or probe_groups.checks_phone_window(meta.get('probe')))):
+        import replay_trace
+        result['ui_trace'] = replay_trace.check(session, text, version=2, retain=events)
+        phone_trace = events
     if retail_ui.mode(meta):
         require(text.splitlines().count('DISPLAY filter=bilinear8') == int(filtered),
                 'unexpected display filter report')
@@ -1368,25 +1385,33 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             terminal = 'meego_terminal' in meta
             if 'probe' in meta:
                 import probes
-                result['retail_ui'] = probes.check_session(session, text, meta)
+                result['retail_ui'] = probes.check_session(session, text, meta, phone_trace=phone_trace)
             elif meta.get('power_check'):
                 import power_replay
                 result['retail_ui'] = power_replay.check_session(session, text, game=game, terminal=terminal, bilinear=filtered)
             elif meta.get('motion_check'):
                 import motion_replay
                 require(motion is not None, 'missing verified Swipe reference')
-                result['retail_ui'] = motion_replay.check_session(session, text, motion, game=game, terminal=terminal,
-                                                                bilinear=filtered)
+                result['retail_ui'] = motion_replay.check_session(
+                    session, text, motion, game=game, terminal=terminal, bilinear=filtered,
+                    configured=upstart_info is not None)
             elif meta.get('apps_check'):
                 import apps_replay
-                result['retail_ui'] = apps_replay.check_session(session, text, game=game, terminal=terminal, bilinear=filtered)
+                result['retail_ui'] = apps_replay.check_session(
+                    session, text, game=game, terminal=terminal, bilinear=filtered,
+                    configured=upstart_info is not None)
             elif meta.get('desktop_check'):
                 import desktop_replay
-                result['retail_ui'] = desktop_replay.check_session(session, text, game=game, terminal=terminal, bilinear=filtered)
-                if release == linux739.RELEASE:
+                require(text.count('WM KS ') == (3 if meta.get('keyboard_bands') else 0),
+                        'wrong number of keyboard bands')
+                result['retail_ui'] = desktop_replay.check_session(
+                    session, text, game=game, terminal=terminal, bilinear=filtered,
+                    configured=upstart_info is not None, phone_trace=phone_trace, slide=meta.get('keyboard_slide', False))
+                if release == linux739.RELEASE and not meta.get('keyboard_slide'):
                     linux739.check_keyboard_clock(text)
             else:
-                result['retail_ui'] = retail_ui.check_session(session, text, bilinear=filtered)
+                result['retail_ui'] = retail_ui.check_session(
+                    session, text, bilinear=filtered, configured=upstart_info is not None)
         else:
             require('UI_TEST ' not in text and 'UI_CHECK ' not in text, 'unexpected UI replay')
             result['retail_ui'] = retail_ui.check_locks(text)
@@ -1437,14 +1462,15 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         result['hot_time'] = hot_time.check(meta, text)
     else:
         require('\nHOT ' not in text, 'unexpected RAM clock trial')
-    check_queue = release == linux739.RELEASE
-    events = [] if check_queue or 'module_trials' in meta or 'live_session' in meta else None
     if 'trace_version' in meta:
         import replay_trace
         restart = (result['retail_ui']['compositor'] if upstart_info and upstart_info.get('graphics_recovery')
                    else None)
-        result['ui_trace'] = replay_trace.check(session, text, version=meta['trace_version'], retain=events,
-                                                restart=restart)
+        if phone_trace is None:
+            result['ui_trace'] = replay_trace.check(session, text, version=meta['trace_version'], retain=events,
+                                                    restart=restart)
+        if retail_ui.configured_replay(meta):
+            upstart.check_replay_start(text, events)
         if meta.get('upstart') in ('policy', 'ohm', 'fifo', 'cell', 'hal', 'networks') and meta.get('probe') == 'history':
             upstart.check_phone_handoff(text, events)
         if meta.get('upstart') in ('fifo', 'cell', 'hal', 'networks') and meta.get('probe') == 'media':
@@ -1996,7 +2022,12 @@ def main(argv=None):
                 print('Offline hardware counters verified. Physical gestures, key presses and sound need separate checks.')
             else:
                 print('Hardware counters verified. Check audibility and Internet access separately.')
-        if args.probe:
+        if retail_ui.core_replay(meta):
+            if 'upstart' not in meta:
+                print('Historical launch only. No configured Upstart replay credit.')
+            else:
+                print('Configured Upstart replay after INIT_DONE.')
+        if args.probe and not retail_ui.configured_replay(meta):
             print('Diagnostic only:', args.probe, '(excluded from standard replay acceptance)')
         print('Checked driver startup and local rendering. Check physical visibility separately.')
         return result

@@ -25,12 +25,12 @@ doctor = script('doctor')
 
 
 class PublicRunnerTests(unittest.TestCase):
-    def test_only_the_three_media_skips_with_original_reasons_pass(self):
+    def test_only_the_six_media_skips_with_original_reasons_pass(self):
         def skip(name, reason):
             return SimpleNamespace(id=lambda: name), reason
 
         expected = [skip(*pair) for pair in host.MEDIA_SKIPS.elements()]
-        self.assertEqual(len(expected), 3)
+        self.assertEqual(len(expected), 6)
         result = unittest.TestResult()
         self.enterContext(patch('sys.stdout', new=io.StringIO()))
         self.enterContext(patch('sys.stderr', new=io.StringIO()))

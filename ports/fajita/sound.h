@@ -11,6 +11,9 @@ static struct audio_meter {
     volatile int volume, frames, drained, error, playing, active, starved, interrupted;
 #ifdef APPS_CHECK
     volatile int muted_frames;
+#ifdef PR13_UPSTART
+    volatile int silent_frames;
+#endif
 #endif
 } *meter;
 static pid_t pulse, sink, player;
@@ -114,11 +117,15 @@ static int pump_pcm(int fd) {
         /* Count only non-silent blocks received from the local PulseAudio
          * sink before attenuation. The normal speaker path stays muted. */
         if (!volume) {
-            for (int i = 0; i < SAMPLES; ++i)
-                if (buf[i]) {
-                    meter->muted_frames += FRAMES;
-                    break;
-                }
+            int i = 0;
+            while (i < SAMPLES && !buf[i])
+                ++i;
+            if (i < SAMPLES)
+                meter->muted_frames += FRAMES;
+#ifdef PR13_UPSTART
+            else if (ready) /* Exclude locally padded underruns. */
+                meter->silent_frames += FRAMES;
+#endif
         }
 #endif
         for (int i = 0; i < SAMPLES && volume; ++i)
@@ -294,6 +301,13 @@ static void audio_tick(long now, int card) {
     static int frames, drains;
 #ifdef APPS_CHECK
     static int reported;
+#ifdef PR13_UPSTART
+    static int silent;
+    if (meter && meter->silent_frames >= silent + 48000) {
+        silent = meter->silent_frames;
+        dprintf(1, "AUDIO silence=%d\n", silent);
+    }
+#endif
     if (meter && meter->muted_frames >= reported + 48000 && reported < 480000) {
         reported = meter->muted_frames;
         dprintf(1, "AUDIO muted=%d\n", reported);

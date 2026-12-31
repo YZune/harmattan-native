@@ -21,10 +21,11 @@ python3.14 -B scripts/check-host.py
 python3.14 -B scripts/check-public-tree.py
 ```
 
-Make sure `ld.lld` is on `PATH`. On macOS with Homebrew, install `lld` and add `$(brew --prefix lld)/bin` if needed. The [public runner](../scripts/check-host.py) clears `HARMATTAN_TEST_ROOTFS` and `HARMATTAN_DEBUGFS` for its process before discovering tests. It fails on any test error, failure or change in the names, reasons or number of these three expected skips.
+Make sure `ld.lld` is on `PATH`. On macOS with Homebrew, install `lld` and add `$(brew --prefix lld)/bin` if needed. The [public runner](../scripts/check-host.py) clears `HARMATTAN_TEST_ROOTFS` and `HARMATTAN_DEBUGFS` for its process before discovering tests. It fails on any test error, failure or change in the names, reasons or number of these six expected skips.
 
 - [Game](../ports/fajita/tests/test_angrybirds.py) — `test_real_ext4_selection_install_and_verify`.
 - [WLAN settings](../ports/fajita/tests/test_wcn_settings.py) — `test_real_ext4_selection` and `test_status_asset_matches_every_pixel`.
+- [Upstart](../ports/fajita/tests/test_upstart.py) — `test_retail_first_use_jobs`, `test_retail_wireless_group` and `test_retail_job_graph`.
 
 To run them privately, point `HARMATTAN_TEST_ROOTFS` to the verified [PR1.3 ext4](guest-inputs.md), set `HARMATTAN_DEBUGFS` to the trusted executable and put `llvm-readelf` on `PATH`. Check the input digest and run the suite directly. Keep these paths and inputs out of shared automation.
 

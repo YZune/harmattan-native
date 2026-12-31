@@ -104,6 +104,10 @@ python3.12 -B "$P/verify.py" "$D/retail-ui" --rootfs "$D/retail/retail-rootfs.ex
 
 Settings replay checks the rotated display, the loaded [original compositor](mcompositor.md) and active page flips. Use a separate `--motion-check` run for transitions and task editing.
 
+The Settings home page can open another control panel process during process inspection. Three separate process searches once missed the adapter record despite a complete 40-frame capture. The [observer](ui_check.h) now records the front window and its owner at the Settings screenshot. For that same process, [init](session.h) checks the booster and records the control panel, brightness applet and `libfajita-dcp.so` mappings. The [checker](retail_ui.py) rejects a missing mapping or a mismatch between the image, window and process. Wallpaper keeps its own window check.
+
+The [core replays](gles.md#grouped-739-diagnostics) use the same configured Upstart jobs as the ordinary offline desktop. Supply its verified protocol modules and set `"upstart": "networks"` in the private profile for both. The `isolated=1` marker describes the test input and private RAM data. Verify startup separately through `INIT_DONE` and check the first action on the guest clock. Old core captures are for offline review only.
+
 The [host X11 test](README.md) uses a private Xvfb and synthetic client windows. It checks lock input forwarding, keyboard shape changes and overlay handoff without taking over WM ownership.
 
 ```sh
@@ -115,7 +119,7 @@ For the on-device test, use a separate build and profile. The fixed replay captu
 Home can remain mapped behind the sysuid lock screen. At the `unlocked` capture, the [replay](ui_check.h) saves the frame and stops further input if the lock surface or a lock transition is still active. For older captures, the [verifier](retail_ui.py) also checks the recorded lock window and phase before reporting later menu or application failures.
 
 ```sh
-fajita_hardware_build --linux-739 "$D/k739/bundle" \
+fajita_hardware_build --offline --linux-739 "$D/k739/bundle" \
     --mcompositor "$D/mesa/install/usr" --ui-check --panel-usb "$PANEL_USB_ID" \
     --session-seconds 150 --out "$D/ui-check"
 python3.12 -B "$P/verify.py" "$D/ui-check" \

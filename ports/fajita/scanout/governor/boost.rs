@@ -165,11 +165,14 @@ fn min_deadline(best: &mut i64, candidate: i64, now_ms: i64) {
 
 fn target_level(now_ms: i64, input: &BoostInputs, apps_busy: bool, streaming: bool) -> i32 {
     let has_rel = input.has_release != 0 && now_ms >= input.last_release_ms;
-    if has_rel
-        && (now_ms < input.last_release_ms.saturating_add(BOOST_LAUNCH_MS)
-            || (now_ms < input.last_release_ms.saturating_add(BOOST_LAUNCH_CAP_MS) && apps_busy))
-    {
+    // A release also ends pans and dismissals. Keep the display and the
+    // foreground responsive immediately. Only observed work in the apps
+    // group warrants a floor for every prestarted and background client.
+    if has_rel && apps_busy && now_ms < input.last_release_ms.saturating_add(BOOST_LAUNCH_CAP_MS) {
         return BOOST_LAUNCH;
+    }
+    if has_rel && now_ms < input.last_release_ms.saturating_add(BOOST_LAUNCH_MS) {
+        return BOOST_INTERACT;
     }
     let recent = (has_rel && now_ms < input.last_release_ms.saturating_add(BOOST_FRAME_RECENT_MS))
         || (input.has_activation != 0
@@ -249,6 +252,11 @@ impl BoostState {
             self.apps_busy = 0;
             return;
         };
+        // A measurement spanning a new release includes unrelated work.
+        if self.last_busy_ms < input.last_release_ms {
+            self.busy_primed = 0;
+            self.apps_busy = 0;
+        }
         let elapsed_ms = now_ms - self.last_busy_ms;
         if self.busy_primed != 0 && elapsed_ms < BOOST_BUSY_INTERVAL_MS {
             return;
@@ -402,27 +410,17 @@ impl BoostState {
 
         let mut deadline = 0i64;
         let has_rel = input.has_release != 0 && now_ms >= input.last_release_ms;
-        if target == BOOST_LAUNCH {
-            if has_rel && now_ms < input.last_release_ms.saturating_add(BOOST_LAUNCH_MS) {
-                min_deadline(
-                    &mut deadline,
-                    input.last_release_ms.saturating_add(BOOST_LAUNCH_MS),
-                    now_ms,
-                );
-                min_deadline(
-                    &mut deadline,
-                    input
-                        .last_release_ms
-                        .saturating_add(BOOST_LAUNCH_MS - BOOST_BUSY_INTERVAL_MS),
-                    now_ms,
-                );
-            } else if has_rel && now_ms < input.last_release_ms.saturating_add(BOOST_LAUNCH_CAP_MS)
-            {
+        let release_end = input.last_release_ms.saturating_add(BOOST_LAUNCH_MS);
+        if target == BOOST_LAUNCH || (has_rel && now_ms < release_end) {
+            min_deadline(&mut deadline, release_end, now_ms);
+            if target == BOOST_LAUNCH {
                 min_deadline(
                     &mut deadline,
                     input.last_release_ms.saturating_add(BOOST_LAUNCH_CAP_MS),
                     now_ms,
                 );
+            }
+            if self.busy_primed != 0 {
                 min_deadline(
                     &mut deadline,
                     self.last_busy_ms.saturating_add(BOOST_BUSY_INTERVAL_MS),

@@ -109,3 +109,47 @@ int gst_element_set_state(void *element, int state) {
     }
     return real ? real(element, state) : -1;
 }
+
+#ifdef MUSIC_PCM_CHECK
+#include <pulse/stream.h>
+#include <stdbool.h>
+#include <sys/socket.h>
+#include "player_pcm.h"
+
+extern bool player_pcm_observe(struct player_meter *, unsigned, unsigned, unsigned,
+                               const void *, size_t);
+
+/* libgstpulse loads its dependencies locally. Resolve the same libpulse
+ * that owns the stream and forward every argument, including ownership. */
+int pa_stream_write(pa_stream *s, const void *data, size_t len, pa_free_cb_t release,
+                    int64_t offset, pa_seek_mode_t seek) {
+    static struct player_meter meter;
+    static unsigned char busy;
+    void *lib = dlopen("libpulse.so.0", RTLD_LAZY | RTLD_NOLOAD);
+    if (!lib)
+        return -1;
+    __typeof__(&pa_stream_write) original = dlsym(lib, "pa_stream_write");
+    __typeof__(&pa_stream_get_sample_spec) spec = dlsym(lib, "pa_stream_get_sample_spec");
+    __typeof__(&pa_stream_get_index) index = dlsym(lib, "pa_stream_get_index");
+    const pa_sample_spec *format = spec ? spec(s) : NULL;
+    int measuring = format && format->format == PA_SAMPLE_S16LE && index &&
+                    !__atomic_test_and_set(&busy, __ATOMIC_ACQUIRE);
+    struct player_meter next;
+    bool emit = false;
+    if (measuring) {
+        next = meter;
+        emit = player_pcm_observe(&next, index(s), format->rate, format->channels, data, len);
+    }
+    int rc = original ? original(s, data, len, release, offset, seek) : -1;
+    if (measuring) {
+        if (!rc) {
+            meter = next;
+            if (emit)
+                send(PLAYER_PCM_FD, &meter, sizeof meter, MSG_NOSIGNAL | MSG_DONTWAIT);
+        }
+        __atomic_clear(&busy, __ATOMIC_RELEASE);
+    }
+    dlclose(lib);
+    return rc;
+}
+#endif

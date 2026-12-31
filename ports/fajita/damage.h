@@ -15,6 +15,19 @@ enum { ASYNC_REDRAW_MS = 12 };
 static Window swap_listener;
 static Atom swap_message;
 static int overlay_pending;
+#ifdef FAJITA_LINUX_739
+static struct withdrawal {
+    unsigned long window;
+    long until_ms, copy_until_ms;
+    unsigned published;
+} withdrawal;
+_Static_assert(sizeof(struct withdrawal) == 32, "Rust withdrawal");
+void scanout_root_owner(struct withdrawal *, unsigned long window);
+void scanout_withdraw(struct withdrawal *, unsigned long window, long now);
+_Bool scanout_resume_root(struct withdrawal *, long now);
+void scanout_overlay_released(struct withdrawal *, long now);
+_Bool scanout_source_ready(struct withdrawal *, unsigned published, unsigned generation);
+#endif
 #ifdef SETTINGS_CHECK
 static const char *sheet;
 static unsigned sheet_serial;
@@ -27,16 +40,33 @@ static Bool overlay_marker(Display *display, XEvent *e, XPointer data) {
            e->xproperty.atom == swap_message;
 }
 
+static Bool root_handoff(Display *display, XEvent *e, XPointer data) {
+#ifdef FAJITA_LINUX_739
+    if (e->type == UnmapNotify)
+        return !e->xunmap.send_event && !e->xunmap.from_configure &&
+               e->xunmap.event == root && withdrawal.window && e->xunmap.window == withdrawal.window;
+#endif
+    return overlay_marker(display, e, data);
+}
+
+static int root_pending(void) {
+#ifdef FAJITA_LINUX_739
+    return overlay_pending || withdrawal.until_ms;
+#else
+    return overlay_pending;
+#endif
+}
+
 /* The root read and PropertyNotify use the same connection. A redirect
  * can start after need_frame() drained the queue, even during the read.
  * By the synchronous image reply every preceding marker is queued. Leave
  * it for need_frame(), including the wakeup for a completed handoff. */
 static int overlay_ready(void) {
     XEvent event;
-    if (overlay_pending)
+    if (root_pending())
         return 0;
     if (watch && XEventsQueued(watch, QueuedAlready) &&
-        XCheckIfEvent(watch, &event, overlay_marker, NULL)) {
+        XCheckIfEvent(watch, &event, root_handoff, NULL)) {
         XPutBackEvent(watch, &event);
         return 0;
     }
@@ -132,6 +162,12 @@ static int start_damage(void) {
     swap_listener = XCreateWindow(watch, root, 0, 0, 1, 1, 0, 0, InputOnly, CopyFromParent, 0, NULL);
     overlay_pending = 0;
     XSelectInput(watch, swap_listener, PropertyChangeMask);
+#ifdef FAJITA_LINUX_739
+    /* Order withdrawals with the root read, independently of d's
+     * foreground updates. Do not select SubstructureRedirectMask. */
+    withdrawal = (struct withdrawal){0};
+    XSelectInput(watch, root, SubstructureNotifyMask);
+#endif
     XSetSelectionOwner(watch, swap_message, swap_listener, CurrentTime);
     if (!swap_listener || XGetSelectionOwner(watch, swap_message) != swap_listener) {
         stop_damage();
@@ -179,7 +215,18 @@ static int need_frame(long now, int forced) {
             XEvent e;
             XNextEvent(watch, &e);
 #ifdef WITH_MCOMPOSITOR
+#ifdef FAJITA_LINUX_739
+            if (e.type == UnmapNotify && root_handoff(watch, &e, NULL)) {
+                scanout_withdraw(&withdrawal, e.xunmap.window, now);
+                continue;
+            }
+#endif
             if (overlay_marker(watch, &e, NULL)) {
+#ifdef FAJITA_LINUX_739
+                scanout_root_owner(&withdrawal, None);
+                if (overlay_pending && e.xproperty.state == PropertyDelete)
+                    scanout_overlay_released(&withdrawal, now);
+#endif
                 overlay_pending = e.xproperty.state == PropertyNewValue;
 #ifdef MOTION_CHECK
                 if (edge_probe.start) {
@@ -192,6 +239,9 @@ static int need_frame(long now, int forced) {
             }
             if (e.type == ClientMessage && e.xclient.window == swap_listener &&
                 e.xclient.message_type == swap_message && e.xclient.format == 32) {
+#ifdef FAJITA_LINUX_739
+                scanout_root_owner(&withdrawal, None);
+#endif
                 dirty = 1;
 #ifdef UI_TRACE
                 trace_event(TRACE_SWAP, e.xclient.data.l[2], e.xclient.data.l[0],
@@ -221,6 +271,9 @@ static int need_frame(long now, int forced) {
             if (event->damage == damage && event->drawable == root)
                 dirty = 1;
         }
+#if defined(FAJITA_LINUX_739) && defined(WITH_MCOMPOSITOR)
+        dirty |= scanout_resume_root(&withdrawal, now);
+#endif
         if (!forced && !dirty && now < resync) {
             ++idle_skips;
             return 0;

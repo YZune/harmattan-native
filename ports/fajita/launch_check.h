@@ -31,6 +31,15 @@ static void launch_check(void) {
             for (unsigned j = 0; j < sizeof events / sizeof *events; ++j)
                 if (gl_log_matches(line, events[j])) {
                     say("%s", line);
+#ifdef PR13_REPLAY_STANDBY
+                    /* Publish the real final standby dispatch to the input
+                     * script. Never issue a launch from the observer. */
+                    if (gl_log_matches(line, PR13_REPLAY_STANDBY)) {
+                        int ready = open("/run/ui-standby-ready", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0600);
+                        if (ready >= 0)
+                            close(ready);
+                    }
+#endif
                     ++count;
                     break;
                 }

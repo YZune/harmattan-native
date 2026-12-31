@@ -66,10 +66,6 @@ static void start_session_jobs(void) {
     /* The original miner owns the Files service on the session bus.
      * MyDocs is ready before discovery. Only Gallery and Office replays seed it. */
     miner = launch("/tmp/miner.log", (char *[]){"/usr/lib/tracker/tracker-miner-fs", NULL});
-#ifdef APPS_CHECK
-    music_index = launch("/tmp/music-index.log", (char *[]){"/usr/bin/tracker-sparql",
-                         "--update", "--file", "/etc/media.rq", NULL});
-#endif
     session_agent = launch("/tmp/session-agent.log", (char *[]){"/usr/bin/ohm-session-agent", NULL});
     contactsd = launch("/tmp/contactsd.log", (char *[]){"/usr/bin/contactsd", NULL});
     history = launch("/tmp/commhistoryd.log", (char *[]){"/usr/bin/commhistoryd", NULL});
@@ -77,6 +73,11 @@ static void start_session_jobs(void) {
     smartsearch = launch("/tmp/smartsearch.log", (char *[]){"/usr/bin/smartsearch", NULL});
     /* Offline member of group-nw-apps. Do not start the radio jobs. */
     feedengine = launch("/tmp/feedengine.log", (char *[]){"/usr/bin/feedengine", NULL});
+#endif
+    /* One-shot Apps fixture. The session's miner stays under its own supervisor. */
+#ifdef APPS_CHECK
+    music_index = launch("/tmp/music-index.log", (char *[]){"/usr/bin/tracker-sparql",
+                         "--update", "--file", "/etc/media.rq", NULL});
 #endif
 }
 

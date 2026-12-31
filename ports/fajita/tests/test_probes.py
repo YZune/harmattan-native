@@ -570,6 +570,12 @@ int main() {
                     self.assertIn(relative(part), [relative(combined[i:i+len(part)])
                                                    for i in range(len(combined)-len(part)+1)], case)
 
+    def test_phone_window_trace_covers_every_dialer_schedule(self):
+        schedules = {name for name, case in probes.CASES.items() if 'phone' in case[1].split()}
+        self.assertEqual(schedules, {'phone', 'history', 'communications', 'navigation_comms'})
+        self.assertEqual({name for name in probes.CASES if probe_groups.checks_phone_window(name)}, schedules)
+        self.assertFalse(probe_groups.checks_phone_window(None))
+
     def test_navigation_comms(self):
         name = 'navigation_comms'
         self.assertEqual(probe_groups.members(name), ('maps', 'drive', 'phone', 'mail'))

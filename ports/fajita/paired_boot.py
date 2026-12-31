@@ -255,6 +255,7 @@ class PairedPhone:
             require(host_mode == 'ui-check' and wire is not None, 'unpaired RAM clock trials')
             options['trials'] = hot_time.payload(build, meta)
         duration = 360 if service else 1800 if copying else extra['seconds'] if extra else 120
+        duration += retail_ui.boot_allowance(meta)
         if layer is not None:
             import pr13_layer
             options['layer'] = layer
@@ -605,6 +606,9 @@ def check_target(profile, meta, *, panel=False):
         require(panel and pr13_layer.check_mode(meta)['sha256'] == profile['pr13_sha256'],
                 'wrong paired PR1.3 layer')
     desktop = retail_ui.mode(meta)
+    # A direct --ui-check-once must not start an archived core image either.
+    if desktop and retail_ui.core_replay(meta):
+        upstart.check_mode(meta)
     require(('companion' in profile) == ('companion' in meta) and
             ('companion' not in meta or (desktop and panel and meta['mode'] == 'panel' and
              re.fullmatch('[0-9a-f]{64}', meta['companion']) and profile['companion'] == meta['companion'])),
@@ -755,9 +759,10 @@ def replay_arguments(meta, build, capture, rootfs, expected, *, compare=False):
             'expected an ordinary 7.3.9 offline RAM replay')
     require(compare == ('gles_reference' in meta) and (not compare or expected == 'appgl'),
             'worker comparisons require a separate --compare-gles AppGL run')
-    selectors = {k: meta[k] for k in ('desktop_check', 'motion_check', 'apps_check', 'probe', 'retina')
-                 if k in meta}
-    require(selectors == retail_ui.REPLAY_739.get(expected), 'different 7.3.9 replay or diagnostic')
+    require(expected in retail_ui.REPLAY_739 and retail_ui.replay_case(meta) == expected,
+            'different 7.3.9 replay or diagnostic')
+    if expected in retail_ui.CORE_REPLAYS:
+        upstart.check_mode(meta)
     probe = meta.get('probe')
     argv = [str(build), '--capture', str(capture), '--rootfs', str(rootfs),
             '--check-shader', '--require-hardware']
@@ -781,7 +786,7 @@ def replay_summary(case, result):
     probe = retail_ui.REPLAY_739[case].get('probe')
     require(returned['slots_unchanged'] and ui.get('diagnostic') == probe,
             'missing paired return or mismatched diagnostic')
-    kind = 'diagnostic only' if probe else 'replay'
+    kind = 'diagnostic only' if probe and case not in retail_ui.CORE_REPLAYS else 'replay'
     if probe == 'appgl' and 'trial_ms' in ui.get('appgl', {}):
         kind = 'development comparison only (current/reference/current ms ' + str(ui['appgl']['trial_ms']) + ')'
     members = probe_groups.GROUPS.get(probe)
@@ -789,6 +794,13 @@ def replay_summary(case, result):
             'missing or mismatched diagnostic members')
     if members:
         kind += ' (' + ', '.join(members) + ')'
+    if case in retail_ui.CORE_REPLAYS:
+        chain = ui.get('upstart', {})
+        require(chain.get('setup', {}).get('branch') == 'configured' and
+                chain.get('setup', {}).get('completed') is True and
+                chain.get('boot', {}).get('init_done') is True and
+                chain.get('replay_after') == 'INIT_DONE', 'missing configured Upstart replay evidence')
+        kind += ', configured Upstart through INIT_DONE'
     metrics = ''
     home = timing.get('motion', {}).get('home')
     queue = timing.get('queue', {}).get('home')

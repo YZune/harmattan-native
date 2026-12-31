@@ -4,6 +4,7 @@ import re
 import desktop
 from image import require, sha
 import launcher
+import replay_trace
 import terminal_app
 import retail_pixels as pixels
 import retail_ui as ui
@@ -72,6 +73,9 @@ SLIDERS = {
     'quiet': '0b51c6433644507edce7b2cb317048b83f5e6abe6a9025672f29a7ac65598a57',
     'muted': '5c2fb5279e25584ed6bd1110c3eaba60c61355b0ce08576f168109b308001fc2',
 }
+# Original sysuid shows "No Internet connection" with master only (MCE 1).
+# Isolated flight-mode sessions have a second line and a different icon.
+DISCONNECTED = 'ce5d914edd5de0a0cd3d7c1d555f5f4aed1d2364ee3539baaa82cf289dc5cdc6'
 CONNECTIONS = 'e8c1e66f4ef92c6f283f8e3f90245ea661fff7e60186daa6338f74bb0753239d'
 SCROLLED = 'a10f8106ed55a9b1f17716d6f1782a938de5fdc563d836410870b5608972a0dd'
 SHADED_HOME = 'a80095bc26b538ac56504facbad3b0c3829611eb5d090cf50c3bce72de73994c'
@@ -89,9 +93,10 @@ def check_scrolled(rgb, text, *, terminal):
     require(sha(ui.home_clean(rgb, scroll=64)[36*1440:]) == SCROLLED, 'wrong scrolled Home')
 
 
-def check_menu(label, rgb, *, game=True, terminal=False):
+def check_menu(label, rgb, *, game=True, terminal=False, configured=False):
     require(sha(rgb[36*1440:202*1440]) == SLIDERS[label], 'wrong profile or media slider '+label)
-    require(sha(rgb[202*1440:382*1440]) == CONNECTIONS, 'wrong offline connection or Bluetooth row')
+    rows = DISCONNECTED if configured else CONNECTIONS
+    require(sha(rgb[202*1440:382*1440]) == rows, 'wrong offline connection or Bluetooth row')
     if terminal:
         rgb = terminal_app.check_tile(rgb, shaded=True)
     expected = SHADED_HOME if game else LEGACY_SHADED_HOME
@@ -128,7 +133,7 @@ def check_region(label, rgb):
     require(sha(crop(rgb, *box)) == digest, 'wrong PR1.3 desktop content '+label)
 
 
-def check_render(label, rgb, *, game=True, terminal=False):
+def check_render(label, rgb, *, game=True, terminal=False, configured=False):
     require(len(rgb) == 480*854*3, 'wrong portrait size')
     if label == 'home' and terminal:
         rgb = terminal_app.check_tile(rgb)
@@ -148,7 +153,7 @@ def check_render(label, rgb, *, game=True, terminal=False):
     elif label in ('lock', 'locked_again'):
         ui.check_render('lock', rgb)
     elif label in MENU:
-        check_menu(label, rgb, game=game, terminal=terminal)
+        check_menu(label, rgb, game=game, terminal=terminal, configured=configured)
     elif label in ('tools', 'favorite'):
         check_region('next', rgb)
     elif label in ('switcher', 'after_switch'):
@@ -211,7 +216,7 @@ def check_relaunch(text, old):
             'missing Contacts close and prestarted window return')
 
 
-def check_phone(text, window, home):
+def check_phone(text, window, home, *, trace=None, desktop=False):
     """A new booster after a crash must not count as a successful return."""
     program = CLIENTS['Phone'][0]
     code = launcher.APPS.index(program) + 1
@@ -229,9 +234,20 @@ def check_phone(text, window, home):
     events = re.findall(r'^(FRONT .*|WM down=.*|WM leave=call-history .*)$', after, re.M)
     back, phone = f'FRONT home id={home}', f'FRONT call-history id={window}'
     leave = f'WM leave=call-history id={window} mapped='
+    closed = leave+'0'
+    if trace is not None:
+        xid = int(window, 16)
+        close, hidden = replay_trace.phone_handoff(trace, xid, desktop=desktop, home=int(home, 16))
+        # The tree scan can see Home before Xorg reports the unmap. Only
+        # a later event on this window, before the next request, proves it.
+        if events[5:6] == [leave+'1']:
+            fronts = [e for e in trace if e['kind'] == 'front' and close['seq'] < e['seq'] < hidden['seq']]
+            require(len(fronts) == 1 and fronts[0]['previous'] == xid and fronts[0]['window'] == int(home, 16)
+                    and close['us'] < fronts[0]['us'] < hidden['us'], 'missing delayed Phone unmap')
+            closed = leave+'1'
     require(messaging and re.findall(r'^FRONT call-history .*$', before, re.M) == [phone] and
             events == [back, leave+'1', phone, f'WM down={window} dy=690',
-                       back, leave+'0', phone, back, leave+'1'],
+                       back, closed, phone, back, leave+'1'],
             'wrong Phone minimize, close or reopen sequence')
 
 
@@ -262,6 +278,7 @@ KEY_COMPOSITE_MAX_LAG = 50
 KEY_SKIP_DISPLAY_LAG = 50
 KEY_DISPLAY_CATCHUP = 50
 KEY_DISPLAY_SAMPLE_TICK = 17
+KEY_BAND_RADIUS = 16
 BOOK_SETTLE_MIN = 1500
 BOOK_SETTLE_MAX = 2300
 DISPLAY_FINAL_MIN = 1200
@@ -356,7 +373,111 @@ def _keyboard_report(text):
     return records.sub(expand, text)
 
 
-def check_keyboard_sources(text):
+def _keyboard_bands(text, keys, books, displays, settle_ms):
+    """Bind each strip to the last display change before the settled source."""
+    lines = re.findall(r'^WM KS\b.*$', text, re.M)
+    if not lines:
+        return None
+    earlier = [i for i, (ms, _) in enumerate(displays) if ms < settle_ms]
+    require(earlier and len(lines) == 3, 'missing keyboard band')
+    index = earlier[-1]
+    stamp, rgb = displays[index]
+    require(keys[0][0] <= stamp and books[0][0] <= stamp, 'keyboard band precedes its sources')
+    key_ms, source = max(row for row in keys if row[0] <= stamp)
+    _, background = max(row for row in books if row[0] <= stamp)
+    bands = []
+    digits = (2*KEY_BAND_RADIUS+1)*20  # ARGB, RGB, RGB
+    for column, line in enumerate(lines):
+        match = re.fullmatch(rf'WM KS {index} {stamp} {column} ([0-9a-f]{{{digits}}})', line)
+        require(match, 'invalid keyboard band index, time or size')
+        raw = bytes.fromhex(match[1])
+        values = [(tuple(raw[i:i+4]), tuple(raw[i+4:i+7]), tuple(raw[i+7:i+10]))
+                  for i in range(0, len(raw), 10)]
+        require(values[KEY_BAND_RADIUS] == (source[column], background[column], rgb[column]),
+                'keyboard band disagrees with fixed pixel')
+        bands.append(values)
+    return index, stamp-key_ms, key_ms == keys[-2][0], bands
+
+
+def _early_band(observation):
+    """Locate the original early edge from the moving shadow, without looking at RGB."""
+    index, lag, last_paint, bands = observation
+    require(last_paint and lag <= KEY_COMPOSITE_MAX_LAG, 'late keyboard band')
+    fixed, book, page = zip(*(band[KEY_BAND_RADIUS] for band in bands))
+    require(book == BOOK_OLD and _composite_key(fixed, book) == page,
+            'keyboard band lacks a simultaneous fixed composite')
+    # At rest the 13 px shadow begins at 523, with three clear rows.
+    # At a 12 px displacement its first nonzero row is 538. Use the
+    # third column (y=520..552) to locate it, two rows below that probe.
+    first = next((i for i, (key, _, _) in enumerate(bands[2]) if key[0]), None)
+    require(first is not None and first >= 6, 'missing keyboard shadow origin')
+    offset = first-2
+    require(offset != KEY_BAND_RADIUS, 'no keyboard displacement')
+    # The shadow is uniform across x. Reconstruct the eight black
+    # rows and the transition into the opaque border with one common
+    # Qt raster weight. The first strip starts 553-536 = 17 rows later.
+    # Check both X columns wherever they overlap.
+    ramp = [(a, 0, 0, 0) for a in pixels.EDIT_ALPHA[3:]] + [(255, 64, 64, 65)]
+    def matches(weight):
+        for i, (a, b) in enumerate(zip(ramp, ramp[1:])):
+            key = tuple((lo*(16-weight)+hi*weight)//16 for lo, hi in zip(a, b))
+            y = first+i
+            if y < len(bands[2]) and bands[2][y][0] != key:
+                return False
+            if y >= 17 and bands[0][y-17][0] != key:
+                return False
+        return True
+
+    require(any(matches(w) for w in range(16)), 'wrong sliding keyboard shadow')
+    # Require four adjacent pixels of the dark edge and the key face.
+    # No search over rows, earlier backgrounds or later display samples.
+    for j in range(offset-3, offset+1):
+        source, background, display = zip(*(band[j] for band in bands))
+        require(source == ((250, 0, 0, 0), (255, 28, 28, 28), (0, 0, 0, 0)),
+                'wrong translated Maliit edge')
+        require(background[:2] == BOOK_OLD[:2] and display[:2] == ((3, 3, 3), (28, 28, 28)) and
+                _composite_key(source, background) == display,
+                'wrong translated keyboard composite')
+    require(bands[2][offset][1] == BOOK_OLD[2], 'wrong translated Contacts background')
+    return index
+
+
+def _keyboard_slide(text, frames, paint_ms, settle_ms):
+    """Correlate the original forward finished() with the same two X reads.
+
+    The leading shadow is already painted when the three higher samples
+    still read transparent. Those samples can also stop changing while the
+    animation is moving through the last fraction of a pixel.
+    """
+    import linux739
+    clocks = linux739.check_keyboard_clock(text)
+    shadow = re.findall(r'^WM key_onset=1 origin=([1-9]\d*) argb=([0-9a-f]{104})$', text, re.M)
+    require(len(shadow) == text.count('WM key_onset') == 1 and
+            re.search(r'^WM key_clock=1 .*\nWM key_onset=1 .*\nWM key_frame=1 ', text, re.M) and
+            frames[1][1] == KEY_TRANSPARENT and frames[2][0] == paint_ms,
+            'missing simultaneous Maliit shadow and transparent probes')
+    origin, argb = shadow[0]
+    expected = ''.join(f'{a:02x}000000' for a in pixels.EDIT_ALPHA) + 'ff404041'
+    require(argb == expected, 'wrong bottom edge at first Maliit paint')
+    signal = re.findall(r'^IME_SLIDE ([1-9]\d*) ([1-9]\d*) 350 350 1 0$', text, re.M)
+    require(len(signal) == text.count('IME_SLIDE') == 1, 'missing original Maliit animation completion')
+    start, finish = (int(v) - int(origin)*1000 for v in signal[0])
+    mapped, first, fixed, stable = (clocks[i][0] for i in (0, 1, 2, -1))
+    require(stable//1000 == settle_ms and abs(mapped-start) <= KEY_SOURCE_TRANSITION_MAX*1000 and
+            start <= first < fixed < finish and
+            (350-KEY_DISPLAY_SAMPLE_TICK)*1000 <= finish-start <= KEY_SLIDE_MAX*1000,
+            'invalid Maliit animation clock')
+    # Apply both original budgets to the independent events. Keep the
+    # fixed probes and their pixel/composite checks at their original times.
+    for end in (stable, finish):
+        require(KEY_SETTLE_MIN_LATENCY*1000 <= end-mapped <= KEY_SETTLE_MAX_LATENCY*1000 and
+                KEY_SLIDE_MIN*1000 <= end-first <= KEY_SLIDE_MAX*1000,
+                'unexpected Maliit keyboard slide duration')
+    return dict(animation_us=finish-start, first_paint_us=first-mapped,
+                probes_us=fixed-mapped, settled_us=stable-mapped, finished_us=finish-mapped)
+
+
+def check_keyboard_sources(text, *, slide=False):
     """Check the original Maliit and Contacts source windows independently,
     with fixed early samples plus the original slide-animation lifecycle."""
     text = _keyboard_report(text)
@@ -400,8 +521,14 @@ def check_keyboard_sources(text):
     require(any(paint_ms < ms < settle_ms and keys not in
                 (KEY_TRANSPARENT, KEY_BLACK, KEY_SETTLED) for ms, keys in key_frames),
             'missing Maliit slide animation intermediate frame')
-    require(KEY_SLIDE_MIN <= settle_ms - paint_ms <= KEY_SLIDE_MAX,
-            'unexpected Maliit keyboard slide duration')
+    timing = None
+    if slide:
+        timing = _keyboard_slide(text, key_frames, paint_ms, settle_ms)
+    else:
+        require('WM key_onset' not in text and 'IME_SLIDE' not in text,
+                'unbound Maliit slide evidence')
+        require(KEY_SLIDE_MIN <= settle_ms - paint_ms <= KEY_SLIDE_MAX,
+                'unexpected Maliit keyboard slide duration')
     transparent_seen = False
     for ms, keys in key_frames:
         if ms < paint_ms:
@@ -721,6 +848,9 @@ def check_keyboard_sources(text):
                     if value == DISPLAY_FINAL]
     early_states = [i for i, (ms, _) in enumerate(display_frames)
                     if early_state(ms, _display_rgb(display_frames[i][1]))]
+    bands = _keyboard_bands(text, key_states, book_states, display_states, settle_ms)
+    if not early_states and bands:
+        early_states.append(_early_band(bands))
     require(early_states and mid_states and final_states,
             'missing original composited keyboard state')
     early_index, mid_index, final_index = early_states[0], mid_states[0], final_states[0]
@@ -884,12 +1014,19 @@ def check_keyboard_sources(text):
             'composited keyboard sample order regressed')
     require(samples[1][0] >= settle_ms and samples[-1][0] >= book_settle_ms,
             'completion events after fixed samples')
+    return timing
 
-def check_session(session, text, *, game=True, terminal=False, bilinear=False):
+
+def check_session(session, text, *, game=True, terminal=False, bilinear=False, configured=False, phone_trace=None,
+                  slide=False):
     pixels.check_shadow_sources(text, (('form', 523), ('name', 523)))
-    check_keyboard_sources(text)
+    timing = check_keyboard_sources(text, slide=slide)
     locks = check_desktop(text)
-    clients = ui.client_owners(text, CLIENTS)
+    roles = CLIENTS
+    if slide:
+        roles = roles | {'KeyboardSlide': ('usr/bin/meego-im-uiserver', 'libfajita-slide-check.so')}
+        locks['keyboard_slide'] = timing
+    clients = ui.client_owners(text, roles)
     images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
                               swipes=10, cancelled=0)
     require(re.findall(r'^MAIN_VOLUME (.*)$', text, re.M) == ['read=1', 'set=3', 'set=1'],
@@ -897,13 +1034,13 @@ def check_session(session, text, *, game=True, terminal=False, bilinear=False):
     home_shots = ('home', 'unlocked', 'closed', 'contact_home',
                   'gallery_home', 'guide_home', 'after_pan', 'again')
     windows, bodies, home = {}, {}, None
-    clocks = ui.clock_checks(text, images, 'again')
+    clocks = ui.clock_checks(text, images, 'again', configured_case='desktop' if configured else None)
     for label, window, _, rgb in ui.verified_frames(session, images, clocks=clocks, bilinear=bilinear):
         role = ROLES[label]
         if label == 'contact_reopened':
             check_relaunch(text, windows['contacts'])
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
-        check_render(label, rgb, game=game, terminal=terminal)
+        check_render(label, rgb, game=game, terminal=terminal, configured=configured)
         if label == 'unlocked':
             home = rgb
         elif label in RINGER:
@@ -911,7 +1048,7 @@ def check_session(session, text, *, game=True, terminal=False, bilinear=False):
         bodies[label] = ui.body_digest(label, rgb, text, home_shots)
     require(len(set(windows.values())) == 6 and all(bodies[k] == bodies['home'] for k in home_shots),
             'failed to restore Home')
-    check_phone(text, windows['call-history'], windows['home'])
+    check_phone(text, windows['call-history'], windows['home'], trace=phone_trace, desktop=True)
     require(bodies['saved'] == bodies['contact_resume'] == bodies['contact_reopened'] == bodies['switch_to_contacts']
             and bodies['article'] != bodies['scrolled'], 'lost contact or failed to scroll article')
     return dict(**locks, clients=clients, frames=len(images), volume=[1, 3, 1], ringer_keys=True,

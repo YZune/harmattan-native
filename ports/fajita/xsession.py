@@ -12,6 +12,7 @@ LATE = {p: dict(size=v['size'], sha256=v['sha256']) for p, v in PINS.items()
         if p.startswith(('usr/bin/', 'usr/lib/'))}
 ADAPTER = 'usr/lib/libfajita-contactsd.so'
 CHECK = 'bin/session-check'
+SLIDE = 'usr/lib/libfajita-slide-check.so'
 HISTORY_CHECK = 'bin/history-check'
 FEEDS_CHECK = 'bin/feeds-check'
 FEED_UTILITY = 'usr/bin/feed-utility'
@@ -158,6 +159,15 @@ def verify(tree, meta, late):
                                        b'TrackerWriteAccess', b'/home/user/.cache')) and
             not any(k in adapter for k in (b'creds_confine2', b'creds_getpeer', b'metadata-users')),
             'missing session jobs or wrong Tracker owner mapping')
+    slide = meta.get('keyboard_slide', False)
+    require(SLIDE not in late and (SLIDE in tree.rows) == (('/'+SLIDE).encode() in init) ==
+            (b'IME_SLIDE ' in init) == slide, 'wrong keyboard animation observer')
+    if slide:
+        observer = tree.resolve(SLIDE)
+        require(all(k in observer for k in (b'QAbstractAnimation5start', b'finished()', b'IME_SLIDE ',
+                                            b'clock_gettime', b'QMetaObject7connect')) and
+                not any(k in observer for k in (b'setCurrentTime', b'setDuration', b'setEasingCurve', b'setDirection')),
+                'invalid Qt slide observer')
     require(CHECK not in late and (CHECK in tree.rows) == (('/'+CHECK).encode() in init) == replay,
             'session data probe outside desktop replay or missing')
     if replay:

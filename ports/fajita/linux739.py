@@ -29,11 +29,11 @@ ALLOWED_META = frozenset((
     'feedback', 'retina', 'bilinear', 'probe', 'gles_reference', 'appgl_pixels', 'appgl_images',
     'appgl_uniforms', 'appgl_bindings', 'appgl_protocol', 'appgl_ownership',
     'desktop_check', 'apps_check', 'motion_check', 'power_check', 'performance', 'threads',
-    'angry_birds', 'meego_terminal', 'workload', 'crash_review_utc', 'kernel_release', 'kernel_source',
+    'keyboard_bands', 'keyboard_slide', 'angry_birds', 'meego_terminal', 'workload', 'crash_review_utc', 'kernel_release', 'kernel_source',
 ))
 DESKTOP_ONLY = frozenset((
     'desktop_check', 'apps_check', 'motion_check', 'power_check', 'performance', 'threads',
-    'workload', 'trace_version', 'probe', 'retina', 'bilinear', 'feedback', 'feedback_test', 'companion',
+    'keyboard_bands', 'keyboard_slide', 'workload', 'trace_version', 'probe', 'retina', 'bilinear', 'feedback', 'feedback_test', 'companion',
     'angry_birds', 'meego_terminal', 'companion_touch', 'companion_id', 'mydocs', 'system_files', 'page_flip', 'scanout_targets',
     'card_cache', 'card_filter', 'card_worker', 'screen_dma', 'gles_reference', 'appgl_pixels',
     'appgl_images', 'appgl_uniforms', 'appgl_bindings', 'appgl_protocol', 'appgl_ownership',
@@ -49,7 +49,7 @@ FORBIDDEN_META = frozenset((
 ))
 REPLAY_META = frozenset((
     'desktop_check', 'apps_check', 'motion_check', 'power_check', 'retina', 'trace_version',
-    'probe', 'performance', 'threads', 'workload', 'feedback_test',
+    'keyboard_bands', 'keyboard_slide', 'probe', 'performance', 'threads', 'workload', 'feedback_test',
 ))
 NON_DESKTOP_OPTIONS = frozenset((
     'ui_check', 'probe', 'desktop_check', 'apps_check', 'motion_check', 'power_check',
@@ -350,6 +350,13 @@ def check_mode(meta, pins):
         return
     require('hot_time' not in meta, HOT_TIME_HINT)
     require(set(meta) <= ALLOWED_META, 'unexpected 7.3.9 manifest fields')
+    require('keyboard_bands' not in meta or
+            (meta['keyboard_bands'] is True and meta.get('desktop_check') is True),
+            'keyboard bands require Desktop')
+    if 'keyboard_slide' in meta:
+        import retail_ui
+        require(meta['keyboard_slide'] is True and meta.get('keyboard_bands') is True and
+                retail_ui.configured_replay(meta), 'keyboard slide requires configured Desktop')
     require('pr13_setup' not in meta or 'upstart' in meta, 'first use without Upstart')
     if 'upstart' in meta:
         import upstart
@@ -661,7 +668,8 @@ def check_keyboard_clock(text):
     import desktop_replay as desktop
     clocks = re.findall(r'^WM key_clock=(.*)$', text, re.M)
     frames = re.findall(r'^WM key_frame=(\d+) ms=(\d+) keys=', text, re.M)
-    require(len(clocks) == len(frames) > 0, 'missing keyboard observation clock')
+    require(len(clocks) == text.count('WM key_clock=') == len(frames) > 0, 'missing keyboard observation clock')
+    observed = []
     reads = re.findall(r'^WM key_reads=(\d+) longest_us=(\d+) scenes=(\d+) waits=(\d+)$', text, re.M)
     require(len(reads) == text.count('WM key_reads=') == 1, 'missing keyboard observation count')
     count, gap, scenes, waits = map(int, reads[0])
@@ -670,6 +678,7 @@ def check_keyboard_clock(text):
         fields = re.fullmatch(r'(\d+) loop=(\d+) begin_us=(\d+) end_us=(\d+)', row)
         require(fields, 'invalid keyboard observation clock')
         seq, loop, begin, end = map(int, fields.groups())
+        observed.append((begin, end))
         require(index == seq == int(frame) and loop*1000 <= begin <= end and
                 last <= begin and begin//1000 == int(sample), 'wrong keyboard observation time')
         if index == 0:
@@ -683,6 +692,7 @@ def check_keyboard_clock(text):
         stamps = re.findall(rf'^WM key_{event} ms=(\d+) keys=', text, re.M)
         require(len(stamps) == 1 and 0 <= int(stamps[0])-origin <= limit,
                 'keyboard observation outside original latency budget')
+    return observed
 
 
 def check_ime_damage(text, *, desktop):

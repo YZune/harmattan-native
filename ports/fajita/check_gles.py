@@ -117,7 +117,7 @@ def replay(captures):
         return result.stdout.strip()
 
 
-STAGES = ('quick', 'graphics', 'full')
+STAGES = ('quick', 'graphics', 'core', 'full')
 
 
 def replay_cases(through='full'):
@@ -128,6 +128,9 @@ def replay_cases(through='full'):
     priority = ('appgl', 'motion', 'raster', 'retina')
     if through in ('quick', 'graphics'):
         return priority[:2] if through == 'quick' else priority
+    if through == 'core':
+        from retail_ui import CORE_REPLAYS
+        return tuple(case for case in replay_cases() if case in CORE_REPLAYS)
     if through != 'full':
         raise ValueError('unknown replay stage')
     covered = set(priority)
@@ -152,8 +155,11 @@ def replay_plan(through):
     import probe_groups
     from itertools import groupby
 
+    from retail_ui import CORE_REPLAYS
     cases = replay_cases(through)
     print(f'Linux 7.3.9 RAM checklist ({len(cases)} boots). No device access.')
+    core = list(dict.fromkeys(c for c in cases if c in CORE_REPLAYS))
+    print('Offline configured Upstart through INIT_DONE: '+', '.join(core)+'. Other cases are isolated diagnostics.')
     plan = ((case, len(list(group))) for case, group in groupby(cases))
     for name, runs in plan:
         members = probe_groups.GROUPS.get(name)

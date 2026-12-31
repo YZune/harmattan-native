@@ -140,6 +140,14 @@ class Pairing(unittest.TestCase):
                 fields = {'settings': {}, 'appgl': dict(probe='appgl'), 'raster': dict(probe='raster'),
                           **{k: dict(probe=k) for k in pb.probe_groups.GROUPS},
                           'retina': dict(probe='raster', retina=True)}.get(case, {case+'_check': True})
+                if case in ('motion', 'desktop', 'apps', 'interaction', 'settings'):
+                    with self.assertRaisesRegex(ValueError, 'configured core'):
+                        check(meta | fields, case)
+                    fields.update(upstart='networks', pr13_setup='configured', trace_version=2, feedback=True)
+                    for bad in (dict(upstart='hal'), dict(pr13_setup='fresh'), dict(feedback=False),
+                                dict(hardware=meta['hardware'] | dict(wcn739='daily'))):
+                        with self.assertRaises(ValueError):
+                            check(meta | fields | bad, case)
                 argv = check(meta | fields, case)
                 self.assertIn('--require-hardware', argv)
                 self.assertIn('--check-shader', argv)
@@ -157,7 +165,8 @@ class Pairing(unittest.TestCase):
                     check(meta | change, 'settings')
             (build/'motion-review').mkdir()
             with self.assertRaisesRegex(ValueError, 'fresh'):
-                check(meta | dict(motion_check=True), 'motion')
+                check(meta | dict(motion_check=True, upstart='networks', pr13_setup='configured',
+                                  trace_version=2, feedback=True), 'motion')
 
     def test_comparison_requires_explicit_pairing_and_capture_flags(self):
         meta, _ = self.ram_replay()
@@ -171,8 +180,15 @@ class Pairing(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'compare-gles'):
                 pb.replay_arguments(m, *paths, case, compare=compare)
 
+    def test_old_core_image_is_read_only_even_outside_the_batch(self):
+        meta, profile = self.ram_replay()
+        for extra in ({}, dict(motion_check=True), dict(probe='interaction')):
+            with self.assertRaisesRegex(ValueError, 'configured core replay'):
+                pb.check_target(profile, meta | extra, panel=True)
+
     def test_complete_capture_accelerates_only_return_polling(self):
         meta, profile = self.ram_replay()
+        meta['probe'] = 'appgl'
         for interrupted in (False, True):
             phone = pb.PairedPhone(profile, Path(sys.executable))
             error = ValueError('missing') if interrupted else None
@@ -193,6 +209,11 @@ class Pairing(unittest.TestCase):
                 capture.assert_called_once()
                 cmd.assert_called_once()
 
+    @staticmethod
+    def configured():
+        return dict(setup=dict(branch='configured', completed=True), boot=dict(init_done=True),
+                    replay_after='INIT_DONE')
+
     def test_replay_summary_separates_probe_and_standard_results(self):
         result = dict(retail_ui=dict(frames=6, compositor=dict(renderer='FD630'), diagnostic='appgl'),
                       hardware=dict(presentation=dict(scanout=dict(readbacks=10, flips=785))),
@@ -205,13 +226,22 @@ class Pairing(unittest.TestCase):
         for case, group in pb.probe_groups.GROUPS.items():
             members = list(group)
             grouped = result['retail_ui'] | dict(diagnostic=case, members=members)
-            self.assertIn('diagnostic only (' + ', '.join(members) + ')',
+            if case == 'interaction':
+                grouped['upstart'] = self.configured()
+            kind = 'replay' if case == 'interaction' else 'diagnostic only'
+            self.assertIn(kind+' (' + ', '.join(members) + ')',
                           pb.replay_summary(case, result | dict(retail_ui=grouped)))
             for bad in (None, members[:-1], members[::-1], members + members[:1]):
                 with self.assertRaisesRegex(ValueError, 'members'):
                     pb.replay_summary(case, result | dict(retail_ui=grouped | dict(members=bad)))
         del result['retail_ui']['diagnostic']
-        self.assertIn('desktop replay', pb.replay_summary('desktop', result))
+        for chain in ({}, self.configured() | dict(boot=dict(init_done=False)),
+                      self.configured() | dict(replay_after='BASE_BOOT_DONE')):
+            result['retail_ui']['upstart'] = chain
+            with self.assertRaisesRegex(ValueError, 'configured Upstart'):
+                pb.replay_summary('desktop', result)
+        result['retail_ui']['upstart'] = self.configured()
+        self.assertIn('desktop replay, configured Upstart through INIT_DONE', pb.replay_summary('desktop', result))
         result['paired_return']['slots_unchanged'] = False
         with self.assertRaises(ValueError):
             pb.replay_summary('desktop', result)
@@ -232,6 +262,7 @@ class Pairing(unittest.TestCase):
         self.assertIn('Settings scroll 55.00 fps', normal)
         self.assertNotIn('at 2x', normal)
         del ui['diagnostic'], ui['raster']
+        ui['upstart'] = self.configured()
         motion = pb.replay_summary('motion', result)
         self.assertIn('age 34 ms', motion)
         self.assertNotIn('Settings scroll', motion)
@@ -458,6 +489,7 @@ class Pairing(unittest.TestCase):
 
     def test_disposable_path_stops_before_receipt_or_device_access(self):
         meta, profile = self.ram_replay()
+        meta['probe'] = 'appgl'
         phone = pb.PairedPhone(profile, Path(sys.executable))
         with evidence_directory() as tmp, patch.object(phone, '_command') as command:
             base = Path(tmp)
@@ -477,6 +509,7 @@ class Pairing(unittest.TestCase):
 
     def test_low_space_does_not_consume_a_one_use_replay(self):
         meta, profile = self.ram_replay()
+        meta['probe'] = 'appgl'
         phone = pb.PairedPhone(profile, Path(sys.executable))
         with evidence_directory() as tmp, patch.object(phone, '_command') as command, \
                 patch('shutil.disk_usage') as disk:

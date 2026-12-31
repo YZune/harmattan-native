@@ -122,6 +122,17 @@ class RetailUI(unittest.TestCase):
         self.assertEqual(launcher.check_runtime(workers, setup)['launches'],
                          ['usr/bin/conndlgs', 'usr/bin/applifed.x'])
         self.assertRaises(ValueError, launcher.check_runtime, workers, replay)
+        motion = dict(replay, motion_check=True, pr13_setup='configured', upstart='networks')
+        launches = workers
+        for pid, code in enumerate((10, 19, 6, 4, 13, 1, 3), 50):
+            launches += f'BOOST invoker={pid+200} pid={pid}\nBOOST app={code} pid={pid}\n'
+        launches += ('BOOST owner=1 pid=52\nBOOST tracker=1 pid=52\nBOOST tracker=2 pid=52\n'
+                     'BOOSTED MotionContacts /usr/bin/contacts pid=52\n')
+        self.assertEqual(launcher.check_runtime(launches, motion)['requests'], 9)
+        for invalid in (launches.replace('app=19', 'app=1'), launches.replace('contacts pid=52', 'contacts pid=56'),
+                        launches+'BOOST invoker=270 pid=70\nBOOST app=6 pid=70\n'):
+            with self.assertRaises(ValueError):
+                launcher.check_runtime(invalid, motion)
         for part, wrong in (('invoker=245', 'invoker=249'), ('pid=44 uid', 'pid=43 uid'),
                             ('246 0', '246 1'), ('app=36', 'app=35')):
             with self.assertRaises(ValueError):
@@ -287,11 +298,14 @@ class RetailUI(unittest.TestCase):
                 ui.mode(self.meta | delta)
 
     def test_paired_ui_check_needs_separate_one_use_consent(self):
+        self.meta.update(upstart='networks', pr13_setup='configured', feedback=True, trace_version=2)
+        self.profile['upstart'] = 'networks'
         paired_boot.check_target(self.profile, self.meta, panel=True)
         for value in (True, None, 0):
             with self.subTest(recommit=value), self.assertRaisesRegex(ValueError, 'wake sequence'):
                 paired_boot.check_target(self.profile, self.meta | dict(display_recommit=value), panel=True)
         main = self.meta | dict(mode='panel')
+        del main['trace_version']
         standard = self.profile.copy()
         del standard['ui_check']
         paired_boot.check_target(standard, main, panel=True)
@@ -440,6 +454,23 @@ class RetailUI(unittest.TestCase):
                       record.replace('7232', '7450'), record.replace('7120', '7099')):
             with self.assertRaises(ValueError):
                 ui.clock_checks(wrong, shots, 'again')
+
+    def test_clock_excludes_only_observed_upstart_wait(self):
+        shots = [('home',), ('lock',), ('again',)]
+        record = ('CLOCK source=host sample=1704067100 realtime=1704067100\n'
+                  'PANEL_REPORT phase=boot uptime=9829\nPANEL_REPORT phase=home uptime=49969\n'
+                  'WM clock=home image=0 utc=1704067161\n'
+                  'WM clock=again image=2 utc=1704067272\n'
+                  'SETUP INIT_DONE=65.37 INIT_DONE\n')
+        self.assertEqual(ui.clock_checks(record, shots, 'again', configured_case='desktop'),
+                         dict(home=1704067161, again=1704067272))
+        with self.assertRaises(ValueError):
+            ui.clock_checks(record, shots, 'again')
+        for change in (('INIT_DONE=', 'missing='), ('phase=home', 'phase=end'),
+                       ('65.37', '80.00'), ('65.37', '50.20'), ('7161', '7154'),
+                       ('7161', '7176'), ('7272', '7250'), ('7272', '7312')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                ui.clock_checks(record.replace(*change), shots, 'again', configured_case='desktop')
 
     def test_status_clock_reads_proportional_glyphs_and_rollover(self):
         chars = '0123456789:'
@@ -685,13 +716,20 @@ class RetailUI(unittest.TestCase):
                  'WM applet=twelve window=fed pid=30\n'
                  'UI_TEST image=17 label=twelve front=duicontrolpanel.launch window=fed lock=0 phase=0 hash=f\n'
                  '[OK] GConf twelve format rc=0\n12\n')
-        report = lock + volume + policy + peer + control + light + adapter + battery + page + clock + about
+        home = ('WM applet=settings window=aaa pid=27\n'
+                'UI_TEST image=4 label=settings front=duicontrolpanel.launch window=aaa lock=0 phase=0 hash=f\n')
+        report = lock + volume + policy + peer + home + control + light + adapter + battery + page + clock + about
         self.assertEqual(len(ui.check_clients(report)), 19)
+        self.assertEqual(len(ui.check_clients(report.replace(home, ''), configured=False)), 19)
         # The X server can reuse the same ID for a later DCP process.
         same_id = about.replace('window=def', 'window=abc')
         for shared in (same_id, same_id.replace('pid=29', 'pid=28')):
             self.assertEqual(len(ui.check_clients(report.replace(about, shared))), 19)
-        for bad in (report + light, report.replace('uid=1000', 'uid=0', 1), report.replace(peer, ''),
+        for bad in (report.replace(home, ''), report + home, report.replace(adapter, ''),
+                    report.replace('window=aaa pid=27', 'window=aaa pid=28'),
+                    report.replace('window=aaa lock', 'window=bbb lock'),
+                    report.replace('libfajita-dcp.so=1', 'libfajita-dcp.so=0'),
+                    report + light, report.replace('uid=1000', 'uid=0', 1), report.replace(peer, ''),
                     report.replace('libtimed.so.0=1', 'libtimed.so.0=0'),
                     report.replace('twelve window=fed pid=30', 'twelve window=fed pid=28'),
                     report.replace('GConf twelve', 'GConf clock'),

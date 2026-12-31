@@ -26,10 +26,15 @@
     OPEN_TILE(96700, CAMERA_APP), SNAP(103700, camera), LEAVE(104400), SNAP(106000, final_home),
     PRESS(106600, 380, 17), PRESS(107600, 7, 180), SNAP(108900, muted),
     PRESS(109500, 231, 715), OPEN_TILE(111000, MUSIC_APP), SNAP(115400, music),
-    PRESS(116300, 140, 686), SNAP(118200, songs),
+    /* Sample the list after the stock alphabet index fades. Keep both
+     * taps fixed and leave 200 ms for the synchronous panel readback. */
+    PRESS(116300, 140, 686), SNAP(118700, songs),
     PRESS(118900, 166, 586),
     {122000, VOLUME_KEY, NULL, KEY_VOLUMEDOWN, 1, 0, 0},
-    {122080, VOLUME_KEY, NULL, KEY_VOLUMEDOWN, 0, 0, 0}, SNAP(122700, playing), SNAP(125200, advanced),
+    {122080, VOLUME_KEY, NULL, KEY_VOLUMEDOWN, 0, 0, 0},
+    /* Observe the stable volume overlay between the player's 1 Hz ticks.
+     * The raw X window and the composed strip must show the same second. */
+    SNAP(122450, playing), SNAP(125200, advanced),
     {125800, MAPS, NULL, 0, 0, 0, 0}, PRESS(126500, 242, 655), SNAP(128300, paused),
     PRESS(128900, 242, 655), SNAP(131700, resumed),
     PRESS(132200, 242, 655), SNAP(133600, repaused), LEAVE_UP(134200),

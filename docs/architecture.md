@@ -2,7 +2,7 @@
 
 [简体中文](architecture.zh-CN.md) · [Status](../STATUS.md) · [Development](development.md) · [6T guide](../ports/fajita/README.md) · [Layering plan](layering.md)
 
-The 6T boots a 64-bit Linux kernel with AArch32 compatibility. The original ARM32 applications keep their PR1.3 glibc and Qt 4 environment. AArch64 helpers use musl. One desktop serves interactive boots, replays, profiling and resident builds.
+The 6T boots a 64-bit Linux kernel with AArch32 compatibility. The original ARM32 applications keep their PR1.3 glibc and Qt 4 environment. AArch64 helpers use musl. New RAM and resident desktops and the five core replay cases use retail Upstart. Profiling and isolated diagnostics can start the same UI through a different supervisor. Check the image manifest and capture before reusing evidence.
 
 ## Who starts the desktop
 

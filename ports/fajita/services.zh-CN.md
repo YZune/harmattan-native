@@ -16,7 +16,7 @@
 
 ## 两条总线
 
-普通 RAM 启动时，[原版 Upstart](upstart.zh-CN.md) 通过 `/etc/init/group-dbus.conf` 和 `/etc/init/dbus.conf` 启动系统总线和 GConf。6T 提前请求运行 `/etc/init/xsession/dbus.conf`，建立会话总线。两个守护进程均在原版 init 管理下前台运行。[板级进程](session.h)在客户端连接前核对套接字和进程归属。常驻镜像及未启用 Upstart 的诊断保留各自的启动路径。
+普通 RAM、新常驻候选和核心回放启动时，[原版 Upstart](upstart.zh-CN.md) 通过 `/etc/init/group-dbus.conf` 和 `/etc/init/dbus.conf` 启动系统总线和 GConf。6T 提前请求运行 `/etc/init/xsession/dbus.conf`，建立会话总线。两个守护进程均在原版 init 管理下前台运行。[板级进程](session.h)在客户端连接前核对套接字和进程归属。已装版本与隔离诊断单独验证。
 
 | 总线 | 套接字 | 启动时核对的名称 |
 |---|---|---|

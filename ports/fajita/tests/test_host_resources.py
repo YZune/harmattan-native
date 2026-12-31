@@ -14,6 +14,9 @@ from shared import host_resources as resources
 class HostResources(unittest.TestCase):
     def setUp(self):
         self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        # Simulated free space must see only reservations on the test volume.
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(resources.host_work, 'REGISTRY', root/'.harmattan-tmp'))
         self.enterContext(patch('shutil.disk_usage')).return_value.free = 32 << 30
 
     def test_cache_space_on_one_volume_is_counted_once_with_output(self):
