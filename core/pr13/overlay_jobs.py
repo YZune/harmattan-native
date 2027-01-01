@@ -9,6 +9,10 @@ _PINS = (upstart.INPUTS | upstart.SYSTEM_INPUTS | upstart.DESKTOP_INPUTS | upsta
          upstart.SHELL_INPUTS | upstart.POLICY_INPUTS | upstart.OHM_INPUTS | upstart.WLAN_INPUTS |
          upstart.NETWORK_INPUTS | upstart.CELL_INPUTS | upstart.FEEDBACK_INPUTS | audio.JOBS | {
              'etc/init/sysconfig-early.conf': desktop_boot.INPUTS['etc/init/sysconfig-early.conf'][2],
+             'etc/init/sysconfig-middle.conf': '791d623c14c761b0ee94277b4668513173066215e8b3e2fd0f1356eb4c600741',
+             'etc/init/sysconfig-late.conf': desktop_boot.INPUTS['etc/init/sysconfig-late.conf'][2],
+             'etc/init/xsession/init-done.conf': desktop_boot.INPUTS['etc/init/xsession/init-done.conf'][2],
+             'etc/init/ttyS0.conf': 'f9b4dcd4e51ec33379a98791e1f07554f5167ebe60a3d612f94c18e90cbe9e06',
              'etc/init/group-console.conf': '478f86905154bbd7fdef9876281f0b321576751a3324083011f3d790850b420d',
              'etc/init/pvrsrv-watch.conf': '0e679fd19f7a2cab3c62fdbc2d084ae3dd2d54cc24952752e31ae3459f9d6442',
              'etc/init/xsession/contactsd.conf': '75bdfebed9a2542722f4939acf9d416c67509cf2fdb7f217729677f7d8e00025',
@@ -32,6 +36,16 @@ def _edit(text, changes):
             output.append(line[:len(line)-len(line.lstrip())]+replacement+'\n')
     require(not pending, 'missing PR1.3 statements '+str(sorted(pending)))
     return ''.join(output)
+
+
+def _omit(text, first, resume):
+    # Remove a whole block from the pinned declaration without rewriting
+    # the surrounding script or interpreting nested shell conditionals.
+    lines = text.splitlines(keepends=True)
+    statements = [line.strip() for line in lines]
+    require(statements.count(first) == statements.count(resume) == 1 and
+            statements.index(first) < statements.index(resume), 'wrong PR1.3 block '+first)
+    return ''.join(lines[:statements.index(first)]+lines[statements.index(resume):])
 
 
 def _mandatory(text):
@@ -75,6 +89,37 @@ def _bus(text, request=None):
         changes[wait] = ('if [ ! -s "$DBUS_DIR/$DBUS_ADDR" ] || [ ! -s "$DBUS_DIR/$DBUS_PID" ]; then\n'
                          '        '+wait+'\n    fi')
     return _edit(text, changes).replace(' -- WILL REBOOT DEVICE', '')
+
+
+def _middle(text):
+    # The guest has a private UTS namespace. Preserve the product check, but
+    # do not let sed hide a failed lookup or install its error as a hostname.
+    text = _omit(text, '# Add SW version to shell prompt', 'end script')
+    model = 'hostname="`$SID -p /component/product | sed \'s/-//\'`"'
+    name = 'full_name="`$SID -p /component/product-name`"'
+    return _edit(text, {
+        'console output': 'console output\nstop on core_shutdown',
+        model: ('if product=$($SID -p /component/product) && [ -n "$product" ] &&\n'
+                '               hostname=$(printf "%s\\n" "$product" | sed \'s/-//\') && [ -n "$hostname" ]; then'),
+        'echo $hostname > /etc/hostname': '    echo "$hostname" > /etc/hostname',
+        'echo "127.0.0.1 $hostname localhost" > /etc/hosts': '    echo "127.0.0.1 $hostname localhost" > /etc/hosts',
+        'chmod 644 /etc/hosts': '    chmod 644 /etc/hosts\n            fi',
+        name: name+' || exit 1\n            test -n "$full_name" || exit 1',
+        'hostname -F /etc/hostname': 'if [ -f /etc/hostname ] && [ -s /etc/hostname ]; then\n        hostname -F /etc/hostname\n    fi'})
+
+
+def _late(text):
+    # PID 1 owns the device nodes and FIFO. DSME uses dbusautoconnector.
+    # Leave the user directories and original per-boot ID in disposable RAM.
+    text = _omit(text, 'if [ ! -d /dev/pts ]; then', 'if [ -x /usr/bin/xdg-user-dirs-update ]; then')
+    text = _omit(text, 'if [ ! -f /var/lib/apt-desktop/init-done ]; then', '# create unique boot id')
+    return _edit(text, {'console output': 'console output\nstop on core_shutdown'})
+
+
+def _init_done(text):
+    # Neither the N9 release key nor CPU frequency controls are exposed.
+    text = _omit(text, '# set scaling governor back to ondemand', '# Maintain bootcount file')
+    return _edit(text, {'echo "`sysinfoclient -p /device/sw-release-ver`" >> /var/run/boot.log': None})
 
 
 def _tracker(text):
@@ -209,7 +254,14 @@ def project(files: dict[str, bytes], *, session: str, mode: str, sensors: str, p
         '/etc/init.d/rcS': None, '/sbin/sysctl -p /etc/default/sysctl >/dev/null': None}))
     save('group-console', _edit(_starts(job('group-console')), {
         'start on stopped sysconfig-early': 'start on stopped sysconfig-early RESULT=ok\nstop on core_shutdown'}))
+    flags = 'RDFLAGS=rd_flags=$(sysinfoclient -p /device/rd-flags 2> /dev/null)'
+    serial = 'echo $RDFLAGS | grep -q serial-console || exit 99'
+    save('ttyS0', _edit(job('ttyS0'), {flags: flags+' || exit 99',
+                                      serial: serial+'\n   [ -c /dev/ttyS0 ] || exit 99'}))
     save('tracker-init', _tracker(job('tracker-init')))
+    save('sysconfig-middle', _middle(job('sysconfig-middle')))
+    save('sysconfig-late', _late(job('sysconfig-late')))
+    save('xsession/init-done', _init_done(job('xsession/init-done')))
     save('dbus', _bus(job('dbus')))
     save('xsession/dbus', _bus(job('xsession/dbus'), session))
     save('xsession/group-desktop', _edit(_starts(job('xsession/group-desktop')), {

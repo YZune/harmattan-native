@@ -243,17 +243,26 @@ def _overlay_owners(report, services):
 
 def _overlay_startup(states):
     # The first list precedes the board's runlevel event, but not Upstart's
-    # startup event. Only the completed, processless console group persists.
+    # startup event. A finished post-start group has no process number.
     before = states['before']
-    running = {'group-console'} & before.keys()
-    if running:
-        for phase, jobs in states.items():
-            if phase != 'stopped':
-                require(jobs['group-console'] == 'start/running', 'wrong overlay console state at '+phase)
-                for name in ('sysconfig-early', 'tracker-init', 'klogd', 'syslogd'):
-                    require(jobs.get(name) == 'stop/waiting', 'unexpected overlay job at '+phase+' '+name)
-    require(all(name in running or state == 'stop/waiting' for name, state in before.items()),
-            'active overlay job at before')
+    first = {'group-console': 'before'} if 'group-console' in before else {}
+    idle = {'sysconfig-early', 'tracker-init', 'klogd', 'syslogd'} if first else set()
+    if 'sysconfig-late' in before:
+        # These synchronous starts precede gconfd and MCE respectively.
+        first.update({'group-dbus': 'system', 'sysconfig-middle': 'system',
+                      'group-mce': 'devices', 'sysconfig-late': 'devices'})
+        idle.update(('ttyS0', 'group-system', 'aegis'))
+    running = set()
+    for phase, jobs in states.items():
+        if phase == 'stopped':
+            continue
+        running.update(name for name, start in first.items() if start == phase)
+        if phase == 'before':
+            require(all(name in running or state == 'stop/waiting' for name, state in jobs.items()),
+                    'active overlay job at before')
+        for name in first.keys() | idle:
+            want = 'start/running' if name in running else 'stop/waiting'
+            require(jobs.get(name) == want, 'wrong overlay startup state at '+phase+' '+name)
     require(set(states['stopped'].values()) == {'stop/waiting'}, 'active overlay job at stopped')
 
 
@@ -261,8 +270,8 @@ def _overlay_controls(report, snapshots, init, owners, player):
     import upstart
     from core.pr13 import first_use
 
-    # up_report emits the early slots in ABI order. Configured sessions
-    # acquire the three later owners between the session and final scans.
+    # up_report emits the early slots in ABI order. The final scan is
+    # the first /proc ownership check for the three later slots.
     early = list(owners)
     phases = dict(before=(), system=early[:2], buses=early[:3], x=early[:4], dsme=early[:5],
                   devices=early[:11], session=[n for n in owners if n != first_use.FEED and
@@ -270,6 +279,19 @@ def _overlay_controls(report, snapshots, init, owners, player):
                   final=early, stopped=())
     require([s.phase for s in snapshots] == list(phases), 'incomplete overlay job phases')
     states = {s.phase: s.jobs for s in snapshots}
+    # The retail group-networks post-start starts BlueZ, then ICD. A list
+    # between the calls can already show the very same BlueZ as final.
+    session = states['session']
+    bluez = session[upstart.BLUETOOTH] != 'stop/waiting'
+    if bluez:
+        require(re.fullmatch(r'start/post-start, \(post-start\) process [1-9][0-9]*',
+                             session[upstart.NETWORK_GROUP]) and
+                session[upstart.NETWORK] == session[upstart.WLAN] == 'stop/waiting',
+                'wrong overlay network handoff')
+        for phase in ('before', 'system', 'buses', 'x', 'dsme', 'devices'):
+            require(all(states[phase][job] == 'stop/waiting'
+                        for job in (upstart.NETWORK_GROUP, upstart.NETWORK, upstart.WLAN)),
+                    'early overlay network group')
     output = {'ohm': 'ohmd start/running, process '+str(owners['ohmd'][1])+'\n',
               'player': f'{upstart.PLAYER} start/running, process {player}\n',
               'stop': 'xomap stop/waiting\n'}
@@ -286,7 +308,8 @@ def _overlay_controls(report, snapshots, init, owners, player):
                 outer, inner = owners[name]
                 expected.append(f'UP owner={phase} job={name} outer={outer} inner={inner} parent={init}')
             for name, (_, inner) in owners.items():
-                wanted = f'start/running, process {inner}' if name in phases[phase] else 'stop/waiting'
+                active = name in phases[phase] or (phase == 'session' and name == upstart.BLUETOOTH and bluez)
+                wanted = f'start/running, process {inner}' if active else 'stop/waiting'
                 require(states[phase][name] == wanted, 'wrong overlay job '+phase+' '+name)
             pids = [pid for state in states[phase].values() for pid in re.findall(r'process ([0-9]+)', state)]
             require('1' not in pids and all(len(pid) <= 10 for pid in pids) and len(set(pids)) == len(pids),
@@ -396,6 +419,9 @@ def _overlay_first_use(report, final, pids):
     from core.pr13 import first_use
 
     report.once('SETUP marker=', '0')
+    if 'sysconfig-late' in final:
+        report.once('SETUP boot-complete=', '1')
+        report.order('[OK] Networks final ', 'SETUP marker=', 'SETUP boot-complete=', 'SETUP boot ', '[OK] First use ')
     report.once('SETUP boot ', 'desktop=1 tutorial=1 cherry=0 operator=0 launcher=-')
     report.once('[OK] First use ', 'rc=0')
     # conndlgs uses an invoker and Mission Control can also be activated

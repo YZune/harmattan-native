@@ -39,7 +39,7 @@ BOARD_EVENTS = dict(session='fajita-session-requested', mode='fajita-mode-ready'
                     desktop='fajita-desktop-ready')
 # A paired check may only have the private image. Pin paths, modes and
 # contents of the deterministic output, including unchanged parent directories.
-POLICY_SHA256 = '8bacb60f7c2c8ef84e37848a520ed0672ece249244f33baa9b38d143b6f5f188'
+POLICY_SHA256 = '69894d4e1ddcd9f4aa69de3bb01e032eb1ebf2ea2a50dad4bf510d8385bcaf22'
 DBUS_TRANSLATED = 43
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
@@ -135,14 +135,19 @@ def _check_offline_mce(tree):
 
 def _check_job_guards(retail=None):
     """Keep the stock jobs without supplying their absent optional programs."""
+    import desktop
     import upstart
     # The original no-bme fallback emits BME_OK. Its only consumers can
     # wipe data or enable swap. Charging mode stays outside this guest.
     require({'etc/init/check_wipe.conf', 'etc/init/enable-swap.conf', 'etc/init/bme.conf',
              'etc/init/xsession/act-dead-charging-indicator.conf'}
             <= exclusions.EXCLUDED_JOBS.keys(), 'missing PR1.3 offline job isolation')
-    # The runtime /sys is an isolated read-only tmpfs with only /sys/class.
-    targets = (upstart.OVERLAY_RUNTIME - {'sys'}) | {dst for _, dst in upstart.overlay_bindings()}
+    # Runtime /dev and /sys are isolated tmpfs mounts. Neither a bound
+    # console nor the serial flag may reach the retail ttyS0 job.
+    targets = (upstart.OVERLAY_RUNTIME - {'dev', 'sys'}) | {dst for _, dst in upstart.overlay_bindings()}
+    require('dev' in upstart.OVERLAY_RUNTIME and b'/device/rd-flags' not in desktop.MODEL_VALUE and
+            not any(dst in ('dev', 'dev/ttyS0', desktop.MODEL) or desktop.MODEL.startswith(dst+'/')
+                    for dst in targets), 'unexpected PR1.3 serial console access')
     for branch, kind in (('security', 'securityfs'), ('debug', 'debugfs')):
         path = 'sys/kernel/'+branch
         require(not any(dst in ('sys', 'sys/kernel', path) or dst.startswith(path+'/') for dst in targets),
