@@ -614,14 +614,15 @@ def boot_image(serial, path):
 
 def wait_android_path(timeout=ANDROID_TIMEOUT, serial=None, usb_path=None,
                       deadline=None, session=None):
+    if session is None:
+        session = Session()
+        session.bind(serial, usb_path)
     if deadline is None:
         deadline = time.monotonic()+timeout
     while time.monotonic() < deadline:
-        observation = observe_android(serial, usb_path, deadline=deadline)
+        observation = session.observe_android(deadline)
         now = time.monotonic()
         if observation.state is AndroidState.CONFLICT:
-            if session is not None:
-                session.stop_reason = 'other_device'
             raise ValueError(observation.detail or 'different Android device')
         if past_deadline(deadline, now):
             break

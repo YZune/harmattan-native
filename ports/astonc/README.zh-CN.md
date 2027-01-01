@@ -279,7 +279,7 @@ python3.12 -B ports/astonc/linux_session.py <IMAGE> <OBSERVATIONS> \
 | 确认 Android 就绪 | 已确认原 Android 就绪，或正在等待返回 | 只读采集原厂状态并写入 `return.json` 或 `start.json` | 同一 Android 确认窗口 | 此阶段失败会记录 `android_returned`，不再发送设备命令 |
 | 结束 | 证据完整且 Android 已确认 | 离线执行 `verify.py` 记录检查 | 无 | 不发送设备命令；保留原始错误 |
 
-引导程序切换后的失败会同时写入 `recovery.json` 和 `failure.json`。`failure.json` 记录失败阶段、原始错误或信号、任何终止原因 `stop_reason`、采集状态（`not_started`、`started`、`captured`、`parsed`）、最终 Android 与 Fastboot 观测结果，以及已记录的命令尝试。已确认的配件或端口身份冲突会把 `stop_reason` 记录为 `other_device`。RAM 启动请求超时、被中断或应答不合格时，失败阶段记录为 `request_ram`、采集状态记录为 `not_started`。恢复成功不会把采集失败改成通过，原始故障仍会向上传递。
+引导程序切换后的失败会同时写入 `recovery.json` 和 `failure.json`。`failure.json` 记录失败阶段、原始错误或信号、任何终止原因 `stop_reason`、采集状态（`not_started`、`started`、`captured`、`parsed`）、最终 Android 与 Fastboot 观测结果，以及已记录的命令尝试。正常 Android 等待与恢复通过同一会话路径记录每次观测，因此即使确认期限已过、恢复不再查询，失败记录仍保留最后一次观测到的 Android 状态。已确认的配件或端口身份冲突会把 `stop_reason` 记录为 `other_device`。RAM 启动请求超时、被中断或应答不合格时，失败阶段记录为 `request_ram`、采集状态记录为 `not_started`。恢复成功不会把采集失败改成通过，原始故障仍会向上传递。
 
 2027-01-01 的早期记录由本机私有脚本采集；仓库工具随后在同一台 Android 17 / B 槽手机上完成了新的最小探针会话，并复现了已验证的报告。其测试无需手机，可通过 `python3.12 -B -m unittest discover -s ports/astonc/tests` 运行。
 
