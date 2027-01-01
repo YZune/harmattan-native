@@ -60,6 +60,10 @@ BOOT_IMAGE_TIMEOUT = 120
 # from the boot request took 96.5-101 s. Time this from the boot
 # acknowledgement so a slow image transfer cannot shorten recovery.
 RAM_RETURN_TIMEOUT = 110
+RETURN_REBOOT_TIMEOUT = 20
+# The final read-only stock survey starts after Android readiness is confirmed.
+# It uses its own bounded budget instead of extending the Android return window.
+FINAL_SURVEY_TIMEOUT = 12
 SERIAL_BASE_LIMIT = 64 * 1024**2
 SERIAL_EXTRA = 16 * 1024**2
 BOOTLOADER_FIELDS = (
@@ -288,7 +292,7 @@ def android_ready(listing, *, serial=None, usb_path=None, allow_identifying=Fals
     raise ValueError(observation.detail or 'unexpected Android listing')
 
 
-def observe_android(serial=None, usb_path=None, deadline=None):
+def observe_android(serial=None, usb_path=None, deadline=None, late_ready=False):
     """Return an explicit Android state without deciding how to proceed."""
     def failed(detail, observation=None):
         serial_value = observation.serial if observation is not None else None
@@ -327,6 +331,8 @@ def observe_android(serial=None, usb_path=None, deadline=None):
     except (OSError, ValueError):
         return failed('Android readiness query failed', observation)
     if past_deadline(deadline, time.monotonic()):
+        if late_ready and boot == '1' and observation.state is AndroidState.READY:
+            return observation
         return AndroidObservation(AndroidState.UNKNOWN, serial=observation.serial,
                                   path=observation.path, detail='Android deadline expired')
     if boot == '1':
@@ -399,10 +405,10 @@ def fastboot_devices(timeout=10):
     return classic_fastboot_serial((result.stdout or '')+(result.stderr or ''))
 
 
-def remaining_timeout(deadline, default):
+def remaining_timeout(deadline, default, now=None):
     if deadline is None:
         return default
-    remaining = deadline - time.monotonic()
+    remaining = deadline - (time.monotonic() if now is None else now)
     if remaining <= 0:
         return None
     return min(default, remaining)
@@ -634,6 +640,20 @@ def wait_android_path(timeout=ANDROID_TIMEOUT, serial=None, usb_path=None,
             return observation.path
         time.sleep(0.5)
     raise ValueError('stock Android did not return')
+
+
+def read_android_survey(serial, deadline):
+    """Run the final read-only stock survey inside its independent budget."""
+    timeout = remaining_timeout(deadline, FINAL_SURVEY_TIMEOUT)
+    if timeout is None:
+        raise ValueError('Android survey deadline expired')
+    response = survey.adb('-s', serial, 'shell', '-T', survey.query(), timeout=timeout)
+    if past_deadline(deadline, time.monotonic()):
+        raise ValueError('Android survey deadline expired')
+    result = survey.summary(response)
+    if past_deadline(deadline, time.monotonic()):
+        raise ValueError('Android survey deadline expired')
+    return result
 
 
 def write_private(path, data):
@@ -890,7 +910,8 @@ class Session:
       PREFLIGHT          read image/tools/registry, survey stock Android, no
                          state-changing command
       REQUEST_BOOTLOADER record the attempt, then one adb reboot bootloader;
-                         BOOTLOADER_TIMEOUT is fixed before the command
+                         BOOTLOADER_TIMEOUT is fixed before the command; the
+                         ADB child receives the remaining time
       CONFIRM_BOOTLOADER shared Fastboot observation until that deadline
       CONFIRM_STOCK      read-only slot/digest checks and one-use reservation
       REQUEST_RAM        record the attempt, then one fastboot boot;
@@ -900,9 +921,13 @@ class Session:
       RETURN_FASTBOOT    wait for the returned bootloader, then at most one
                          fastboot reboot and one Android window; its deadline
                          is fixed at entry as max(entry+BOOTLOADER_TIMEOUT,
-                         boot end + RAM_RETURN_TIMEOUT)
+                         boot end + RAM_RETURN_TIMEOUT); slot queries and the
+                         reboot child receive the remaining time and their
+                         completion is rechecked against the deadline
       RETURN_ANDROID     wait for Android in one window recorded at entry
-      ANDROID_CONFIRM    read-only stock survey and return record
+      ANDROID_CONFIRM    read-only stock survey and return record; the final
+                         survey has its own budget from Android readiness,
+                         capped at FINAL_SURVEY_TIMEOUT
       FINISH             offline evidence check
 
     Each stage records one absolute deadline at entry; normal waits,
@@ -915,6 +940,14 @@ class Session:
     A non-timeout Fastboot unknown, an accessory conflict or another confirmed
     identity conflict sets a terminal stop reason that later observations
     cannot clear. Active Android windows cap each ADB query by remaining time.
+    Child processes that share a stage deadline receive the remaining time,
+    and a late result cannot advance the stage. A return reboot keeps its
+    attempted flag when its result is unknown and is never sent twice. The
+    final stock survey budget starts when Android readiness is confirmed and
+    its result is recorded separately from the confirmed return. A recovery
+    observation after a stage deadline has expired records the actual Android
+    state with the ordinary bounded ADB timeout, but never marks it on time or
+    opens a new Android confirmation window from a booting result.
     """
     def __init__(self):
         self.stage = Stage.PREFLIGHT
@@ -933,9 +966,12 @@ class Session:
         self.fastboot_seen = False
         self.left_android = False
         self.android_confirmed = False
+        self.returned_on_time = False
         self.stop_reason = None
         self.reboot = RebootState()
         self.capture = 'not_started'
+        self.survey = 'not_started'
+        self.survey_deadline = None
         self.last_android = None
         self.last_fastboot = None
 
@@ -1029,7 +1065,14 @@ class Session:
                 and self.android_deadline is not None,
                 'Android confirmation requires a return wait')
         self.android_confirmed = True
+        self.returned_on_time = True
         self.stage = Stage.ANDROID_CONFIRM
+
+    def begin_survey(self):
+        require(self.stage is Stage.ANDROID_CONFIRM and self.android_confirmed,
+                'final survey requires confirmed Android')
+        self.survey_deadline = time.monotonic() + FINAL_SURVEY_TIMEOUT
+        self.survey = 'started'
 
     def finish(self):
         require(self.stage is Stage.ANDROID_CONFIRM and self.android_confirmed,
@@ -1049,16 +1092,21 @@ class Session:
 
     def send_return_reboot(self, deadline=None):
         """Record the one return command before sending it; never retried."""
-        if deadline is not None and past_deadline(deadline, time.monotonic()):
+        now = time.monotonic()
+        timeout = remaining_timeout(deadline, RETURN_REBOOT_TIMEOUT, now)
+        if timeout is None:
             raise ValueError('Fastboot deadline expired')
         self.reboot.attempted = True
-        self.open_android_window(reset=True)
-        result = run_fastboot(['-s', self.android_serial, 'reboot'], timeout=20)
+        self.open_android_window(now=now, reset=True)
+        result = run_fastboot(['-s', self.android_serial, 'reboot'], timeout=timeout)
+        now = time.monotonic()
+        if deadline is not None and past_deadline(deadline, now):
+            raise ValueError('Fastboot deadline expired')
         if result.returncode != 0:
             self.reboot.failed = True
-        else:
-            self.reboot.rebooted = True
-            self.open_android_window(reset=True)
+            return result
+        self.reboot.rebooted = True
+        self.open_android_window(now=now, reset=True)
         return result
 
     def stage_deadline(self):
@@ -1068,6 +1116,8 @@ class Session:
         if self.stage is Stage.RETURN_FASTBOOT:
             return self.fastboot_return_deadline
         if self.stage in (Stage.RETURN_ANDROID, Stage.ANDROID_CONFIRM):
+            if self.stage is Stage.ANDROID_CONFIRM and self.survey_deadline is not None:
+                return self.survey_deadline
             return self.android_deadline
         if self.stage is Stage.PREFLIGHT:
             return None
@@ -1102,6 +1152,7 @@ class Session:
         return dict(stage=stage.name.lower(), stop_reason=self.stop_reason,
                     failure=failure_summary(error),
                     capture=self.capture, device=self.final_device(), recovery=status,
+                    returned_on_time=self.returned_on_time, survey=self.survey,
                     command=dict(bootloader_request=self.bootloader_request_attempted,
                                  ram_boot=self.ram_boot_attempted,
                                  return_reboot=self.reboot.attempted),
@@ -1109,9 +1160,9 @@ class Session:
                                 rebooted=self.reboot.rebooted,
                                 failed=self.reboot.failed))
 
-    def observe_android(self, deadline=None):
+    def observe_android(self, deadline=None, late_ready=False):
         observation = observe_android(self.android_serial, self.android_path,
-                                      deadline=deadline)
+                                      deadline=deadline, late_ready=late_ready)
         self.last_android = observation
         if observation.state is AndroidState.CONFLICT:
             self.stop_reason = 'other_device'
@@ -1164,12 +1215,22 @@ class Session:
         while True:
             try:
                 self.ensure_recovery_deadline()
-                if (self.android_deadline is not None
-                        and past_deadline(self.android_deadline, time.monotonic())):
-                    return self.android_timeout_status()
-                observation = self.observe_android(self.android_deadline)
                 now = time.monotonic()
-                status = self.recovery_step(observation, now)
+                if (self.android_deadline is not None
+                        and past_deadline(self.android_deadline, now)):
+                    return self.android_timeout_status()
+                deadline = (self.android_deadline if self.android_deadline is not None
+                            else self.stage_deadline())
+                query_deadline = deadline
+                if deadline is not None and past_deadline(deadline, now):
+                    # The stage deadline has already expired. Observe the actual
+                    # device state with the ordinary bounded ADB timeout so the
+                    # record distinguishes a late return from an absent one,
+                    # but never accept it as on time.
+                    query_deadline = None
+                observation = self.observe_android(query_deadline, late_ready=True)
+                now = time.monotonic()
+                status = self.recovery_step(observation, now, deadline)
                 if status is not None:
                     return status
                 time.sleep(0.5)
@@ -1179,7 +1240,7 @@ class Session:
                 deferred.append(interrupt)
                 time.sleep(0.5)
 
-    def recovery_step(self, android, now):
+    def recovery_step(self, android, now, deadline=None):
         if self.stop_reason is not None:
             return self.stop_reason
         if android.state is AndroidState.CONFLICT:
@@ -1187,17 +1248,18 @@ class Session:
             return 'other_device'
         if android.state is AndroidState.OFFLINE:
             self.left_android = True
+        if android.state is AndroidState.READY:
+            return self.recovery_ready(now, deadline)
         if (self.android_deadline is not None
                 and past_deadline(self.android_deadline, now)):
             return self.android_timeout_status()
-        if android.state is AndroidState.READY:
-            return self.recovery_ready(now)
         if self.reboot.failed:
             return 'failed'
         if self.reboot.attempted or self.android_deadline is not None:
             return self.recovery_wait_android(android, now)
         if (android.state is AndroidState.BOOTING and self.left_android
-                and not self.awaiting_bootloader()):
+                and not self.awaiting_bootloader()
+                and (deadline is None or not past_deadline(deadline, now))):
             self.open_android_window(now)
             return self.recovery_wait_android(android, now)
         if self.awaiting_bootloader():
@@ -1208,13 +1270,22 @@ class Session:
             return self.recovery_ram_return(android, now)
         return 'unconfirmed'
 
-    def recovery_ready(self, now):
+    def recovery_ready(self, now, deadline=None):
+        if deadline is None:
+            deadline = (self.android_deadline if self.android_deadline is not None
+                        else self.stage_deadline())
+        on_time = deadline is None or not past_deadline(deadline, now)
         if self.awaiting_bootloader():
-            deadline = self.stage_deadline()
             if deadline is not None and now < deadline:
                 return None
-            return 'android_returned' if self.left_android else 'already_android'
+            if self.left_android:
+                if on_time:
+                    self.returned_on_time = True
+                return 'android_returned'
+            return 'already_android'
         if self.left_android or self.reboot.attempted:
+            if on_time:
+                self.returned_on_time = True
             return 'android_returned'
         return 'already_android'
 
@@ -1345,8 +1416,12 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
         ram_report.stock(stock, tree)
         ram_report.power(power)
         session.begin_bootloader_request()
+        reboot_timeout = remaining_timeout(session.transition_deadline, 12)
+        if reboot_timeout is None:
+            raise ValueError('Fastboot deadline expired')
         try:
-            survey.adb('-s', android_serial, 'reboot', 'bootloader')
+            survey.adb('-s', android_serial, 'reboot', 'bootloader',
+                       timeout=reboot_timeout)
         except ValueError:
             pass
         session.begin_bootloader_confirm()
@@ -1412,7 +1487,9 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
             write_observation(obs, 'start',
                               dict(mode='android',
                                    same_usb=android_path == boot_usb.name == gadget.name
-                                   == after_usb.name == returned_path))
+                                   == after_usb.name == returned_path,
+                                   returned_on_time=session.returned_on_time,
+                                   survey=session.survey))
         else:
             session.begin_return_android()
             after_path = wait_android_path(
@@ -1420,13 +1497,20 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
                 deadline=session.android_deadline, session=session)
             require(after_path == android_path, 'USB path changed after returning to Android')
             session.confirm_android()
-            after_stock = survey.summary(
-                survey.adb('-s', android_serial, 'shell', '-T', survey.query()))
+            session.begin_survey()
+            try:
+                after_stock = read_android_survey(android_serial, session.survey_deadline)
+            except BaseException:
+                session.survey = 'failed'
+                raise
+            session.survey = 'succeeded'
             write_observation(obs, 'return', after_stock)
             write_observation(obs, 'start',
                               dict(mode='android',
                                    same_usb=android_path == boot_usb.name == gadget.name
-                                   == after_path))
+                                   == after_path,
+                                   returned_on_time=session.returned_on_time,
+                                   survey=session.survey))
         session.finish()
         verify.check_run(obs, image, manifest)
         return obs, manifest
