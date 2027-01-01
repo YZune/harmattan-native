@@ -423,6 +423,8 @@ class Parsing(unittest.TestCase):
         for values, confirmed, before, stock, reason, message in (
             (data | {'is-userspace': 'yes'}, slots, None, None,
              'wrong_mode', 'fastbootd is not classic Fastboot'),
+            (data | {'product': 'other'}, slots, data, None,
+             'other_device', 'unexpected bootloader field product'),
             (data, slots | {'current-slot': 'a'}, None, None,
              'slot_conflict', 'inconsistent A/B observations'),
             (data, slots, None, {'slot': '_a'},
@@ -1834,6 +1836,165 @@ class Guards(unittest.TestCase):
                             for call in commands if call[0] == '-s'))
         self.assertEqual(state['current_slot_reads'], 2)
 
+    def test_confirmed_mode_conflict_survives_later_query_failure(self):
+        data, slots = bootloader_data('b')
+        state = {'phase': 'android', 'mode_queries': 0, 'reboots': 0}
+        commands = []
+
+        def adb(*args, **kwargs):
+            if args == ('devices', '-l'):
+                return HEADER+PHONE if state['phase'] == 'android' else HEADER
+            if args == ('-s', PRIVATE, 'shell', '-T', 'QUERY'):
+                return ''
+            if args == ('-s', PRIVATE, 'shell', '-T', 'dumpsys battery'):
+                return 'status: 2\nhealth: 2\nlevel: 77\nscale: 100\ntemperature: 300\n'
+            if args == ('-s', PRIVATE, 'reboot', 'bootloader'):
+                state['phase'] = 'bootloader'
+                return ''
+            self.fail(args)
+
+        def fastboot(args, timeout=30):
+            commands.append(tuple(args))
+            if args == ['devices']:
+                return SimpleNamespace(returncode=0,
+                                       stdout=f'{PRIVATE}\tfastboot\n', stderr='')
+            if args == ['-s', PRIVATE, 'getvar', 'product']:
+                return SimpleNamespace(returncode=0, stdout='product: kalama\n', stderr='')
+            if args == ['-s', PRIVATE, 'getvar', 'is-userspace']:
+                state['mode_queries'] += 1
+                value = 'no' if state['mode_queries'] == 1 else 'yes'
+                return SimpleNamespace(returncode=0,
+                                       stdout=f'is-userspace: {value}\n', stderr='')
+            if args == ['-s', PRIVATE, 'getvar', 'unlocked']:
+                raise ValueError('unlocked query failed')
+            if args == ['-s', PRIVATE, 'reboot']:
+                state['reboots'] += 1
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+            self.fail(args)
+
+        run_fastboot = Mock(side_effect=fastboot)
+        controls = self.prepare(None, real_fastboot_wait=True,
+                                real_bootloader_values=True,
+                                real_safe_return=True,
+                                run_fastboot=run_fastboot, adb_handler=adb)
+        with contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaisesRegex(ValueError, 'fastbootd is not classic Fastboot'):
+            linux_session.run_session(controls.image, controls.obs)
+        controls.boot_image.assert_not_called()
+        self.assertEqual(state['mode_queries'], 2)
+        self.assertEqual(state['reboots'], 0)
+        self.assertEqual(
+            json.loads((controls.obs/'recovery.json').read_text())['result'],
+            {'status': 'wrong_mode'})
+        failure = json.loads((controls.obs/'failure.json').read_text())['result']
+        self.assertEqual(failure['stage'], 'confirm_stock')
+        self.assertEqual(failure['stop_reason'], 'wrong_mode')
+        self.assertEqual(failure['capture'], 'not_started')
+        self.assertEqual(failure['device'], {'android': 'unknown', 'fastboot': 'userspace'})
+        self.assertEqual(failure['command'],
+                         {'bootloader_request': True, 'ram_boot': False,
+                          'return_reboot': False})
+        self.assertIn(('-s', PRIVATE, 'getvar', 'unlocked'), commands)
+        self.assertEqual([call for call in commands
+                          if call == ('-s', PRIVATE, 'reboot')], [])
+
+    def test_confirmed_slot_conflict_survives_later_query_failure(self):
+        data, slots = bootloader_data('b')
+        state = {'phase': 'android', 'current_slot_reads': 0,
+                 'slot_successful_reads': 0, 'reboots': 0}
+        commands = []
+
+        def adb(*args, **kwargs):
+            if args == ('devices', '-l'):
+                return HEADER+PHONE if state['phase'] == 'android' else HEADER
+            if args == ('-s', PRIVATE, 'shell', '-T', 'QUERY'):
+                return ''
+            if args == ('-s', PRIVATE, 'shell', '-T', 'dumpsys battery'):
+                return 'status: 2\nhealth: 2\nlevel: 77\nscale: 100\ntemperature: 300\n'
+            if args == ('-s', PRIVATE, 'reboot', 'bootloader'):
+                state['phase'] = 'bootloader'
+                return ''
+            self.fail(args)
+
+        def fastboot(args, timeout=30):
+            commands.append(tuple(args))
+            if args == ['devices']:
+                return SimpleNamespace(returncode=0,
+                                       stdout=f'{PRIVATE}\tfastboot\n', stderr='')
+            if args == ['-s', PRIVATE, 'getvar', 'is-userspace']:
+                return SimpleNamespace(returncode=0, stdout='is-userspace: no\n', stderr='')
+            if args == ['-s', PRIVATE, 'getvar', 'slot-successful:a']:
+                state['slot_successful_reads'] += 1
+                if state['slot_successful_reads'] == 2:
+                    raise ValueError('slot query failed')
+                return SimpleNamespace(returncode=0,
+                                       stdout='slot-successful:a: yes\n', stderr='')
+            if args[:3] == ['-s', PRIVATE, 'getvar']:
+                name = args[3]
+                value = data[name]
+                if name == 'current-slot':
+                    state['current_slot_reads'] += 1
+                    if state['current_slot_reads'] == 2:
+                        value = 'a'
+                return SimpleNamespace(returncode=0,
+                                       stdout=f'{name}: {value}\n', stderr='')
+            if args == ['-s', PRIVATE, 'reboot']:
+                state['reboots'] += 1
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+            self.fail(args)
+
+        run_fastboot = Mock(side_effect=fastboot)
+        controls = self.prepare(None, real_fastboot_wait=True,
+                                real_bootloader_values=True,
+                                real_safe_return=True,
+                                run_fastboot=run_fastboot, adb_handler=adb)
+        with contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaisesRegex(ValueError, 'inconsistent A/B observations'):
+            linux_session.run_session(controls.image, controls.obs)
+        controls.boot_image.assert_not_called()
+        self.assertEqual(state['current_slot_reads'], 2)
+        self.assertEqual(state['slot_successful_reads'], 2)
+        self.assertEqual(state['reboots'], 0)
+        self.assertEqual(
+            json.loads((controls.obs/'recovery.json').read_text())['result'],
+            {'status': 'slot_conflict'})
+        failure = json.loads((controls.obs/'failure.json').read_text())['result']
+        self.assertEqual(failure['stage'], 'confirm_stock')
+        self.assertEqual(failure['stop_reason'], 'slot_conflict')
+        self.assertEqual(failure['capture'], 'not_started')
+        self.assertEqual(failure['command'],
+                         {'bootloader_request': True, 'ram_boot': False,
+                          'return_reboot': False})
+        self.assertEqual([call for call in commands
+                          if call == ('-s', PRIVATE, 'reboot')], [])
+
+    def test_bootloader_write_failure_keeps_slot_conflict(self):
+        data, slots = bootloader_data('b')
+        loader = dict(values=data, confirmed_ab=slots | {'current-slot': 'a'})
+        controls = self.prepare(loader, real_safe_return=True)
+        original = linux_session.write_observation
+
+        def write(obs, name, result):
+            if name == 'bootloader':
+                raise OSError(errno.EROFS, 'Read-only file system')
+            return original(obs, name, result)
+
+        with patch.object(linux_session, 'write_observation', side_effect=write), \
+             contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaisesRegex(ValueError, 'inconsistent A/B observations'):
+            linux_session.run_session(controls.image, controls.obs)
+        controls.boot_image.assert_not_called()
+        controls.run_fastboot.assert_not_called()
+        self.assertFalse((controls.obs/'bootloader.json').exists())
+        self.assertEqual(
+            json.loads((controls.obs/'recovery.json').read_text())['result'],
+            {'status': 'slot_conflict'})
+        failure = json.loads((controls.obs/'failure.json').read_text())['result']
+        self.assertEqual(failure['stop_reason'], 'slot_conflict')
+        self.assertEqual(failure['command'],
+                         {'bootloader_request': True, 'ram_boot': False,
+                          'return_reboot': False})
+
     def test_return_fastboot_slot_change_stops_without_reboot(self):
         data, slots = bootloader_data('b')
         state = {'phase': 'android', 'booted': False, 'reboots': 0}
@@ -1882,11 +2043,20 @@ class Guards(unittest.TestCase):
             return original_boot(serial, path)
 
         controls.boot_image.side_effect = boot
-        with contextlib.redirect_stderr(io.StringIO()), \
+        original_write = linux_session.write_observation
+
+        def write(obs, name, result):
+            if name == 'return-bootloader':
+                raise OSError(errno.EROFS, 'Read-only file system')
+            return original_write(obs, name, result)
+
+        with patch.object(linux_session, 'write_observation', side_effect=write), \
+             contextlib.redirect_stderr(io.StringIO()), \
              self.assertRaisesRegex(ValueError, 'bootloader observations changed'):
             linux_session.run_session(controls.image, controls.obs)
         controls.boot_image.assert_called_once()
         self.assertEqual(state['reboots'], 0)
+        self.assertFalse((controls.obs/'return-bootloader.json').exists())
         self.assertEqual(
             json.loads((controls.obs/'recovery.json').read_text())['result'],
             {'status': 'slot_conflict'})
