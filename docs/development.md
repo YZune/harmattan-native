@@ -30,7 +30,7 @@ python3.14 -B scripts/check-host.py
 python3.14 -B scripts/check-public-tree.py
 ```
 
-The suite creates image fixtures under `TMPDIR` and checks for at least 8 GiB free on that volume. If `/tmp` is a small tmpfs, run it with managed scratch storage:
+The suite creates image fixtures under `TMPDIR`. Its space checks reserve 8 GiB and the fixtures need additional room, so allow at least 10 GiB free on that volume. If `/tmp` is a small tmpfs, run it with managed scratch storage:
 
 ```sh
 python3.14 -B scripts/scratch.py run -- python3.14 -B scripts/check-host.py

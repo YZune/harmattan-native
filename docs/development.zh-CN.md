@@ -30,7 +30,7 @@ python3.14 -B scripts/check-host.py
 python3.14 -B scripts/check-public-tree.py
 ```
 
-测试会在 `TMPDIR` 下生成镜像夹具，并检查该卷至少有 8 GiB 可用空间。如果 `/tmp` 是较小的 tmpfs，请通过受管临时目录运行：
+测试会在 `TMPDIR` 下生成镜像夹具。空间检查会保留 8 GiB，夹具本身还需要额外空间，因此请在该卷上至少预留 10 GiB 可用空间。如果 `/tmp` 是较小的 tmpfs，请通过受管临时目录运行：
 
 ```sh
 python3.14 -B scripts/scratch.py run -- python3.14 -B scripts/check-host.py
