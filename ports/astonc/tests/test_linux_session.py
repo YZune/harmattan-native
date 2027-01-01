@@ -2,11 +2,13 @@
 """Synthetic Linux host checks. No phone, USB device, sysfs or serial port needed."""
 import contextlib
 import errno
+import fcntl
 import io
 import json
 import os
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import termios
@@ -608,7 +610,8 @@ class Guards(unittest.TestCase):
                 boot_advance=0, boot_error=None, sleep_step=0, run_fastboot=None,
                 adb_handler=None, real_bootloader_values=False,
                 real_require_tools=False, work_root=None, obs_name='obs',
-                capture_advance=0, capture_interrupt=False, capture_signal=None):
+                capture_advance=0, capture_interrupt=False, capture_signal=None,
+                tag=TAG):
         if work_root is None:
             tmp = self.enterContext(tempfile.TemporaryDirectory())
             root = Path(tmp)
@@ -619,7 +622,7 @@ class Guards(unittest.TestCase):
             image.mkdir()
             (image/'boot.img').write_bytes(b'boot')
         boot_sha = linux_session.sha((image/'boot.img').read_bytes())
-        manifest = {'tag': TAG, 'usb_sha256': linux_session.sha(SERIAL.encode()),
+        manifest = {'tag': tag, 'usb_sha256': linux_session.sha(SERIAL.encode()),
                     'sha256': {'boot.img': boot_sha}}
         if return_to:
             manifest['return_to'] = 'bootloader'
@@ -824,6 +827,7 @@ class Guards(unittest.TestCase):
         os.chmod(target, 0o755)
         local = root/'artifacts'/'astonc-local'
         local.mkdir(parents=True)
+        os.chmod(local, 0o700)
         (local/'used').symlink_to(target, target_is_directory=True)
         controls = self.prepare(dict(values=data, confirmed_ab=slots), work_root=root)
         with contextlib.redirect_stderr(io.StringIO()), \
@@ -839,6 +843,7 @@ class Guards(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         used = root/'artifacts'/'astonc-local'/'used'
         used.mkdir(parents=True)
+        os.chmod(used.parent, 0o700)
         os.chmod(used, 0o500)
         controls = self.prepare(dict(values=data, confirmed_ab=slots), work_root=root)
         try:
@@ -856,10 +861,17 @@ class Guards(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         used = root/'artifacts'/'astonc-local'/'used'
         used.mkdir(parents=True)
+        os.chmod(used.parent, 0o700)
         os.chmod(used, 0o700)
         controls = self.prepare(dict(values=data, confirmed_ab=slots), work_root=root)
-        with patch.object(linux_session.os, 'open',
-                          side_effect=OSError(errno.EROFS, 'Read-only file system')):
+        real_open = os.open
+
+        def mount_error(path, flags, mode=0o777, *, dir_fd=None):
+            if Path(path).is_relative_to(used):
+                raise OSError(errno.EROFS, 'Read-only file system')
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+
+        with patch.object(linux_session.os, 'open', side_effect=mount_error):
             with contextlib.redirect_stderr(io.StringIO()), \
                  self.assertRaisesRegex(ValueError, 'registry directory is not writable'):
                 linux_session.run_session(controls.image, controls.obs)
@@ -1094,6 +1106,30 @@ class Guards(unittest.TestCase):
                 self.assertEqual(
                     json.loads((controls.obs/'recovery.json').read_text())['result'],
                     {'status': 'android_returned'})
+
+    def test_session_lock_rejects_concurrent_sessions(self):
+        data, slots = bootloader_data('b')
+        for tag in (TAG, 'fedcba9876543210'):
+            with self.subTest(tag=tag):
+                controls = self.prepare(dict(values=data, confirmed_ab=slots), tag=tag)
+                lock = linux_session.ROOT / linux_session.usb_identity.DEFAULT / 'session.lock'
+                lock.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                os.chmod(lock.parent, 0o700)
+                fd = os.open(lock, os.O_RDWR | os.O_CREAT, 0o600)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    with contextlib.redirect_stderr(io.StringIO()), \
+                         self.assertRaisesRegex(ValueError, 'another Ace 3 session'):
+                        linux_session.run_session(controls.image, controls.obs)
+                    controls.adb.assert_not_called()
+                    controls.run_fastboot.assert_not_called()
+                    controls.safe_return.assert_not_called()
+                    self.assertFalse((controls.obs/'recovery.json').exists())
+                finally:
+                    os.close(fd)
+                result, _ = linux_session.run_session(controls.image, controls.obs)
+                self.assertEqual(result, controls.obs.resolve())
+                controls.boot_image.assert_called_once()
 
     def test_failed_getvar_reading_aborts_before_boot(self):
         data, _ = bootloader_data('b')
@@ -1874,6 +1910,27 @@ class CommandLine(unittest.TestCase):
         output = self.run_main(retarget, manifest)
         self.assertIn('Ace 3 Linux session captured and verified.', output)
         self.assertNotIn('Original PR1.3 filesystem not checked', output)
+
+    def test_unbuffered_recovery_notice_keeps_exit_code(self):
+        root = linux_session.ROOT
+        for signum in (signal.SIGHUP, signal.SIGTERM):
+            with self.subTest(signum=signum):
+                script = (
+                    'import sys\n'
+                    f'sys.path[:0] = [{str(root/"ports/astonc")!r}, {str(root)!r}]\n'
+                    'import linux_session\n'
+                    "linux_session.write_stderr('Ace 3 recovery: android_returned (test)\\n')\n"
+                    f'raise linux_session.TerminationRequest({signum})\n'
+                )
+                read_fd, write_fd = os.pipe()
+                os.close(read_fd)
+                try:
+                    process = subprocess.Popen(
+                        [sys.executable, '-B', '-c', script],
+                        stdout=subprocess.DEVNULL, stderr=write_fd)
+                finally:
+                    os.close(write_fd)
+                self.assertEqual(process.wait(timeout=30), 128 + signum)
 
 
 class Serial(unittest.TestCase):

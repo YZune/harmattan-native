@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-2.0-only
 """Collect and verify one authorized Ace 3 Linux RAM session from stock Android."""
 import argparse
+import fcntl
 import importlib.util
 import json
 import os
@@ -298,7 +299,7 @@ def used_directory():
     return ROOT / usb_identity.DEFAULT / 'used'
 
 
-def check_used_directory(directory):
+def writable_directory(directory, message):
     directory = Path(directory)
     host_work.durable(directory)
     if not directory.exists() and not directory.is_symlink():
@@ -307,13 +308,13 @@ def check_used_directory(directory):
         except FileExistsError:
             pass
     info = host_work.private(directory, directory=True)
-    require(info.st_mode & 0o300 == 0o300, 'registry directory is not writable')
+    require(info.st_mode & 0o300 == 0o300, message)
     probe = directory/('.check-'+secrets.token_hex(8))
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
     try:
         fd = os.open(probe, flags, 0o600)
     except OSError:
-        raise ValueError('registry directory is not writable') from None
+        raise ValueError(message) from None
     try:
         try:
             os.fchmod(fd, 0o600)
@@ -325,6 +326,51 @@ def check_used_directory(directory):
         except FileNotFoundError:
             pass
     return directory
+
+
+def check_used_directory(directory):
+    return writable_directory(directory, 'registry directory is not writable')
+
+
+@contextmanager
+def session_lock():
+    """Serialize sessions against the shared phone before any device change."""
+    path = ROOT / usb_identity.DEFAULT / 'session.lock'
+    writable_directory(path.parent, 'session lock directory is not writable')
+    flags = os.O_RDWR | os.O_CREAT | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError:
+        raise ValueError('session lock is not writable') from None
+    try:
+        os.fchmod(fd, 0o600)
+        host_work.private(path, directory=False)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError('another Ace 3 session is already running') from None
+        except OSError:
+            raise ValueError('session lock is not available') from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def write_stderr(text):
+    """Write without buffering; a closed terminal must not change exit status."""
+    try:
+        fileno = sys.stderr.fileno()
+    except (AttributeError, OSError, ValueError):
+        try:
+            sys.stderr.write(text)
+            sys.stderr.flush()
+        except (AttributeError, OSError, ValueError):
+            pass
+        return
+    try:
+        os.write(fileno, text.encode())
+    except OSError:
+        pass
 
 
 def used_marker(tag, directory=None):
@@ -875,18 +921,15 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
                 write_observation(obs, 'recovery', dict(status=status))
             except (OSError, ValueError):
                 pass
-            try:
-                print(f'Ace 3 recovery: {status} ({RECOVERY_MESSAGES.get(status, "unknown")})',
-                      file=sys.stderr)
-            except (OSError, ValueError):
-                pass
+            write_stderr(f'Ace 3 recovery: {status} '
+                         f'({RECOVERY_MESSAGES.get(status, "unknown")})\n')
             if deferred:
                 raise deferred[0] from error
         raise
 
 
 def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
-    with termination_signals():
+    with termination_signals(), session_lock():
         return _run_session(image, observations, rootfs, timeout)
 
 
