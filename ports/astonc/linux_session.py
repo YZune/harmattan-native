@@ -754,12 +754,6 @@ def safe_android_return(serial, usb_path, deadline, deferred=None, reboot=None):
             if deferred is None or deferred:
                 raise
             deferred.append(interrupt)
-            if reboot.rebooted:
-                status = 'reboot_sent'
-                break
-            if reboot.attempted:
-                status = 'unknown'
-                break
             time.sleep(0.5)
             continue
     return status
@@ -881,8 +875,11 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
                 write_observation(obs, 'recovery', dict(status=status))
             except (OSError, ValueError):
                 pass
-            print(f'Ace 3 recovery: {status} ({RECOVERY_MESSAGES.get(status, "unknown")})',
-                  file=sys.stderr)
+            try:
+                print(f'Ace 3 recovery: {status} ({RECOVERY_MESSAGES.get(status, "unknown")})',
+                      file=sys.stderr)
+            except (OSError, ValueError):
+                pass
             if deferred:
                 raise deferred[0] from error
         raise

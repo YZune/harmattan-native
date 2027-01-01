@@ -27,6 +27,14 @@ TAG = '0123456789abcdef'
 SERIAL = 'ha3'+'a3'*8
 
 
+class BrokenStream:
+    def write(self, text):
+        raise OSError('output stream is closed')
+
+    def flush(self):
+        raise OSError('output stream is closed')
+
+
 def bootloader_data(slot='b'):
     data = dict(
         product='kalama', **{'is-userspace': 'no'}, unlocked='yes',
@@ -575,7 +583,7 @@ class Flow(unittest.TestCase):
                          linux_session.BOOTLOADER_TIMEOUT)
         self.assertEqual([entry.args for entry in loader_values.call_args_list],
                          [(PRIVATE,)] * (2 if return_to else 1))
-        self.assertEqual(boot.call_args.args, (PRIVATE, image/'boot.img'))
+        self.assertEqual(boot.call_args.args, (PRIVATE, image.resolve()/'boot.img'))
         wait_android.assert_called_once_with(serial=PRIVATE, usb_path='1-1.2')
         self.assertIn(('-s', PRIVATE, 'reboot', 'bootloader'), adb_calls)
         self.assertIn(('-s', PRIVATE, 'shell', '-T', 'QUERY'), adb_calls)
@@ -1062,6 +1070,31 @@ class Guards(unittest.TestCase):
                     json.loads((controls.obs/'recovery.json').read_text())['result'],
                     {'status': 'android_returned'})
 
+    def test_broken_stderr_does_not_mask_failure(self):
+        data, slots = bootloader_data('b')
+        controls = self.prepare(dict(values=data, confirmed_ab=slots),
+                                capture_error='serial permission failed')
+        with contextlib.redirect_stderr(BrokenStream()), \
+             self.assertRaisesRegex(ValueError, 'serial permission failed'):
+            linux_session.run_session(controls.image, controls.obs)
+        self.assertEqual(
+            json.loads((controls.obs/'recovery.json').read_text())['result'],
+            {'status': 'android_returned'})
+
+    def test_broken_stderr_preserves_signal_exit_code(self):
+        data, slots = bootloader_data('b')
+        for signum in (signal.SIGHUP, signal.SIGTERM):
+            with self.subTest(signum=signum):
+                controls = self.prepare(dict(values=data, confirmed_ab=slots),
+                                        capture_signal=signum)
+                with contextlib.redirect_stderr(BrokenStream()), \
+                     self.assertRaises(SystemExit) as caught:
+                    linux_session.run_session(controls.image, controls.obs)
+                self.assertEqual(caught.exception.code, 128 + signum)
+                self.assertEqual(
+                    json.loads((controls.obs/'recovery.json').read_text())['result'],
+                    {'status': 'android_returned'})
+
     def test_failed_getvar_reading_aborts_before_boot(self):
         data, _ = bootloader_data('b')
 
@@ -1516,6 +1549,7 @@ class Recovery(unittest.TestCase):
 
     def test_deferred_interrupt_during_reboot_does_not_retry(self):
         calls = []
+        clock = [0]
 
         def fastboot(args, timeout=30):
             calls.append(tuple(args))
@@ -1532,13 +1566,63 @@ class Recovery(unittest.TestCase):
         deferred = []
         with patch.object(linux_session, 'run_fastboot', side_effect=fastboot), \
              patch.object(linux_session.survey, 'adb', return_value=HEADER), \
-             patch.object(linux_session, 'find_usb', return_value=boot_usb):
+             patch.object(linux_session, 'find_usb', return_value=boot_usb), \
+             patch.object(linux_session.time, 'monotonic', side_effect=lambda: clock[0]), \
+             patch.object(linux_session.time, 'sleep',
+                          side_effect=lambda _: clock.__setitem__(0, clock[0]+50)):
             result = linux_session.safe_android_return(
-                PRIVATE, '1-1.2', linux_session.time.monotonic()+10, deferred)
+                PRIVATE, '1-1.2', 10, deferred)
         self.assertEqual(result, 'unknown')
         self.assertEqual(len(deferred), 1)
         self.assertIsInstance(deferred[0], KeyboardInterrupt)
         self.assertEqual(calls.count(('-s', PRIVATE, 'reboot')), 1)
+
+    def test_first_interrupt_waits_for_android_return(self):
+        for mode in ('accepted', 'interrupted'):
+            with self.subTest(mode=mode):
+                clock = [0]
+                state = {'rebooted': False, 'interrupts': 0, 'reboots': 0}
+
+                def adb(*args):
+                    if args == ('devices', '-l'):
+                        if state['rebooted'] and mode == 'accepted' and not state['interrupts']:
+                            state['interrupts'] = 1
+                            raise KeyboardInterrupt()
+                        if not state['rebooted'] or clock[0] < 100:
+                            return HEADER
+                        return HEADER+PHONE
+                    if args == ('-s', PRIVATE, 'shell', '-T', 'getprop sys.boot_completed'):
+                        return '1\n'
+                    self.fail(args)
+
+                def fastboot(args, timeout=30):
+                    if args == ['devices']:
+                        return SimpleNamespace(returncode=0,
+                                               stdout=f'{PRIVATE}\tfastboot\n', stderr='')
+                    if args == ['-s', PRIVATE, 'getvar', 'is-userspace']:
+                        return SimpleNamespace(returncode=0, stdout='is-userspace: no\n', stderr='')
+                    if args == ['-s', PRIVATE, 'reboot']:
+                        state['reboots'] += 1
+                        state['rebooted'] = True
+                        if mode == 'interrupted':
+                            raise KeyboardInterrupt()
+                        return SimpleNamespace(returncode=0, stdout='', stderr='')
+                    self.fail(args)
+
+                boot_usb = linux_session.UsbDevice('1-1.2', '18d1', 'd00d', None, None)
+                deferred = []
+                with patch.object(linux_session, 'run_fastboot', side_effect=fastboot), \
+                     patch.object(linux_session.survey, 'adb', side_effect=adb), \
+                     patch.object(linux_session, 'find_usb', return_value=boot_usb), \
+                     patch.object(linux_session.time, 'monotonic', side_effect=lambda: clock[0]), \
+                     patch.object(linux_session.time, 'sleep',
+                                  side_effect=lambda _: clock.__setitem__(0, clock[0]+50)):
+                    result = linux_session.safe_android_return(
+                        PRIVATE, '1-1.2', 1000, deferred)
+                self.assertEqual(result, 'android_returned')
+                self.assertEqual(len(deferred), 1)
+                self.assertIsInstance(deferred[0], KeyboardInterrupt)
+                self.assertEqual(state['reboots'], 1)
 
     def test_already_android_and_deadline(self):
         with patch.object(linux_session.survey, 'adb', side_effect=lambda *args: (
