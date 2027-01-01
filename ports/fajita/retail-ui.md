@@ -86,18 +86,18 @@ python3.12 -B "$P/verify.py" "$D/retail-ui" \
     --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-The optional resources travel in the same authenticated `hardware.gz`. The base image contains the initial lock background. The loader checks the exact additional filenames, sizes and hashes. Use an independently verified private [pairing profile](README.md) for this image and hardware pack. Set `wifi_calibration_readonly` to false. Omit `ui_check` for interactive use. This build cannot be combined with storage, standalone or other diagnostic modes. Radio, USB-network and acoustic modes remain unavailable.
+The original desktop files come from the [read-only retail layer](pr13-layer.md). Use an independently verified private [pairing profile](README.md) with the image, hardware pack and `retail.z` digests. Set `wifi_calibration_readonly` to false and omit `ui_check` for interactive use. Keep storage, resident and diagnostic modes separate.
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/retail-ui" --profile "$RETAIL_PROFILE" \
-    --panel-status "$D/retail-status" --fastboot "$FASTBOOT" --check-phone
+    --panel-status "$D/retail-ui/status" --fastboot "$FASTBOOT" --check-phone
 ```
 
 The read-only check above is optional. For an interactive session, follow the [paired workflow](README.md#physical-device-precautions) and use `--boot` in place of `--check-phone`. It performs the same checks before transfer. Use a fresh status directory each time. Stop on any unexpected phone state. After a complete session, check the image, driver reports, lock transitions and paired return.
 
 ```sh
 python3.12 -B "$P/verify.py" "$D/retail-ui" --rootfs "$D/retail/retail-rootfs.ext4" \
-    --check-shader --capture "$D/retail-status" --require-hardware
+    --check-shader --capture "$D/retail-ui/status" --require-hardware
 ```
 
 ## Isolated UI check
@@ -106,7 +106,7 @@ Settings replay checks the rotated display, the loaded [original compositor](mco
 
 The Settings home page can open another control panel process during process inspection. Three separate process searches once missed the adapter record despite a complete 40-frame capture. The [observer](ui_check.h) now records the front window and its owner at the Settings screenshot. For that same process, [init](session.h) checks the booster and records the control panel, brightness applet and `libfajita-dcp.so` mappings. The [checker](retail_ui.py) rejects a missing mapping or a mismatch between the image, window and process. Wallpaper keeps its own window check.
 
-The [core replays](gles.md#grouped-739-diagnostics) use the same configured Upstart jobs as the ordinary offline desktop. Supply its verified protocol modules and set `"upstart": "networks"` in the private profile for both. The `isolated=1` marker describes the test input and private RAM data. Verify startup separately through `INIT_DONE` and check the first action on the guest clock. Old core captures are for offline review only.
+The [core replays](gles.md#grouped-739-diagnostics) use the same configured Upstart jobs as the ordinary offline desktop. Supply `bluetooth/` and `overlay.ko` and pin `upstart="networks"` and `pr13_sha256` for both. The `isolated=1` marker describes the test input and private RAM data. Verify startup separately through `INIT_DONE` and check the first action on the guest clock. Old core captures are for offline review only.
 
 The [host X11 test](README.md) uses a private Xvfb and synthetic client windows. It checks lock input forwarding, keyboard shape changes and overlay handoff without taking over WM ownership.
 

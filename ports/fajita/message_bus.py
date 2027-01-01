@@ -429,7 +429,13 @@ def check_activation(text, desktop_replay, *, overlay=False):
             order += ['PANEL_INPUT setup=1', 'UP end=session', '[OK] PR1.3 bus owners rc=0']
         elif phase == 'final':
             if desktop_replay:
-                order += ['[OK] PR1.3 pictures rc=0', '[OK] PR1.3 photo metadata rc=0']
+                # A failed Desktop can still reach Activation final. Only
+                # the late /run/ui-inspect step runs these Tracker queries.
+                pictures = ['[OK] PR1.3 pictures rc=0', '[OK] PR1.3 photo metadata rc=0']
+                if overlay:
+                    require(re.findall(r'^\[\w+\] PR1\.3 (?:pictures|photo metadata) .*$', text, re.M) == pictures,
+                            'missing or invalid Desktop photo queries before final activation')
+                order += pictures
             order += ['[OK] Activation final rc=0']
         phases[phase] = {}
         for name in session_services.SERVICES:

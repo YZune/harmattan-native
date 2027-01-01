@@ -4,6 +4,16 @@
 
 ## 减法式 OverlayFS RAM 根目录（`--pr13-overlay`）
 
+[离线桌面](README.zh-CN.md#离线构建)、[日常 RAM 桌面](hardware.zh-CN.md#日常-ram-联网)和离线[核心回放](gles.zh-CN.md#739-合并专项)都会自动选择此根目录。五项核心脚本为 Motion、Interaction、Settings、Apps 和 Desktop。仍可显式传入 `--pr13-overlay` 要求使用此路径。需要关闭无线时请加 `--offline`。普通日常版使用无线内核包和自己的配对配置。常驻布局、Power 演练、伴侣和隔离专项仍单独构建。
+
+**复用下层。** 构建器依次查找 `--pr13-layer FILE`、`HARMATTAN_PR13_LAYER` 和 `PACKAGES/retail.z`。否则复用输出目录旁的 `.harmattan-pr13/retail.z`，首次从锁定的 `--rootfs` 生成。可通过 `HARMATTAN_PR13_CACHE` 指定输出卷上的私有共享目录。冷重建从参考构建旁查找。指定的输入缺失、缓存不完整或核验失败都会停止构建。缓存与镜像库共用一份封存文件，务必保密，请勿原地修改硬链接。
+
+**外层文件。** 当 `pr13_overlay.boot_files=1` 时，[启动程序](overlay_boot.py)将下层挂载前需要的六份原件放入 initramfs，合计 2,240,837 字节。它们是 BusyBox、`ld-linux.so.3`、`libc.so.6`、`libgcc_s.so.1`、`libjpeg.so.62` 和 `nokia-logo.jpg`。加载器核验并挂载下层后，从 `/run/pr13/lower` 逐个绑定其他板级客户端的输入文件。两项 Qt 检查随后在会话总线启动前运行。[硬件包](hardware.py)提供板级驱动、固件和适配器，包括 Xvid 解码器。原版桌面与服务使用合并后的目录树。核验时按锁定的 ext4 复查外层原件和挂载清单。早期不带此标记的面板镜像沿用原有检查。
+
+**音乐。** OverlayFS 会话仍由[会话工作进程](session.h)监督 `qmafw-dbus-wrapper`。子进程核验并进入 PID 1 使用的合并根目录，降权至 UID 1000，随后在其中运行原版播放器后端。后端直接读取客体中的 QMAFW、Qt 和 GStreamer 插件。[板级绑定](upstart.py)提供 `libfajita-media.so` 及 `/usr/lib/fajita-mpi` 下的解码器。Apps 按原版 `/usr/share/sounds/ring-tones/` 路径建立歌曲索引。带编号的 `/etc/tone*.mp3` 仅供外层 `/bin/music` 通过挂载读取。这套布局无需单独打包音乐组件。[Apps](apps_replay.py) 核验播放器后端的根目录与进程归属、实际播放进度、解码 PCM 和静音 PulseAudio 流。
+
+**配对证据。** 先核验 `boot.img`、`hardware.gz`、`retail.z`，在私有配置中锁定三份摘要。下层字段用 `pr13_sha256`，启动方式用 `upstart="networks"`。每次请求只用一次，采集目录为 `BUILD/status`。接收器检查传输、只读挂载和合并均先于客体总线启动。`verify.py --capture` 核对原版任务快照、受监督进程归属、FIFO、`CELL_WAIT`、显示、音频和播放器退出。原版播放器上传六个纹理，在请求停止前先转入 `NULL`。旧加法镜像仍按原有 `CELL`、时限和纹理数检查。核心回放等待客体 `INIT_DONE` 后才执行动作。以上检查无法确认动画信号发送者、屏幕可见性、人工触摸、听感或 L4 验收。
+
 `pr13_layer.py` 默认在锁定原版 ext4 的私有克隆上移除[三款可选游戏的目录](../../core/pr13/exclusions.py)。用 `--full` 可保留完整的 4 GiB。裁剪时预留 9.25 GiB，其中 1.25 GiB 用于保留传输文件。请将生成的 `.z.json` 与裁剪文件放在一起。组装和验证分别用独立锁定的摘要核对解码内容。如结果不一致，请用 e2fsprogs 1.47.4 或加 `--full` 重建。
 
 **2027 年 1 月 1 日首次裁剪（历史记录）。** 原先的 `debugfs unlink` 会留下仍占用空间的游戏文件，自动修复时会把它们重新链接到 `lost+found`。改用 `debugfs rm` 删除，缩容前及生成 `e2image -ra` 稀疏副本后均用 `e2fsck -f -n` 只读检查。两次构建的 345 页镜像逐字节相同，解码后 1,447,034,880 字节，传输 461,138,718 字节。仅移除三个游戏目录及其内容，共 2,623 条路径。初次比对覆盖类型和权限、UID、GID、大小、普通文件内容、符号链接目标及硬链接分组。后来复查发现，`resize2fs -M` 改写了 21,175 条保留路径的 `ctime` 和 1,465 条的 `mtime`。另计的根目录两项也都改变。
@@ -47,6 +57,8 @@ Tracker 停止任务的退出码、`boot-complete` 和启动信号来源仍未�
 | TouchSense | `4a75c7fc6deb`、`ca78900296c0` | 缺少 `/component/product` 键导致 FIFO 未能创建。[原版任务](../../core/pr13/overlay_jobs.py)改为核对已有的 RM-696 参数链接。FIFO 和反馈后端名称归属检查通过，未请求振动。 |
 | 播放器 | `efceb114f9b5`、`03dc9012d8f8` | 对资源回调，[OHM 例外](../../core/pr13/exclusions.py)仅允许 `user` 对 `/org/maemo/resource/client0` 调用 `org.maemo.resource.client.grant`。播放器加载了 XImage、Xvid、MP3 和 PulseAudio 模块，播放到流末尾。FIFO 读取进程加载了原版 libc。 |
 | ICD2 | `41e532685277`、`14c84e93e1b2` | [此次权限调整](../../core/pr13/exclusions.py)仅将 `org.freedesktop.NetworkManager` 的持有权限从 root 转给插件用户。第十四版首次确认同一进程同时持有此名称及 `com.nokia.icd`、`com.nokia.icd2`、`com.nokia.icd2.context`，会话总线无重名。 |
+
+桌面还需为原版 sysuid 音量条和状态菜单补齐两个 OHM 授权回调。锁定的 PR1.3 库中，MProgressIndicator 使用的 `libresource-glib.so.0.0.18` 计数器从 0 开始，`libresourceqt.so.1.0.0` 的独立计数器从 1 开始。两个 sysuid 插件各创建一个 `ScaleButtonResource` 资源集。两种库都将资源集编号原样交给 `libresource.so.0.0.18`，由它将编号追加至 `/org/maemo/resource/client`。[桌面策略](../../core/pr13/dbus_subtractive.py)仅允许在 `client0`、`client1`、`client2` 上调用 `grant`。早期面板镜像仍只保留播放器回调。
 
 ### 最初屏蔽的 55 项任务复核
 
@@ -133,7 +145,7 @@ Tracker 停止任务的退出码、`boot-complete` 和启动信号来源仍未�
 python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/retail-trimmed.z"
 ```
 
-按[6T 离线构建说明](README.zh-CN.md#离线构建)准备配对面板镜像，附加 `--offline --pr13-layer "$PRIVATE/retail-trimmed.z" --pr13-overlay`。用锁定的内核和 `--bluetooth --overlay` 构建，单独锁定原内核包旁的额外模块。此路径仅用于已配置的离线 RAM，不给无线硬件或控制器上电。每次使用新的构建目录和一次性配对配置。
+按[6T 离线构建说明](README.zh-CN.md#离线构建)准备配对面板镜像。复用这份文件时附加 `--offline --pr13-layer "$PRIVATE/retail-trimmed.z"`。用锁定的内核和 `--bluetooth --overlay` 构建，单独锁定原内核包旁的额外模块。此路径仅用于已配置的离线 RAM，不给无线硬件或控制器上电。每次使用新的构建目录和一次性配对配置。
 
 原版 init 直接读取合并后的 `/etc/init`。镜像不生成合成的 `etc/board-jobs` 任务树，也不打包按动作选取的文件集。原版 147 项任务中，[登记表](../../core/pr13/exclusions.py)排除 34 项。保留的 113 项中，62 项逐字节保留，51 项有[登记改动](../../core/pr13/overlay_jobs.py)。单独的 `/etc/init.conf` 保留所有未屏蔽路径的强制检查。硬件访问沿用已有的 6T 适配组件，仅绑定指定运行目录和经过核验的板级文件。
 
@@ -141,13 +153,13 @@ python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/reta
 
 ## 早期只读实验与边界
 
-2026-12-29，用已配对的 6T 和锁定的 Linux 7.3.9 完成只读承载实验。设备能挂载完整的 4 GiB 零售 ext4，保留原版文件数据、目录、链接、属主、模式、时间戳和扩展属性。现有 6T PID 1、硬件扩展、临时用户目录和原版 mcompositor 桌面继续工作。没有切换系统根目录，没有启动零售 Upstart 或批量启动原版硬件服务。普通桌面不带这个载荷。
+2026-12-29，用已配对的 6T 和锁定的 Linux 7.3.9 完成只读承载实验。设备能挂载完整的 4 GiB 零售 ext4，保留原版文件数据、目录、链接、属主、模式、时间戳和扩展属性。现有 6T PID 1、硬件扩展、临时用户目录和原版 mcompositor 桌面继续工作。没有切换系统根目录，没有启动零售 Upstart 或批量启动原版硬件服务。当时普通桌面不带这个载荷。
 
 实验把两个问题分开。所有原版文件都随只读层抵达设备。桌面进程能看见哪些路径，由本批审核过的绑定决定。若把整棵原版目录直接挂在 6T 的驱动、启动脚本或总线策略之上，就会遮住当前启动所需的文件。接下来的扩展单位是原版提供方及其关联项。每批都要复核例外和调用结果。
 
 ## 普通桌面中的三个动作
 
-普通离线和日常 RAM、新常驻候选及已配置回放共用[打包规则](media_pack.py)。与下文的只读实验共用同一份原版声明和选取结果。直接把 3 个隐藏入口、2 份 XML、2 个 MServiceFw 插件、Tracker 的播放列表提取器、`/etc/magic` 和 `magic.mgc` 放在原路径，另保留原版相对链接。10 个文件合计 1,896,069 字节。清单标记为 `pr13_media=true`。检查路径、文件权限、原件摘要和链接目标。无需传输完整文件系统或在会话启动时挂载文件。启动归档沿用原有属主和时间戳规则，完整的零售元数据仍以只读层为参照。
+切换 OverlayFS 前，普通离线和日常 RAM、常驻候选及已配置回放共用这套[打包规则](media_pack.py)。常驻版和独立的 Media、Local Actions 专项仍沿用此方式。与下文的只读实验共用同一份原版声明和选取结果。直接把 3 个隐藏入口、2 份 XML、2 个 MServiceFw 插件、Tracker 的播放列表提取器、`/etc/magic` 和 `magic.mgc` 放在原路径，另保留原版相对链接。10 个文件合计 1,896,069 字节。清单标记为 `pr13_media=true`。检查路径、文件权限、原件摘要和链接目标。无需传输完整文件系统或在会话启动时挂载文件。启动归档沿用原有属主和时间戳规则，完整的零售元数据仍以只读层为参照。
 
 `--offline --replay-739 media` 单独使用时走已配置的 PR1.3 启动链，要求到达 `INIT_DONE`。只有此专项及下文的隔离媒体回放加入 52,904 字节的原版 `lca-tool` 和临时测试列表。用普通用户触发内容动作。除以下图库判据外，还要确认首次单曲对应的唯一 Music 启动记录和服务属主一致。分开记录总线请求、前台窗口和播放器打开的文件。尚不能据此定位插件内部的每次调用。见[专项验收](gles.zh-CN.md#专项验收)和[路径审计](pr13-audit.zh-CN.md)。
 
@@ -182,8 +194,10 @@ python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/reta
 
 ## 构建、传输和回退
 
+以下命令用于独立的只读媒体实验。
+
 1. 用[锁定原件](../../docs/guest-inputs.zh-CN.md)生成本机私有文件。下面的变量分别指向零售 ext4、持久保留的私有证据目录以及新的回放构建目录。从仓库根目录运行，先按[资源预算](../../docs/build-from-scratch.zh-CN.md)预留常规构建空间，每个独立载荷再预留至少 1.25 GiB。
-2. 在[现有配对流程](README.zh-CN.md)的 7.3.9 离线桌面构建中追加 `--pr13-layer "$PRIVATE/retail.z"`。只挂载时保持 120 秒普通桌面。另加 `--pr13-media` 可手动使用媒体绑定。隔离专项保留 `--pr13-layer` 并加 `--replay-739 media`，启用媒体绑定和专用测试数据。三种构建分别使用新目录。禁止与无线、常驻、救援、其他专项和伴侣会话混用。
+2. 在[现有配对流程](README.zh-CN.md)的 7.3.9 离线桌面构建中追加 `--pr13-layer "$PRIVATE/retail.z"`。手动媒体绑定实验还需显式添加 `--pr13-media`。普通桌面省略该选项时使用 OverlayFS。隔离专项保留 `--pr13-layer` 并加 `--replay-739 media`，启用媒体绑定和专用测试数据。每次构建使用新目录。禁止与无线、常驻、救援、其他专项和伴侣会话混用。
 3. 分别核对启动包、硬件包、层和原件的摘要。沿用已确认的机型、配对、USB 和 A/B 状态，在该镜像的私有配置中增加 `pr13_sha256`，值等于载荷的 SHA-256。自动回放还需要 `ui_check` 和一次性 `--ui-check-once`。执行配对检查，使用构建目录下的 `status`。任何异常都停下，保留请求、回执和失败证据，不重复使用请求。
 4. 仅在正常返回后用下面后两条命令复核自动专项和文件清单。人工模式不用 `--probe media`。普通配对回退使用原先的镜像和匹配配置。整层、绑定和测试数据随 RAM 会话结束消失，未向手机持久分区写入。
 

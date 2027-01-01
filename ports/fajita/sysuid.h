@@ -4,13 +4,49 @@
 #include "volume_keys.h"
 static pid_t key_pid, policy_pid, context_pid;
 
+#ifdef REPLAY_KEY_DIR
+/* Unlike evdev, a FIFO has one queue across opens. Keep ContextKit's
+ * slider subscription on an idle pipe. Only the matched qmkeyd2 job
+ * sees the scripted stream, from before exec until its namespace exits. */
+static int replay_key_namespace(void) {
+    struct stat root, guest, dir, idle, source, reader, other;
+    return !stat("/", &root) && !stat("/proc/1/root", &guest) &&
+           root.st_dev == guest.st_dev && root.st_ino == guest.st_ino &&
+           !lstat(REPLAY_KEY_DIR, &dir) && S_ISDIR(dir.st_mode) &&
+           !dir.st_uid && !dir.st_gid && (dir.st_mode & 07777) == 0700 &&
+           !lstat(VOLUME_PAD, &idle) && replay_pipe_mode(&idle) &&
+           !lstat(REPLAY_PAD, &source) && replay_pipe_mode(&source) &&
+           idle.st_dev == source.st_dev && idle.st_ino != source.st_ino &&
+           !lstat(GPIO_KEYS_SOURCE, &other) && other.st_dev == source.st_dev && other.st_ino == source.st_ino &&
+           !unshare(CLONE_NEWNS) && !mount(NULL, "/", NULL, MS_PRIVATE | MS_REC, NULL) &&
+           !mount(REPLAY_PAD, VOLUME_PAD, NULL, MS_BIND, NULL) &&
+           !lstat(VOLUME_PAD, &reader) && reader.st_dev == source.st_dev && reader.st_ino == source.st_ino &&
+           !lstat(GPIO_KEYS, &other) && other.st_dev == idle.st_dev && other.st_ino == idle.st_ino;
+}
+#endif
+
+#ifdef UI_CHECK
+/* The board worker holds each FIFO open so a reader never sees EOF. */
+static int volume_pipe(const char *path) {
+    if (mkfifo(path, 0600))
+        return 0;
+    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return 0;
+    if (fchown(fd, 0, 1000) || fchmod(fd, 0640))
+        return close(fd), 0;
+    return 1;
+}
+#endif
+
 static int volume_input(void) {
 #ifdef UI_CHECK
-    /* Isolate replay even if the physical buttons are being held. PID 1
-     * keeps the pipe open so that the unmodified reader never sees EOF. */
-    if (mkfifo(GPIO_KEYS, 0600) ||
-        open(GPIO_KEYS, O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW) < 0)
+#ifdef REPLAY_KEY_DIR
+    if (!up_guest_root(AT_FDCWD, 1) || mkdir("/proc/1/root" REPLAY_KEY_DIR, 0700) ||
+        !volume_pipe(GPIO_KEYS_SOURCE))
         return 0;
+#endif
+    return volume_pipe(GPIO_KEYS);
 #else
     int fd = key_device("Volume keys");
     if (fd < 0)
@@ -24,18 +60,26 @@ static int volume_input(void) {
     close(fd);
     if (!ok || mknod(GPIO_KEYS, S_IFCHR | 0600, st.st_rdev))
         return 0;
-#endif
     return !chown(GPIO_KEYS, 0, 1000) && !chmod(GPIO_KEYS, 0640);
+#endif
 }
 
 /* Check the opened inode once, not just the existence of the node.
  * No input data, descriptor names or key timestamps leave the phone. */
 static int key_reader_ready(void) {
     struct stat device, current;
-    if (key_pid < 2 || lstat(GPIO_KEYS, &device) || device.st_uid != 0 ||
+    if (key_pid < 2 || lstat(GPIO_KEYS_SOURCE, &device) || device.st_uid != 0 ||
         device.st_gid != 1000 || (device.st_mode & 0777) != 0640)
         return 0;
     char path[64];
+#ifdef REPLAY_KEY_DIR
+    snprintf(path, sizeof path, "/proc/%d/root" VOLUME_PAD, key_pid);
+    if (!up_guest_root(AT_FDCWD, key_pid) || !replay_pipe_mode(&device) ||
+        lstat(path, &current) || current.st_dev != device.st_dev || current.st_ino != device.st_ino ||
+        lstat(GPIO_KEYS, &current) || !replay_pipe_mode(&current) ||
+        current.st_dev != device.st_dev || current.st_ino == device.st_ino)
+        return 0;
+#endif
     snprintf(path, sizeof path, "/proc/%d/fd", key_pid);
     DIR *fds = opendir(path);
     if (!fds)

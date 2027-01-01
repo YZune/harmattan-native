@@ -103,11 +103,10 @@ class OverlaySnapshots(unittest.TestCase):
                 audit.overlay_job_snapshots(self.block(self.rows))
 
 
-class OverlayJobReceipt(unittest.TestCase):
+class OverlayFixture:
     """Offline process and consumer joins with made-up namespace IDs."""
 
-    @classmethod
-    def setUpClass(cls):
+    def __init__(self):
         import bluetooth739
         import feedback
         import message_bus
@@ -116,7 +115,7 @@ class OverlayJobReceipt(unittest.TestCase):
 
         services = u.AUDIO_JOBS | u.FEEDBACK | u.NETWORK_JOBS
         pid = {n: i for i, n in enumerate(services, 100)}
-        cls.owners = {n: (i+900, i) for n, i in pid.items()}
+        self.owners = {n: (i+900, i) for n, i in pid.items()}
         names = sorted(p[len('etc/init/'):-len('.conf')] for p in audit.review_queues()
                        if p not in exclusions.whiteout_paths())
         # Init's outer PID intentionally coincides with a different inner PID.
@@ -143,7 +142,7 @@ class OverlayJobReceipt(unittest.TestCase):
                 if phase in ('devices', 'session', 'final'):
                     states['group-mce'] = states['sysconfig-late'] = 'start/running'
             for job in jobs:
-                outer, inner = cls.owners[job]
+                outer, inner = self.owners[job]
                 emit(f'UP owner={phase} job={job} outer={outer} inner={inner} parent=101')
                 states[job] = f'start/running, process {inner}'
             states.update({k: f'start/running, process {p}' for k, p in extra})
@@ -238,7 +237,56 @@ class OverlayJobReceipt(unittest.TestCase):
         control('power')
         snapshot('stopped')
         emit('SESSION cleared=1', 'VIEWER_EXIT=finished', 'END status=0 updates=9 touch=0 swipes=0 cancelled=0 errors=0')
-        cls.report = ''.join(data)
+        self.report = ''.join(data)
+
+    @staticmethod
+    def change_job(text, phase, job, value):
+        head, start, rest = text.partition(f'UP control={phase} rc=0\n')
+        block, end, tail = rest.partition(f'UP end={phase}\n')
+        old, = [line for line in block.splitlines() if line.startswith(job+' ')]
+        if old == job+' '+value:
+            raise AssertionError('job state did not change '+job)
+        return head+start+block.replace(old+'\n', job+' '+value+'\n')+end+tail
+
+    @staticmethod
+    def process(role, path, pid, library):
+        return (f'PROCESS {role} {path} pid={pid} QtGui=0 {library}=1 emulation=0\n'
+                f'OWNER {role} pid={pid} uid=1000 gid=1000\n')
+
+    def standby_call(self):
+        return (self.process('StandbyCall', '/usr/bin/applauncherd.bin', 309, '/usr/bin/call-ui') +
+                self.process('StandbyBooster', '/usr/bin/applauncherd.bin', 309,
+                             '/usr/lib/applauncherd/libmbooster.so'))
+
+    def configured(self, *, daily=False):
+        import linux739
+        import upstart as u
+
+        meta = dict(mode='panel', upstart='networks', pr13_setup='configured', kernel_release=linux739.RELEASE,
+                    feedback=True, chinese=True, pr13_layer={}, pr13_overlay=dict(offline=not daily, boot_files=1),
+                    hardware=dict(desktop=True, mcompositor=True, wifi=daily, seconds=150))
+        text = self.report
+        for job in (*u.LAUNCHES, *u.SIGNALS, u.boot.START_DESKTOP):
+            text = self.change_job(text, 'final', job, 'start/running')
+        text = self.change_job(text, 'final', 'xsession/applifed', 'start/running, process 307')
+        standby = (self.process('Invoker', '/usr/bin/invoker', 307, u.OVERLAY_FIFO_LIBC) +
+                   self.process('ApplicationLife', '/usr/bin/applauncherd.bin', 308, '/usr/bin/applifed.x') +
+                   ('' if daily else self.standby_call()) +
+                   'SETUP memory=10000 used=6000 watch=8500 system=9000\n')
+        text = text.replace('SETUP marker=', standby+'SETUP marker=')
+        text = text.replace('MODE desktop=', 'MPI cell-wait=observed first_boot=1\n'
+                            'CELL_WAIT first_boot=1 start=10000 deadline=34000 check=34001 stamp=23000 root=1 allowed=1\n'
+                            'MODE desktop=')
+        return text, meta
+
+
+class OverlayJobReceipt(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.fixture = OverlayFixture()
+        cls.owners, cls.report = cls.fixture.owners, cls.fixture.report
+
+    change_job = staticmethod(OverlayFixture.change_job)
 
     def test_scoped_to_observed_pids_and_consumers(self):
         self.assertEqual(len(self.owners), 36)
@@ -393,12 +441,74 @@ class OverlayJobReceipt(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit.overlay_job_receipt(bad)
 
-    def change_job(self, text, phase, job, value):
-        head, start, rest = text.partition(f'UP control={phase} rc=0\n')
-        block, end, tail = rest.partition(f'UP end={phase}\n')
-        old, = [line for line in block.splitlines() if line.startswith(job+' ')]
-        self.assertNotEqual(old, job+' '+value)
-        return head+start+block.replace(old+'\n', job+' '+value+'\n')+end+tail
+    def test_configured_overlay_requires_retail_invokers_subscription_and_video_consumer(self):
+        import upstart as u
+
+        text, meta = self.fixture.configured()
+        result = u.receipt(text, meta)
+        self.assertTrue(result['setup']['standby'] and result['boot']['init_done'])
+        for before, after in (('OWNER ApplicationLife pid=308', 'OWNER ApplicationLife pid=307'),
+                              ('/usr/bin/call-ui=1', '/usr/bin/call-ui=0'),
+                              ('libmbooster.so=1', 'libmbooster.so=0'),
+                              ('OWNER StandbyCall pid=309', 'OWNER StandbyCall pid=308'),
+                              ('pid=309', 'pid=308'),
+                              ('watch=8500', 'watch=8000'), ('/usr/bin/applifed.x=1', '/usr/bin/applifed.x=0'),
+                              ('OWNER Invoker pid=307', 'OWNER Invoker pid=305'),
+                              ('PROCESS StartupFifo /bin/busybox', 'PROCESS StartupFifo /bin/sh'),
+                              ('pid=127 QtGui=0 /lib/libc-2.10.1.so', 'pid=127 QtGui=0 /lib/libc.so'),
+                              ('OWNER StartupFifo pid=', 'OWNER Unknown pid='),
+                              ('FIFO reader=', 'FIFO VIDEO_END=1\nFIFO reader='),
+                              ('CELL_WAIT ', 'CELL cell=1\nCELL_WAIT ')):
+            self.assertIn(before, text)
+            with self.subTest(change=before), self.assertRaises(ValueError):
+                u.receipt(text.replace(before, after, 1), meta)
+        for job in (*u.LAUNCHES, *u.SIGNALS, u.boot.START_DESKTOP, u.boot.INIT_DONE, 'xsession/applifed'):
+            with self.subTest(job=job), self.assertRaises(ValueError):
+                u.receipt(self.change_job(text, 'final', job, 'stop/waiting'), meta)
+
+    def test_overlay_core_replays_wait_for_observed_init_done(self):
+        import launcher
+        import retail_ui
+        import upstart as u
+
+        text, meta = self.fixture.configured()
+        for case in sorted(retail_ui.CORE_REPLAYS):
+            image = meta | dict(mode='ui-check', trace_version=2) | retail_ui.REPLAY_739[case]
+            gate = 'WM overlay_init_ms=39670\nWM replay_after=INIT_DONE\nUI_TEST image=0 label=home\n'
+            if case == 'settings':
+                gate = launcher.LAST_STANDBY+'609\n'+gate
+            if case == 'desktop':
+                gate += 'EXIT clipboard-put=0\nEXIT clipboard-get=0\nEXIT birthday-check=0\n'
+            replay = 'UI_CHECK isolated=1\n'+text.replace(
+                'EXIT bridge=', 'PANEL controls=ready\n'+gate+'EXIT screen-service=0\nEXIT bridge=')
+            with self.subTest(case=case):
+                self.assertEqual(u.receipt(replay, image)['replay_after'], 'INIT_DONE')
+                summary = 'UP shutdown-events=1 matched=12\n'
+                annotated = replay.replace('UP control=power ', summary+'UP control=power ')
+                if case == 'desktop':
+                    self.assertEqual(u.receipt(annotated, image), u.receipt(replay, image))
+                    for bad in (annotated.replace(summary, summary*2),
+                                annotated.replace('events=1', 'events=2'),
+                                annotated.replace('matched=12', 'matched=12 private'),
+                                annotated.replace('shutdown rc=0', 'shutdown rc=1'),
+                                replay.replace('UP control=shutdown ', summary+'UP control=shutdown ')):
+                        self.assertRaises(ValueError, u.receipt, bad, image)
+                else:
+                    self.assertRaises(ValueError, u.receipt, annotated, image)
+                late = replay.replace('EXIT bridge=0\n', '')+'EXIT bridge=0\n'
+                self.assertEqual(u.receipt(late, image)['replay_after'], 'INIT_DONE')
+                self.assertRaises(ValueError, u.receipt, late.replace('EXIT screen-service=0', ''), image)
+                self.assertRaises(ValueError, u.receipt, late.replace('EXIT bridge=0', 'EXIT bridge=1'), image)
+                invalid = late.removesuffix('EXIT bridge=0\n').replace('UP init=final ', 'EXIT bridge=0\nUP init=final ')
+                self.assertRaises(ValueError, u.receipt, invalid, image)
+                u.check_replay_start(replay, [dict(kind='image', us=39670000)])
+                self.assertRaises(ValueError, u.check_replay_start, replay, [dict(kind='step', us=39669999)])
+                for marker in ('UI_CHECK isolated=1', 'WM overlay_init_ms=39670', 'WM replay_after=INIT_DONE',
+                               'UI_TEST image=0', 'EXIT clipboard-put=0', launcher.LAST_STANDBY):
+                    if marker in replay:
+                        self.assertRaises(ValueError, u.receipt, replay.replace(marker, ''), image)
+                self.assertRaises(ValueError, u.receipt, replay.replace('=39670', '=9990'), image)
+                self.assertRaises(ValueError, u.receipt, replay, meta)
 
     def test_session_between_retail_network_starts(self):
         import upstart as u
@@ -1191,6 +1301,53 @@ class OverlayTest(unittest.TestCase):
         self.facts = dict(layer=dict(excluded_games=self.games), upstart='networks',
                           overlay=dict(whiteouts=len(self.masks), excluded_games=self.games))
         self.image = (self.files, {'bin/outer-only': 'usr/bin/sample'}, self.data, self.facts)
+
+    def test_desktop_reads_guest_bus_policies_without_outer_system_bus(self):
+        # Keep the early session client configuration distinct from the guest.
+        session, system = ('etc/dbus-1/'+bus+'.conf' for bus in ('session', 'system'))
+        tree = audit.image.Tree()
+        tree.file('init', b'init')
+        tree.file('bin/screen-service', b'screen')
+        tree.file(session, b'<busconfig><policy><allow own="outer"/></policy></busconfig>')
+        tree.file('pr13-board/'+system, b'<busconfig><policy><allow own="guest"/></policy></busconfig>')
+        for name, text in self.data.items():
+            tree.file(name, text.encode())
+        boot = bytes(12)
+        wire = audit.zlib.compress(b'x', wbits=31)
+        tree.file(audit.hardware.BOOT, f'{audit.sha(wire)} {len(wire)} 1\n644 1 /lib/demo\n'.encode())
+        (self.out/'boot.img').write_bytes(boot)
+        (self.out/'manifest.json').write_bytes(b'{}')
+        meta = dict(kernel_release='7.3.9-test', sha256=audit.sha(boot), mode='panel', chinese=True,
+                    sources={}, compression='xz', hardware=dict(desktop=True, mcompositor=True, seconds=120),
+                    pr13_layer=self.facts['layer'])
+        with patch.object(audit.verify, 'check_retail_build', return_value=(meta, None, 0)), \
+                patch.object(audit.image, 'verified_tree', return_value=tree), \
+                patch.object(audit.hardware, 'wire_bytes', return_value=wire):
+            for profile in (dict(offline=True), dict(offline=True, boot_files=1),
+                            dict(offline=False, boot_files=1)):
+                meta['pr13_overlay'] = self.facts['overlay'] | profile
+                image = audit.desktop(self.out, None)
+                placement = audit.project_overlay(self.retail, self.texts, image)
+                self.assertEqual(placement[session], 'retail-lower')
+                self.assertEqual(placement[system], 'board-override')
+                self.assertEqual(image[2][session], self.texts[session])
+                self.assertTrue(audit.declares_owner(audit.bus_config(image[2], 'system'), 'guest'))
+                self.assertFalse(audit.declares_owner(audit.bus_config(image[2], 'session'), 'outer'))
+                coverage = audit.overlay_coverage(self.retail, image[3])
+                self.assertEqual(coverage['whiteout_paths'], len(self.masks))
+            # A legacy additive archive still needs both local configurations.
+            del meta['pr13_overlay'], meta['pr13_layer']
+            with self.assertRaisesRegex(ValueError, 'unknown target'):
+                audit.desktop(self.out, None)
+            tree.link(system, '/'+session)
+            self.assertEqual(audit.desktop(self.out, None)[2][system], tree.resolve(session).decode())
+
+    def test_missing_guest_policy_never_falls_back_to_outer_configuration(self):
+        path = 'etc/dbus-1/system.conf'
+        self.files[path] = self.retail.pop(path)
+        self.data[path] = self.texts.pop(path)
+        with self.assertRaisesRegex(ValueError, 'missing merged D-Bus configuration'):
+            audit.project_overlay(self.retail, self.texts, self.image)
 
     def test_inventory_uses_merged_root_for_jobs_policies_services_and_apps(self):
         self.facts['native_event_markers'] = audit.native_event_markers(

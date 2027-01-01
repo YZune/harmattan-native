@@ -196,7 +196,8 @@ EXEC_HANDOFFS = {
     'mce': 'MCE needs the board input namespace and the mode input bridge.',
     'ohmd': 'OHM publishes its real first-start event through the board transport.',
     'sensord': 'The sensor socket and board samples belong to the session account.',
-    'csd': 'Run the original CSD launcher on a private network with a writable RAM PID file.',
+    'csd': 'Run the original CSD launcher on a private network with a writable RAM PID file. '
+           'Record the first daily exit before the original post-stop hook to diagnose respawns.',
     'sscd': 'Keep the modem state daemon off the physical radio network.',
     'xsession/icd2': 'ICD needs an isolated network and a writable RAM PID file without N9 IDLETIMER hooks.',
     'xsession/bluetoothd': 'The offline BlueZ protocol service must run without controller setup or hardware power.',
@@ -220,6 +221,59 @@ EXEC_HANDOFFS = {
     'xsession/mfeedbackd': 'Use the board feedback session and logging channel.',
 }
 
+DAILY_ADAPTATIONS: dict[str, Exclusion] = _entries((
+    ('etc/dbus-1/system-local.conf', 'hardware-incompatible',
+     'The daily UIM adapter supplies the SIM1 callbacks but lacks the N9 libsim transaction and lock state. '
+     'Keep requests that require those fields out of the retail SIM object.',
+     'Reopen each method when the modem adapter implements its native request and reply contract.'),
+    ('usr/lib/csd/variant-settings/csd-call', 'hardware-incompatible',
+     'The N9 Call plugin competes with the daily voice adapter for com.nokia.csd.Call. '
+     'The variant overrides the default after plugin discovery.',
+     'Restore ENABLE=1 when the retail plugin is the sole call owner and can drive the 6T modem.'),
+    ('etc/default/csd-sms', 'hardware-incompatible',
+     'The daily SMS adapter and the N9 SMS plugin both request com.nokia.csd.SMS.',
+     'Restore ENABLE=1 when the retail plugin can own the service and handle the 6T SMS transport.'),
+    ('etc/dbus-1/session.d/aegis.telepathy-ring.conf', 'aegis-security',
+     'Mission Control must reach the running Telepathy ring connection manager for the daily tel account. '
+     'Translate its Cellular grant to the session user and keep the original destination.',
+     'Restore the credential gate when the session supports per-application Aegis credentials.'),
+    *(('etc/dbus-1/'+path, 'aegis-security',
+       'Translate the original radio and telephony grants to the account that runs the daily RAM clients.',
+       'Restore Aegis credentials when the original per-application identities can be enforced.')
+      for path in ('system.d/aegis.csd-call.conf', 'system.d/aegis.csd-gprs.conf',
+                   'system.d/aegis.csd-csnet.conf', 'system.d/aegis.csd-sms.conf', 'system.d/aegis.ssc-daemon.conf',
+                   'system.d/aegis.mce.conf', 'session.d/aegis.call-ui.conf', 'session.d/aegis.messaging-ui.conf')),
+    ('etc/init/xsession/group-networks.conf', 'radio-policy',
+     'Measure the original start sequence and query both live bus owners after NETWORKS_STARTED.',
+     'Drop the observer when Upstart exposes the event timestamp and both owners directly.'),
+    ('etc/init/xsession/wlancond.conf', 'hardware-incompatible',
+     'Join the desktop request with WCN3990 readiness before starting the retail daemon.',
+     'Restore a direct request when the WLAN driver is available before the desktop starts.'),
+    ('etc/init/xsession/bluetoothd.conf', 'hardware-incompatible',
+     'Configure the 6T HCI controller before handing it to the original BlueZ service.',
+     'Remove the pre-start hook when the driver sets up the controller itself.'),
+    ('etc/udhcpc/libicd_network_ipv4.script', 'hardware-incompatible',
+     'The 6T lease adapter hands the address and DNS servers back to ICD2 without N9 device tools.',
+     'Use the retail script when its device and DHCP helpers work on this board.'),
+    *(('etc/gprs/icd-gprs-'+action+'.sh', 'hardware-incompatible',
+       'Route the ICD2 bearer event through the board RMNET adapter.',
+       'Use the original script when the bearer implements the N9 network interface.')
+      for action in ('up', 'down')),
+    ('etc/resolv.conf', 'hardware-incompatible',
+     'The RAM desktop and network service share the live resolver file.',
+     'Remove the link when the original resolver owns both interfaces.'),
+    ('usr/lib/contextkit/subscriber-plugins/mce-1.so', 'hardware-incompatible',
+     'The adapter supplies two missing Qt slots and links to the original MCE subscriber.',
+     'Remove the adapter when the subscriber resolves both radio slots itself.'),
+    ('usr/share/dbus-1/services/org.freedesktop.Telepathy.ConnectionManager.ring.service', 'hardware-incompatible',
+     'The 6T publishes Call and SMS after IMS registration. Hold only the Ring activation until both names '
+     'belong to the same verified phone adapter, leaving the account manager independent.',
+     'Restore the direct Exec when the telephony backend owns both interfaces before account activation.'),
+    ('usr/share/dbus-1/services/org.freedesktop.Telepathy.MissionControl5.service', 'aegis-security',
+     'Pass the existing cellular credential adapter to every activation of the original Mission Control.',
+     'Restore the declaration when the original cellular credential check works on this kernel.'),
+))
+
 SCRIPT_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('etc/init.d/rcS', 'board-superseded-early',
      'Keep the retail utmp setup and BASE_OK. The board owns mounts, devices, kernel settings and networking.',
@@ -228,8 +282,37 @@ SCRIPT_ADAPTATIONS: dict[str, Exclusion] = _entries((
      'Remove N9 cmt-reset on a stale PID and the OOM write already owned by Upstart.',
      'Revisit only with an approved modem recovery path and a single OOM policy owner.'),
     ('etc/default/csd-gprs', 'hardware-incompatible',
-     'The offline 6T kernel lacks AF_PHONET. GPRS initialization can unregister a null D-Bus path on failure.',
-     'Restore ENABLE=1 when GPRS can initialize or defer its channel safely in the isolated offline session.'),
+     'The N9 PhoNet plugin cannot initialize here. On daily RAM the RMNET adapter owns the GPRS name.',
+     'Restore ENABLE=1 when the original plugin can drive the modem without conflicting with the board adapter.'),
+))
+
+OHM_ADAPTATIONS: dict[str, Exclusion] = _entries((
+    ('etc/ohm/plugins.d/dres.ini', 'diagnostics-isolated',
+     'The retail OHM decision engine enables a TCP debug console on every interface. '
+     'The RAM desktop uses the original rules without a network console.',
+     'Remove the override when the retail configuration no longer enables remote diagnostics.'),
+))
+
+STANDBY_ADAPTATIONS: dict[str, Exclusion] = _entries((
+    ('etc/prestart/nokia.conf', 'hardware-incompatible',
+     'Camera prestart covers Home. Only daily RAM also omits CallUi because its voice client starts the same '
+     'program after telephone account setup.',
+     'Restore Camera when it stays in the background and daily CallUi when its booster owns the voice handoff.'),
+))
+
+CLOCK_ADAPTATIONS: dict[str, Exclusion] = _entries((
+    ('etc/localtime', 'board-superseded-early',
+     'The unconfigured N9 uses UTC. Set the guest zone in RAM before Qt and sysuid start.',
+     'Remove when the original first-use session supplies a zone shared with the board.'),
+    ('usr/share/timed/customization.data', 'board-superseded-early',
+     'Use the same fixed zone and 24-hour clock as the board. Disable automatic clock and zone changes.',
+     'Revisit when the session has a trusted network time source and saves the user’s chosen zone.'),
+))
+
+CALENDAR_ADAPTATIONS: dict[str, Exclusion] = _entries((
+    ('usr/share/applications/calendar.desktop', 'board-superseded-early',
+     'The original Calendar updater writes its day icon in a private session mount. Home needs that one entry.',
+     'Remove the link when the retail updater can publish its own changes directly in the shared RAM root.'),
 ))
 
 MCE_ADAPTATIONS: dict[str, Exclusion] = _entries((
@@ -344,8 +427,8 @@ DBUS_ADAPTATIONS: dict[str, Exclusion] = _entries((
      'Only the session account running the original SystemInfo binary needs ownership of its bus name.',
      'Restore the original owner together with native SystemInfo activation.'),
     ('etc/dbus-1/system.d/ohm.conf', 'aegis-security',
-     'OHM runs as user. The retail player needs the grant method on its first resource set, '
-     'but only root can send that callback under the original rules.',
+     'OHM runs as user. Only root can grant the player resource set and the two sysuid '
+     'volume key sets for the menu and volume bar under the original rules.',
      'Remove the user grant when OHM can send the callback under its original identity.'),
     ('etc/dbus-1/system.d/NetworkManager.conf', 'aegis-security',
      'The retail ICD2 NetworkManager plugin runs in the isolated user process. '

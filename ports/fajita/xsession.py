@@ -171,8 +171,6 @@ def verify_history(tree, meta, late):
 
 
 def verify(tree, meta, late):
-    replay = bool(meta.get('desktop_check'))
-    init = tree.resolve('init')
     for name, pin in PINS.items():
         data = late.get(name) if name in LATE else tree.resolve(name)
         require((name in tree.rows) != (name in LATE) and
@@ -196,6 +194,12 @@ def verify(tree, meta, late):
             expected.update(name for name in message_bus.SMS if name.startswith(prefix))
         require({n for n in files if n.startswith(prefix)} == expected,
                 'unexpected session component in '+prefix)
+    verify_clients(tree, meta, late)
+
+
+def verify_clients(tree, meta, late):
+    replay = bool(meta.get('desktop_check'))
+    init = tree.resolve('init')
     adapter = tree.resolve(ADAPTER)
     observer = tree.resolve('bin/bus-check')
     require(all(('/'+path).encode() in init for path, _ in PROCESSES.values()) and

@@ -3,8 +3,10 @@
 static void launch_check(void) {
     static long cursor;
     static const char *const events[] = {
-#ifdef PROBE_LOCAL_ACTIONS
+#if defined(PROBE_LOCAL_ACTIONS) || (defined(PR13_OVERLAY) && defined(UI_CHECK))
         "LAUNCH reap=# peer=# code=#", "LAUNCH signal=# peer=# code=#",
+#endif
+#ifdef PROBE_LOCAL_ACTIONS
         "LOCAL highlight=# ui=#", "LOCAL messaging=# ui=#",
         "LOCAL opencontactcardforphonenumber=# service=# ui=#",
         "LOCAL showmessage=# previous=# group=#",

@@ -650,6 +650,19 @@ int main() {
                 self.assertRaises(ValueError, bus.check_runtime, text, fresh=fresh, activation=True,
                                   desktop_replay=not desktop)
 
+    def test_overlay_activation_needs_desktop_photo_queries_after_readiness(self):
+        text = self.activated(mapper=True, desktop=True, overlay=True)
+        kwargs = dict(overlay=True, activation=True, desktop_replay=True)
+        self.assertTrue(bus.check_runtime(text, **kwargs)['activation']['resolved'])
+        photos = '[OK] PR1.3 pictures rc=0\n[OK] PR1.3 photo metadata rc=0\n'
+        for replacement in ('UI_TEST failed=foreground\n', photos*2, photos.replace('rc=0', 'rc=1')):
+            with self.subTest(replacement=replacement), self.assertRaisesRegex(ValueError, 'Desktop photo queries'):
+                bus.check_runtime(text.replace(photos, replacement), **kwargs)
+        for checkpoint in ('PANEL_INPUT setup=1', 'TRACKER_STOP waiting=1'):
+            bad = text.replace(photos, '').replace(checkpoint, photos+checkpoint)
+            with self.subTest(checkpoint=checkpoint), self.assertRaisesRegex(ValueError, 'activation order'):
+                bus.check_runtime(bad, **kwargs)
+
     def test_overlay_activation_proves_exit_without_tracker_control_status(self):
         text = self.activated(mapper=True, overlay=True)
         kwargs = dict(overlay=True, activation=True)

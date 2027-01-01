@@ -154,6 +154,14 @@ static void ui_save(const char *label) {
 #endif
     printf("UI_TEST image=%d label=%s front=%s window=%lx lock=%lx phase=%d hash=%08x\n",
            index++, label, name_of[front], win[front], guard.window, guard.phase, last_hash);
+#ifdef PR13_OVERLAY
+    if (!strcmp(label, "lock") && guard.window)
+        printf("WM jpeg_window=lock pid=%lu\n", owner_pid(guard.window));
+#ifdef DESKTOP_CHECK
+    if (!strcmp(label, "picture") && front == GALLERY_APP)
+        printf("WM jpeg_window=gallery pid=%lu\n", owner_pid(win[front]));
+#endif
+#endif
 #ifdef PROBE_TERMINAL
     if (front == TERMINAL_APP || !strcmp(label, "closed")) {
         unsigned long pid = owner_pid(win[front]);
@@ -897,6 +905,32 @@ static unsigned long flight_dialog(void) {
 }
 #endif
 
+#if defined(PR13_OVERLAY) && defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)
+/* The bridge shares the PID namespace with retail init, but not /var.
+ * Its init-done job retires first-boot after updating the boot counter. */
+static long overlay_init_ms(long now) {
+    static unsigned char log[16384];
+    extern int64_t scanout_init_ms(const unsigned char *, size_t, int64_t);
+    struct stat st;
+    if (!lstat("/proc/1/root/var/run/first-boot", &st) || errno != ENOENT)
+        return 0;
+    int fd = open("/proc/1/root/var/run/boot.log", O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    int valid = !fstat(fd, &st) && S_ISREG(st.st_mode) && !st.st_uid && st.st_nlink == 1 &&
+                !(st.st_mode & 0022) && st.st_size > 0 && st.st_size < (off_t)sizeof log &&
+                read(fd, log, sizeof log) == st.st_size;
+    close(fd);
+    return valid ? (long)scanout_init_ms(log, st.st_size, now) : 0;
+}
+#endif
+
+#if defined(PR13_OVERLAY) && defined(DESKTOP_CHECK)
+static int64_t ringer_release_us;
+extern int64_t scanout_ringer_release(int64_t, int, int);
+extern int64_t scanout_ringer_wait(int64_t, int64_t, int64_t);
+#endif
+
 static void ui_check(long now) {
     static long offset;
 #if defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)
@@ -904,13 +938,22 @@ static void ui_check(long now) {
      * deadline and all intervals within the input script untouched. */
     static long origin;
     if (!origin) {
+#ifdef PR13_OVERLAY
+        long done = overlay_init_ms(now);
+        if (done <= 0)
+            return;
+#else
         if (access("/run/INIT_DONE", F_OK))
             return;
+#endif
 #ifdef PR13_REPLAY_STANDBY
         if (access("/run/ui-standby-ready", F_OK))
             return;
 #endif
         origin = msec();
+#ifdef PR13_OVERLAY
+        printf("WM overlay_init_ms=%ld\n", done);
+#endif
         printf("WM replay_after=INIT_DONE\n");
     }
 #else
@@ -958,8 +1001,16 @@ static void ui_check(long now) {
     }
     elapsed -= banner;
 #endif
-    if (step >= sizeof steps / sizeof steps[0] || elapsed < replay_time(step) ||
-        guard.switching || guard.phase == OPENING || guard.phase == CLOSING)
+    if (step >= sizeof steps / sizeof steps[0])
+        return;
+#if defined(PR13_OVERLAY) && defined(DESKTOP_CHECK)
+    // Once pressed, finish its matching release even across a lock transition.
+    if (ringer_release_us) {
+        if (scanout_ringer_wait(ringer_release_us, frame_us(), 1))
+            return;
+    } else
+#endif
+    if (elapsed < replay_time(step) || guard.switching || guard.phase == OPENING || guard.phase == CLOSING)
         return;
     if (!step && front == DESKTOP && win[DESKTOP]) {
         /* The original MBanner timeout is 5 s. Cap the first capture at
@@ -986,6 +1037,21 @@ static void ui_check(long now) {
     }
 #endif
     const struct test_step *op = &steps[step++];
+#if defined(PR13_OVERLAY) && (defined(DESKTOP_CHECK) || defined(MOTION_CHECK))
+    struct test_step located;
+    if (op->action == LAUNCH && (op->dx == GUIDE_APP || op->dx == CALC)) {
+        extern int scanout_launcher_y(const unsigned char *, int, int, int, _Bool);
+        located = *op;
+        located.y = scanout_launcher_y(previous, op->x, op->y, HOME_ROW_PITCH, op->dx == GUIDE_APP);
+        if (front != DESKTOP || !located.y) {
+            printf("UI_TEST failed=launcher-%s\n", name_of[op->dx]);
+            step = sizeof steps / sizeof steps[0];
+            return;
+        }
+        printf("WM tile=%s y=%d\n", name_of[op->dx], located.y);
+        op = &located;
+    }
+#endif
 #ifdef UI_TRACE
     if (!started)
         trace_event(TRACE_STEP, trace_now(), step, op->action, win[front]);
@@ -1121,7 +1187,7 @@ static void ui_check(long now) {
             return;
         }
         if (motion_role == CALC)
-            remember_button();
+            remember_button(op->y);
         motion_path = op->label;
     }
 #endif
@@ -1424,6 +1490,11 @@ static void ui_check(long now) {
     case VOLUME_KEY:
         if (!replay_volume_key(now / 1000, (now % 1000) * 1000, op->x, op->y))
             printf("UI_TEST failed=volume-key\n");
+#if defined(PR13_OVERLAY) && defined(DESKTOP_CHECK)
+        ringer_release_us = op->y && step < sizeof steps / sizeof steps[0] &&
+                            steps[step].action == VOLUME_KEY && !steps[step].y && steps[step].x == op->x
+                            ? scanout_ringer_release(frame_us(), op->when, steps[step].when) : 0;
+#endif
         break;
 #endif
 #if defined(PROBE_MEDIA) || defined(PROBE_LOCAL_ACTIONS)

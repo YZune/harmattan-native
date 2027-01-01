@@ -105,6 +105,18 @@ class RetailUI(unittest.TestCase):
                     retired+home+stop.replace('signal', 'reap'), retired+home+'LAUNCH invalid\n'):
             self.assertRaises(ValueError, launcher.check_standby_exits, bad, '42', clients)
 
+    def test_core_launcher_rejects_early_crash_even_with_replacement(self):
+        unused = 'LAUNCH signal=44 peer=42 code=15\n'
+        dispatch = 'BOOST app=6 pid=51\n'
+        stop = 'LAUNCH reap=51 peer=42 code=0\n'
+        clients = {'51': 'usr/bin/contacts'}
+        launcher.check_standby_exits(unused+dispatch+stop, '42', clients, core=True)
+        crash = 'LAUNCH signal=51 peer=42 code=7\n'
+        for bad in (dispatch, stop+dispatch, dispatch+stop+stop, dispatch+'LAUNCH invalid\n',
+                    dispatch+stop.replace('peer=42', 'peer=3'), dispatch+stop.replace('code=0', 'code=1'),
+                    dispatch+crash+dispatch.replace('pid=51', 'pid=52')):
+            self.assertRaises(ValueError, launcher.check_standby_exits, bad, '42', clients, core=True)
+
     def test_stock_booster(self):
         startup = 'THEME pid=39 ready=1\nLAUNCHER pid=42 ready=1\n'
         service = ('PROCESS Theme /usr/bin/mthemedaemon pid=39 QtGui=1 libQtSvg.so.4=1 emulation=0\n'
@@ -144,6 +156,37 @@ class RetailUI(unittest.TestCase):
         messaging = 'BOOST invoker=290 pid=90\nBOOST app=11 pid=90\n'
         standby = launches.replace('BOOST invoker=251', messaging+'BOOST invoker=251')
         self.assertEqual(launcher.check_runtime(standby, packed)['requests'], 10)
+        from test_audit_pr13 import OverlayFixture
+        session, overlay = OverlayFixture().configured()
+        overlay.update(motion)
+        session = session.replace('pid=112 QtGui=0', 'pid=112 QtGui=1').replace('pid=114 QtGui=0', 'pid=114 QtGui=1')
+        standby_log = standby.replace(service, '').replace('pid=39 ready=', 'pid=112 ready=')
+        standby_log = standby_log.replace('pid=42 ready=', 'pid=114 ready=')
+        commands = ''.join(line for line in standby_log.splitlines(keepends=True)
+                           if not line.startswith(('SETUP nw-', 'OWNER Dialogs ', 'OWNER ApplicationLife ')))
+        commands = commands.replace('invoker=245 pid=43', 'invoker=304 pid=301').replace('app=35 pid=43', 'app=35 pid=301')
+        commands = commands.replace('invoker=246 pid=44', 'invoker=307 pid=308').replace('app=36 pid=44', 'app=36 pid=308')
+        session = session.replace('pid=309 QtGui=0', 'pid=309 QtGui=1')
+        call = 'BOOST invoker=310 pid=309\nBOOST app=37 pid=309\n'
+        commands = commands.replace('BOOST invoker=250', call+'BOOST invoker=250')
+        commands += 'LAUNCH signal=611 peer=114 code=15\n'
+        self.assertEqual(launcher.configured_start(overlay),
+                         ('conndlgs', 'applifed.x', 'call-ui', 'call-history', 'messaging-ui',
+                          'fenix', 'contacts', 'organiser', 'grob'))
+        self.assertEqual(launcher.check_runtime(session+commands, overlay)['requests'], 11)
+        for old, new in (('invoker=304', 'invoker=305'), ('process 307', 'process 309'),
+                         (call, ''), (call, 'BOOST target=1 pid=309\nBOOST denied=0 pid=309\n'),
+                         (call, call+call.replace('310', '311').replace('309', '312')),
+                         ('pid=309 QtGui=1', 'pid=312 QtGui=1'), ('/usr/bin/call-ui=1', '/usr/bin/call-ui=0'),
+                         ('libmbooster.so=1', 'libmbooster.so=0'), ('app=37', 'app=38'),
+                         ('OWNER ApplicationLife pid=308', 'OWNER ApplicationLife pid=307'), (messaging, '')):
+            self.assertIn(old, session+commands)
+            self.assertRaises(ValueError, launcher.check_runtime, (session+commands).replace(old, new), overlay)
+        swapped = commands.replace('app=37', 'app=0').replace('app=10', 'app=37').replace('app=0', 'app=10')
+        self.assertRaises(ValueError, launcher.check_runtime, session+swapped, overlay)
+        self.assertRaises(ValueError, launcher.check_runtime, session+commands,
+                          dict(overlay, pr13_overlay=dict(offline=False, boot_files=1)))
+        self.assertRaises(ValueError, launcher.check_runtime, standby, overlay)
         self.assertRaises(ValueError, launcher.check_runtime, standby, motion)
         self.assertRaises(ValueError, launcher.check_runtime, launches, packed)
         self.assertRaises(ValueError, launcher.check_runtime, launches+messaging, packed)
@@ -379,6 +422,30 @@ class RetailUI(unittest.TestCase):
         self.assertIn('usr/bin/invoker', launcher.RUNTIME)
         self.assertIn('usr/bin/single-instance', launcher.RUNTIME)
 
+    def test_retail_wallpaper_requires_sysuid_and_the_observed_arm_decoder(self):
+        text = 'System UI pid=57\nUI_TEST image=1 label=lock front=home\n'
+        for role, library in (('LockDecoder', 'libsysuid-screenlock-nokia.so=1'),
+                              ('LockAmJpeg', '/usr/lib/qt4/plugins/imageformats/libamjpegplugin.so=1'),
+                              ('LockQtJpeg', '/usr/lib/qt4/plugins/imageformats/libqjpeg.so=0')):
+            text += (f'PROCESS {role} /usr/bin/sysuid pid=57 QtGui=1 {library} emulation=0\n'
+                     f'OWNER {role} pid=57 uid=1000 gid=1000\n')
+        text += 'WM jpeg_window=lock pid=57\nUI_TEST image=2 label=unlocked front=home\n'
+        ui.check_lock_decoder(text)
+        for old, new in [('pid=57 QtGui=1', 'pid=56 QtGui=1'), ('pid=57 uid=1000', 'pid=57 uid=0'),
+                         ('libamjpegplugin.so=1', 'libamjpegplugin.so=0'), ('libqjpeg.so=0', 'libqjpeg.so=1'),
+                         ('jpeg_window=lock pid=57', 'jpeg_window=lock pid=58'),
+                         ('/usr/lib/qt4/plugins', '/tmp'), ('image=2 ', 'image=3 ')]:
+            with self.assertRaises(ValueError):
+                ui.check_lock_decoder(text.replace(old, new))
+        rgb = b'\xff'*(480*854*3)
+        with patch.object(ui, 'RETAIL_LOCK', ui.sha(rgb[240*1440:780*1440])):
+            ui.check_render('lock', rgb, overlay=True)
+            self.assertRaises(ValueError, ui.check_render, 'lock', rgb)
+            for y in (240, 779):
+                damaged = bytearray(rgb)
+                damaged[y*1440+1439] -= 1
+                self.assertRaises(ValueError, ui.check_render, 'lock', bytes(damaged), overlay=True)
+
     def test_mode_configuration_changes_only_the_hardware_list(self):
         data = (b'[Modules]\nModules=radiostates;display;inactivity\n[PowerKey]\n'
                 b'PowerKeyLongDelay=1500\nPowerKeyShortAction=tklock-lock\nPowerKeyLongAction=poweroff\n')
@@ -486,6 +553,14 @@ class RetailUI(unittest.TestCase):
                          dict(home=1704067161, again=1704067272))
         with self.assertRaises(ValueError):
             ui.clock_checks(record, shots, 'again')
+        overlay = (record.replace('49969', '87969').replace('65.37', '103.37')
+                   .replace('7161', '7199').replace('7272', '7310'))
+        stamps = ui.clock_checks(overlay, shots, 'again', configured_case='desktop', transfer_ms=38_000)
+        self.assertEqual(stamps, dict(home=1704067199, again=1704067310))
+        for case, transfer in (('desktop', 0), ('apps', -1), ('motion', 79_000), (None, 38_000),
+                               ('media', 38_000)):
+            with self.subTest(case=case, ms=transfer), self.assertRaises(ValueError):
+                ui.clock_checks(overlay, shots, 'again', configured_case=case, transfer_ms=transfer)
         for change in (('INIT_DONE=', 'missing='), ('phase=home', 'phase=end'),
                        ('65.37', '80.00'), ('65.37', '50.20'), ('7161', '7154'),
                        ('7161', '7176'), ('7272', '7250'), ('7272', '7312')):
@@ -501,7 +576,24 @@ class RetailUI(unittest.TestCase):
             line = b''.join(strokes[c]+(b'' if joined and c == '4' else bytes(3)) for c in text)
             return (bytes(1440-len(line))+line)*36
 
+        self.assertEqual(len(ui.pixels._RETAIL_STATUS_TIME), len(chars))
+        self.assertEqual(len(set(ui.pixels._STATUS_TIME+ui.pixels._RETAIL_STATUS_TIME)), 2*len(chars))
+        for digest in ui.pixels._RETAIL_STATUS_TIME:
+            self.assertRegex(digest, r'^[0-9a-f]{64}$')
+        with patch.object(ui.pixels, '_RETAIL_STATUS_TIME', pins):
+            ui.check_status_time(bar('9:41', joined=True), 1704067200+101*60, overlay=True)
+            ui.check_status_time(bar('7:59'), 1704067202, overlay=True)
+            with self.assertRaisesRegex(ValueError, 'stale'):
+                ui.check_status_time(bar('7:59'), 1704067203, overlay=True)
+            with self.assertRaisesRegex(ValueError, 'glyph'):
+                ui.check_status_time(bar('8:00'), 1704067200)
+            changed = bytearray(bar('8:00'))
+            changed[-6] ^= 1
+            with self.assertRaisesRegex(ValueError, 'glyph'):
+                ui.check_status_time(changed, 1704067200, overlay=True)
         with patch.object(ui.pixels, '_STATUS_TIME', pins):
+            with self.assertRaisesRegex(ValueError, 'glyph'):
+                ui.check_status_time(bar('8:00'), 1704067200, overlay=True)
             ui.check_status_time(bar('8:00'), 1704067200)
             ui.check_status_time(bar('7:59'), 1704067202)
             ui.check_status_time(bar('23:59'), 1704124799)

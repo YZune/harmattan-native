@@ -3,7 +3,8 @@
 /* Only PR1.3 entry points present in this image are launchable. */
 enum client_id { UNKNOWN, CALC, NOTES, CLOCK, CALENDAR, SETTINGS, BOOK, GALLERY, MUSIC, GUIDE, PHONE, MESSAGING, CAMERA, BROWSER, SEARCH, FEEDS, OFFICE, VIDEO, ACCOUNTS, FENIX, SYNC_UI, SHARE_UI, MAPS,
     ACCOUNT_CALDAV, ACCOUNT_EMAIL, ACCOUNT_FACEBOOK, ACCOUNT_FLICKR, ACCOUNT_GENERIC, ACCOUNT_GOOGLE,
-    ACCOUNT_MFE, ACCOUNT_OVI, ACCOUNT_SIP, ACCOUNT_SKYPE, ACCOUNT_TWITTER, ACCOUNT_YOUTUBE, CONNECTION_DIALOGS, APPLIFED };
+    ACCOUNT_MFE, ACCOUNT_OVI, ACCOUNT_SIP, ACCOUNT_SKYPE, ACCOUNT_TWITTER, ACCOUNT_YOUTUBE, CONNECTION_DIALOGS, APPLIFED,
+    CALL_UI };
 /* libcommhistory's ContactListener uses the same Qt Contacts engine as
  * the address book, including both mandatory Tracker labels on reads. */
 static int uses_contacts(int app) {
@@ -31,6 +32,10 @@ static int launch_target(const char *name) {
 #ifdef PR13_SETUP
         if (!strcmp(name, "/usr/bin/applifed.x"))
             return APPLIFED;
+#if defined(PR13_OVERLAY) && defined(PR13_OFFLINE_DESKTOP) && !defined(WCN739_DAILY)
+        if (!strcmp(name, "/usr/bin/call-ui"))
+            return CALL_UI;
+#endif
 #endif
         for (unsigned i = 1; i < sizeof apps / sizeof *apps; ++i)
             if (!strcmp(name, apps[i]))

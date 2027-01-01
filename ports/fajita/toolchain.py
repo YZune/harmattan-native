@@ -64,7 +64,7 @@ def gles_library(scratch, *, target=RUST_TARGET):
     return rust_library(scratch, 'gles', target=target)
 
 
-def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, *, cache=None, init_flags=()):
+def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, *, cache=None, init_flags=(), overlay_inputs=None):
     daily = '-DWCN739_DAILY=1' in flags
     resident = daily and '-DWCN739_RESIDENT=1' in flags
     wireless = '-DPR13_LIVE_ICD=1' in flags
@@ -89,7 +89,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
     from build_cache import Library, link_command
 
     def link_library(name):
-        data = tree.resolve(name)
+        data = (overlay_inputs.libraries[name] if overlay_inputs and name in overlay_inputs.libraries
+                else tree.resolve(name))
         if name == 'lib/libQtGui.so.4':
             data = cross.qtgui_link_input(data)
         return Library(scratch/Path(name).name, data)
@@ -331,8 +332,11 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                             '-Wl,-soname,libfajita-ssc.so,--version-script='+str(exports), SRC/'uim.c', uim,
                             *libraries('lib/libdl.so.2', 'lib/librt.so.1', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
             client = rust_library(scratch, 'qmkeys', target=EGL_TARGET)
+            observe_keys = ('-DPR13_POLICY_RECOVERY=1' in flags or
+                            ('-DPR13_OVERLAY=1' in flags and
+                             {'-DDESKTOP_CHECK=1', '-DAPPS_CHECK=1'}.intersection(flags)))
             obj = qt_object(touch_sysroot, 'qmkeys', '-fPIC', '-DQT_SHARED', '-D_GNU_SOURCE',
-                            *[f for f in flags if f == '-DPR13_POLICY_RECOVERY=1'])
+                            *(['-DPR13_KEY_OBSERVER=1'] if observe_keys else []))
             compile_one('usr/lib/libfajita-qmkeys.so', *arm32[:4], '-shared',
                         '-Wl,--hash-style=sysv,--allow-shlib-undefined,-z,defs,--gc-sections,-s',
                         '-Wl,-soname,libfajita-qmkeys.so,--exclude-libs,ALL', obj, client,
@@ -436,14 +440,16 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                             '-Wl,-soname,'+soname, permission,
                             *libraries(*(('lib/libQtGui.so.4', 'lib/libstdc++.so.6') if role == 'pixmap' else
                                          ('lib/libcreds.so.2', 'lib/libdl.so.2')), 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
-            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, phone=True, inbound=inbound, daily=daily, upstart=daily)
+            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, phone=True, inbound=inbound,
+                                   daily=daily, upstart=daily, overlay=daily and not resident and bool(overlay_inputs))
             compile_one('bin/telephony', *arm32, '-Wl,--gc-sections,-s', adapter,
                         *libraries(*(['lib/libpulse-simple.so.0'] if inbound else []), 'lib/libdbus-1.so.3', 'lib/libglib-2.0.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         mobile = '-DWCN739_MOBILE=1' in flags
         if '-DPROBE_CELLULAR=1' in flags or mobile:
             obj = qt_object(touch_sysroot, 'cellular', '-fno-pie', '-fno-use-cxa-atexit',
                             '-isystem', inc/'dbus-1.0', *(['-DWCN739_MOBILE=1'] if mobile else []))
-            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, upstart=daily, mobile=mobile, live_ms=live_ms, daily=daily, resident=resident)
+            adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, upstart=daily, mobile=mobile,
+                                   live_ms=live_ms, daily=daily, resident=resident, overlay=bool(overlay_inputs))
             libs = ('lib/libconnsettings.so.0', 'lib/libglib-2.0.so.0', 'lib/libgobject-2.0.so.0') if mobile else ()
             if mobile and not daily:
                 libs += ('lib/libconic.so.0', 'lib/libdbus-glib-1.so.2')
@@ -486,8 +492,12 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                         obj, *libraries('lib/libQtCore.so.4', 'lib/libstdc++.so.6', 'lib/libdl.so.2',
                                         'lib/librt.so.1', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DDESKTOP_CHECK=1' in flags:
-            obj = qt_object(touch_sysroot, 'session-check', '-fno-pie', '-fno-use-cxa-atexit')
-            compile_one(xsession.CHECK, *arm32, obj,
+            overlay = '-DPR13_OVERLAY=1' in flags
+            options = ['-DDESKTOP_CHECK=1', '-DPR13_OVERLAY=1'] if overlay else []
+            obj = qt_object(touch_sysroot, 'session-check', '-fno-pie', '-fno-use-cxa-atexit', *options)
+            order = [rust_library(scratch, 'gallery_order', target=EGL_TARGET),
+                     *libraries('lib/libQtDBus.so.4')] if overlay else []
+            compile_one(xsession.CHECK, *arm32, obj, *order,
                         *libraries('lib/libsqlite3.so.0', 'lib/libQtGui.so.4', 'lib/libQtCore.so.4',
                                    'lib/libstdc++.so.6', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         if '-DPROBE_FEEDS=1' in flags:
@@ -550,7 +560,12 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                 slots |= upstart.OVERLAY_BUSES
                 opts = (*opts, f'-DPR13_OVERLAY_FIFO_LIBC="{upstart.OVERLAY_FIFO_LIBC}"',
                         '-DPR13_OVERLAY_BINDS='+','.join(
-                            f'{{"/{src}","{upstart.OVERLAY_ROOT}/{dst}"}}' for src, dst in upstart.overlay_bindings()))
+                            f'{{"/{src}","{upstart.OVERLAY_ROOT}/{dst}"}}' for src, dst in
+                            upstart.overlay_bindings(daily=daily, slide='-DKEYBOARD_SLIDE=1' in flags)))
+                if daily:
+                    opts = (*opts, '-DPR13_RADIO_BINDS='+','.join(
+                        f'{{"/{src}","{upstart.OVERLAY_ROOT}/{dst}"}}'
+                        for dst, (src, _) in upstart.radio_overrides().items()))
             enabled = [(n not in upstart.FEEDBACK or '-DWITH_FEEDBACK=1' in flags)
                        and (n not in upstart.NETWORK_JOBS or networks or wireless and n == upstart.ICD) for n in slots]
             opts = (*opts, '-DUPSTART_NAMES='+','.join(
@@ -640,7 +655,11 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             if '-DWCN739_DAILY=1' in flags:
                 from hardware import DAILY_DECODER
                 pack_lib = DAILY_DECODER
-            tools.insert(0, ('load-pack', [pack_lib]))
+            pack_libs = [pack_lib]
+            if overlay_inputs and daily:
+                # Daily uses Zstandard for the hardware pack and zlib for the retail pages.
+                pack_libs.append('xl/lib/libz.so.1')
+            tools.insert(0, ('load-pack', pack_libs))
         for source, libs in tools:
             opts = []
             adapter = []
@@ -656,43 +675,49 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     adapter = [rust_library(scratch, 'baseband', activation=activation, online=online, data=cellular,
                                             upstart='-DPR13_UPSTART=1' in flags,
                                             voice=voice, ims=ims or voice, phone=phone, inbound=inbound,
-                                            mobile='-DWCN739_MOBILE=1' in flags, live_ms=live_ms, daily=daily, resident=resident)]
+                                            mobile='-DWCN739_MOBILE=1' in flags, live_ms=live_ms,
+                                            daily=daily, resident=resident, overlay=bool(overlay_inputs))]
                 elif any(key in flags for key in ('-DWCN739_SERVICES=1', '-DWCN739_DRIVER=1')):
                     adapter = [rust_library(scratch, 'wcn739')]
-                elif '-DPR13_OVERLAY=1' in flags:
-                    # Retain only the incremental player log observer from PID 1's archive.
-                    adapter = ['-Wl,--gc-sections,--exclude-libs,libfajita_upstart.a',
-                               scratch/'libfajita_upstart.a']
+                if '-DPR13_OVERLAY=1' in flags:
+                    # The player log observer also runs with the daily baseband adapter.
+                    adapter += ['-Wl,--gc-sections,--exclude-libs,libfajita_upstart.a',
+                                scratch/'libfajita_upstart.a']
             if source == 'load-pack' and '-DWITH_RETAIL_UI=1' in flags:
                 if any(f.startswith('-DPR13_LAYER_SECONDS=') for f in flags):
                     adapter = [rust_library(scratch, 'retail_layer', overlay='-DPR13_OVERLAY=1' in flags)]
                     if '-DPR13_MEDIA=1' in flags:
                         opts.append(media_entries())
                 if '-DPR13_OVERLAY=1' in flags:
-                    aegis_lib = rust_library(scratch, 'aegis_exec', target=EGL_TARGET, overlay=True)
+                    aegis_lib = rust_library(scratch, 'aegis_exec', target=EGL_TARGET, overlay=True, daily=daily)
                     compile_one('pr13-board/usr/bin/aegis-exec', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                                 '-Wl,--gc-sections,-s', SRC/'aegis-exec.c', aegis_lib,
                                 *libraries('lib/libgcc_s.so.1', 'lib/libc.so.6'))
                 from retail_ui import desktop_files
                 from startup_audio import DECODER
                 daily_zh = wireless and '-DWITH_CHINESE=1' in flags
-                if '-DWCN739_MOBILE=1' in flags:
+                if not overlay_inputs and '-DWCN739_MOBILE=1' in flags:
                     from hardware import DAILY_ZH_RAW, MOBILE_RAW
                     raw = DAILY_ZH_RAW if daily_zh else MOBILE_RAW
                     if daily:
                         from hardware import daily_extra
                         raw += daily_extra(sound='-DWITH_FEEDBACK=1' in flags)
                     opts.append(f'-DMOBILE_RAW={raw}')
-                elif daily_zh:
+                elif not overlay_inputs and daily_zh:
                     from core.pr13.retail import CHINESE_IME_PIN
                     opts.append(f"-DIME_EXTRA={CHINESE_IME_PIN['size']}")
                 setup = '-DPR13_SETUP=1' in flags
-                if setup:
+                if setup and not overlay_inputs:
                     from core.pr13 import first_use
                     opts.append(f'-DSETUP_EXTRA={first_use.EXTRA_BYTES}')
-                paths = desktop_files(setup=setup, daily_zh=daily_zh, station_rom='-DWCN739_RESIDENT=1' in flags,
-                                      upstart_feedback='-DPR13_UPSTART=1' in flags and
-                                      ('-DWITH_FEEDBACK=1' in flags or '-DPR13_NETWORKS=1' in flags)) | DECODER
+                if overlay_inputs:
+                    paths = DECODER
+                    table = overlay_inputs.table.decode('ascii').replace('\x00', r'\000')
+                    opts.append(f'-DPR13_BOARD_INPUTS="{table}"')
+                else:
+                    paths = desktop_files(setup=setup, daily_zh=daily_zh, station_rom='-DWCN739_RESIDENT=1' in flags,
+                                          upstart_feedback='-DPR13_UPSTART=1' in flags and
+                                          ('-DWITH_FEEDBACK=1' in flags or '-DPR13_NETWORKS=1' in flags)) | DECODER
                 require(all(re.fullmatch(r'[a-zA-Z0-9_./+-]+', n) for n in paths), 'unexpected pack path')
                 opts.append('-DRETAIL_FILES='+','.join(f'"/{name}"' for name in paths))
             compile_one('bin/'+source, *arm64, *flags, *opts, '-Wl,-no-pie,--allow-shlib-undefined',

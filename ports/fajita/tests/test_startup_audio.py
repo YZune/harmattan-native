@@ -60,6 +60,72 @@ def overlay_report():
 
 
 class StartupAudio(unittest.TestCase):
+    def test_overlay_acceptance_requires_the_measured_retail_lifecycle(self):
+        text = overlay_report().replace('CELL_WAIT ', 'CELL_WAIT first_boot=1 ').replace(
+            'deadline=30000 check=30001', 'deadline=34000 check=34001')
+        result = startup.check_overlay_animation(text)
+        self.assertEqual((result['movie_frames'], result['textures'], result['pcm_frames']), (101, 6, 145408))
+        self.assertEqual(result['signal_sender'], 'unverified')
+        self.assertRaises(ValueError, startup.check_animation, text, dispatched=True, supervised=True)
+        self.assertRaises(ValueError, startup.check_overlay_animation, overlay_report())
+        for old, new in (
+                ('MPI finished ms=26000', 'MPI finished ms=24000'),
+                ('MPI finished ms=26000', 'MPI finished ms=34000'),
+                ('textures=6', 'textures=3'), ('textures=6', 'textures=7'),
+                ('MPI exit status=0', 'MPI exit status=1'),
+                ('MPI state=1 result=1', 'MPI stop=1\nMPI state=1 result=1'),
+                ('MPI eos=1 errors=0', 'MPI eos=1 errors=1'),
+                ('changes=96', 'changes=94'), ('gap=48', 'gap=126'),
+                ('first_boot=1', 'first_boot=0'), ('stamp=23000', 'stamp=23001'),
+                ('PROCESS StartupSound', 'missing'), ('frames=145408', 'frames=8192'),
+                ('MPI finished', 'AUDIO arm32=0\nMPI finished')):
+            self.assertIn(old, text)
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                startup.check_overlay_animation(text.replace(old, new))
+
+    def test_replay_controls_and_usb_drain_are_independent_of_the_player(self):
+        text = overlay_report().replace('CELL_WAIT ', 'CELL_WAIT first_boot=1 ').replace(
+            'deadline=30000 check=30001', 'deadline=34000 check=34001')
+        controls = 'PANEL controls=ready\n'
+        gate = 'WM overlay_init_ms=39870\nWM replay_after=INIT_DONE\nUI_TEST image=0 label=home\n'
+        peer, bridge = 'EXIT screen-service=0\n', 'EXIT bridge=0\n'
+        text = 'UI_CHECK isolated=1\n'+text.replace(controls, '').replace(bridge, gate+'[OK] Offline final rc=0\n')
+        text += 'VIEWER_EXIT=finished\n'
+        for first, last in ((peer, bridge), (bridge, peer)):
+            for marker in ('CELL_WAIT ', 'WM overlay_init_ms=', '[OK] Offline final '):
+                early = text.replace(marker, controls+marker).replace('[OK] Offline final ', first+'[OK] Offline final ')
+                late = early+last
+                self.assertTrue(startup.inspect_overlay_animation(late)['desktop'])
+                self.assertEqual(startup.check_overlay_animation(late, replay=True)['textures'], 6)
+                self.assertRaises(ValueError, startup.check_overlay_animation, late)
+                for bad in (early, late.replace(first, ''), late.replace(last, last.replace('=0', '=1')),
+                            early.replace('UP control=final ', last+'UP control=final '), late.replace(controls, '')+controls):
+                    self.assertRaises(ValueError, startup.check_overlay_animation, bad, replay=True)
+
+    def test_renderer_reaping_and_desktop_notification_join_before_replay(self):
+        panel = overlay_report().replace('CELL_WAIT ', 'CELL_WAIT first_boot=1 ').replace(
+            'deadline=30000 check=30001', 'deadline=34000 check=34001')
+        gate = 'WM overlay_init_ms=39870\n'
+        replay = 'UI_CHECK isolated=1\n'+panel.replace(
+            'EXIT bridge=0\n', gate+'WM replay_after=INIT_DONE\nUI_TEST image=0 label=home\n'
+            'EXIT bridge=0\nEXIT screen-service=0\n[OK] Offline final rc=0\n')+'VIEWER_EXIT=finished\n'
+        exit_ok = 'EXIT startup-renderer=0\n'
+        ready = 'MODE desktop=ready\n'
+        for text, boundary, scripted in ((panel, 'EXIT bridge=0\n', False), (replay, gate, True)):
+            def check(row):
+                return startup.check_overlay_animation(row, replay=scripted)
+
+            reordered = text.replace(exit_ok+ready, ready+exit_ok)
+            self.assertNotEqual(text, reordered)
+            self.assertEqual(check(text), check(reordered))
+            for marker in (exit_ok, ready):
+                missing = text.replace(marker, '')
+                for bad in (missing, text.replace(marker, marker*2),
+                            missing.replace('MPI eos=', marker+'MPI eos='),
+                            missing.replace(boundary, boundary+marker)):
+                    self.assertRaises(ValueError, check, bad)
+            self.assertRaises(ValueError, check, reordered.replace(exit_ok, 'EXIT startup-renderer=1\n'))
+
     def test_overlay_animation_observations_never_claim_legacy_receipts(self):
         report = overlay_report()
         result = startup.inspect_overlay_animation(report)

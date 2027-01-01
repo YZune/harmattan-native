@@ -162,7 +162,7 @@ _OVERLAY_CONTROLS = ('before', 'level', 'system', 'request', 'buses', 'panel', '
 
 
 class _OverlayReceipt:
-    """Only roles observed in the configured offline overlay. Never echo report data."""
+    """Only roles observed in the configured overlay. Never echo report data."""
 
     def __init__(self, text):
         self.text = text
@@ -212,7 +212,7 @@ def _overlay_modules():
                    HomePaint='libfajita-paint.so', StartupFifo=upstart.OVERLAY_FIFO_LIBC,
                    DeviceLock='libMssfCryptoQt.so.0', CellUI='libcellular-qt.so.1',
                    ToneGenerator='libpulse-mainloop-glib.so.0', BlueZ='libbluetooth.so.3',
-                   Internet='libconnsettings.so.0')
+                   Internet='libconnsettings.so.0', WLAN='libnl.so.1')
     return modules
 
 
@@ -271,7 +271,7 @@ def _overlay_startup(states):
     require(set(states['stopped'].values()) == {'stop/waiting'}, 'active overlay job at stopped')
 
 
-def _overlay_network_session(report, states):
+def _overlay_network_session(report, states, owners):
     import upstart
     from core.pr13 import first_use
 
@@ -283,17 +283,26 @@ def _overlay_network_session(report, states):
         require(all(states[phase][job] == idle
                     for job in (upstart.NETWORK_GROUP, upstart.NETWORK, upstart.WLAN, *through_feed)),
                 'early overlay network group')
-    require(session[upstart.WLAN] == idle, 'unexpected overlay WLAN')
+    daily = upstart.WLAN in owners
+    require(session[upstart.WLAN] == idle or
+            (daily and session[upstart.WLAN] == states['final'][upstart.WLAN]), 'unexpected overlay WLAN')
 
     # The ICD pre-start shell prepares /var/run/icd2.pid before the
     # daemon exec. It is not an owner or a completed network start.
     script = re.fullmatch(r'start/pre-start, process ([1-9][0-9]*)', session[upstart.ICD])
+    prestart = {}
     if script:
         require(session[upstart.BLUETOOTH] != idle and all(session[name] == idle for name in apps),
                 'out-of-order overlay ICD pre-start')
+        prestart[upstart.ICD] = script[1]
+    if daily and session[upstart.BLUETOOTH].startswith('start/pre-start,'):
+        # The stock group waits for the controller setup before starting
+        # ICD. Neither the group script nor the setup task is a daemon.
+        upstart.bluetooth_prestart(session, owners, overlay=True)
+        prestart[upstart.BLUETOOTH] = session[upstart.BLUETOOTH].split()[-1]
 
     def started(name):
-        return session[name] != idle and not (script and name == upstart.ICD)
+        return session[name] != idle and name not in prestart
 
     # The two retail post-start scripts issue synchronous starts. Only
     # a running prefix may precede completion of its group. The launchers
@@ -315,10 +324,18 @@ def _overlay_network_session(report, states):
     scanned = [n for n in jobs if any(line.startswith('UP owner=session job='+n+' ') for line in report.lines)]
     listed = [n for n in jobs if started(n)]
     require(scanned == listed[:len(scanned)], 'wrong overlay session owner progress')
-    return set(jobs)-set(scanned), listed, script[1] if script else None
+    if daily:
+        # WLAN is a separate hardware-triggered job. Its owner may be
+        # present before or after BlueZ, unlike the synchronous group.
+        jobs.append(upstart.WLAN)
+        if started(upstart.WLAN):
+            listed.append(upstart.WLAN)
+            if any(line.startswith('UP owner=session job='+upstart.WLAN+' ') for line in report.lines):
+                scanned.append(upstart.WLAN)
+    return set(jobs)-set(scanned), listed, prestart
 
 
-def _overlay_controls(report, snapshots, init, owners, player):
+def _overlay_controls(report, snapshots, init, owners, player, *, desktop):
     import upstart
     from core.pr13 import first_use
 
@@ -328,8 +345,8 @@ def _overlay_controls(report, snapshots, init, owners, player):
                   devices=early[:11], session=(), final=early, stopped=())
     require([s.phase for s in snapshots] == list(phases), 'incomplete overlay job phases')
     states = {s.phase: s.jobs for s in snapshots}
-    pending, listed, icd_script = _overlay_network_session(report, states)
-    require(icd_script != str(player), 'reused overlay ICD pre-start PID')
+    pending, listed, prestart = _overlay_network_session(report, states, owners)
+    require(str(player) not in prestart.values(), 'reused overlay network pre-start PID')
     phases['session'] = [n for n in owners if n not in pending]
     output = {'ohm': 'ohmd start/running, process '+str(owners['ohmd'][1])+'\n',
               'player': f'{upstart.PLAYER} start/running, process {player}\n',
@@ -349,16 +366,24 @@ def _overlay_controls(report, snapshots, init, owners, player):
             for name, (_, inner) in owners.items():
                 active = name in phases[phase] or (phase == 'session' and name in listed)
                 wanted = f'start/running, process {inner}' if active else 'stop/waiting'
-                if phase == 'session' and name == upstart.ICD and icd_script:
-                    wanted = 'start/pre-start, process '+icd_script
+                if phase == 'session' and name in prestart:
+                    wanted = 'start/pre-start, process '+prestart[name]
                 require(states[phase][name] == wanted, 'wrong overlay job '+phase+' '+name)
             pids = [pid for state in states[phase].values() for pid in re.findall(r'process ([0-9]+)', state)]
-            require(phase == 'session' or icd_script not in pids, 'reused overlay ICD pre-start PID')
+            require(phase == 'session' or not set(pids).intersection(prestart.values()),
+                    'reused overlay network pre-start PID')
             require('1' not in pids and all(len(pid) <= 10 for pid in pids) and len(set(pids)) == len(pids),
                     'invalid or aliased initctl job PID')
         else:
             require(header+'\n'+output.get(phase, '')+end+'\n' in report.text, 'wrong overlay control '+phase)
         expected += [header, end]
+        # An optional observation in Desktop captures only. The command
+        # result and all three stop controls are still required verbatim.
+        if desktop and phase == 'shutdown' and '\nUP shutdown-events=' in report.text:
+            prefix = 'UP shutdown-events='
+            summary = prefix+report.once(prefix, r'[01] matched=(?:0|[1-9][0-9]{0,3})')[0]
+            require(end+'\n'+summary+'\nUP control=power ' in report.text, 'misplaced shutdown summary')
+            expected.append(summary)
     require([line for line in report.lines if line.startswith('UP ')] == expected,
             'wrong overlay lifecycle or owner')
     _overlay_startup(states)
@@ -373,8 +398,10 @@ def _overlay_controls(report, snapshots, init, owners, player):
     for name in ('group-dbus', 'group-x', 'group-dsme', 'group-mce', 'group-hal', 'xsession/group-desktop',
                  upstart.NETWORK_GROUP, upstart.NETWORK, upstart.boot.BASE, upstart.boot.INIT_DONE):
         require(final[name] == 'start/running', 'inactive overlay group '+name)
-    for name in (upstart.PLAYER, upstart.WLAN, upstart.boot.CHERRY, upstart.boot.TUTORIAL, first_use.WIZARD):
+    for name in (upstart.PLAYER, upstart.boot.CHERRY, upstart.boot.TUTORIAL, first_use.WIZARD):
         require(final[name] == 'stop/waiting', 'unexpected active overlay job '+name)
+    if upstart.WLAN not in owners:
+        require(final[upstart.WLAN] == 'stop/waiting', 'unexpected offline WLAN')
     require(re.fullmatch(r'start/running, process [1-9][0-9]*', final['xsession']),
             'missing final xsession process')
     return final
@@ -412,7 +439,7 @@ def _overlay_buses(report, services, pids):
     report.once('OHM forwarded=', '1')
 
 
-def _overlay_consumers(report, services, pids, player):
+def _overlay_consumers(report, services, pids, player, owners):
     import upstart
     from core.pr13 import audio
 
@@ -438,8 +465,20 @@ def _overlay_consumers(report, services, pids, player):
     report.once('System UI pid=', str(pids[upstart.SYSUI]))
     report.once('WM start=', rf"{pids['xsession/mcompositor']} renderer=[1-9][0-9]* hub=[1-9][0-9]*")
 
-    # The old hal_receipt and network_receipt also require synthetic CELL
-    # and network-event timestamps. Audit only the actual offline replies.
+    if upstart.WLAN in owners:
+        from functools import partial
+        process = partial(upstart.service_process, report.once)
+        require(report.process('CallPeer', upstart.OVERLAY_EARLY['SessionBus'], '/usr/lib/libfajita-call-peer.so')
+                == pids['xsession/dbus'], 'wrong daily session bus peer adapter')
+        report.order('BUS_SOCKET SessionBus ', 'PROCESS CallPeer ', 'SESSION_BUS=PASS')
+        require(report.process('MissionACL', '/usr/lib/telepathy/mission-control-5', 'libfajita-call-mc.so') ==
+                report.process('Mission', '/usr/lib/telepathy/mission-control-5', 'libmissioncontrol-server'),
+                'wrong daily Mission Control owner')
+        return dict(modem=upstart.hal_receipt(report.text, owners, process, report.once,
+                                              daily=True, modem=True, live=True, bluetooth=True),
+                    networks=upstart.wireless_receipt(report.text, owners, process, report.once,
+                                                      daily=True, bluetooth=True, overlay=True))
+    # Offline group-networks supplies only the final owner reply.
     upstart.check_bluetooth(report.text, report.once, False)
     csd, ssc, mce = (pids[n] for n in ('csd', 'sscd', 'mce'))
     state = (f'sim={csd} ssc={ssc} phone={ssc} mce={mce} csnet=0 status=ModemNotReady '
@@ -454,9 +493,10 @@ def _overlay_consumers(report, services, pids, player):
         require('[OK] '+label+' rc=0\n'+reply+'\n' in report.text, 'wrong overlay reply '+label)
     require([line for line in report.lines if line.startswith(('HAL ', 'NETWORK '))] == list(results.values()),
             'unexpected overlay HAL or network report')
+    return {}
 
 
-def _overlay_first_use(report, final, pids):
+def _overlay_first_use(report, final, pids, *, standby=False, daily=False):
     import upstart
     from core.pr13 import first_use
 
@@ -474,6 +514,21 @@ def _overlay_first_use(report, final, pids):
     invokers = report.process('Invoker', '/usr/bin/invoker', upstart.OVERLAY_FIFO_LIBC, multiple=True)
     launchers = report.process('MissionLauncher', '/usr/bin/mission-control', 'libdbus-1.so', multiple=True)
     others = [dialogs, mission, sync, *invokers, *launchers]
+    if standby:
+        # The retail job waits in invoker while the launcher child runs
+        # applifed.x. Require both identities and its memnotify subscribers.
+        others.append(report.process('ApplicationLife', '/usr/bin/applauncherd.bin', '/usr/bin/applifed.x'))
+        require(final['xsession/applifed'] in {f'start/running, process {pid}' for pid in invokers},
+                'wrong overlay applifed invoker')
+        upstart.check_memory_subscription(report.once)
+    if standby and not daily:
+        call = report.process('StandbyCall', '/usr/bin/applauncherd.bin', '/usr/bin/call-ui')
+        require(call == report.process('StandbyBooster', '/usr/bin/applauncherd.bin',
+                                       '/usr/lib/applauncherd/libmbooster.so'), 'wrong CallUi booster')
+        others.append(call)
+    else:
+        require(not re.search(r'^(?:PROCESS|OWNER) Standby(?:Call|Booster) ', report.text, re.M),
+                'unexpected standby CallUi')
     require(len(set(others)) == len(others) and not set(others).intersection(pids.values()),
             'aliased overlay application')
     for name, candidates in (('msyncd', [sync]), ('conndlgs', invokers), ('mission-control', launchers)):
@@ -489,9 +544,13 @@ def _overlay_first_use(report, final, pids):
             'wrong overlay first-use owners')
 
 
-def overlay_job_receipt(text):
-    """Return supervised job -> (outer PID, inner PID) for one configured offline RAM panel.
+def overlay_job_receipt(text, *, replay=None, standby=False, daily=False):
+    """Return supervised job -> (outer PID, inner PID) for one configured session."""
+    return overlay_session(text, replay=replay, standby=standby, daily=daily)[0]
 
+
+def overlay_session(text, *, replay=None, standby=False, daily=False):
+    """Join the retail job snapshots, final states and relevant hardware checks.
     This targeted check is independent of capture acceptance. It cannot
     attest to legacy job output files, application activation lifetimes,
     sensor readings, audio continuity or what appeared on the display.
@@ -507,39 +566,59 @@ def overlay_job_receipt(text):
         if line.startswith(('[OK', '[FAIL', '[ERROR')) or (line.startswith('[') and ' rc=' in line):
             require(re.fullmatch(r'\[OK\] [a-zA-Z0-9. +_-]+ rc=0', line), 'failed or malformed overlay command')
     require(not re.search(r'^(?:EXIT Upstart|Home timeout|[A-Z_]+=FAIL|CELL |'
-                          r'(?:CELLULAR|TRANSITION|SERVING|BASEBAND|UI_TEST) |.*\b(?:TRUNCATED|OVERFLOW|TIMEOUT)\b)'
+                          r'(?:CELLULAR|TRANSITION) |.*\b(?:TRUNCATED|OVERFLOW|TIMEOUT)\b)'
                           r'|(?:^| )rc=(?!0(?: |$))', text, re.M),
             'failed or incompatible overlay observation')
-    xsession.check_runtime(text, replay=False)
+    if daily:
+        require(standby and replay is None, 'unexpected daily replay or historical image')
+        report.order('DSP accelerometer=', 'SENSOR ready=1 ', 'UP control=mode ')
+    else:
+        require(not re.search(r'^(?:(?:SERVING|BASEBAND|MOBILE) |(?:PROCESS|OWNER) (?:MissionACL|UIM|SSCDriver|WLAN|InternetGPRS) )',
+                              text, re.M), 'unexpected offline radio observation')
+    display_exit = 'EXIT bridge=0'
+    if replay is None:
+        require(not re.search(r'^(?:UI_TEST |UI_CHECK |WM (?:replay_after|overlay_init_ms)=)', text, re.M),
+                'unexpected overlay replay')
+    else:
+        import retail_ui
+        require(replay in retail_ui.CORE_REPLAYS and not re.search(r'^UI_TEST (?!image=)', text, re.M),
+                'unexpected or failed overlay replay')
+        display_exit = upstart.replay_display_exit(text)
+        report.order('MODE desktop=ready', 'WM overlay_init_ms=', 'WM replay_after=', 'UI_TEST image=0 ')
+        upstart.check_replay_gate(text, settings=replay == 'settings')
+    xsession.check_runtime(text, replay=replay == 'desktop')
     services = upstart.AUDIO_JOBS | upstart.FEEDBACK | upstart.NETWORK_JOBS
+    if daily:
+        services |= upstart.WLAN_JOBS
     init, owners, player = _overlay_owners(report, services)
-    final = _overlay_controls(report, snapshots, init, owners, player)
+    final = _overlay_controls(report, snapshots, init, owners, player, desktop=replay == 'desktop')
     pids = {job: inner for job, (_, inner) in owners.items()}
     _overlay_buses(report, services, pids)
-    _overlay_consumers(report, services, pids, player)
-    _overlay_first_use(report, final, pids)
+    details = _overlay_consumers(report, services, pids, player, owners)
+    _overlay_first_use(report, final, pids, standby=standby, daily=daily)
     for prefix, value in (('SESSION_BUS=', 'PASS'), ('MODE desktop=', 'ready'), ('EXIT bridge=', '0'),
                           ('SESSION cleared=', '1'), ('VIEWER_EXIT=', 'finished'),
                           ('END ', r'status=0 updates=[1-9][0-9]* touch=[0-9]+ swipes=[0-9]+ cancelled=[0-9]+ errors=0')):
         report.once(prefix, value)
+    label = 'Modem' if daily else 'Offline'
     report.order('UP end=buses', 'SESSION published=', 'SESSION_BUS=PASS', 'UP control=panel ',
                  'UP end=devices', '[OK] OHM owner ', 'UP control=ohm ', 'UP end=desktop',
-                 'DESK player ', 'UP control=player ', 'UP end=player', '[OK] Offline session ',
+                 'DESK player ', 'UP control=player ', 'UP end=player', '[OK] '+label+' session ',
                  '[OK] Lock plugin ', 'UP init=session ', 'UP end=session', '[OK] PR1.3 bus owners ',
-                 'XSESSION ready=1 ', 'MODE desktop=ready', 'EXIT bridge=0', '[OK] Offline final ',
+                 'XSESSION ready=1 ', 'MODE desktop=ready', display_exit, '[OK] '+label+' final ',
                  '[OK] Networks final ', '[OK] First use ', 'UP init=final ', 'UP end=stopped',
                  'SESSION cleared=1', 'VIEWER_EXIT=finished')
     # monitor_panel reads /tmp/graphics in order. It can drain xbridge's
-    # final lines before PID 1 reaps it or after PID 1 finishes shutdown,
+    # final lines before the first display exit or after PID 1 finishes shutdown,
     # never during the synchronous checks between those two markers.
     tail = ('KMS flips=', 'GPU direct=', 'END ', 'GPU shared_reads=', 'GPU completed=')
     observed = [m for m in tail if m == 'END ' or '\n'+m in text]
     report.order('MODE desktop=ready', *observed)
-    shutdown = text[text.index('\nEXIT bridge=0'):text.index('\nVIEWER_EXIT=finished')]
+    shutdown = text[text.index('\n'+display_exit):text.index('\nVIEWER_EXIT=finished')]
     require(not text.startswith(tail) and
             all(text.count('\n'+m) == 1 and '\n'+m not in shutdown for m in observed),
             'wrong overlay observation order')
-    return owners
+    return owners, final, details
 
 
 @dataclass
@@ -760,9 +839,12 @@ def desktop(folder, rootfs):
                  resident=bool(info.get('resident')), boot_bytes=len(boot), wire_bytes=len(wire),
                  raw_bytes=len(raw), sources=count, boot_entries=len(tree.rows),
                  extension_entries=len(files)-len(tree.rows))
-    for bus in ('session', 'system'):
-        path = 'etc/dbus-1/'+bus+'.conf'
-        text[path] = tree.resolve(path).decode()
+    # Only additive images run their desktop from the outer archive.
+    # OverlayFS client files can be absent or differ from the guest policies.
+    if 'pr13_overlay' not in meta:
+        for bus in ('session', 'system'):
+            path = 'etc/dbus-1/'+bus+'.conf'
+            text[path] = tree.resolve(path).decode()
     if 'pr13_layer' in meta:
         facts['layer'] = meta['pr13_layer']
     if 'pr13_overlay' in meta:
@@ -1311,7 +1393,7 @@ def observed_handoffs(ui, rows):
 
 
 def _overlay_capture(folder, status, meta):
-    """Bound the offline panel and bind it to one unchanged paired return."""
+    """Bind the report to one unchanged paired return and transport ticket."""
     import receiver
     limit = receiver.report_limit(False, modem_jobs=receiver.modem_report(meta))
     path = status/'report.txt'
@@ -1321,7 +1403,9 @@ def _overlay_capture(folder, status, meta):
     require(len(report) < limit and b'\0' not in report and report.endswith(b'\n') and
             report.startswith(('HARMATTAN-RAM '+meta['run_id']+'\n').encode()) and
             report.count(b'HARMATTAN-RAM ') == 1, 'invalid overlay panel report')
-    return report, file_sha(status/'request.json'), file_sha(status/'return.json'), file_sha(folder/'pr13-requested')
+    mode = hardware.launch_mode(meta) or 'pr13'
+    require(mode in ('pr13', 'ui-check', 'wcn-daily'), 'unexpected OverlayFS launch')
+    return report, file_sha(status/'request.json'), file_sha(status/'return.json'), file_sha(folder/(mode+'-requested'))
 
 
 def _overlay_observations(meta, text):
@@ -1330,6 +1414,7 @@ def _overlay_observations(meta, text):
     import feedback
     import message_bus
     import pulse_service
+    import retail_ui
     import sensors
     import startup_audio
     import upstart
@@ -1345,20 +1430,22 @@ def _overlay_observations(meta, text):
         results[name] = dict(state='observed')
         return value
 
-    owners = inspect('jobs', overlay_job_receipt)
+    replay = retail_ui.replay_case(meta) if retail_ui.configured_replay(meta) else None
+    owners = inspect('jobs', overlay_job_receipt, replay=replay,
+                     standby=meta['pr13_overlay'].get('boot_files') == 1, daily=upstart.daily_desktop(meta))
     if owners:
         results['jobs']['owners'] = len(owners)
     sound = upstart.supervised_audio(meta)
     haptics = feedback.enabled(meta)
     buses = inspect('buses', message_bus.check_runtime, haptics=haptics, sound=sound, overlay=True,
-                    activation=upstart.session_activation(meta))
+                    activation=upstart.session_activation(meta), desktop_replay=replay == 'desktop')
     if buses:
         activation = buses['activation']
         results['buses'].update(system=buses['system'], session=buses['session'],
                                 tracker_stop=activation['tracker_stop'])
         for role in ('Mapper', 'TrackerStore'):
             results['buses'][role] = {k: activation[role][k] for k in ('state', 'ready', 'exited')}
-    graphics = inspect('compositor', compositor.check_runtime, replay=False, recovery=False)
+    graphics = inspect('compositor', compositor.check_runtime, replay=bool(replay), recovery=False)
     if graphics:
         results['compositor']['swaps_at_least'] = graphics['swaps_at_least']
     # Audio continuity is separate from the original client's PulseAudio ownership.
@@ -1800,6 +1887,9 @@ def project_overlay(retail, texts, image):
         if keep_text(dest) and entry.kind == '-':
             require(path in data, 'unreadable board declaration '+dest)
             content[dest] = data[path]
+    for bus in ('session', 'system'):
+        path = 'etc/dbus-1/'+bus+'.conf'
+        require(path in content, 'missing merged D-Bus configuration '+path)
     expected = _overlay_jobs({p for p in retail if descriptor(p) == 'upstart'})
     require({p for p in merged if descriptor(p) == 'upstart'} == expected and expected <= content.keys(),
             'unexpected or missing PR1.3 overlay job declaration')

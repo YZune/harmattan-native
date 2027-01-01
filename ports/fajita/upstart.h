@@ -93,6 +93,14 @@ static int up_capacity_files(int cpu) {
 #endif
 
 #ifdef PR13_OVERLAY
+/* Called after chroot, before any guest processes. Creation is exclusive. */
+static int up_standby_node(const char *path, int kind) {
+    if (kind == 0)
+        return !mkdir(path, 0755);
+    return (kind == 1 || kind == 2) && !mknod(path, (kind == 1 ? S_IFREG : S_IFIFO) | 0600, 0) &&
+           !lchown(path, 1000, 1000);
+}
+
 static int up_bind_runtime(const char *src, const char *dst) {
     return !mount(src, dst, NULL, MS_BIND, NULL) &&
            !mount(NULL, dst, NULL, MS_BIND | MS_REMOUNT | MS_NOSUID | MS_NOEXEC | MS_NODEV, NULL);
@@ -144,6 +152,28 @@ static int up_mce_store(void) {
     return !closedir(dir) && ok;
 }
 
+#ifdef WCN739_DAILY
+static int prepare_pid(const char *path);
+
+/* ICD2 writes the lease inside its own /var/run. The board observes just
+ * those two inodes. Other PID files and the MCE store stay guest-private. */
+static int up_radio_mounts(void) {
+    static const struct { const char *src, *dst; } replacements[] = {PR13_RADIO_BINDS};
+    for (size_t i = 0; i < sizeof replacements / sizeof *replacements; ++i)
+        if (!up_bind(replacements[i].src, replacements[i].dst))
+            return 0;
+    static const struct { const char *src, *dst; } leases[] = {
+        {"/var/run/dhcp-params.conf", "/run/pr13/merged/var/run/dhcp-params.conf"},
+        {"/var/run/resolv.conf.wlan0", "/run/pr13/merged/var/run/resolv.conf.wlan0"},
+    };
+    for (size_t i = 0; i < sizeof leases / sizeof *leases; ++i)
+        if (!prepare_pid(leases[i].src) || !prepare_pid(leases[i].dst) ||
+            !up_bind_runtime(leases[i].src, leases[i].dst))
+            return 0;
+    return !symlink("/var/run/resolv.conf.wlan0", "/run/fajita-resolv");
+}
+#endif
+
 static int up_overlay_chroot(void) {
     const char *root = "/run/pr13/merged";
     /* The board lower layer supplies /home and /run mountpoints absent
@@ -168,6 +198,10 @@ static int up_overlay_chroot(void) {
     for (size_t i = 0; i < sizeof files / sizeof *files; ++i)
         if (!up_bind_helper(files[i].src, files[i].dst))
             return 0;
+#ifdef WCN739_DAILY
+    if (!up_radio_mounts())
+        return 0;
+#endif
     if (mount("proc", "/run/pr13/merged/proc", "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) ||
         mount("tmpfs", "/run/pr13/merged/sys", "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, "size=4k") ||
         mkdir("/run/pr13/merged/sys/class", 0755) ||
@@ -190,8 +224,24 @@ static int up_overlay_chroot(void) {
         return 0;
     if (chdir(root) || chroot(".") || chdir("/") || !up_gconf_database() || !up_mce_store())
         return 0;
+#ifdef DESKTOP_CHECK
+    /* Stock init reopens /dev/kmsg with "w" per message. Its file logger
+     * appends and flushes. Keep both new files private to the RAM upper. */
+    if (mknod("/var/lib/upstart/events.log", S_IFREG | 0600, 0) ||
+        mknod("/var/lib/upstart/log_to_file", S_IFREG | 0600, 0))
+        return 0;
+#endif
+#ifdef WCN739_DAILY
+    /* The host pinned the original regular file. Replace it only in the unshared RAM upper. */
+    if (unlink("/etc/resolv.conf") || symlink("/run/fajita-resolv", "/etc/resolv.conf") ||
+        !mode_daily_radios() || !prepare_pid("/var/run/wlancond.pid") || !prepare_pid("/var/run/eap.pid") ||
+        chmod("/var/lib/bluetooth", 0700) || chown("/var/lib/bluetooth", 1000, 1000))
+        return 0;
+#endif
     /* Keep launcher locks private to the guest, just like its theme socket. */
-    return !mknod("/var/run/applauncherd.lock", S_IFREG | 0600, 0) &&
+    extern int up_standby_nodes(int (*)(const char *, int));
+    return up_standby_nodes(up_standby_node) &&
+           !mknod("/var/run/applauncherd.lock", S_IFREG | 0600, 0) &&
            !chown("/var/run/applauncherd.lock", 1000, 1000) &&
            !mkdir("/var/run/single-instance-locks", 0700) &&
            !chown("/var/run/single-instance-locks", 1000, 1000);
@@ -382,8 +432,20 @@ int up_key_write(int up, int down) {
 }
 
 int up_key_receipt(int after) {
-#ifdef PR13_POLICY_RECOVERY
+#if defined(PR13_POLICY_RECOVERY) || (defined(PR13_OVERLAY) && (defined(DESKTOP_CHECK) || defined(APPS_CHECK)))
+#ifdef PR13_OVERLAY
+#define KEY_OBSERVATION "REPLAY_KEYS "
+    struct stat st;
+    int fd = up_owned_log("/tmp/sysuid.log", 0, &st);
+    if (fd < 0)
+        return 0;
+    FILE *log = fdopen(fd, "r");
+    if (!log)
+        close(fd);
+#else
+#define KEY_OBSERVATION "KEYS "
     FILE *log = fopen("/tmp/sysuid.log", "re");
+#endif
     if (!log)
         return 0;
     static long cursor;
@@ -391,11 +453,13 @@ int up_key_receipt(int after) {
     int client, token, peer;
     if (fseek(log, cursor, SEEK_SET))
         return fclose(log), 0;
-    say("KEYS sample=%d client=%d peer=%d input=%d\n", after, system_ui, key_pid, key_reader_ready());
+    say(KEY_OBSERVATION "sample=%d client=%d peer=%d input=%d\n", after, system_ui, key_pid, key_reader_ready());
     while (fgets(line, sizeof line, log)) {
-        if (sscanf(line, "KEYLINK %15[a-z] client=%d token=%d peer=%d", kind, &client, &token, &peer) == 4)
-            say("KEYS %s client=%d token=%d peer=%d\n", kind, client, token, peer);
+        if (sscanf(line, "KEYLINK %15[a-z] client=%d token=%d peer=%d", kind, &client, &token, &peer) == 4 &&
+            (!strcmp(kind, "connected") || !strcmp(kind, "delivery")))
+            say(KEY_OBSERVATION "%s client=%d token=%d peer=%d\n", kind, client, token, peer);
     }
+#undef KEY_OBSERVATION
     cursor = ftell(log);
     return !fclose(log) && cursor >= 0;
 #else
@@ -735,6 +799,10 @@ static void up_setup_report(void) {
 #ifdef PR13_OVERLAY
                     int dialogs = up_guest_mapping(line, "/usr/bin/conndlgs");
                     int life = up_guest_mapping(line, "/usr/bin/applifed.x");
+                    if (up_guest_mapping(line, "/usr/bin/call-ui")) {
+                        process_report(pid, "StandbyCall", "/usr/bin/call-ui");
+                        process_report(pid, "StandbyBooster", "/usr/lib/applauncherd/libmbooster.so");
+                    }
 #else
                     if (!strstr(line, " r-xp "))
                         continue;

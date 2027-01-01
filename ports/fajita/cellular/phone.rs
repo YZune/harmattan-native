@@ -38,6 +38,7 @@ fn array(msg: &Message, sig: Text, fill: impl FnOnce(&mut Iter) -> Result<()>) -
 const OBJECT: i32 = b'o' as i32;
 const UINT: i32 = b'u' as i32;
 const RING: Text = c"org.freedesktop.Telepathy.Connection.ring.tel.ring";
+const MANAGER: Text = c"org.freedesktop.Telepathy.ConnectionManager.ring";
 const CLIENT: Text = c"org.freedesktop.Telepathy.Client.CallUi";
 unsafe extern "C" {
     fn fork() -> i32;
@@ -71,6 +72,7 @@ fn report(v: u8) -> Result<()> {
         Err(22)
     }
 }
+#[cfg(not(all(daily, pr13_overlay)))]
 fn spawn(path: Text, acl: bool) -> Result<i32> {
     let pid = unsafe { fork() };
     if pid == 0 {
@@ -102,18 +104,22 @@ fn method(service: Text, path: Text, interface: Text, member: Text) -> Result<Me
         )
     })
 }
+const REQUEST_MS: i32 = 900;
 fn request(bus: &Bus, msg: Message) -> Result<Message> {
+    request_ms(bus, msg, REQUEST_MS)
+}
+fn request_ms(bus: &Bus, msg: Message, timeout: i32) -> Result<Message> {
     Message::owned(unsafe {
-        dbus_connection_send_with_reply_and_block(bus.0, msg.0, 900, null_mut())
+        dbus_connection_send_with_reply_and_block(bus.0, msg.0, timeout, null_mut())
     })
 }
 fn owner(bus: &Bus, name: Text) -> bool {
     unsafe { dbus_bus_name_has_owner(bus.0, name.as_ptr(), null_mut()) != 0 }
 }
 #[cfg(daily)]
-fn mission(session: &Bus, current: i32) -> Result<i32> {
-    let name = c"org.freedesktop.Telepathy.MissionControl5".as_ptr();
-    crate::mission_owner(
+fn activated(session: &Bus, service: Text, current: i32) -> Option<i32> {
+    let name = service.as_ptr();
+    crate::activation_owner(
         current,
         || {
             let mut reply = 0;
@@ -125,6 +131,144 @@ fn mission(session: &Bus, current: i32) -> Result<i32> {
         },
         || pid(session, name).ok(),
     )
+}
+
+#[cfg(daily)]
+fn mission(session: &Bus, current: i32) -> Result<i32> {
+    let name = c"org.freedesktop.Telepathy.MissionControl5";
+    activated(session, name, current).ok_or(36)
+}
+
+#[cfg(all(daily, pr13_overlay))]
+fn program(owner: i32, expected: Text) -> bool {
+    unsafe extern "C" {
+        fn snprintf(out: *mut c_char, size: usize, fmt: Str, ...) -> i32;
+        fn readlink(path: Str, buf: *mut c_char, size: usize) -> isize;
+        fn strcmp(a: Str, b: Str) -> i32;
+    }
+    let mut path = [0; 32];
+    let mut exe = [0; 64];
+    // SAFETY: the fixed /proc path fits even a ten-digit PID. Reserve
+    // the final zero for strcmp. Both processes see the same guest root.
+    unsafe {
+        let format = c"/proc/%d/exe".as_ptr();
+        snprintf(path.as_mut_ptr(), path.len(), format, owner);
+        readlink(path.as_ptr(), exe.as_mut_ptr(), exe.len() - 1) > 0
+            && strcmp(exe.as_ptr(), expected.as_ptr()) == 0
+    }
+}
+
+#[cfg(all(daily, pr13_overlay))]
+fn ring_service(session: &Bus, current: i32) -> Result<i32> {
+    unsafe extern "C" {
+        fn dbus_bus_get_unix_user(bus: Ptr, name: Str, error: Ptr) -> core::ffi::c_ulong;
+    }
+    crate::ring_owner(current, activated(session, MANAGER, current), |owner| {
+        let uid = unsafe { dbus_bus_get_unix_user(session.0, MANAGER.as_ptr(), null_mut()) };
+        uid == 1000
+            && program(owner, crate::RING_PROGRAM)
+            && pid(session, MANAGER.as_ptr()) == Ok(owner)
+    })
+}
+
+#[cfg(all(daily, pr13_overlay))]
+fn wait_for_csd() -> Result<()> {
+    let clock = || unsafe { g_get_monotonic_time() };
+    let deadline = clock() + crate::timing::PHONE_READY_MS * 1000;
+    let bus = Bus::client()?;
+    let dbus = c"org.freedesktop.DBus";
+    let query = |member, value: Text| {
+        let msg = method(dbus, c"/org/freedesktop/DBus", dbus, member)?.strings(value, None)?;
+        let ms = crate::ring_timeout(deadline, clock()).ok_or(126)?;
+        request_ms(&bus, msg, ms.min(REQUEST_MS))
+    };
+    let rule = c"type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='com.nokia.csd.SMS'";
+    query(c"AddMatch", rule)?;
+    let sample = query(c"NameHasOwner", sms::SMS)?;
+    let mut owned = 0u32;
+    if unsafe { dbus_message_get_args(sample.0, null_mut(), b'b' as i32, &mut owned, 0) } == 0 {
+        return Err(126);
+    }
+    let change = |ms| {
+        // A signal could already be queued behind the synchronous name reply.
+        let raw = unsafe { dbus_connection_pop_message(bus.0) };
+        if raw.is_null() {
+            return (unsafe { dbus_connection_read_write(bus.0, ms) } != 0).then_some(false);
+        }
+        let m = Message(raw);
+        // SAFETY: all three names remain borrowed from the live message.
+        let (mut name, mut old, mut new): (Str, Str, Str) = (null(), null(), null());
+        unsafe {
+            if dbus_message_has_sender(m.0, dbus.as_ptr()) == 0
+                || dbus_message_has_path(m.0, c"/org/freedesktop/DBus".as_ptr()) == 0
+                || dbus_message_is_signal(m.0, dbus.as_ptr(), c"NameOwnerChanged".as_ptr()) == 0
+            {
+                return Some(false);
+            }
+            if dbus_message_get_args(
+                m.0,
+                null_mut(),
+                STRING,
+                &mut name,
+                STRING,
+                &mut old,
+                STRING,
+                &mut new,
+                0,
+            ) == 0
+                || name.is_null()
+                || old.is_null()
+                || new.is_null()
+            {
+                return None;
+            }
+            crate::acquired(
+                sms::SMS,
+                CStr::from_ptr(name),
+                CStr::from_ptr(old),
+                CStr::from_ptr(new),
+            )
+        }
+    };
+    let number = |member, name| {
+        let reply = query(member, name).ok()?;
+        let mut value = 0u32;
+        let ok = unsafe { dbus_message_get_args(reply.0, null_mut(), UINT, &mut value, 0) };
+        (ok != 0).then_some(value)
+    };
+    let owner = |name| i32::try_from(number(c"GetConnectionUnixProcessID", name)?).ok();
+    let owners = || (owner(CALL), owner(sms::SMS));
+    let verified = |id| {
+        number(c"GetConnectionUnixUser", sms::SMS) == Some(1000) && program(id, c"/bin/telephony")
+    };
+    crate::ring_ready(deadline, clock, owned != 0, change, owners, verified)
+        .then_some(())
+        .ok_or(126)
+}
+
+#[cfg(all(daily, pr13_overlay))]
+fn activate_ring(args: [&CStr; 3]) -> i32 {
+    unsafe extern "C" {
+        fn getenv(key: Str) -> Str;
+    }
+    // SAFETY: the environment is read before entering any libraries that
+    // might change it. Use the same session address rule as the supervisor.
+    let kind = unsafe { getenv(c"DBUS_STARTER_BUS_TYPE".as_ptr()) };
+    let address = unsafe { getenv(c"DBUS_STARTER_ADDRESS".as_ptr()) };
+    if unsafe { getuid() } != 1000
+        || kind.is_null()
+        || address.is_null()
+        || !crate::ring_activation(args, unsafe { CStr::from_ptr(kind) }, unsafe {
+            CStr::from_ptr(address)
+        })
+        || wait_for_csd().is_err()
+    {
+        return 126;
+    }
+    // No fork, alternate program, session owner, or inherited system connection.
+    let program = crate::RING_PROGRAM.as_ptr();
+    unsafe { execv(program, [program, null()].as_ptr()) };
+    127
 }
 
 fn pid(bus: &Bus, name: Str) -> Result<i32> {
@@ -436,6 +580,11 @@ fn run() -> Result<()> {
     #[cfg(daily)]
     let mut messages = sms::Service::open(&bus)?;
     report(b'B')?;
+    // Only the full RAM root has the retail ring activation declaration.
+    // Publish Call and SMS before joining or activating the manager.
+    #[cfg(all(daily, pr13_overlay))]
+    let ring = ring_service(&session, 0)?;
+    #[cfg(not(all(daily, pr13_overlay)))]
     let ring = spawn(c"/usr/lib/telepathy/telepathy-ring", false)?;
     let mut bridge = Bridge {
         digits: [0; 12],
@@ -569,11 +718,14 @@ fn run() -> Result<()> {
             report(18)?;
             ui = -2;
         }
-        // The daily session's Mission Control is a child of dbus-daemon.
-        #[cfg(daily)]
+        // Recheck activated services on the same tick as supervised children.
+        #[cfg(all(daily, pr13_overlay))]
+        ring_service(&session, ring)?;
+        #[cfg(all(daily, not(pr13_overlay)))]
         let children = [(ring, 35)];
         #[cfg(not(daily))]
         let children = [(ring, 35), (mc, 36)];
+        #[cfg(not(all(daily, pr13_overlay)))]
         for (id, code) in children {
             let mut status = 0;
             if id > 0 && unsafe { waitpid(id, &mut status, 1) } == id {
@@ -584,12 +736,7 @@ fn run() -> Result<()> {
         if mc > 0 {
             mission(&session, mc)?;
         }
-        if mc == 0
-            && pid(
-                &session,
-                c"org.freedesktop.Telepathy.ConnectionManager.ring".as_ptr(),
-            ) == Ok(ring)
-        {
+        if mc == 0 && pid(&session, MANAGER.as_ptr()) == Ok(ring) {
             report(b'M')?;
             #[cfg(daily)]
             {
@@ -636,7 +783,18 @@ fn run() -> Result<()> {
     }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn main() -> i32 {
+pub extern "C" fn main(_argc: i32, _argv: *const Str) -> i32 {
+    #[cfg(all(daily, pr13_overlay))]
+    {
+        // SAFETY: glibc supplies argc valid NUL-terminated argument strings.
+        let arg = |index: usize| unsafe { CStr::from_ptr(*_argv.add(index)) };
+        if _argc == 3 {
+            return activate_ring([arg(0), arg(1), arg(2)]);
+        }
+        if _argc != 2 || arg(0) != c"/bin/telephony" || arg(1) != c"service" {
+            return 126;
+        }
+    }
     match run() {
         Ok(()) => 0,
         Err(code) => {

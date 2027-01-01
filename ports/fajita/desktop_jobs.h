@@ -49,8 +49,21 @@ size_t up_job_tail(const char *path, unsigned uid, unsigned char *data, size_t s
     return n > 0 ? (size_t)n : 0;
 }
 
-void up_xorg_report(const char *errors, const char *log, int status, int signal) {
-    say("DESK xorg stderr=%s log=%s status=%d signal=%d\n", errors, log, status, signal);
+void up_graphics_report(const char *job, const char *errors, const char *log, int status, int signal) {
+    say("DESK %s stderr=%s log=%s status=%d signal=%d\n", job, errors, log, status, signal);
+}
+
+void up_job_report(const char *stage, const char *job, const char *phase, int status, int signal) {
+    say("UP %s-tail=%s phase=%s status=%d signal=%d\n", stage, job, phase, status, signal);
+}
+
+#ifdef DESKTOP_CHECK
+const int up_file_log = 1;
+#else
+const int up_file_log = 0;
+#endif
+void up_shutdown_events(int marker, int matched) {
+    say("UP shutdown-events=%d matched=%d\n", marker, matched);
 }
 #endif
 

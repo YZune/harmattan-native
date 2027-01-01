@@ -123,7 +123,7 @@ def kernel(args, env):
     options = ['--openssl', env['OPENSSL_PREFIX']] if env.get('OPENSSL_PREFIX') else []
     run([*PYTHON, PORT/'build_linux739.py', '--inputs', args.inputs/'kernel',
          '--llvm', env['LLVM_BIN'], '--make', env['GNUMAKE'], '--out', args.work/'build',
-         '--jobs', str(args.jobs), '--keep-work', '--bluetooth', *options], env, out/'kernel.log')
+         '--jobs', str(args.jobs), '--keep-work', '--bluetooth', '--overlay', *options], env, out/'kernel.log')
     run([*PYTHON, SCRIPTS/'inputs.py', 'bundle-offline', '--check', args.work/'build/bundle'],
         env, out/'verify.log')
 
@@ -159,7 +159,13 @@ def desktop(args, env, panel):
     rootfs = (args.reuse_from or args.work)/'retail/retail-rootfs.ext4'
     store = args.image_store or (None if scratch.temporary(out) else image_store.default_store(out))
     options = ['--image-store', store] if store else []
-    run([*PYTHON, PORT/'build.py', *options, '--offline', '--linux-739', args.kernel, '--rootfs', rootfs,
+    # Older --reuse-from directories remain read-only, even when they have no layer.
+    if args.reuse_from and 'HARMATTAN_PR13_CACHE' not in env:
+        cache = args.reuse_from/'.harmattan-pr13'
+        if os.path.lexists(cache/'retail.z') or os.path.lexists(cache/'retail.z.json'):
+            env['HARMATTAN_PR13_CACHE'] = str(cache)
+    run([*PYTHON, PORT/'build.py', *options, '--offline', '--pr13-overlay',
+         '--linux-739', args.kernel, '--rootfs', rootfs,
          '--packages', inputs/'packages', '--hardware', inputs/'hw-cache',
          '--power-context', headers, '--touch-context', headers,
          '--xorg-inputs', inputs/'xorg', '--mcompositor', mesa/'install/usr',

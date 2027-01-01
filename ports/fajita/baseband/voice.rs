@@ -543,7 +543,7 @@ impl Session {
                         self.client.notify(&self.target)?;
                     }
                     self.waiting = true;
-                    self.deadline = now + 24_000;
+                    self.deadline = now + crate::timing::PHONE_READY_MS;
                 }
                 #[cfg(not(phone))]
                 self.send(io, Step::Dial, now)?;

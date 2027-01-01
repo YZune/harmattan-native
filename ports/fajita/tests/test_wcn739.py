@@ -204,7 +204,10 @@ class Wcn739(unittest.TestCase):
     def test_original_dialog_launch_target(self):
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'dialogs'
-            for flags in ([], ['-DWCN739_SETTINGS=1'], ['-DWCN739_MOBILE=1']):
+            overlay = ['-DPR13_SETUP=1', '-DPR13_OVERLAY=1']
+            for flags in ([], ['-DWCN739_SETTINGS=1'], ['-DWCN739_MOBILE=1'], overlay,
+                          overlay + ['-DPR13_OFFLINE_DESKTOP=1'], overlay + ['-DWCN739_DAILY=1'],
+                          overlay + ['-DPR13_OFFLINE_DESKTOP=1', '-DWCN739_DAILY=1']):
                 subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', *flags,
                                 SRC/'tests/invoker.c', '-o', exe], check=True)
                 subprocess.run([exe], cwd=tmp, check=True)

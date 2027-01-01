@@ -9,6 +9,7 @@ import fajita
 from tools.host import host_work
 from image import file_sha, require, sha
 import paired_boot as paired
+import pr13_layer
 
 IDENTITY = ('model', 'serial_sha256', 'panel_usb_id', 'ab')
 
@@ -90,14 +91,16 @@ def launch(root, folder, image, original, tools, pairing, panel):
     hw = meta['hardware']
     require(meta['mode'] == 'panel' and meta['usb_id'] == panel and hw['seconds'] == 180
             and meta.get('upstart') == 'networks' and meta.get('pr13_setup') == 'configured'
+            and 'pr13_overlay' in meta and 'pr13_layer' in meta
             and hw['wifi'] is False and all(hw[k] is True for k in ('desktop', 'mcompositor', 'retail_ui'))
             and not {'resident', 'rom', 'modem_check', 'usb_network', 'wcn739'}.intersection(hw)
             and paired.hardware.launch_mode(meta) is None, 'Expected the offline 180-second desktop')
-    # Pin both outputs independently after verify.py compared this build with
+    # Pin all three outputs independently after verify.py compared this build with
     # the original filesystem. The launcher rechecks the files before transfer.
     pins = dict(image_sha256=file_sha(image/'boot.img'), hardware_sha256=file_sha(image/'hardware.gz'),
-                wifi_calibration_readonly=False, upstart=meta['upstart'])
-    require(pins['image_sha256'] == meta['sha256'] and pins['hardware_sha256'] == hw['sha256'],
+                pr13_sha256=file_sha(image/pr13_layer.NAME), wifi_calibration_readonly=False, upstart=meta['upstart'])
+    require(pins['image_sha256'] == meta['sha256'] and pins['hardware_sha256'] == hw['sha256']
+            and pins['pr13_sha256'] == pr13_layer.check_mode(meta)['sha256'],
             'Image changed after verification')
     fastboot = Path(os.environ['FASTBOOT']).resolve(strict=True)
     owner = pairing or enroll(fastboot, panel)

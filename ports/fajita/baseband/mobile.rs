@@ -8,6 +8,10 @@ use core::{ffi::c_char, ptr::null};
 unsafe extern "C" {
     fn socketpair(family: i32, kind: i32, protocol: i32, fds: *mut i32) -> i32;
     fn fork() -> i32;
+    #[cfg(all(daily, pr13_overlay))]
+    fn chroot(path: *const c_char) -> i32;
+    #[cfg(all(daily, pr13_overlay))]
+    fn chdir(path: *const c_char) -> i32;
     #[cfg(inbound)]
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
     #[cfg(inbound)]
@@ -68,6 +72,12 @@ impl Client {
         unsafe {
             let pid = fork();
             if pid == 0 {
+                // Hardware shares Upstart's PID namespace but keeps the board
+                // mounts. Only its ARM client enters PID 1's mounted guest.
+                #[cfg(all(daily, pr13_overlay))]
+                if chroot(c"/proc/1/root".as_ptr()) != 0 || chdir(c"/".as_ptr()) != 0 {
+                    _exit(93);
+                }
                 let sink = open(c"/dev/null".as_ptr(), 2);
                 if dup2(if ui { sink } else { source }, 0) < 0
                     || dup2(sink, 1) < 0

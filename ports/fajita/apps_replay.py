@@ -3,6 +3,7 @@ import re
 from itertools import pairwise
 
 import desktop_replay as shell
+import launcher
 import launcher_grid
 import retail_pixels as pixels
 import retail_ui as ui
@@ -66,6 +67,31 @@ REGIONS = {
 }
 
 
+# The full retail fontconfig loads Nokia's light hinting rules. Use the
+# same complete regions, selecting one set of exact pins per layout.
+RETAIL_ENGLISH = '07e99bf767b2996315051c9ddd10452749de61e7f5ca8d8e714a2e9ff2ec60f2'
+RETAIL_REGIONS = {
+    'zero': 'ab9308324656c3b41f628538ffabd9ea62cf8fe003f1ac1c32263668e10b6cc2',
+    'five': '96e5486403af3057dcf1febcb20e43689fff1798c87f3a3bf2f87d19bea40f0e',
+    'clock': '419b0ed5128f1b179e9bf77b1e65f6a2e01cf538f5adc437b2aa7c7a013768e8',
+    'note': RETAIL_ENGLISH,
+    'layout_en': RETAIL_ENGLISH,
+    # The entire Camera screen includes the overlapping retail error
+    # banners, localized GPS prompt and both buttons. See mcompositor.md.
+    'camera': 'fa4e095f54055f1daf10f6af8f27d1ff52d9cb18ba7fc9bbe786cd94ac0b1022',
+    # Full Music Suite also shows the original Morpheus store row.
+    'music': 'a1c7518b039a5aaab668d89bc325a86a344f41158c2b557dfde386b0a0171176',
+    'songs': 'b242dbd4054dcb5001c1b32f581dc8a64b25677b2b4bc28203e7101c2ec51fc1',
+    'layout_zh': 'd81421cff8e4037d07d9270bdd4edfb864d491b15296a9c4c338590c3ec34f73',
+    'text': 'e4eb4a510559021df88300ae191613fbe22a995ec1919f8566b8bbd39e243e61',
+    'stored': '3dc507c98e5f30c0a2d7afebb26b32ebffc8826e0f50921a4466ad025af95203',
+}
+
+
+# The same result glyph is visible in the Calculator preview.
+RETAIL_SWITCHER = '0f786b91aa79e034ace19e63313d79cae077d8552e22d4a25e7aa79d2fcd8316'
+
+
 # Fixed regions reviewed in the original N9 270-degree orientation.
 # The same row in the clock is dimmed when the quick launch bar is up.
 COMPOSITED = {
@@ -125,13 +151,20 @@ def check_quick(clock, raised):
             'lost, scaled or undimmed Clock behind quick launch')
 
 
-def player_position(rgb, paused):
-    name, duration = COMPOSITED['playing_name'], COMPOSITED['duration']
+RETAIL_PLAYER = {
+    'playing_name': '082f92a6b6eae1d2e83d360237621643f3ee53a1f932d50d47e2475bfa6f9b95',
+    'duration': '9206f607ca27b90f80266e9a038697dcb8179c9de7c554e4a859521686bce41a',
+}
+
+
+def player_position(rgb, paused, *, overlay=False):
+    pins = RETAIL_PLAYER if overlay else COMPOSITED
+    name, duration = pins['playing_name'], pins['duration']
     control = pixels.PLAYER[pixels.PLAY if paused else pixels.PAUSE]
     require(sha(shell.crop(rgb, 0, 480, 480, 625)) == name and
             sha(shell.crop(rgb, 395, 740, 473, 779)) == duration and
             sha(shell.crop(rgb, 198, 627, 282, 689)) == control, 'wrong track, duration or play button')
-    return progress(rgb)
+    return progress(rgb, overlay=overlay)
 
 
 def media_key(playing, advanced):
@@ -151,34 +184,46 @@ THREE_SECONDS = '9b6ed814056a9c89c9c00509bd631be96fbf530d89eab65eb1e4bd2680f7c5c
 FOUR_SECONDS = 'c1490d3f48cd37cb992fa8bce8f478c08e47d462501229ac97452d13657038b6'
 SIX_SECONDS = '2a405fffb366a5aeaf8f2ea85dea46885f6a248c9d7b72474a83f34da5892b7d'
 
+# The retail 22 px Light readouts change both the player window and the
+# composited strip. Keep separate complete pins for verified times only.
+RETAIL_ONE_SECOND = 'daea9b956403857d93280ac0fc03a1edec8ac5412d76683c737e0d53835640eb'
+RETAIL_TWO_SECONDS = '4ed6cdbe0bd134ac55fd136ed4ac5e3765d3b44f8f214f9d3c37e49d887f521a'
+RETAIL_SIX_SECONDS = '9603160b3fd06d4a61ecbc866edcd45ca431dd9e671cf4b3f60517b3233614ec'
 
-def check_redirected_track(text, window, position=56):
+
+def check_redirected_track(text, window, position=56, *, overlay=False):
     # The entire uncomposited strip and both source edges are sampled
     # independently of the active page while the volume overlay is up.
     expected = {33: '67e25d9b top=f78e2050 bottom=b4072e90',
                 56: '862af57e top=3289aa23 bottom=6a70211b',
                 79: '0f818455 top=3289aa23 bottom=c1b4cc40'}
+    if overlay:
+        expected = {33: 'c7ad04f8 top=f78e2050 bottom=b4072e90',
+                    56: '379ed819 top=3289aa23 bottom=6a70211b'}
     require(position in expected and re.findall(r'^WM player=playing (.*)$', text, re.M) ==
             [f'id={window} strip={expected[position]}'],
             'wrong original player strip behind the media overlay')
 
 
-def progress(rgb, *, redirected=False):
+def progress(rgb, *, redirected=False, overlay=False):
     # Skip the rounded corners of the original color12 texture. The white
     # handle covers the middle rows, leaving both opaque edges visible.
     top = shell.crop(rgb, 30, 724, 450, 725)
     bottom = shell.crop(rgb, 30, 731, 450, 732)
     n = top.count(pixels.TRACK_TOP)
+    # The idle player at 0:00 still draws a valid four-pixel gradient.
+    require(not overlay or n != 4, 'Music playback still at zero')
     # At 0:02 and 0:03 redirection rounds three and seven top pixels
     # down by one in R and B. Pin every pixel and require the matching
     # raw X window, including the same time labels.
     if redirected:
         strip = sha(shell.crop(rgb, 0, 694, 480, 784))
-        if strip == ONE_SECOND:
+        if strip == (RETAIL_ONE_SECOND if overlay else ONE_SECOND):
             require(n == 27 and sha(top[:81]+bottom[:81]) == pixels.TRACK_EDGES[27],
                     'wrong one-second playback progress')
             return 33
-        width = {TWO_SECONDS: 50, THREE_SECONDS: 73}.get(strip)
+        widths = {RETAIL_TWO_SECONDS: 50} if overlay else {TWO_SECONDS: 50, THREE_SECONDS: 73}
+        width = widths.get(strip)
         require(width and n == {50: 47, 73: 66}[width] and
                 sha(pixels.TRACK_TOP*width+bottom[:3*width]) == pixels.TRACK_EDGES[width],
                 'wrong redirected playback progress')
@@ -187,7 +232,8 @@ def progress(rgb, *, redirected=False):
     # Require the full readout and both independently derived edges.
     if n == 2:
         strip = sha(shell.crop(rgb, 0, 694, 480, 784))
-        n = {FOUR_SECONDS: 96, SIX_SECONDS: 143}.get(strip)
+        widths = {RETAIL_SIX_SECONDS: 143} if overlay else {FOUR_SECONDS: 96, SIX_SECONDS: 143}
+        n = widths.get(strip)
         require(n and sha(top[:3*n]+bottom[:3*n]) == pixels.TRACK_EDGES[n], 'wrong playback progress strip')
         return n+6
     gradient = bottom[:3*n]
@@ -248,12 +294,14 @@ def check_playback(text, positions, *, configured=False):
     return check_pcm_counts(re.findall(r'^AUDIO muted=(.*)$', text, re.M))
 
 
-def check_render(label, rgb, *, game=True, terminal=False, configured=False):
+def check_render(label, rgb, *, game=True, terminal=False, configured=False, overlay=False):
     from verify import GLYPHS
 
     require(len(rgb) == 480*854*3, 'wrong portrait size')
     if label in REGIONS:
         box, expected = REGIONS[label]
+        if overlay:
+            expected = RETAIL_REGIONS.get(label, expected)
         require(sha(shell.crop(rgb, *box)) == expected, 'wrong application content '+label)
     if label in GLYPHS:
         x, y, w, h, _ = GLYPHS[label]
@@ -262,14 +310,14 @@ def check_render(label, rgb, *, game=True, terminal=False, configured=False):
         expected = COMPOSITED[label]
         require(sha(shell.crop(rgb, x, y, x+w, y+h)) == expected, 'wrong Pinyin content '+label)
     elif label in ('home', 'lock', 'locked_again', 'events'):
-        shell.check_render(label, rgb, game=game, terminal=terminal)
+        shell.check_render(label, rgb, game=game, terminal=terminal, overlay=overlay)
     elif label == 'muted':
-        shell.check_menu('muted', rgb, game=game, terminal=terminal, configured=configured)
+        shell.check_menu('muted', rgb, game=game, terminal=terminal, configured=configured, overlay=overlay)
     elif label == 'playing':
         require(sha(rgb[:36*1440]) == pixels.MUTED, 'missing muted media volume bar')
-        return progress(rgb, redirected=True)
+        return progress(rgb, redirected=True, overlay=overlay)
     elif label in ('advanced', 'paused', 'resumed', 'repaused'):
-        return player_position(rgb, label in ('paused', 'repaused'))
+        return player_position(rgb, label in ('paused', 'repaused'), overlay=overlay)
     elif label in ('clock', 'quick'):
         end = 854 if label == 'clock' else 694
         expected = COMPOSITED['alarms'+label]
@@ -282,25 +330,48 @@ def check_render(label, rgb, *, game=True, terminal=False, configured=False):
     elif label == 'switcher':
         cards = [(30, 90), (268, 90), (30, 495), (268, 495)]
         light = [ui.bright_pixels(rgb, x, y, 180, 250) > 25000 for x, y in cards]
-        expected = COMPOSITED['app_switcher']
+        expected = RETAIL_SWITCHER if overlay else COMPOSITED['app_switcher']
         require(light == [False, True, True, True] and sha(shell.crop(rgb, 35, 77, 179, 152)) == expected,
                 'missing app cards or lost calculator result')
 
 
-def check_session(session, text, *, game=True, terminal=False, bilinear=False, configured=False):
+def check_camera_pipeline(text):
+    """Check the complete retail plugin chain without the optional sensor."""
+    ui.client_owners(text, {'Camera': CLIENTS['Camera']})
+    pid = re.search(r'^OWNER Camera pid=(\d+) ', text, re.M)[1]
+    modules = {'CameraBin': 'camerabin2', 'CameraSink': 'multifile', 'CameraAudio': 'nokiaaacenc',
+               'CameraSource': 'camsrcbin', 'CameraDevice': 'subdevcam2'}
+    ui.client_owners(text, {role: (launcher.DAEMON, '/usr/lib/gstreamer-0.10/libgst'+name+'.so')
+                            for role, name in modules.items()})
+    # The Apps script samples live processes between the first progress
+    # readout and the first pause. All five modules share one booster.
+    require(re.findall(r'^OWNER CameraBin pid=(\d+) ', text, re.M) == [pid] and
+            re.findall(r'^CAMERA (.*)$', text, re.M) == [f'pid={pid} media_absent=1'] and
+            0 <= text.find('UI_TEST image=35 label=advanced ') < text.find('BOOSTED Camera ') <
+            text.find('PROCESS CameraBin ') < text.find('PROCESS CameraDevice ') <
+            text.find('CAMERA pid=') < text.find('UI_TEST image=36 label=paused '),
+            'wrong retail Camera owner, device or sample time')
+
+
+def check_session(session, text, *, game=True, terminal=False, bilinear=False, configured=False,
+                  transfer_ms=0, overlay=False):
     pixels.check_shadow_sources(text, (('note', 523), ('text', 523), ('layout_en', 523),
                                       ('layout_zh', 458), ('candidates', 458), ('committed', 458)))
     locks = shell.check_desktop(text)
     observers = {key: (CLIENTS['Player'][0], module) for key, module in
                  [('PlayerPulse', 'libgstpulse.so'), ('PlayerMeter', 'libfajita-media.so')]}
     clients = ui.client_owners(text, CLIENTS | observers if configured else CLIENTS)
+    if overlay:
+        check_camera_pipeline(text)
     images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
                               swipes=10, cancelled=0)
     launcher = ('home', 'unlocked', 'early', 'calc_home', 'clock_home', 'notes_home', 'fast_home', 'final_home')
     windows, bodies, positions = {}, {}, {}
     strip = alarms = playing = home = None
-    clocks = ui.clock_checks(text, images, 'final_home', configured_case='apps' if configured else None)
-    for label, window, _, rgb in ui.verified_frames(session, images, clocks=clocks, bilinear=bilinear):
+    clocks = ui.clock_checks(text, images, 'final_home', configured_case='apps' if configured else None,
+                             transfer_ms=transfer_ms)
+    for label, window, _, rgb in ui.verified_frames(session, images, clocks=clocks, bilinear=bilinear,
+                                                    overlay=overlay):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
         if label in ('note', 'text', 'layout_en'):
@@ -308,11 +379,11 @@ def check_session(session, text, *, game=True, terminal=False, bilinear=False, c
                     'wrong English keyboard shadow '+label)
         if label in ('note', 'text', 'layout_en', 'layout_zh', 'committed'):
             require(sha(rgb[536*1440:537*1440]) == pixels.NOTES_EDGE, 'wrong Notes keyboard edge '+label)
-        position = check_render(label, rgb, game=game, terminal=terminal, configured=configured)
+        position = check_render(label, rgb, game=game, terminal=terminal, configured=configured, overlay=overlay)
         if label == 'home':
             home = rgb
         elif label == 'playing':
-            check_redirected_track(text, window, position)
+            check_redirected_track(text, window, position, overlay=overlay)
             playing = rgb
         elif label == 'advanced':
             media_key(playing, rgb)

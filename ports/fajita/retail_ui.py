@@ -7,6 +7,7 @@ import angrybirds
 import desktop
 import device_mode
 import launcher
+import launcher_grid
 import linux739
 import wcn739
 import wcn_settings
@@ -338,12 +339,14 @@ def verify_battery(power, adapter):
             'Settings must use the original QmBattery methods')
 
 
-def verify(tree, meta):
+def verify(tree, meta, *, samples=None):
     enabled = mode(meta)
+    compact = samples is not None
     desktop.verify(tree, meta)
-    for name in (DCP, LOCK, MAIN, EXTENSION, 'bin/screen-service', 'usr/lib/libfajita-dcp.so',
-                 'usr/sbin/qmkeyd2', 'usr/bin/timed', 'usr/lib/libfajita-time-device.so'):
-        require((name in tree.rows) == enabled, 'wrong retail UI contents '+name)
+    for name in (DCP, LOCK, MAIN, EXTENSION, 'usr/sbin/qmkeyd2', 'usr/bin/timed'):
+        require((name in tree.rows) == (enabled and not compact), 'wrong retail UI contents '+name)
+    for name in ('bin/screen-service', 'usr/lib/libfajita-dcp.so', 'usr/lib/libfajita-time-device.so'):
+        require((name in tree.rows) == enabled, 'wrong board UI contents '+name)
     init = tree.resolve('init')
     require(all((marker in init) == ('performance' in meta) for marker in
                 (b'drm-engine-gpu:', b'/sys/class/devfreq/5000000.gpu/cur_freq')) and
@@ -407,15 +410,17 @@ def verify(tree, meta):
     settings = tree.resolve('usr/lib/libfajita-dcp.so')
     verify_battery(probe, settings)
     verify_system_info(probe, settings, overlay='pr13_overlay' in meta)
-    require(set(PINS) | set(LATE) | {EXTENSION} <= meta['sources'].keys(),
-            'missing original Settings or screen lock records')
-    for name, digest in PINS.items():
-        require(sha(tree.resolve(name)) == digest, 'changed original UI input '+name)
-    sysuid.verify(tree, meta)
-    device_mode.verify(tree, meta)
-    pixels.verify_player(tree)
-    pixels.verify_edit_shadow(tree)
-    pixels.verify_keyboard(tree)
+    if not compact:
+        require(set(PINS) | set(LATE) | {EXTENSION} <= meta['sources'].keys(),
+                'missing original Settings or screen lock records')
+        for name, digest in PINS.items():
+            require(sha(tree.resolve(name)) == digest, 'changed original UI input '+name)
+        sysuid.verify(tree, meta)
+        device_mode.verify(tree, meta)
+        samples = tree
+    pixels.verify_player(samples)
+    pixels.verify_edit_shadow(samples)
+    pixels.verify_keyboard(samples)
     service = tree.resolve('bin/screen-service')
     replay = meta['mode'] == 'ui-check'
     for version, path in ((1, b'/run/ui-trace'), (2, b'/run/ui-trace-v2')):
@@ -471,9 +476,11 @@ def verify(tree, meta):
     require(b'tklock_open' not in service and b'tklock_close' not in service and
             all(x in service for x in (b'tklock_mode_ind', b'display_status_ind', b'/run/fajita',
             b'/system/osso/dsm/display/display_brightness')) and
-            b'Extension=libsysuid-screenlock-nokia.so' in tree.resolve(EXTENSION) and
-            meta['sources'][MAIN]['source'] == '/'+MAIN,
+            (compact or (b'Extension=libsysuid-screenlock-nokia.so' in tree.resolve(EXTENSION) and
+                         meta['sources'][MAIN]['source'] == '/'+MAIN)),
             'incomplete DCP or screen lock service')
+    if compact:
+        return
     plugins = {PLUGIN+'lib'+k+'.so' for k in APPLETS}
     desktops = {'usr/lib/duicontrolpanel/'+k+'.desktop' for row in APPLETS.values() for k in row}
     if (meta.get('hardware') or {}).get('wcn_settings') or (meta.get('hardware') or {}).get('wcn739') in ('mobile', 'daily'):
@@ -558,6 +565,26 @@ def check_mode_services(text):
     require(state and re.findall(r'^Heartbeat pid=(.*)$', text, re.M) == [state[1]] and
             re.findall(r'^MODE desktop=(.*)$', text, re.M) == ['ready'] and
             not re.search(r'^EXIT (?:Heartbeat|mce)=', text, re.M), 'original mode services unavailable')
+
+
+def check_lock_decoder(text):
+    """Bind the full retail wallpaper to sysuid's actual Qt image plugin."""
+    prefix = '/usr/lib/qt4/plugins/imageformats/'
+    client_owners(text, {
+        'LockDecoder': SYSTEM_CLIENTS['ScreenLock'],
+        'LockAmJpeg': ('usr/bin/sysuid', prefix+'libamjpegplugin.so'),
+    })
+    owners = re.findall(r'^System UI pid=([1-9]\d*)$', text, re.M)
+    require(len(owners) == 1 and re.findall(r'^WM jpeg_window=lock (.*)$', text, re.M) == ['pid='+owners[0]] and
+            re.findall(r'^OWNER LockDecoder pid=(\d+) ', text, re.M) == owners and
+            re.findall(r'^OWNER LockQtJpeg (.*)$', text, re.M) == [f'pid={owners[0]} uid=1000 gid=1000'] and
+            re.findall(r'^PROCESS LockQtJpeg (.*)$', text, re.M) ==
+            [f'/usr/bin/sysuid pid={owners[0]} QtGui=1 {prefix}libqjpeg.so=0 emulation=0'],
+            'wrong retail lock decoder or window owner')
+    start = text.find('UI_TEST image=1 label=lock ')
+    require(0 <= start < text.find('PROCESS LockDecoder ') < text.find('PROCESS LockAmJpeg ') <
+            text.find('PROCESS LockQtJpeg ') < text.find('WM jpeg_window=lock ') <
+            text.find('UI_TEST image=2 '), 'lock decoder outside first lock sample')
 
 
 def check_locks(text):
@@ -880,7 +907,8 @@ CALENDAR_DATES = (
 
 def without_calendar(rgb, *, scroll=0):
     blank = bytearray(rgb)
-    for row in range(208 - scroll, 288 - scroll):
+    # After a long scroll the date has left the viewport completely.
+    for row in range(max(36, 208 - scroll), 288 - scroll):
         start = (row*480 + 257)*3
         blank[start:start+240] = bytes(240)
     return bytes(blank)
@@ -892,6 +920,36 @@ def home_clean(rgb, *, scroll=0):
         start = (row*480 + 470)*3
         blank[start:start+30] = bytes(30)
     return bytes(blank)
+
+
+def launcher_scroll(text, role, app, labels):
+    """Bind each native icon observation to its preceding readback."""
+    previous, observed = None, []
+    for label, tile in re.findall(r'^UI_TEST image=\d+ label=(\w+) |^WM tile=(.*)$', text, re.M):
+        if label:
+            previous = label
+        else:
+            observed.append((previous, tile))
+    _, y = launcher_grid.tile(role, overlay=True)
+    for scroll in launcher_grid.SCROLLS:
+        if observed == [(label, f'{app} y={y-scroll}') for label in labels]:
+            return scroll
+    raise ValueError('missing or inconsistent original launcher icon '+app)
+
+
+# Home shades the first ten rows under the status bar after a scroll.
+TOP_SHADE = (157, 166, 177, 188, 198, 208, 218, 229, 239, 249)
+
+
+def check_scroll_overlap(actual, reference, offset):
+    for row in range(36, 854 - offset):
+        src = row + offset
+        expected = reference[src*1440:(src+1)*1440]
+        if row < 36 + len(TOP_SHADE):
+            factor = TOP_SHADE[row - 36]
+            expected = bytes((value*factor + 127)//255 for value in expected)
+        require(actual[row*1440:(row+1)*1440] == expected,
+                'scrolled launcher does not match original Home')
 
 
 def check_calendar(rgb, text, *, first=True, scroll=0):
@@ -911,14 +969,24 @@ def body_digest(label, rgb, text, launcher_shots):
     return sha(rgb[36*1440:])
 
 
+# The full launcher adds Music Store, Store, Facebook and Twitter above
+# Settings. All four Blanco icons match their 80x80 sources over black.
+# Use the same date and transient scrollbar treatment as older captures.
+RETAIL_HOME = '9ab9714d5d62496c78dee408189321f6601eef3668688a55b39ff8ac6c8c1578'
+# Blue lights.jpg through the original ARM JPEG plugin. The earlier
+# selected-file layout had only libqjpeg.so. Keep the same 540 full rows.
+RETAIL_LOCK = 'f065f8bff0638580b9b9842db6c4d0cc76c9c1abacbc5e62d5bbd2a0b2914d32'
+
 # The PR1.3 GConf default selects the second row (30 s). The title
 # alone can already match while the options are still moving.
 TIMEOUT_DIALOG = '28b44d614f11f1ac2153fec5b9dcb125a6df252dfadf7e3fb5dd4e015f7277b7'
 
 
-def check_render(label, rgb):
+def check_render(label, rgb, *, overlay=False):
     require(len(rgb) == 480*854*3, 'wrong portrait size')
     if label == 'home':
+        if overlay:
+            require(sha(home_clean(rgb)[36*1440:]) == RETAIL_HOME, 'wrong PR1.3 retail launcher')
         rgb = without_calendar(rgb)
     if label in TITLES:
         # The transient scroll indicator occupies columns 471 to 474.
@@ -933,6 +1001,8 @@ def check_render(label, rgb):
                     for x in (0, 16)), 'wrong Sound profile or volume slider')
     if label in BANDS:
         first, end, digest = BANDS[label]
+        if overlay and label == 'lock':
+            digest = RETAIL_LOCK
         band = rgb[first*1440:end*1440]
         if label == 'about':
             # The same transient scroll indicator as in the heading can
@@ -1036,7 +1106,7 @@ def replay_images(text, *, shots=None, roles=ROLES, locked_shots=LOCK_SHOTS, swi
     return images
 
 
-def clock_checks(text, images, last, *, configured_case=None):
+def clock_checks(text, images, last, *, configured_case=None, transfer_ms=0):
     """Match both launcher pages to the running session's wall clock."""
     rows = re.findall(r'^WM clock=(.*)$', text, re.M)
     source = re.findall(r'^CLOCK source=host sample=[0-9]{10} realtime=([0-9]{10})$', text, re.M)
@@ -1048,36 +1118,40 @@ def clock_checks(text, images, last, *, configured_case=None):
         require(hit and int(hit[1]) < len(images) and images[int(hit[1])][0] == label,
                 'unmatched clock readback')
         samples[label] = int(hit[2])
+    require(type(transfer_ms) is int and transfer_ms >= 0 and
+            (not transfer_ms or configured_case in CORE_REPLAYS), 'unexpected replay transfer')
     if configured_case:
         import upstart
-        # Exclude only the observed wait after panel Home. Keep the original
-        # first-readback budget and bound the script independently of boot.
+        # The layer receipt measures only transfer and read-only mount. Exclude
+        # that interval and the observed post-Home wait from the first frame
+        # budget. The script and the wall-clock samples keep their own limits.
         phases = re.findall(r'^PANEL_REPORT phase=(boot|home) uptime=(\d+)$', text, re.M)
         require([phase for phase, _ in phases] == ['boot', 'home'], 'missing panel clock anchors')
         boot, home = (int(ms) for _, ms in phases)
         done = upstart.replay_init_us(text) // 1000
         wait = max(0, done - home)
-        require(0 < boot <= home <= boot + 60_000 and boot <= done and
+        require(0 < boot and boot + transfer_ms <= home <= boot + transfer_ms + 60_000 and
+                boot + transfer_ms <= done and
                 wait <= replay_boot_seconds(configured_case) * 1000 and
                 start + (done - boot) // 1000 <= samples['home'] and
                 samples[last] <= samples['home'] + CHECK_SECONDS, 'invalid startup clock interval')
-        start += wait // 1000
+        start += (transfer_ms + wait) // 1000
     require(start <= samples['home'] <= start+60 and
             samples['home']+90 <= samples[last] <= start+CHECK_SECONDS+60,
             'invalid clock observation interval')
     return samples
 
 
-def check_status_time(rgb, utc):
+def check_status_time(rgb, utc, *, overlay=False):
     # The port uses Asia/Shanghai. sysuid asks QmHeartbeat for the next
     # minute plus one to two seconds. Include the capture's partial second.
-    shown = pixels.status_time(rgb)
+    shown = pixels.status_time(rgb, overlay=overlay)
     stamps = (time.gmtime(utc+8*3600-offset) for offset in (0, 3))
     require(shown in {f'{v.tm_hour}:{v.tm_min:02d}' for v in stamps},
             f'stale status clock {shown} at UTC {utc}')
 
 
-def verified_frames(session, images, *, originals=None, clocks=None, doubled=(), bilinear=False):
+def verified_frames(session, images, *, originals=None, clocks=None, doubled=(), bilinear=False, overlay=False):
     from verify import reverse_rgb, fnv32
 
     checksums = json.loads((session/'frames.json').read_bytes())
@@ -1089,7 +1163,7 @@ def verified_frames(session, images, *, originals=None, clocks=None, doubled=(),
         rgb = reverse_rgb(data, double=label in doubled, bilinear=bilinear)
         require(fnv32(rgb) == digest, 'readback mismatch '+label)
         if clocks and label in clocks:
-            check_status_time(rgb, clocks[label])
+            check_status_time(rgb, clocks[label], overlay=overlay)
         if originals is not None:
             originals[label] = data
         yield label, window, lock, rgb
@@ -1213,7 +1287,7 @@ def check_wallpaper(text, frames, tags):
     return sheets
 
 
-def check_session(session, text, *, bilinear=False, configured=True):
+def check_session(session, text, *, bilinear=False, configured=True, overlay=False):
     from motion_replay import grid_tag
 
     locks = check_locks(text)
@@ -1230,7 +1304,7 @@ def check_session(session, text, *, bilinear=False, configured=True):
     sheet_tags = {}
     launcher = ('home', 'unlocked', 'editor_home', 'final_home', 'last_home')
     for label, window, lock, rgb in verified_frames(session, images, bilinear=bilinear):
-        check_render(label, rgb)
+        check_render(label, rgb, overlay=overlay)
         if label in ('reopened', 'discarded', 'chosen', 'applied'):
             sheet_tags[label] = grid_tag(rgb)
         frames[label] = dict(window=window, lock=lock, body=body_digest(label, rgb, text, launcher),

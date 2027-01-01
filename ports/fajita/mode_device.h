@@ -65,17 +65,21 @@ static int sensors_ready(void) {
     return 1;
 }
 
+#if defined(WCN739_DAILY) && !defined(WCN739_RESIDENT)
+/* Seed the volatile store in the namespace where retail MCE will run. */
+static int mode_daily_radios(void) {
+    return mode_property("/var/lib/mce/radio_states.online", "15", 1) &&
+           mode_property("/var/lib/mce/radio_states.offline", "15", 1);
+}
+#endif
+
 static int mode_devices(void) {
 #if defined(WCN739_STATION) || defined(WCN739_MOBILE) || defined(PR13_UPSTART)
     /* libradiostates discards the INI settings if either atomic save fails. */
     if (mkdir("/var/lib/mce", 0700) || chown("/var/lib/mce", 1000, 1000))
         return 0;
-#if defined(WCN739_DAILY) && !defined(WCN739_RESIDENT)
-    /* Only the paired --wcn-daily-once image requests all three at boot.
-     * Seed the same two volatile values libradiostates saves for 0x0f.
-     * The separate board permit is still required before hardware starts. */
-    if (!mode_property("/var/lib/mce/radio_states.online", "15", 1) ||
-        !mode_property("/var/lib/mce/radio_states.offline", "15", 1))
+#if defined(WCN739_DAILY) && !defined(WCN739_RESIDENT) && !defined(PR13_OVERLAY)
+    if (!mode_daily_radios())
         return 0;
 #endif
 #endif

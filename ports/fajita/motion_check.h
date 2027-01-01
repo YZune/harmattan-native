@@ -12,11 +12,13 @@
     PRESS(19800, 380, 17), SNAP(21500, third_menu),
     CLOSE_MENU(22700, menu_late, 274), SNAP(23700, third_return),
     PRESS(24800, 380, 17), SNAP(26200, last_menu),
-    CLOSE_MENU(27600, menu_tail, 245), SNAP(28800, closed),
-    {30200, LAUNCH, "opening_calc", TILE_X(CALC), TILE_Y(CALC), CALC, 0}, SNAP(34200, zero),
+    CLOSE_MENU(27600, menu_tail, 245), SHOW_LOWER_ROWS(28200)
+    SNAP(29600, closed),
+    {30200, LAUNCH, "opening_calc", TILE_X(CALC), SCROLLED_Y(CALC), CALC, 0}, SNAP(34200, zero),
     {35600, MINIMIZE, NULL, 477, 420, -385, 0}, SNAP(37200, calc_home),
-    {38900, LAUNCH, "raising_calc", TILE_X(CALC), TILE_Y(CALC), CALC, 0}, SNAP(40800, resumed_calc),
+    {38900, LAUNCH, "raising_calc", TILE_X(CALC), SCROLLED_Y(CALC), CALC, 0}, SNAP(40800, resumed_calc),
     {41500, RETRACT, NULL, 210, 1, 0, 178}, LEAVE(43100),
+    SHOW_UPPER_ROWS(44100)
     OPEN_TILE(44800, CLOCK_APP), SNAP(48800, clock), LEAVE(50400),
     OPEN_TILE(52500, CONTACTS_APP), PRESS(56200, 240, 750),
     SNAP(58400, contacts), LEAVE(59400),

@@ -50,11 +50,11 @@ python3.12 -B "$P/verify.py" "$D/motion" --rootfs "$D/retail/retail-rootfs.ext4"
 
 ## Paired replay
 
-Follow the [isolated UI check](retail-ui.md#isolated-ui-check) with Chinese enabled. Use a new private profile `MOTION_PROFILE` independently matched to this device, image and hardware payload. Set `wifi_calibration_readonly` to false, `ui_check` to true and `upstart` to `"networks"`. The script waits for `INIT_DONE`. Use the dedicated paired 6T in fastboot, keep USB connected and leave the phone untouched. A physical contact stops the replay.
+Follow the [isolated UI check](retail-ui.md#isolated-ui-check) with Chinese enabled. Use a new private profile `MOTION_PROFILE` independently matched to this device, image and hardware payload. Set `wifi_calibration_readonly` to false, `ui_check` to true and `upstart` to `"networks"`. Pin `pr13_sha256` to the verified [retail layer](pr13-layer.md). The script waits for `INIT_DONE`. Use the dedicated paired 6T in fastboot, keep USB connected and leave the phone untouched. A physical contact stops the replay.
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/motion" --profile "$MOTION_PROFILE" \
-    --fastboot "$FASTBOOT" --panel-status "$D/motion-status" --check-phone
+    --fastboot "$FASTBOOT" --panel-status "$D/motion/status" --check-phone
 ```
 
 For one run replace `--check-phone` with `--boot --ui-check-once`. The launcher records a one-use request before transfer. Stop on an unexpected phone state or interrupted report and keep all evidence. Do not retry the image. After a complete return, check the captured session.
@@ -63,7 +63,7 @@ Images travel separately from the text report. Even with all 44 images, a motion
 
 ```sh
 python3.12 -B "$P/verify.py" "$D/motion" --rootfs "$D/retail/retail-rootfs.ext4" \
-    --check-shader --capture "$D/motion-status" --require-hardware \
+    --check-shader --capture "$D/motion/status" --require-hardware \
     --motion-out "$D/motion-review"
 ```
 
@@ -294,7 +294,23 @@ One motion replay failed on the first unlock. Three of 48 flip intervals exceede
 
 ### Home and Quick Launch
 
-PR1.3 Home reads `launcherbuttons.data` and its four shortcut links. [The input checks](launcher.py) pin the launcher data and stock entries. Compare the nine retained icons and labels in their new cells before updating the full Home reference. Each 114 × 144 crop matched. All four restored icons matched the original Blanco 80 × 80 PNGs over black. The daily Calendar icon starts at (257, 208), as defined by the shared launcher_grid.py grid; its 31 original references still apply. The resident [power replay](power_replay.py) verifies the additional 114 × 144 tile at the sixth row, third column (centre 297, 840 before the 64 px bottom scroll) including its label, masks only that cell and the transient scrollbar, and now checks the status-bar shade over the shifted Home page with its exact ten-row alpha values.
+The full OverlayFS desktop follows the retail order including Music Store, Store, Facebook and Twitter. In two independent 6T captures their visible pixels matched the original 80 × 80 Blanco icons over black. The first three rows also matched the previous desktop with Calendar checked separately. The [replays](launcher_grid.py) use the fifth row for Settings and the sixth for Calculator. To reach Guide and to check the entire Calculator button in Motion, scroll the original Home and locate the icon at the bottom of the list before acting. The Home image check still covers every row below the status bar with the date and transient scroll indicator handled separately.
+
+The full system loads `libamjpegplugin.so` in `sysuid` to decode `Blue lights.jpg`. It changes the lock screen pixels relative to the earlier layout with only `libqjpeg.so`. Two separate captures matched across all 540 reference rows. [Replay verification](retail_ui.py) checks the window owner and both decoder mappings along with this exact band. The partial captures establish these image references only.
+
+OverlayFS loads the original `/etc/fonts/local.conf` through `conf.d/51-local.conf`. It applies `hintslight` to Nokia fonts. The earlier fontconfig selected the same fonts without these rules. Independent FreeType renders with the original fonts and light hinting reproduced the changed glyphs in Calculator (120 px digits and 72 px keys), Clock (18 px GMT label) and the keyboard (32 px letters). The changes in these regions were confined to text.
+
+Two Desktop captures reproduced the same text changes in Contacts and Guide. Independent renders matched the 58 px Nokia N9 lettering, the 26 px contact initial and slash, and the 32 px avatar initial. Both complete 317-row keyboard regions still have separate exact checks. Two Apps captures also agreed on the Calculator preview, whose only change was the digit 5, and on the five-song list.
+
+The stock Music Suite detects `/usr/bin/morpheus` and shows a fifth row for the music store. Its 32 × 32 Blanco icon matched all 1,024 pixels when composited over the menu background. Both Apps captures matched throughout the existing Music reference rectangle. This checks the restored menu entry only. Playback still requires the original controls, progress and audio checks.
+
+Separate Apps and Interaction captures on the 6T matched byte for byte for Calculator at zero, the Clock title, the English keyboard and both entered and saved Notes text. The full Calculator result repeated after both returns. The Pinyin keyboard matched before typing and after committing the text. [App replay](apps_replay.py) selects one exact SHA-256 per region from the image format, including for Interaction and Motion. A return to the earlier glyphs fails the OverlayFS check. These comparisons establish the text references only.
+
+The black Home status bar uses Nokia Pure Text Regular at 20 px. Independent FreeType renders with light hinting identified all ten digits and the colon. Each complete glyph repeated across multiple 6T frames. The [status clock check](retail_pixels.py) selects the matching font table for Desktop, Apps and Motion. It still verifies all 36 rows, including adjacent digits, and the same three-second minute rollover window.
+
+The offline Apps replay opens Camera without the optional sensor. Five 6T captures matched across all 480 × 854 pixels, including the localized GPS prompt, its two buttons and the camera error. The complete filesystem restores the original multifile sink and AAC encoder. The [Camera check](apps_replay.py) requires both plugins and the camera elements in the same PR1.3 booster as Camera, with no guest `/dev/media0`. Compositing the original Blanco notification background over the frame reproduced the corner pixels with six overlapping layers on OverlayFS and three on the earlier layout. The repeated warnings are visible in this comparison. The exact trigger for the extra layers is unknown. The separate [camera diagnostic](desktop.md) checks capture on hardware.
+
+For the earlier selected-file and resident layouts, PR1.3 Home reads `launcherbuttons.data` and its four shortcut links. [The input checks](launcher.py) pin the launcher data and stock entries. Compare the nine retained icons and labels in their new cells before updating the full Home reference. Each 114 × 144 crop matched. All four restored icons matched the original Blanco 80 × 80 PNGs over black. The daily Calendar icon starts at (257, 208), as defined by the shared launcher_grid.py grid; its 31 original references still apply. The resident [power replay](power_replay.py) verifies the additional 114 × 144 tile at the sixth row, third column (centre 297, 840 before the 64 px bottom scroll) including its label, masks only that cell and the transient scrollbar, and now checks the status-bar shade over the shifted Home page with its exact ten-row alpha values.
 
 Nokia Swipe raises and shades Clock. The [app replay](apps_replay.py) checks the 346 alarm rows, all 160 rows of the original shortcut strip and each icon against Home. The individual icons differ by at most one level per channel at translucent edges. Opening Web shows the original grob bookmarks. The camera reference covers the location question and the original hardware error on the 6T. The welcome pages and Gallery consent prompt use the default PR1.3 settings. The new brightness and timeout references follow the shipped GConf defaults of 3 and 30 seconds.
 
@@ -343,7 +359,15 @@ The [reference calculation](retail_pixels.py) checks the original NFC, close and
 
 Full viewport updates also fixed part of the Gallery photo just below the title. With partial updates, 1,745 pixels in rows 80–89 differed from the same photo without controls. Two independent full repaints matched that earlier unobstructed photo exactly across rows 80–772. The entire bottom toolbar changed by at most one level per channel, with the same 182 pixels changing when the star was selected. Both checks now cover the whole toolbar and every unobstructed photo row.
 
+On the complete PR1.3 root, the [Desktop replay](desktop_replay.py) verifies that the Gallery window owner is the same booster that loaded `libgallerycore.so` and `libamjpegplugin.so`. The Qt JPEG fallback must be absent. Independent decoding of the retail photos identified Feathers and Brown-Feathers in order. The largest channel difference from that decoder was three levels over each 479 × 853 image inside the black edge. This comparison identifies the images only. Two 6T captures matched exactly throughout all six Gallery reference rectangles. The checker still rejects a different order and verifies all 693 unobstructed photo rows under both toolbar states. The star still changes exactly 182 pixels.
+
+Two 6T Phone captures agreed across all 818 rows. The changes from the earlier dial pad were confined to the numerals, symbols and letters. Independent renders of all twelve large key legends matched Nokia Pure Text Bold at 60 px with light hinting. The exact image check is separate from the Phone process, CPU affinity and swipe checks.
+
 Music uses the 40 × 40 Blanco play and pause icons. A separate draw trace measured a smooth quarter turn at (220, 634.5) on the settled player. Partial redraws placed the play triangle on row 635 while the pause bars already used 634.5. That changed 887 channels by up to 93 levels. The [reference calculation](retail_pixels.py) checks the old integer crop and both fractional crops directly from the original PNGs, with premultiplication before interpolation. The new 84 × 62 crops match the latter byte for byte on two boots. The trace is absent from the delivered driver.
+
+The full PR1.3 font configuration also affects Music. In a 6T Apps replay the five frames from playback through the second pause showed 0:01, 0:05, 0:06, 0:08 and 0:09 of 0:18. The complete 84 × 62 controls and the 480 × 52 slider region matched the earlier replay byte for byte in every frame. The only differences in the title panel and the 480 × 90 progress strip were in the text. Independent 22 px renders of Nokia Pure Text Bold for the title and Light for the other labels with light hinting matched the positions of 64 glyphs. Each glyph differed by less than 4.23 levels on average in the red channel.
+
+[Apps](apps_replay.py) selects exact full-region hashes by layout. On OverlayFS the first frame requires the same time, 0:01 or 0:02, in the exact strips from the original X window and the composited image. A second 6T replay matched the earlier 0:02 slider across all 480 × 52 pixels and both 50 px source edges. Against 0:01 only the final digit of the time changed. The independent Light rendering of 2 differed by an average of 0.56 levels in the red channel. The blended track at 0:06 requires its own complete strip. Both checks retain the original Blanco edge measurements. The retail 0:03 initial frame and blended 0:04 strip remain unverified and fail. The idle 0:00 track also fails. The replay still checks the advancing positions, pause and resume, and the muted renderer stream.
 
 ### Earlier measurements
 

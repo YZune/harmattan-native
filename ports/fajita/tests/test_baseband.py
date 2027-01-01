@@ -609,13 +609,124 @@ class Baseband(unittest.TestCase):
                             'IMSD pdn=stopped\nIMSD stopped=1\nBASEBAND stable=1')
         return text
 
-    def test_daily_waits_for_icd2_and_never_probes(self):
+    def managed_daily_report(self):
         text = self.daily_report().replace('MOBILE wlan-started\nMOBILE wlan-owner', 'MOBILE wlan-ready')
         text = text.replace('MOBILE dial', 'MOBILE create\nMOBILE apn\nMOBILE dial')
         text = text.replace('MOBILE libconic\n', '').replace('BASEBAND data=traffic tx=1 rx=1',
                                                             'BASEBAND data=traffic tx=0 rx=0')
         for probe in ('https1', 'https2'):
             text = text.replace('BASEBAND data='+probe+' status=0\n', '')
+        return text
+
+    def test_daily_overlay_joins_modem_wireless_and_retail_groups(self):
+        import bluetooth739
+        import upstart as u
+        from test_audit_pr13 import OverlayFixture
+
+        fixture = OverlayFixture()
+        text, meta = fixture.configured(daily=True)
+        peer = fixture.process('CallPeer', u.OVERLAY_EARLY['SessionBus'], 102, '/usr/lib/libfajita-call-peer.so')
+        text = text.replace('SESSION_BUS=PASS', peer+'SESSION_BUS=PASS')
+        meta.update(hardware=stage_meta('daily')['hardware'])
+        text = fixture.change_job(text, 'final', u.WLAN, 'start/running, process 310')
+        text = text.replace('UP control=final ', f'UP owner=final job={u.WLAN} outer=1210 inner=310 parent=101\n'
+                            'UP control=final ')
+        text = text.replace('UP control=mode ', 'DSP accelerometer=1\nSENSOR ready=1 lux=8\nUP control=mode ')
+
+        def modules(live):
+            return ''.join(f'module /modules/{n}.ko loaded\n' for n in bluetooth739.extra(live, wlan=live))
+
+        bluez, icd = (fixture.owners[n][1] for n in u.NETWORK_JOBS)
+        additions = (fixture.process('WLAN', '/usr/sbin/wlancond', 310, 'libnl.so.1') +
+                     fixture.process('MissionACL', '/usr/lib/telepathy/mission-control-5', 303, 'libfajita-call-mc.so') +
+                     fixture.process('UIM', '/usr/sbin/csd', 109, 'libfajita-uim.so') +
+                     fixture.process('SSCDriver', '/usr/sbin/sscd', 110, 'libfajita-ssc.so') +
+                     fixture.process('InternetGPRS', '/usr/sbin/icd2', icd, 'libicd_network_gprs.so'))
+        text = text.replace(modules(False), modules(True)+additions)
+        radio = ''.join(line for line in self.managed_daily_report().splitlines(keepends=True)
+                        if not line.startswith(('OWNER ', 'VIEWER_EXIT=')))
+        end = int(radio.rsplit('MODEM monitor ', 1)[1].splitlines()[0].split('ms=')[1])
+        radio += ''.join(f'SERVING ms={ms} mode=2 ready=1 registration=1 bars=4 detached=0\n'
+                         for ms in range(3500, end, 10000))
+        prefix = 'sim=109 ssc=110 phone=110 mce=105 csnet=109 status='
+        online = (prefix+'Ok modem=Normal power=PowerOn phonet=None radios=15 card=Ready net=Registered '
+                  'service=Normal registration=Home coverage=FullService')
+        text = text.replace('[OK] Offline ', '[OK] Modem ')
+        text = text.replace('csnet=0 status=ModemNotReady modem=Starting power=None phonet=None radios=1',
+                            'csnet=109 status=ModemNotReady modem=Starting power=None phonet=None radios=15 '
+                            'card=None net=None service=None registration=Unknown coverage=Unknown')
+        final = ''.join(
+            f'[OK] {label} rc=0\nHAL phase={phase} {online}\n'
+            for label, phase in (('Daily snapshot', 'snapshot'), ('Daily refresh', 'refresh'), ('Modem final', 'final'))
+        )
+        reply = f'bluetooth={bluez} adapters=1 powered=1 icd={icd} names=4 other=0 wlancond=1 wlan_pid=310'
+        network = ('HCI phase=started error=0 bus=3 up=1 running=1 raw=0\nHCI setup=1\n'
+                   'HCI phase=final error=0 bus=3 up=1 running=1 raw=0\n'
+                   'NETWORK begin=34.59\nNETWORK event=35.60 NETWORKS_STARTED\nNETWORK phase=started '+reply+'\n'
+                   '[OK] Networks final rc=0\nNETWORK phase=final '+reply+'\n')
+        tail = text.partition('NETWORK phase=final ')[2].partition('\n')[2]
+        text = text.partition('[OK] Modem final ')[0]+radio+final+network+tail
+        result = u.receipt(text, meta)
+        self.assertTrue(result['modem']['registered'] and result['networks']['powered'])
+        with self.assertRaisesRegex(ValueError, 'unexpected standby CallUi'):
+            u.receipt(text.replace('SETUP marker=', fixture.standby_call()+'SETUP marker='), meta)
+        self.assertEqual(result['networks']['delay_ms'], 1010)
+        for invalid in (text.replace(peer, ''), text.replace(peer, peer+peer),
+                        text.replace(peer, peer.replace('pid=102', 'pid=100')),
+                        text.replace(peer, '')+peer,
+                        text.replace(peer, peer.replace('/usr/lib/libfajita-call-peer.so=1', 'libfajita-call-peer.so=1'))):
+            self.assertRaises(ValueError, u.receipt, invalid, meta)
+        # The driver can signal WLAN between the live /proc snapshot
+        # and initctl list, or before both, independently of BlueZ.
+        active = fixture.change_job(text, 'session', u.WLAN, 'start/running, process 310')
+        self.assertEqual(u.receipt(active, meta), result)
+        owner = f'UP owner=session job={u.WLAN} outer=1210 inner=310 parent=101\n'
+        current = active.replace('UP control=session ', owner+'UP control=session ')
+        self.assertEqual(u.receipt(current, meta), result)
+        self.assertRaises(ValueError, u.receipt, current.replace('outer=1210', 'outer=1211', 1), meta)
+        self.assertRaises(ValueError, u.receipt, text.replace('UP control=session ', owner+'UP control=session '), meta)
+        for before, after in (('wlan_pid=310', 'wlan_pid=311'), ('NETWORK begin=34.59', 'NETWORK begin=34.95'),
+                              ('NETWORK event=', 'NETWORK begin=34.59\nNETWORK event='),
+                              ('OWNER UIM pid=109', 'OWNER UIM pid=111'), ('radios=15', 'radios=1'),
+                              ('libicd_network_gprs.so=1', 'libicd_network_gprs.so=0'),
+                              ('OWNER MissionACL pid=303', 'OWNER MissionACL pid=302'), ('HCI setup=1', ''),
+                              ('adapters=1 powered=1', 'adapters=0 powered=0'), ('MOBILE wlan-ready', '')):
+            self.assertIn(before, text)
+            with self.subTest(change=before), self.assertRaises(ValueError):
+                u.receipt(text.replace(before, after, 1), meta)
+
+    def test_overlay_transfer_precedes_the_entire_daily_radio_window(self):
+        info = stage_meta('daily')['hardware'] | dict(seconds=300)
+        text = self.managed_daily_report()
+        modules = ''.join(f'WLAN inserting={i}\nWLAN inserted={i}\n' for i in range(1, 8))
+        text = text.replace('MODEM ready=', modules+'MODEM ready=')
+        data = bytearray()
+        rows = []
+        milestones = {'MODEM awaiting=host': 80_000, 'MODEM requested=host': 80_100,
+                      'MODEM started=1': 81_000, 'MODEM ready=1 ipa=1 link_down=1 wlfw=1': 85_000,
+                      'VIEWER_EXIT=finished': 358_000}
+        for line in text.splitlines():
+            data.extend((line+'\n').encode())
+            if line.startswith('MODEM monitor '):
+                ms = 90_000+int(line.split(' ms=')[1])
+            elif line in milestones:
+                ms = milestones[line]
+            else:
+                continue
+            rows.append(dict(size=len(data), ms=ms, sha256=hardware.sha(data)))
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            (out/'report.txt').write_bytes(data)
+            (out/'timeline.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in rows))
+            verify.check_timeline(out, info, transfer_ms=38_000)
+            for wrong in (0, -1, 19_999, 58_001, 90_000):
+                self.assertRaises(ValueError, verify.check_timeline, out, info, transfer_ms=wrong)
+            rows[-2]['ms'] += 5001
+            (out/'timeline.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in rows))
+            self.assertRaises(ValueError, verify.check_timeline, out, info, transfer_ms=38_000)
+
+    def test_daily_waits_for_icd2_and_never_probes(self):
+        text = self.managed_daily_report()
         idle = '\n'.join(row for row in text.split('\n') if
                          (not row.startswith('BASEBAND data=') or row == 'BASEBAND data=begin') and
                          row not in ('MOBILE dial', 'MOBILE connected', 'MOBILE disconnected',
@@ -1150,6 +1261,65 @@ BASEBAND complete=1 queries=9\n"""
                 self.assertRaises(ValueError, check, when=when)
             spent.touch()
             self.assertRaises(ValueError, check)
+
+    def test_client_root_is_child_only_and_precedes_the_credentials(self):
+        # Compile the actual fork branch with Linux bindings replaced by probes.
+        # No system call here can change the host process root or credentials.
+        src = (SRC/'baseband/mobile.rs').read_text()
+        start = src.index('    fn spawn_app(')
+        spawn = src[start:src.index('    #[cfg(phone)]', start)]
+        calls = r'''
+use std::{ffi::{c_char, CStr}, ptr::null};
+fn mode() -> String { std::env::args().nth(1).unwrap() }
+fn fork() -> i32 { if mode() == "parent" { 23 } else { 0 } }
+#[cfg(all(daily, pr13_overlay))]
+fn chroot(path: *const c_char) -> i32 {
+    assert_eq!(unsafe { CStr::from_ptr(path) }, c"/proc/1/root");
+    print!("root ");
+    i32::from(mode() == "root")
+}
+#[cfg(all(daily, pr13_overlay))]
+fn chdir(path: *const c_char) -> i32 {
+    assert_eq!(unsafe { CStr::from_ptr(path) }, c"/");
+    print!("cwd ");
+    i32::from(mode() == "cwd")
+}
+fn open(path: *const c_char, flags: i32) -> i32 {
+    assert_eq!(unsafe { CStr::from_ptr(path) }, c"/dev/null");
+    assert_eq!(flags, 2);
+    9
+}
+fn dup2(src: i32, dst: i32) -> i32 { print!("{src}>{dst} "); 0 }
+fn setgroups(n: usize, groups: *const u32) -> i32 { assert!(n == 0 && groups.is_null()); print!("clear "); 0 }
+fn setgid(gid: u32) -> i32 { print!("gid={gid} "); 0 }
+fn setuid(uid: u32) -> i32 { print!("uid={uid} "); 0 }
+fn sched_getaffinity(_: i32, _: usize, mask: &mut u64) -> i32 { *mask = 6; 0 }
+fn sched_setaffinity(_: i32, _: usize, mask: &u64) -> i32 { assert_eq!(*mask, 2); 0 }
+unsafe fn execve(path: *const c_char, _: *const *const c_char, _: *const *const c_char) {
+    println!("{}", unsafe { CStr::from_ptr(path) }.to_str().unwrap());
+    std::process::exit(0)
+}
+fn _exit(code: i32) -> ! { println!("exit={code}"); std::process::exit(0) }
+fn main() { println!("pid={}", spawn_app(7, mode() == "ui", mode() == "voice")); }
+'''
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'spawn'
+            for switches in ((), ('daily',), ('pr13_overlay',), ('daily', 'pr13_overlay')):
+                flags = [part for name in ('inbound', *switches) for part in ('--cfg', name)]
+                subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', *flags, '-', '-o', exe],
+                               check=True, input=calls+spawn, text=True)
+                def observed(mode):
+                    return subprocess.check_output([exe, mode], text=True).strip()
+
+                self.assertEqual(observed('parent'), 'pid=23')
+                prefix = ''
+                if len(switches) == 2:
+                    self.assertEqual(observed('root'), 'root exit=93')
+                    self.assertEqual(observed('cwd'), 'root cwd exit=93')
+                    prefix = 'root cwd '
+                self.assertEqual(observed('ui'), prefix+'9>0 9>1 9>2 clear gid=6086 uid=1000 /usr/bin/call-ui')
+                for mode, path in (('voice', 'telephony'), ('data', 'mobile')):
+                    self.assertEqual(observed(mode), prefix+'7>0 9>1 9>2 clear gid=1000 uid=1000 /bin/'+path)
 
     def test_linux_socket_abi(self):
         with tempfile.TemporaryDirectory() as tmp:

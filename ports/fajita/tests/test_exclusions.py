@@ -245,6 +245,11 @@ class ExclusionsTests(unittest.TestCase):
             *exclusions.MASKED_PATHS.values(),
             *exclusions.UPSTART_ADAPTATIONS.values(),
             *exclusions.SCRIPT_ADAPTATIONS.values(),
+            *exclusions.OHM_ADAPTATIONS.values(),
+            *exclusions.DAILY_ADAPTATIONS.values(),
+            *exclusions.STANDBY_ADAPTATIONS.values(),
+            *exclusions.CLOCK_ADAPTATIONS.values(),
+            *exclusions.CALENDAR_ADAPTATIONS.values(),
             *exclusions.MCE_ADAPTATIONS.values(),
             *exclusions.DBUS_ADAPTATIONS.values(),
         )
@@ -617,6 +622,26 @@ class OverlayJobsTest(unittest.TestCase):
             self.assertEqual(utmp.read_bytes(), b'')
             self.assertEqual(utmp.stat().st_mode & 0o777, 0o664)
             self.assertTrue((work/'called').is_file())
+
+    @unittest.skipIf(sys.platform == 'win32', 'requires a POSIX shell')
+    def test_timeconfig_creates_only_the_expected_guest_zone_and_preserves_it_on_restart(self):
+        zone = '/usr/share/zoneinfo/Asia/Shanghai'
+        for bad in ('/tmp/zone', zone+'\nexec reboot', zone+'/extra', zone+' $(true)'):
+            with self.assertRaisesRegex(ValueError, 'time zone'):
+                self.project(zone_file=bad)
+        clock = self.project(zone_file=zone)['timeconfig']
+        self.assertNotRegex(clock, r'hwclock|udev|date -s|FALLBACK')
+        script = clock.split('pre-start script\n')[1].split('\nend script')[0]
+        with host_work.session() as work:
+            link = work/'localtime'
+            cmd = ['/bin/sh', '-e', '-c', script.replace('/etc/localtime', './localtime')]
+            for _ in range(2):
+                subprocess.run(cmd, cwd=work, check=True)
+                self.assertEqual(link.readlink(), Path(zone))
+            link.unlink()
+            link.symlink_to('/usr/share/zoneinfo/UTC')
+            self.assertNotEqual(subprocess.run(cmd, cwd=work).returncode, 0)
+            self.assertEqual(link.readlink(), Path('/usr/share/zoneinfo/UTC'))
 
     @unittest.skipIf(sys.platform == 'win32', 'requires a POSIX shell')
     def test_timeconfig_rejects_lost_invalid_and_old_times_without_setting_the_clock(self):

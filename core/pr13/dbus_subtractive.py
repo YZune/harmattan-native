@@ -86,7 +86,29 @@ def _serialize(root: ET.Element) -> bytes:
     return b'<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(root, encoding='utf-8') + b'\n'
 
 
-def translate_aegis_policy(xml_bytes: bytes, *, source_path: str, user_jobs=frozenset()) -> bytes:
+# Only the retail clients with a live 6T service behind them. Keep the
+# original send and receive rules together. SIM locks and settings stay closed.
+RING_POLICY = SESSION_D+'aegis.telepathy-ring.conf'
+RING_MANAGER = 'org.freedesktop.Telepathy.ConnectionManager.ring'
+# The retail SIM1 dispatcher has 20 methods at /com/nokia/csd/sim.
+# GetSIMStatus, GetIMSI and GetICCID use the daily adapter. These other
+# methods enter libsim with a native transaction list or lock-state field
+# beyond the adapter's callback table. Phonebook has a separate object.
+UNSUPPORTED_UIM = (
+    'GetServiceProviderName', 'GetHPLMN', 'GetLanguages', 'GetAuth',
+    'VerifyPIN', 'PINAttemptsLeft', 'ChangePIN', 'EnablePINQuery', 'DisablePINQuery',
+    'GetPINQueryState', 'VerifyPUK', 'PUKAttemptsLeft', 'GetSIMLockStatus', 'UnlockSIMLock',
+    'GetMessageWaitingIndicationStatus', 'SetMessageWaitingIndicationStatus',
+    'GetMMSIssuerConnectivityParameters',
+)
+DAILY_CELLULAR = frozenset((
+    SYSTEM_D+'aegis.csd-call.conf', SYSTEM_D+'aegis.csd-gprs.conf', SYSTEM_D+'aegis.csd-csnet.conf',
+    SYSTEM_D+'aegis.csd-sms.conf', SYSTEM_D+'aegis.ssc-daemon.conf',
+    SESSION_D+'aegis.call-ui.conf', SESSION_D+'aegis.messaging-ui.conf', RING_POLICY,
+))
+
+
+def translate_aegis_policy(xml_bytes: bytes, *, source_path: str, user_jobs=frozenset(), daily=False) -> bytes:
     """Preserve each retail deny. Scope supported exceptions to Unix identities."""
     root = _parse(xml_bytes, source_path)
     session = source_path.startswith(SESSION_D)
@@ -110,8 +132,17 @@ def translate_aegis_policy(xml_bytes: bytes, *, source_path: str, user_jobs=froz
             require(owner, f'unmapped system service owner in {source_path}')
         else:
             owner = 'user' if creds in (SESSION_CLIENTS if session else SYSTEM_CLIENTS) else None
+            if daily and creds == 'Cellular' and source_path in DAILY_CELLULAR:
+                if source_path == RING_POLICY:
+                    # Mission Control requests the tel account from the running ring manager.
+                    require([rule.attrib for rule in policy] == [{'send_destination': RING_MANAGER}],
+                            'unexpected retail Telepathy ring grant')
+                owner = 'user'
+            if daily and source_path == SYSTEM_D+'aegis.mce.conf' and creds == 'mce::DeviceModeControl' and all(
+                    r.get('send_member') == 'req_radio_states_change' for r in policy):
+                owner = 'user'
         if owner is None:
-            # No board equivalent for e.g. Cellular, dataWipe or TimeBackup.
+            # No board equivalent for e.g. dataWipe or TimeBackup.
             # The original default deny remains in place.
             root.remove(policy)
         else:
@@ -121,7 +152,7 @@ def translate_aegis_policy(xml_bytes: bytes, *, source_path: str, user_jobs=froz
     return _serialize(root) if changed else xml_bytes
 
 
-def _move_owners(raw, source, names):
+def _move_owners(raw, source, names, *, volume_keys=False):
     """Move the daemon's names. Keep OHM Manager restricted to root."""
     root = _parse(raw, source)
     moved = ET.Element('policy', user='user')
@@ -145,11 +176,13 @@ def _move_owners(raw, source, names):
             root.remove(policy)
     require(not pending, 'missing Unix owner in '+source)
     if source == OHM_POLICY:
-        # MProgressIndicator creates one set. Retail libresource-glib assigns
-        # ID 0 before incrementing its counter. OHM calls the client's unique
-        # bus name, so constrain the callback by path, interface and member.
-        ET.SubElement(moved, 'allow', send_type='method_call', send_interface=RESOURCE_CLIENT,
-                      send_member='grant', send_path='/org/maemo/resource/client0')
+        # MProgressIndicator uses GLib set 0. In sysuid the two stock
+        # volume plugins construct Qt ScaleButtonResource sets. The
+        # libresourceqt counter starts at 1, so their IDs are 1 and 2.
+        # OHM addresses a unique bus name. Pin each grant by object path.
+        for number in ((0, 1, 2) if volume_keys else (0,)):
+            ET.SubElement(moved, 'allow', send_type='method_call', send_interface=RESOURCE_CLIENT,
+                          send_member='grant', send_path=f'/org/maemo/resource/client{number}')
     root.append(moved)
     return _serialize(root)
 
@@ -206,9 +239,9 @@ def build_system_conf(original_system_conf: bytes, *, system_info=False) -> byte
     return _serialize(root)
 
 
-def build_system_local_conf(*, offline: bool = True, battery: bool = False, bluez: bool = False) -> bytes:
+def build_system_local_conf(*, offline: bool = True, daily: bool = False, battery: bool = False, bluez: bool = False) -> bytes:
     """Apply offline limits after default, group, user and retail mandatory grants."""
-    require(offline is True, 'subtractive D-Bus requires an offline RAM session')
+    require(type(daily) is bool and offline is (not daily), 'expected an offline RAM session or daily desktop')
     root = ET.Element('busconfig')
     # system.conf already permits signals and normal bus traffic, and
     # pulseaudio-system.conf grants the server name specifically to pulse.
@@ -221,8 +254,17 @@ def build_system_local_conf(*, offline: bool = True, battery: bool = False, blue
             ('com.nokia.devicelock', 'com.nokia.devicelock', ('dataWipe', 'setPassword', 'setState')),
             ('com.nokia.SSC.Modem', 'com.nokia.SSC.Modem', ('RequestRadio',))):
         for member in members:
+            if daily and member in ('req_radio_states_change', 'RequestRadio'):
+                continue
             ET.SubElement(safety, 'deny', send_type='method_call', send_destination=service,
                           send_interface=interface, send_member=member)
+    if daily:
+        require(SYSTEM_LOCAL in exclusions.DAILY_ADAPTATIONS, 'missing daily UIM policy registration')
+        # Match the exact object even if the caller uses a different CSD
+        # bus name or omits the interface. Keep the retail signal policy.
+        for member in UNSUPPORTED_UIM:
+            ET.SubElement(safety, 'deny', send_type='method_call', send_path='/com/nokia/csd/sim',
+                          send_member=member)
     for service in (BME, 'com.nokia.usb_moded', 'com.nokia.simlock', 'com.nokia.package_manager'):
         if service != BME or not battery:
             ET.SubElement(safety, 'deny', own=service)
@@ -233,13 +275,14 @@ def build_system_local_conf(*, offline: bool = True, battery: bool = False, blue
         ET.SubElement(safety, 'allow', send_type='method_call', send_destination=BME,
                       send_path='/com/nokia/bme/request', send_interface=BME+'.request',
                       send_member='status_info_req')
-    if bluez:
+    if bluez and offline:
         # The offline protocol stack has no controller. bus-check only
         # enumerates adapters, and requires an empty result at both checks.
         ET.SubElement(safety, 'deny', send_type='method_call', send_destination='org.bluez')
         ET.SubElement(safety, 'allow', send_type='method_call', send_destination='org.bluez',
                       send_path='/', send_interface='org.bluez.Manager', send_member='ListAdapters')
-    ET.SubElement(safety, 'deny', send_type='method_call', send_destination='com.nokia.wlancond')
+    if offline:
+        ET.SubElement(safety, 'deny', send_type='method_call', send_destination='com.nokia.wlancond')
     return _serialize(root)
 
 
@@ -252,8 +295,10 @@ def build_session_conf(original_session_conf: bytes) -> bytes:
     return _serialize(root)
 
 
-def build_session_local_conf() -> bytes:
+def build_session_local_conf(*, daily=False) -> bytes:
     root = ET.Element('busconfig')
+    if daily:
+        return _serialize(root)
     safety = ET.SubElement(root, 'policy', context='mandatory')
     ET.SubElement(safety, 'deny', send_type='method_call', send_destination='com.nokia.Messaging',
                   send_interface='com.nokia.MessagingIf', send_member='sendSMS')
@@ -261,9 +306,10 @@ def build_session_local_conf() -> bytes:
 
 
 def project_dbus_tree(retail_files: dict[str, bytes], *, jobs: dict[str, bytes] | None = None,
-                      offline: bool = True, system_info: bool = False) -> dict[str, bytes]:
+                      offline: bool = True, daily: bool = False, system_info: bool = False,
+                      volume_keys: bool = False) -> dict[str, bytes]:
     """Generate only changed files. Keep all other policies and activation declarations."""
-    require(offline is True, 'subtractive D-Bus requires an offline RAM session')
+    require(type(daily) is bool and offline is (not daily), 'expected an offline RAM session or daily desktop')
     require(SYSTEM_CONF in retail_files and SESSION_CONF in retail_files,
             'missing retail system.conf or session.conf')
     if system_info:
@@ -273,20 +319,30 @@ def project_dbus_tree(retail_files: dict[str, bytes], *, jobs: dict[str, bytes] 
     jobs = jobs or {}
     user_jobs = {job for job, program in USER_HANDOFFS.items()
                  if 'exec /init '+program in upstart.lines(jobs.get(upstart.PREFIX+job+'.conf', b'').decode())}
+    if volume_keys:
+        require('ohmd' in user_jobs and OHM_POLICY in retail_files and
+                all('exec /init '+program in upstart.lines(jobs.get(upstart.PREFIX+'xsession/'+job+'.conf', b'').decode())
+                    for job, program in (('sysuid', '/usr/bin/sysuid'), ('qmkeyd', '/usr/sbin/qmkeyd2'))),
+                'volume keys require the OHM, sysuid and qmkeyd handoffs')
     battery = 'mce' in user_jobs and BATTERY in retail_files and BATTERY not in exclusions.EXCLUDED_DBUS_SYSTEM_CONFS
     bluez = 'xsession/bluetoothd' in user_jobs and SYSTEM_D+'bluetooth.conf' in retail_files
+    if daily:
+        require(bluez and {'mce', 'sscd', 'xsession/icd2'} <= user_jobs and
+                b'exec /init /usr/sbin/wlancond' in jobs.get(upstart.WLAN_JOB, b'') and
+                b'pre-start exec /init --configure-bt' in jobs[upstart.PREFIX+'xsession/bluetoothd.conf'],
+                'daily RAM needs the original radio jobs and their board handoffs')
     result = {
         SYSTEM_CONF: build_system_conf(retail_files[SYSTEM_CONF], system_info=system_info),
-        SYSTEM_LOCAL: build_system_local_conf(offline=offline, battery=battery, bluez=bluez),
+        SYSTEM_LOCAL: build_system_local_conf(offline=offline, daily=daily, battery=battery, bluez=bluez),
         SESSION_CONF: build_session_conf(retail_files[SESSION_CONF]),
-        SESSION_LOCAL: build_session_local_conf(),
+        SESSION_LOCAL: build_session_local_conf(daily=daily),
     }
     for path, raw in sorted(retail_files.items()):
         if (path.startswith((SYSTEM_D, SESSION_D)) and path.endswith('.conf') and
                 path not in exclusions.EXCLUDED_DBUS_SYSTEM_CONFS):
-            translated = translate_aegis_policy(raw, source_path=path, user_jobs=user_jobs)
+            translated = translate_aegis_policy(raw, source_path=path, user_jobs=user_jobs, daily=daily)
             if path in UNIX_OWNERS and UNIX_OWNERS[path][0] in user_jobs:
-                translated = _move_owners(translated, path, UNIX_OWNERS[path][1])
+                translated = _move_owners(translated, path, UNIX_OWNERS[path][1], volume_keys=volume_keys)
             if system_info and path == SYSTEM_INFO_POLICY:
                 translated = _move_owners(translated, path, ('com.nokia.SystemInfo',))
             if battery and path == BATTERY:

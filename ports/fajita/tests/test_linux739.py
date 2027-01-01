@@ -59,6 +59,20 @@ class RamKernel(unittest.TestCase):
                     bus+ready+result+drivers, bus+sampled+ready+drivers):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 linux739.check_ram_transfer('\n'+bad)
+        power = 'POWER ok\n'
+        bus = 'SESSION_BUS=PASS\n'
+        mounted = 'PR13 overlay=1 pages=345\n'
+        for loader in (result+mounted, mounted+result):
+            for early in (True, False):
+                head = ready+sampled if early else sampled+ready
+                transfer = '\n'+power+head+loader+bus+drivers
+                linux739.check_ram_transfer(transfer, desktop=not early, overlay=True)
+                with self.assertRaises(ValueError):
+                    linux739.check_ram_transfer(transfer)
+        for bad in (bus+ready+sampled+result+mounted+drivers, ready+sampled+mounted+bus+result+drivers,
+                    ready+sampled+result+bus+mounted+drivers, ready+sampled+result+mounted+drivers+bus):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                linux739.check_ram_transfer('\n'+power+bad, overlay=True)
 
     def setUp(self):
         self.lock = json.loads((SRC/'inputs.json').read_bytes())
@@ -80,6 +94,7 @@ class RamKernel(unittest.TestCase):
         self.addCleanup(self.env.stop)
         os.environ.pop(linux739.BUNDLE_ENV, None)
         os.environ.pop(linux739.WCN_BUNDLE_ENV, None)
+        os.environ.pop('HARMATTAN_OVERLAY_739', None)
         self.args = dict(linux_739=self.bundle, panel_usb=True, hardware=True,
                          mcompositor=True)
         self.info = dict(wifi=False, desktop=True, mcompositor=True, retail_ui=True)
@@ -200,6 +215,8 @@ class RamKernel(unittest.TestCase):
 
         def stage(args):
             args.write_product = None
+            if args.pr13_overlay:
+                args.pr13_layer = args.pr13_layer or Path('retail.z')
             return nullcontext(args)
 
         # Stop at filesystem layout. No private headers, firmware or real
@@ -214,6 +231,9 @@ class RamKernel(unittest.TestCase):
                 patch.object(build, 'layout', side_effect=LayoutSeen) as layout, redirect_stdout(io.StringIO()):
             inputs.loads.side_effect = lambda data: json.loads(data) | {
                 'context_sdk': dict(headers={}, hardware_headers={}, retail_ui_headers={})}
+            (self.packages/'overlay.ko').write_bytes(b'module')
+            self.enterContext(patch.object(packages, 'OVERLAY_SIZE', len(b'module')))
+            self.enterContext(patch.object(packages, 'OVERLAY_SHA256', sha(b'module')))
             for i, case in enumerate(check_gles.replay_cases()):
                 expected = case in ('motion', 'interaction', 'settings', 'desktop', 'apps')
                 for offline in ([], ['--offline']):
@@ -225,14 +245,12 @@ class RamKernel(unittest.TestCase):
                     actual = layout.call_args.kwargs
                     self.assertEqual((actual['cell'], actual['setup']),
                                      (expected, 'configured' if expected else None))
-            # The same offline bundle can run the historical mount experiment
-            # or a full guest. Only the latter takes configured Upstart.
-            (self.packages/'overlay.ko').write_bytes(b'module')
-            self.enterContext(patch.object(packages, 'OVERLAY_SIZE', len(b'module')))
-            self.enterContext(patch.object(packages, 'OVERLAY_SHA256', sha(b'module')))
+                    self.assertFalse(actual['local_actions'])
+            # The old, explicit media experiment still has its private mounts.
             for i, (options, expected) in enumerate((
-                    ([], (True, 'configured', True)),
-                    (['--pr13-layer', 'retail.z'], (False, None, False)),
+                    ([], (True, 'configured', False)),
+                    (['--pr13-layer', 'retail.z'], (True, 'configured', False)),
+                    (['--pr13-layer', 'retail.z', '--pr13-media'], (False, None, False)),
                     (['--pr13-layer', 'retail.z', '--pr13-overlay'], (True, 'configured', False)),
                     (['--pr13-layer', 'retail.z', '--pr13-overlay', '--pr13-upstart',
                       '--overlay-module', str(self.packages/'overlay.ko')], (True, 'configured', False)))):
@@ -242,6 +260,12 @@ class RamKernel(unittest.TestCase):
                 layout.assert_called_once()
                 actual = layout.call_args.kwargs
                 self.assertEqual((actual['cell'], actual['setup'], actual['local_actions']), expected)
+            shutil.copytree(self.bundle, self.packages/'linux-739-wcn')
+            with self.assertRaises(LayoutSeen):
+                build.main([*flags, '--out', str(root/'daily')])
+            self.assertFalse(layout.call_args.kwargs['local_actions'])
+            self.assertTrue(layout.call_args.kwargs['phone'])
+            self.assertEqual(layout.call_args.kwargs['setup'], 'configured')
             for data in (b'other!', b'short'):
                 (self.packages/'overlay.ko').write_bytes(data)
                 layout.reset_mock()
@@ -259,13 +283,21 @@ class RamKernel(unittest.TestCase):
         self.assertEqual(init, ['fajita_ams641rw.ko', 'modules/overlay.ko', 'gpi.ko', 'rmi_core.ko',
                                 'rmi_i2c.ko', 'bq27xxx_battery.ko', 'bq27xxx_battery_i2c.ko'])
 
-    def test_overlay_requires_an_explicit_isolated_offline_panel(self):
+    def test_overlay_allows_only_the_ram_panels_and_core_replays(self):
         options = dict(pr13_layer=Path('retail.z'), pr13_overlay=True, offline=True)
         linux739._check_build_args(self.build_args(**options))
-        for change in (dict(pr13_layer=None), dict(offline=False), dict(pr13_media=True),
+        linux739._check_build_args(self.build_args(pr13_overlay=True, offline=False, wcn_739='daily',
+                                                   session_seconds=600))
+        for case in retail_ui.CORE_REPLAYS:
+            fields = retail_ui.REPLAY_739[case] | dict(ui_check=case == 'settings')
+            for named in (None, case):
+                args = self.build_args(pr13_overlay=True, offline=True, replay_739=named, **fields)
+                linux739._check_build_args(args)
+        for change in (dict(offline=False), dict(pr13_media=True),
                        dict(pr13_overlay=False, overlay_module=Path('overlay.ko')),
                        dict(pr13_setup='fresh'), dict(pr13_bluetooth=True), dict(wcn_739='daily'),
-                       dict(probe='media'), dict(replay_739='media'), dict(ui_check=True), dict(retina=True),
+                       dict(probe='media'), dict(replay_739='media'), dict(ui_check=True, motion_check=True),
+                       dict(probe='interaction', apps_check=True), dict(retina=True),
                        dict(resident=True, rehearse_rom=True), dict(storage_survey=True, boot_audit=True),
                        dict(camera=Path('camera')), dict(companion=True), dict(performance=True)):
             with self.subTest(change=change), self.assertRaises(ValueError):
@@ -653,7 +685,11 @@ class RamKernel(unittest.TestCase):
         root = Path(self.enterContext(evidence_directory()))
         out = root/'new-image'
         args = self.build_args(out=out, keyboard=True, organiser=True, chinese=True, run_id=None)
-        with patch('shutil.disk_usage') as disk, patch.object(os, 'umask'):
+        (self.packages/'overlay.ko').touch()
+        with patch('shutil.disk_usage') as disk, patch.object(os, 'umask'), \
+                patch.object(packages, 'overlay_module'), \
+                patch.dict(os.environ, HARMATTAN_BT_739=str(self.packages),
+                           HARMATTAN_PR13_LAYER='', HARMATTAN_PR13_CACHE=''):
             disk.return_value.free = 256 << 20
             with self.assertRaisesRegex(ValueError, 'low space'):
                 build.create(args)
@@ -1715,12 +1751,40 @@ class RamKernel(unittest.TestCase):
                             SRC/'tests/gallery_seed.c', '-o', test], check=True)
             subprocess.run([test], cwd=tmp, check=True)
 
+    def test_overlay_gallery_publishes_one_complete_photo_at_a_time(self):
+        import toolchain
+        with tempfile.TemporaryDirectory() as tmp:
+            test = Path(tmp)/'order'
+            subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test',
+                            SRC/'gallery_order/lib.rs', '-o', test], check=True)
+            subprocess.run([test], check=True, capture_output=True)
+        root = b'/home/user/MyDocs/.gallery-pending\0'
+        client = root + b'\0'.join([b'/org/freedesktop/Tracker1/Miner/Files/Index', b'IndexFile',
+                                    b'org.freedesktop.Tracker1.Miner.Files.Index', b'setAutoStartService',
+                                    b'libQtDBus.so.4', b'Autumn.jpg', b'Water-Drops.jpg', b'__lxstat', b'rename', b''])
+        linux739.check_gallery_fixture(root, client, ordered=True)
+        linux739.check_gallery_fixture(b'', b'', ordered=True, historical=True)
+        for init, check in ((b'', client), (root, b''), (root, client.replace(b'IndexFile', b'indexfile')),
+                            (root, client.replace(b'setAutoStartService', b''))):
+            with self.assertRaises(ValueError):
+                linux739.check_gallery_fixture(init, check, ordered=True, historical=True)
+        with self.assertRaises(ValueError):
+            linux739.check_gallery_fixture(b'', b'', ordered=True)
+        with self.assertRaises(ValueError):
+            linux739.check_gallery_fixture(root, client, ordered=False)
+
     def test_gallery_does_not_break_ties_by_changing_the_dates(self):
         names = [f'  Photo{i}.jpg' for i in range(7)]
         reference = '[OK] PR1.3 photo metadata rc=0\nResults:\n'+'\n'.join(names)+'\n\n'
         observed = '[OK] Observed creation dates rc=0\nResults:\n'+''.join(
             f'{name}, {i+1}, 2011-11-09T14:15:53Z\n' for i, name in enumerate(reversed(names)))+'\n'
         linux739.check_photo_dates(observed+reference)
+        linux739.check_photo_dates(observed+reference, ordered=True)
+        for changed in (observed.replace('Photo0', 'TMP').replace('Photo1', 'Photo0').replace('TMP', 'Photo1'),
+                        observed.replace(', 1,', ', 9,')):
+            linux739.check_photo_dates(changed+reference)
+            with self.assertRaises(ValueError):
+                linux739.check_photo_dates(changed+reference, ordered=True)
         for bad in ('', observed*2, observed.replace('53Z', '54Z', 1), observed.replace('2, ', '1, '),
                     observed.replace('Photo0', 'Another'), observed.replace('[OK]', '[FAIL]')):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'Gallery'):

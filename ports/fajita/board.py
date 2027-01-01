@@ -271,8 +271,9 @@ def mode_for(release, info=None, *, ams=False, panel_state=False, haptics=False,
             not isinstance(overlay, bool):
         _fail('board: driver selection flags must be booleans')
     mode = Mode(release, info, ams, panel_state, haptics, kernel_power, nl80211, overlay=overlay)
-    if overlay and (release != linux739.RELEASE or not mode.desktop or mode.resident):
-        _fail('overlay requires an isolated 7.3.9 RAM desktop')
+    if overlay and (release != linux739.RELEASE or not mode.desktop or mode.resident or
+                    (mode.wcn and mode.wcn != 'daily') or nl80211 or mode.info.get('camera')):
+        _fail('overlay requires an offline or daily 7.3.9 RAM desktop')
     if info and 'camera_flash' in info and not (info.get('camera') is True and info['camera_flash'] is True):
         _fail('flash requires the camera module group')
     if info and 'camera' in info and not (info['camera'] is True and release == linux739.RELEASE and

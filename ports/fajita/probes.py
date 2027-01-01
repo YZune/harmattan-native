@@ -466,9 +466,9 @@ def check_recipients(rgb):
     require(sha(rgb[36*1440:108*1440]+labels) == RECIPIENTS, 'wrong Messaging recipient labels or sheet header')
 
 
-def check_clock(key, rgb):
+def check_clock(key, rgb, *, overlay=False):
     if key in ('clock', 'cancelled'):
-        apps.check_render('clock', rgb)
+        apps.check_render('clock', rgb, overlay=overlay)
     elif key == 'add_pressed':
         require(sha(rgb[508*1440:]) == ADD_PRESSED, 'wrong Clock Add press')
     else:
@@ -635,6 +635,8 @@ def check_music_dispatch(text, pid):
 
 
 def check_session(session, text, meta, *, phone_trace=None):
+    import overlay_boot
+    overlay = overlay_boot.compact(meta)
     game = meta.get('angry_birds', False)
     terminal = 'meego_terminal' in meta
     from motion_replay import grid_tag
@@ -810,7 +812,7 @@ def check_session(session, text, meta, *, phone_trace=None):
             else:
                 terminal_app.check_frame(key, rgb)
         elif key in ('home', 'lock', 'locked_again'):
-            desk.check_render(key, rgb, game=game, terminal=terminal)
+            desk.check_render(key, rgb, game=game, terminal=terminal, overlay=overlay)
         elif name == 'raster' and key in ('settings', 'settled'):
             ui.check_render('settings', rgb)
         elif name == 'wallpaper' or key == 'cancel' or (name == 'density' and key == 'settings'):
@@ -872,9 +874,9 @@ def check_session(session, text, meta, *, phone_trace=None):
         elif name in ('history', 'local_actions') and key not in home:
             check_history_frame(key, rgb)
         elif roles[key] == 'clock':
-            check_clock(key, rgb)
+            check_clock(key, rgb, overlay=overlay)
         elif key not in home:
-            apps.check_render('zero' if key in ('raised', 'resumed') else key, rgb)
+            apps.check_render('zero' if key in ('raised', 'resumed') else key, rgb, overlay=overlay)
         if key in ('note', 'text'):
             require(rgb[523*1440:536*1440] == pixels.keyboard_shadow((255, 255, 255)) and
                     sha(rgb[536*1440:537*1440]) == pixels.NOTES_EDGE, 'wrong Notes shadow or edge')

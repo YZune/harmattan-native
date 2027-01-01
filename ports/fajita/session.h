@@ -239,11 +239,16 @@ static void session_client(const char *path) {
     if (!strcmp(path, "/usr/lib/tracker/tracker-miner-fs") && !seed_videos())
         _exit(124);
 #endif
-#if defined(DESKTOP_CHECK) || defined(PROBE_SHARE) || defined(PROBE_MEDIA)
+#if (defined(DESKTOP_CHECK) && !defined(PR13_OVERLAY)) || defined(PROBE_SHARE) || defined(PROBE_MEDIA)
     if (!strcmp(path, "/usr/lib/tracker/tracker-miner-fs") && !seed_pictures())
         _exit(124);
 #endif
 }
+#endif
+
+#define QMAFW_PROGRAM "/usr/bin/qmafw-dbus-wrapper"
+#ifdef PR13_OVERLAY
+static int up_guest_root(int base, int pid);
 #endif
 
 static pid_t launch(const char *name, char *const args[]) {
@@ -310,6 +315,13 @@ static pid_t launch(const char *name, char *const args[]) {
             }
         }
 #endif
+#ifdef PR13_OVERLAY
+        /* Join the retail filesystem as seen by PID 1, including its Pulse,
+         * D-Bus and media adapter mounts. Keep the worker as direct parent. */
+        if (!strcmp(args[0], QMAFW_PROGRAM) &&
+            (!up_guest_root(AT_FDCWD, 1) || chroot("/proc/1/root") || chdir("/")))
+            _exit(125);
+#endif
         if (strcmp(args[0], "/bin/xbridge")) {
 #if defined(WCN739_STATION) || defined(WCN739_DAILY)
             station_user(args[0]);
@@ -357,11 +369,11 @@ static pid_t launch(const char *name, char *const args[]) {
             setenv("LD_PRELOAD", "/usr/lib/libfajita-session.so /usr/lib/libfajita-dcp.so" RASTER_EXTRA, 1)))
             _exit(125);
 #if defined(APPS_CHECK) && defined(PR13_UPSTART)
-        if (!strcmp(args[0], "/usr/bin/qmafw-dbus-wrapper") &&
+        if (!strcmp(args[0], QMAFW_PROGRAM) &&
             (dup2(player_pair[1], PLAYER_PCM_FD) < 0 || fcntl(PLAYER_PCM_FD, F_SETFD, 0)))
             _exit(125);
 #endif
-        if (!strcmp(args[0], "/usr/bin/qmafw-dbus-wrapper") &&
+        if (!strcmp(args[0], QMAFW_PROGRAM) &&
             (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-media.so", 1) ||
              setenv("GST_PLUGIN_PATH", "/usr/lib/fajita-mpi", 1) ||
              setenv("GST_REGISTRY", "/tmp/video-registry", 1)))
@@ -446,6 +458,7 @@ static int up_guest_root(int base, int pid) {
 }
 #endif
 
+#define QT_IMAGE_FORMATS "/usr/lib/qt4/plugins/imageformats/"
 static void process_report(int pid, const char *role, const char *library) {
     char buf[140], exe[160] = {0};
     if (pid <= 1)
@@ -457,11 +470,10 @@ static void process_report(int pid, const char *role, const char *library) {
     const char *program = exe;
 #ifdef PR13_OVERLAY
     const char *guest = up_guest_program(exe, 1);
-    if (guest) {
-        if (!up_guest_root(AT_FDCWD, pid))
-            return;
+    if ((guest || !strcmp(exe, QMAFW_PROGRAM)) && !up_guest_root(AT_FDCWD, pid))
+        return;
+    if (guest)
         program = guest;
-    }
 #endif
     /* /proc/PID/exe is root-owned for a non-dumpable daemon even
      * after it dropped privileges. Check all four credential fields. */
@@ -487,7 +499,10 @@ static void process_report(int pid, const char *role, const char *library) {
     int qt = 0, specific = 0, cpu = 0;
 #ifdef PR13_OVERLAY
     const int exact = !strcmp(library, PR13_OVERLAY_FIFO_LIBC) || !strncmp(library, "/usr/bin/", 9) ||
-                      !strcmp(role, "FeedbackWakeup");
+                      !strcmp(library, "/usr/lib/applauncherd/libmbooster.so") ||
+                      !strncmp(library, QT_IMAGE_FORMATS, sizeof QT_IMAGE_FORMATS - 1) ||
+                      !strncmp(library, "/usr/lib/gstreamer-0.10/", sizeof "/usr/lib/gstreamer-0.10/" - 1) ||
+                      !strcmp(role, "FeedbackWakeup") || !strcmp(role, "CallPeer");
 #endif
     while (fgets(line, sizeof line, f)) {
         qt |= strstr(line, "libQtGui.so") != NULL;
@@ -504,6 +519,13 @@ static void process_report(int pid, const char *role, const char *library) {
         cpu);
     say("OWNER %s pid=%d uid=%d gid=%d\n", role, pid, uid, gid);
 }
+#if defined(PR13_OVERLAY) && defined(UI_CHECK)
+static void jpeg_modules(int pid, const char *am, const char *qt) {
+    process_report(pid, am, QT_IMAGE_FORMATS "libamjpegplugin.so");
+    process_report(pid, qt, QT_IMAGE_FORMATS "libqjpeg.so");
+}
+#endif
+#undef QT_IMAGE_FORMATS
 #ifdef PROBE_TERMINAL
 #include "terminal_check.h"
 #endif
@@ -632,6 +654,10 @@ static int bus_ready(pid_t *pid, const char *role, const char *path) {
     if (!socket_ready(pid, role, path, 1))
         return 0;
     process_report(*pid, role, "libexpat.so");
+#if defined(PR13_OVERLAY) && defined(WCN739_DAILY)
+    if (pid == &session_bus_pid)
+        process_report(*pid, "CallPeer", "/usr/lib/libfajita-call-peer.so");
+#endif
     return 1;
 }
 
@@ -668,6 +694,24 @@ static int start_buses(void) {
     if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1))
         return 0;
 #ifdef PR13_UPSTART
+#ifdef PR13_OVERLAY
+    /* Copy once from the authenticated layer into the private, writable home. */
+    if (!copy_calendar(open("/run/pr13/lower/etc/skel/.calendar/db", O_RDONLY | O_CLOEXEC | O_NOFOLLOW)))
+        return 0;
+#endif
+#if defined(PR13_OVERLAY) && defined(DESKTOP_CHECK)
+    /* The original tracker-miner job starts directly. Populate MyDocs as
+     * user before the guest can begin discovery, without replacing that job. */
+    int status;
+    pid_t seed = fork();
+    if (!seed) {
+        as_user();
+        alarm(8);
+        _exit(seed_pictures() ? 0 : 124);
+    }
+    if (seed < 0 || waitpid(seed, &status, 0) != seed || !WIFEXITED(status) || WEXITSTATUS(status))
+        return 0;
+#endif
     if (!up_spawn() || !up_boot())
         return 0;
     system_bus_pid = up_owners[0];
@@ -710,20 +754,20 @@ static int start_buses(void) {
 #ifdef UI_CHECK
 #include "launch_check.h"
 #endif
+#include "session_graphics.h"
 /* The session bus inherits these variables for .service activation.
  * The PR1.3 invoker hands its caller's environment to the M booster. */
 static void session_environment(void) {
     setenv("DISPLAY", ":0", 1);
     setenv("PATH", "/usr/bin:/bin", 1);
-    setenv("QT_GRAPHICSSYSTEM", "raster", 1);
-
     setenv("XDG_DATA_DIRS", "/usr/share", 1);
     setenv("XDG_CONFIG_HOME", "/home/user/.config", 1);
     setenv("XDG_CACHE_HOME", "/home/user/.cache", 1);
     setenv("XDG_DATA_HOME", "/home/user/.local/share", 1);
-    setenv("QT_PLUGIN_PATH", "/usr/lib/qt4/plugins", 1);
 #ifdef WITH_MCOMPOSITOR
-    setenv("LD_LIBRARY_PATH", "/usr/lib/fajita-app-gl", 1);
+    session_graphics(1);
+#else
+    session_graphics(0);
 #endif
 #ifndef WITH_RETAIL_UI
     setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
@@ -757,7 +801,7 @@ static void prepare_view(void) {
 #else
 static void start_view(void) {
 #endif
-#ifdef WITH_RETAIL_UI
+#if defined(WITH_RETAIL_UI) && !defined(PR13_OVERLAY)
     if (chown("/var/opt/rovio/angrybirdsfreemagic", 1000, 1000))
         reboot_loader();
 #endif
@@ -1219,6 +1263,10 @@ static void start_view(void) {
     }
     say("LAUNCHER pid=%d ready=%d\n", launcher_pid, !access("/tmp/boostm", F_OK));
     if (launcher_pid <= 0 || access("/tmp/boostm", F_OK)) {
+#ifdef PR13_OVERLAY
+        extern void up_graphics_failure(int, int);
+        up_graphics_failure(UP_LAUNCHER, launcher_pid);
+#endif
 #ifdef UI_CHECK
         launch_check();
 #endif
@@ -1226,10 +1274,22 @@ static void start_view(void) {
     }
 #endif
 #ifdef WITH_RETAIL_UI
-    for (int i = 0; i < 100 && access("/usr/share/applications/calendar.desktop", R_OK); ++i)
+#ifdef PR13_OVERLAY
+    /* The updater writes through screen-service's private mount. Keep the
+     * original entry until that script publishes the first dated icon. */
+    const char *calendar = "/home/user/.local/share/calendar.desktop";
+#else
+    const char *calendar = "/usr/share/applications/calendar.desktop";
+#endif
+    for (int i = 0; i < 100 && access(calendar, R_OK); ++i)
         usleep(20000);
-    if (access("/usr/share/applications/calendar.desktop", R_OK))
+    if (access(calendar, R_OK))
         return;
+#ifdef PR13_OVERLAY
+    const char *pending = UP_GUEST("/usr/share/applications/.calendar-link");
+    if (symlink(calendar, pending) || rename(pending, UP_GUEST("/usr/share/applications/calendar.desktop")))
+        return;
+#endif
 #endif
 #ifdef PR13_UPSTART
     cpid = up_graphics(UP_HOME);
@@ -1339,7 +1399,9 @@ static void start_view(void) {
         mkdir("/run/mobile-frames", 0700) ||
 #endif
         symlink("/xl/lib/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt") ||
-#ifdef WCN739_DAILY
+#ifdef PR13_OVERLAY
+        symlink("/run/fajita-resolv", "/etc/resolv.conf")
+#elif defined(WCN739_DAILY)
         /* DNS must work before a GPRS adapter exists, including without coverage. */
         symlink("/var/run/resolv.conf.wlan0", "/etc/resolv.conf") ||
         !prepare_pid("/var/run/wlancond.pid") || !prepare_pid("/var/run/eap.pid") ||
@@ -1569,7 +1631,7 @@ static void check_view(void) {
 #endif
     poll_session_jobs();
     if (!renderer && !access("/run/loaded", R_OK)) {
-        renderer = launch("/dev/null", (char *[]){"/usr/bin/qmafw-dbus-wrapper",
+        renderer = launch("/dev/null", (char *[]){QMAFW_PROGRAM,
                           "/usr/lib/qmafw-plugin/libqmafw-gst-renderer-plugin.so", 0});
 #if defined(WITH_THREADS) && defined(WITH_WORKLOAD)
         int ids = open("/run/thread-pids", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
@@ -2171,7 +2233,21 @@ static void check_view(void) {
         boosted("/usr/bin/clock", "Clock", "libclockwidgets");
         boosted("/usr/bin/organiser", "Calendar", "liborganiser");
         boosted("/usr/bin/grob", "Browser", "libQtWebKit2experimental.so");
+#ifdef PR13_OVERLAY
+        int camera = boosted("/usr/bin/camera-ui", "Camera", "libqcamera.so");
+        if (camera > 1) {
+            struct stat media;
+            process_report(camera, "CameraBin", "/usr/lib/gstreamer-0.10/libgstcamerabin2.so");
+            process_report(camera, "CameraSink", "/usr/lib/gstreamer-0.10/libgstmultifile.so");
+            process_report(camera, "CameraAudio", "/usr/lib/gstreamer-0.10/libgstnokiaaacenc.so");
+            process_report(camera, "CameraSource", "/usr/lib/gstreamer-0.10/libgstcamsrcbin.so");
+            process_report(camera, "CameraDevice", "/usr/lib/gstreamer-0.10/libgstsubdevcam2.so");
+            int missing = lstat("/proc/1/root/dev/media0", &media) < 0 && errno == ENOENT;
+            say("CAMERA pid=%d media_absent=%d\n", camera, missing);
+        }
+#else
         boosted("/usr/bin/camera-ui", "Camera", "libqcamera.so");
+#endif
 #elif !defined(SETTINGS_CHECK)
         boosted("/usr/bin/duicontrolpanel.launch", "DCP", "libduicontrolpanel.so");
         boosted("/usr/bin/duicontrolpanel.launch", "Brightness", "libdisplayapplet.so");
@@ -2218,6 +2294,7 @@ static void check_view(void) {
 }
 #ifdef WITH_USB
 #if (defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))) && defined(WITH_MCOMPOSITOR)
+#define CAPTURE_STREAM 1
 #include "capture_stream.h"
 #ifdef UI_TRACE
 #include "replay_trace.h"
@@ -2232,12 +2309,12 @@ static void send_frame(void) {
     int len =
         snprintf(buf, sizeof buf, "\n---BEGIN %s---\n%s---END %s---\n", RUN_ID, report, RUN_ID);
     long deadline = ms() + 250;
-#if defined(UI_CHECK) && defined(WITH_MCOMPOSITOR)
-    if (compositor_pid > 0) {
-        send_record(port, buf, len, deadline);
-        return;
+#ifdef CAPTURE_STREAM
+    if (send_fragmented(port, buf, len, deadline, compositor_pid <= 0) < 0) {
+        close(port);
+        port = -1;
     }
-#endif
+#else
     int offset = 0;
     while (offset < len && ms() < deadline) {
         int n = write(port, buf + offset, len - offset);
@@ -2250,6 +2327,7 @@ static void send_frame(void) {
         } else
             usleep(3000);
     }
+#endif
 }
 #endif
 #if defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))
@@ -2294,7 +2372,7 @@ static void send_preview(void) {
     if (n < 57)
         return;
     int len = snprintf(header, sizeof header, "\n---PNG %s %d %d---\n", RUN_ID, screen, n);
-#if (defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))) && defined(WITH_MCOMPOSITOR)
+#ifdef CAPTURE_STREAM
     long deadline = ms() + 1700;
     if (send_record(port, header, len, deadline) && send_record(port, data, n, deadline)) {
 #ifdef WCN739_SETTINGS_CHECK

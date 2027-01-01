@@ -50,7 +50,8 @@ static void start_loaded_hardware(pid_t *service) {
     if (fd >= 0) {
         close(fd);
 #ifdef PR13_OVERLAY
-        int overlay_bus = start_buses();
+        /* Both ABI probes need the mounted Qt closure and its gconv tables. */
+        int overlay_bus = check_qt() && start_buses();
         say("SESSION_BUS=%s\n", overlay_bus ? "PASS" : "FAIL");
         if (!overlay_bus)
             return;

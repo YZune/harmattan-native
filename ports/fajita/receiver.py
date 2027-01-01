@@ -504,9 +504,12 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
            trials=None, live_key=None, companion=None, station=None, target=None, layer=None):
     require(('pr13_layer' in manifest) == (layer is not None) and
             (layer is None or (wire is not None and expected_utc and
-                               host_mode in (None, 'ui-check') and
+                               host_mode in (None, 'ui-check', 'wcn-daily') and
                                not any((trials, live_key, companion, station, target)))),
             'unexpected retail layer transfer')
+    if layer is not None:
+        import pr13_layer
+        pr13_layer.check_mode(manifest)
     host_work.durable(out)
     require((target is not None) == (host_mode == 'wcn-phone') and
             (target is None or (wire is not None and wcn739.paired_stage(manifest.get('hardware') or {}) == 'phone'
@@ -598,7 +601,12 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                 read, write, _ = select.select([fd], [fd] if transfer.pending(reader.report) else [], [],
                                                .025 if live and live.nonce and not live.closed else 1)
                 if write:
-                    transfer.write(fd)
+                    # A full host-to-board queue must not starve a pending
+                    # report on the other direction of the same ACM port.
+                    try:
+                        transfer.write(fd)
+                    except BlockingIOError:
+                        pass
                 if not read:
                     continue
                 data = os.read(fd, 16384)

@@ -15,7 +15,7 @@ sys.path.insert(0, str(PORT))
 import acceptance as jobs
 from shared import host_work
 import verify
-from paired_fixture import evidence_directory
+from paired_fixture import configured_overlay, evidence_directory
 
 
 class Acceptance(unittest.TestCase):
@@ -70,18 +70,22 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(runs[-1], '23-power')
         self.assertEqual(runs[10:17], ['11-apps', '12-wallpaper', '13-history', '14-desktop',
                                       '15-desktop', '16-desktop', '17-desktop'])
-        self.assertEqual(jobs.plan('full')['estimated_device_seconds'], 3768)
-        self.assertEqual(jobs.plan('full')['retained_mib'], 8832)
+        self.assertEqual(jobs.plan('full', version=2)['estimated_device_seconds'], 3768)
+        self.assertEqual(jobs.plan('full', version=2)['retained_mib'], 8832)
+        self.assertEqual(jobs.plan('full')['estimated_device_seconds'], 3768 + 8*38)
+        self.assertEqual(jobs.plan('full')['retained_mib'], 8832 + 1280)
         for stage, expected in [('quick', 2), ('graphics', 4), ('power', 1)]:
             self.assertEqual(len(jobs.plan(stage)['runs']), expected)
-            self.assertEqual(jobs.plan(stage, 3)['retained_mib'], (expected+3)*384)
+            layer = 0 if stage == 'power' else 1280
+            self.assertEqual(jobs.plan(stage, 3)['retained_mib'], (expected+3)*384 + layer)
+            self.assertEqual(jobs.plan(stage, 3)['work_mib'], 512 + layer)
 
     def test_sessions_and_order_are_part_of_batch_review(self):
         self.candidate_checkout()
         self.assertEqual(jobs.plan('core')['runs'], ['01-motion', '02-interaction', '03-settings',
                          '04-apps', '05-desktop', '06-desktop', '07-desktop', '08-desktop'])
         sessions = list(jobs.plan('full')['sessions'].values())
-        self.assertEqual(sessions.count('configured-ram'), 8)
+        self.assertEqual(sessions.count('configured-overlay'), 8)
         self.assertEqual(sessions.count('isolated-ram'), 14)
         self.assertEqual(sessions[-1], 'configured-usb-power')
         self.out.mkdir()
@@ -102,7 +106,7 @@ class Acceptance(unittest.TestCase):
         self.assertFalse(report['replays_complete'])
         self.assertEqual(report['runs']['01-appgl']['status'], 'failed')
         self.assertEqual(report['runs']['02-motion']['status'], 'untested')
-        self.assertEqual(report['runs']['02-motion']['expected_session'], 'configured-ram')
+        self.assertEqual(report['runs']['02-motion']['expected_session'], 'configured-overlay')
 
     def test_targeted_plan_and_cli_preserve_session_scope_and_budget(self):
         with redirect_stdout(io.StringIO()) as out, patch.object(jobs.host_resources, 'check_space') as check:
@@ -111,9 +115,9 @@ class Acceptance(unittest.TestCase):
         target = json.loads(out.getvalue())
         self.assertEqual(target, jobs.plan('targeted', impact=['session']) | dict(impact=[]))
         self.assertEqual(target['runs'], ['01-desktop', '02-interaction', '03-apps'])
-        self.assertEqual(set(target['sessions'].values()), {'configured-ram'})
+        self.assertEqual(set(target['sessions'].values()), {'configured-overlay'})
         self.assertEqual(target['topics'], ['desktop', 'lock', 'launch', 'clock', 'keyboard', 'apps'])
-        self.assertEqual((target['retained_mib'], target['estimated_device_seconds']), (1152, 606))
+        self.assertEqual((target['retained_mib'], target['estimated_device_seconds']), (1152 + 1280, 606 + 3*38))
         self.assertFalse(self.out.exists())
         with redirect_stdout(io.StringIO()) as out, patch.object(jobs.host_resources, 'check_space') as check:
             jobs.main(['plan', '--impact', 'contacts', 'phone', '--cases', 'apps', '--extra', '1',
@@ -122,7 +126,7 @@ class Acceptance(unittest.TestCase):
         mixed = json.loads(out.getvalue())
         self.assertEqual(mixed['cases'], ['desktop', 'history', 'navigation_comms', 'apps'])
         self.assertEqual(mixed['sessions']['02-history'], 'isolated-ram')
-        self.assertEqual(mixed['retained_mib'], 5 * 384)
+        self.assertEqual(mixed['retained_mib'], 5 * 384 + 1280)
         # Suggestions can evolve after a capture. Always use the recorded expansion.
         with patch.dict(jobs.replay_plan.IMPACTS, phone=('motion',)):
             self.assertEqual(jobs.checked_plan(mixed)['runs'], mixed['runs'])
@@ -142,7 +146,7 @@ class Acceptance(unittest.TestCase):
     def test_media_uses_the_configured_desktop_without_repeating_apps(self):
         plan = jobs.plan('targeted', impact=['media', 'player'], cases=['media'])
         self.assertEqual(plan['runs'], ['01-media', '02-apps'])
-        self.assertEqual(set(plan['sessions'].values()), {'configured-ram'})
+        self.assertEqual(plan['sessions'], {'01-media': 'configured-ram', '02-apps': 'configured-overlay'})
         self.assertEqual(plan['unmeasured_cases'], ['media'])
         self.assertNotIn('media', jobs.plan('full')['topics'])
         base = dict(mode='ui-check', chinese=True, hardware=dict(wifi=False, seconds=150), probe='media',
@@ -288,22 +292,24 @@ for run in plan['runs']:
         result = dict(retail_ui=dict(upstart=chain, frames=44), paired_return=dict(slots_unchanged=True, elapsed=169))
         with patch.object(verify, 'main', return_value=result) as check, patch.object(paired_boot, 'replay_summary') as match:
             rootfs = self.root/'original'
-            row = jobs.review_run(run, 'motion', {}, rootfs)
+            with self.assertRaisesRegex(ValueError, 'expected OverlayFS'):
+                jobs.review_run(run, 'motion', {}, rootfs)
+            row = jobs.review_run(run, 'motion', {}, rootfs, version=2)
             self.assertEqual(row['services'], chain['services'])
             self.assertEqual((row['frames'], row['radio'], row['session']), (44, 'offline', 'configured-ram'))
-            match.assert_called_once_with('motion', result)
+            match.assert_called_once_with('motion', result, layer=False)
             check.assert_called_once_with([str(run), '--capture', str(status), '--rootfs', str(rootfs),
                                            '--check-shader', '--require-hardware'])
             check.side_effect = ValueError('sensor mismatch')
             observed = {}
             with patch.object(jobs, 'startup_observation', return_value=dict(init_done=True)):
                 with self.assertRaisesRegex(ValueError, 'sensor mismatch'):
-                    jobs.review_run(run, 'motion', {}, rootfs, observations=observed)
+                    jobs.review_run(run, 'motion', {}, rootfs, observations=observed, version=2)
             self.assertEqual(observed, dict(startup_only=dict(init_done=True)))
             observed = {}
             with patch.object(jobs, 'startup_observation', side_effect=ValueError('bad trace')):
                 with self.assertRaisesRegex(ValueError, 'sensor mismatch'):
-                    jobs.review_run(run, 'motion', {}, rootfs, observations=observed)
+                    jobs.review_run(run, 'motion', {}, rootfs, observations=observed, version=2)
             self.assertEqual(observed, dict(startup_error='bad trace'))
             check.side_effect = None
             for case, identity in (('desktop', {}), ('motion', {'source': 'other'})):
@@ -437,6 +443,67 @@ with host_work.session(root, 'batch') as batch:
             self.build(args, assemble)
             self.assertEqual(jobs.image_store.recover(args.out, objects), 0)
         self.assertEqual(len(list(objects.iterdir())), 3)
+
+    def test_new_overlay_replays_keep_one_sealed_layer_in_a_private_cache(self):
+        from image import sha
+        import pr13_layer
+        args = self.replay()
+        args.packages = self.root/'packages'
+        args.packages.mkdir()
+        args.replay_739, args.pr13_overlay, args.pr13_layer = 'apps', True, None
+        cache = self.root/'.harmattan-pr13'
+        wire = b'layer'
+
+        def pack(rootfs, output, *, full):
+            self.assertEqual(rootfs, args.rootfs)
+            self.assertFalse(full)
+            output.write_bytes(wire)
+            jobs.record(output.with_suffix('.z.json'), {})
+
+        def assemble(build):
+            self.assertEqual(build.pr13_layer.read_bytes(), wire)
+            self.assembled(build)
+            build.write_product(build.out/'retail.z', wire)
+            meta = configured_overlay(wire) | dict(mode='ui-check', apps_check=True, trace_version=2,
+                chinese=True, sha256=sha(b'boot'), hardware=dict(sha256=sha(b'pack'), wifi=False,
+                seconds=150, desktop=True, retail_ui=True, mcompositor=True))
+            (build.out/'manifest.json').write_text(json.dumps(meta))
+
+        with patch.dict(os.environ, HARMATTAN_PR13_CACHE='', HARMATTAN_PR13_LAYER=''), \
+                patch.object(pr13_layer, 'pack_layer', side_effect=pack) as packed:
+            for name in ('first', 'second'):
+                args.out = self.root/name
+                self.build(args, assemble)
+                self.assertTrue((args.out/'retail.z').samefile(cache/'retail.z'))
+                self.assertTrue((cache/'retail.z').samefile(self.root/jobs.image_store.DIRECTORY/sha(wire)))
+            packed.assert_called_once()
+            self.assertEqual(list(args.packages.iterdir()), [])
+            self.assertEqual((cache/'retail.z').stat().st_mode & 0o777, 0o400)
+            (cache/'retail.z.json').unlink()
+            with self.assertRaisesRegex(ValueError, 'incomplete cached'):
+                pr13_layer.overlay_input(args)
+
+    def test_explicit_and_packaged_layers_take_priority_and_never_fall_back_on_error(self):
+        import pr13_layer
+        args = self.replay()
+        args.packages = self.root/'packages'
+        args.packages.mkdir()
+        cache = self.root/'custom'
+        inputs = [self.root/'selected', self.root/'env', args.packages/'retail.z']
+        with patch.dict(os.environ, HARMATTAN_PR13_CACHE=str(cache), HARMATTAN_PR13_LAYER=''):
+            self.assertEqual(pr13_layer.overlay_input(args), (None, cache))
+            inputs[2].touch()
+            self.assertEqual(pr13_layer.overlay_input(args), (inputs[2], None))
+            os.environ['HARMATTAN_PR13_LAYER'] = str(inputs[1])
+            with self.assertRaisesRegex(ValueError, 'missing selected'):
+                pr13_layer.overlay_input(args)
+            inputs[1].touch()
+            self.assertEqual(pr13_layer.overlay_input(args), (inputs[1], None))
+            args.pr13_layer = inputs[0]
+            with self.assertRaisesRegex(ValueError, 'missing selected'):
+                pr13_layer.overlay_input(args)
+            inputs[0].touch()
+            self.assertEqual(pr13_layer.overlay_input(args), (inputs[0], None))
 
     def test_cached_recipe_starts_empty_and_does_not_modify_warm_cache(self):
         args = self.replay()

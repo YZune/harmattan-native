@@ -15,7 +15,9 @@ static struct stat node = {.st_mode = S_IFIFO | 0640, .st_uid = 0, .st_gid = 100
 static int writes, closes;
 
 static int test_open(const char *name, int flags) {
-#ifdef PR13_UPSTART
+#ifdef EXPECT_PRIVATE_KEYS
+    assert(!strcmp(name, "/proc/1/root/dev/.qmkeyd/gpio-keys"));
+#elif defined(PR13_UPSTART)
     assert(!strcmp(name, "/proc/1/root/dev/input/gpio-keys"));
 #else
     assert(!strcmp(name, "/dev/input/gpio-keys"));
@@ -58,6 +60,11 @@ int main(void) {
     node.st_mode = S_IFIFO | 0640;
     node.st_uid = 1000;
     assert(!replay_volume_key(42, 3000, 114, 1));
-    assert(writes == 1 && closes == 4);
+    node.st_uid = node.st_gid = 0;
+    assert(!replay_volume_key(42, 3000, 114, 1));
+    node.st_gid = 1000;
+    node.st_mode |= S_ISGID;
+    assert(!replay_volume_key(42, 3000, 114, 1));
+    assert(writes == 1 && closes == 6);
     return 0;
 }

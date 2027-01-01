@@ -39,7 +39,7 @@ python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
 | `mesa`、`xorg` | [Mesa 源码和开发包](../ports/fajita/freedreno.py)及 [Xorg 源码和头文件](../ports/fajita/build_dummy.py)，分别放在两个扁平目录。 |
 | `bundle-offline`、`bundle-daily`、`bundle-diagnostic` | 核对所选内核的 `bundle/` 目录。日常 RAM 和常驻 WLAN 共用 `bundle-daily`。[诊断内核包](../ports/fajita/wcn739.py)只加 `--wcn-739`，有独立摘要。 |
 
-构建[日常 RAM 内核](../ports/fajita/linux739.zh-CN.md#独立的-739-无线内核包)时加上 `--wcn-739 --wcn-settings --rmnet --bluetooth`，将 `rmnet.ko` 和 `bluetooth/` 留在 `bundle/` 同级。内核包清单只涵盖 `bundle/` 内的文件，桌面构建器另行核验导出的模块。常驻 WLAN 只需 `--wcn-739 --wcn-settings`。最后用 [verify.py](../ports/fajita/verify.py) 检查成品镜像。
+构建[日常 RAM 内核](../ports/fajita/linux739.zh-CN.md#独立的-739-无线内核包)时加上 `--wcn-739 --wcn-settings --rmnet --bluetooth --overlay`，将 `rmnet.ko`、`bluetooth/` 和 `overlay.ko` 留在 `bundle/` 同级。内核包清单只涵盖 `bundle/` 内的文件，桌面构建器另行核验导出的模块。新常驻版省略 `--overlay`。离线桌面和核心回放在离线内核构建时加 `--bluetooth --overlay`。[零售下层](../ports/fajita/pr13-layer.zh-CN.md)从锁定的 ext4 生成。最后用 [verify.py](../ports/fajita/verify.py) 检查成品镜像。
 
 ## 按构建模式准备输入
 

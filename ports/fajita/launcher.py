@@ -21,6 +21,7 @@ CONTACT_CLIENTS = ('usr/bin/contacts', *HISTORY_APPS)
 
 THEME = 'usr/bin/mthemedaemon'
 DAEMON = 'usr/bin/applauncherd.bin'
+CALL_UI = 'usr/bin/call-ui'
 ADAPTER = 'usr/lib/libfajita-session.so'
 QT_LOCATION_SHA256 = 'c37dd05d75242e78f5992a4d6f0f12af3f9ffb82f6571b4d6812b1e9e6576ea1'
 POSITION_FACTORY = b'_ZN10QtMobility22QGeoPositionInfoSource19createDefaultSourceEP7QObject'
@@ -200,18 +201,24 @@ def select(retail):
 
 def verify(tree, meta):
     enabled = bool((meta.get('hardware') or {}).get('desktop'))
-    # The base image also includes the stock invoker and /etc/meegotouch.
-    common = {'usr/bin/invoker', 'etc/meegotouch/themedaemonpriorities.conf'}
-    require(all((name in tree.rows) == enabled for name in (set(RUNTIME)-common) | {ADAPTER}),
-            'unexpected launch service')
-    require(common <= tree.rows.keys() and all(sha(tree.resolve(name)) == RUNTIME[name] for name in common),
-            'wrong PR1.3 invoker or theme configuration')
-    if not enabled:
-        return
-    for name, digest in (RUNTIME | ENTRIES).items():
-        source = 'etc/calendar.desktop' if name.endswith('/calendar.desktop') else name
-        require(sha(tree.resolve(name)) == digest and meta['sources'].get(source) ==
-                dict(source='/'+name, sha256=digest), 'wrong PR1.3 launcher input '+name)
+    import overlay_boot
+    compact = overlay_boot.compact(meta)
+    if compact:
+        require((b'/usr/bin/call-ui\0' in tree.resolve(ADAPTER)) == standby_call(meta),
+                'wrong CallUi launcher for this desktop')
+    if not compact:
+        # The base image also includes the stock invoker and /etc/meegotouch.
+        common = {'usr/bin/invoker', 'etc/meegotouch/themedaemonpriorities.conf'}
+        require(all((name in tree.rows) == enabled for name in (set(RUNTIME)-common) | {ADAPTER}),
+                'unexpected launch service')
+        require(common <= tree.rows.keys() and all(sha(tree.resolve(name)) == RUNTIME[name] for name in common),
+                'wrong PR1.3 invoker or theme configuration')
+        if not enabled:
+            return
+        for name, digest in (RUNTIME | ENTRIES).items():
+            source = 'etc/calendar.desktop' if name.endswith('/calendar.desktop') else name
+            require(sha(tree.resolve(name)) == digest and meta['sources'].get(source) ==
+                    dict(source='/'+name, sha256=digest), 'wrong PR1.3 launcher input '+name)
     require(tree.rows['var/run/applauncherd.lock'].mode == 0o100600 and
             not tree.resolve('var/run/applauncherd.lock') and
             tree.rows['var/run/single-instance-locks'].mode == 0o040700 and
@@ -222,36 +229,53 @@ def verify(tree, meta):
             b'/var/run/m.mthemedaemon' in tree.resolve('init') and
             b'-local-theme' not in tree.resolve('init') and
             b'applauncherd-launcher::access' in tree.resolve(ADAPTER) and
-            b'/tmp/boostm' in tree.resolve('usr/bin/invoker') and
+            (compact or (b'/tmp/boostm' in tree.resolve('usr/bin/invoker') and
             b'/tmp/booste' in tree.resolve('usr/bin/invoker') and
             b'_MEEGO_SPLASH_SCREEN' in tree.resolve('usr/lib/applauncherd/libmbooster.so') and
             b'_MEEGO_SPLASH_SCREEN' in tree.resolve('usr/lib/applauncherd/libebooster.so') and
-            b'_MEEGO_SPLASH_SCREEN' in tree.resolve('lib/libmcompositor.so.1') and
+            b'_MEEGO_SPLASH_SCREEN' in tree.resolve('lib/libmcompositor.so.1'))) and
             b'/tmp/raise.' not in tree.resolve('bin/xbridge') and
             b'_NET_ACTIVE_WINDOW' not in tree.resolve('bin/xbridge'),
             'missing PR1.3 dispatch or unexpected bridge activation')
 
 
+def standby_call(meta):
+    import overlay_boot
+    return overlay_boot.compact(meta) and meta['pr13_overlay'].get('offline') is True
+
+
 def configured_start(meta):
+    # applifed.x uses a priority heap. Restoring both priority-one entries
+    # reproduces the original pop order for the four priority-two apps.
+    if standby_call(meta):
+        return (*CONFIGURED_START[:2], 'call-ui', CONFIGURED_START[2], 'messaging-ui', *CONFIGURED_START[3:])
     # Restoring com.nokia.Messaging lets applifed prestart Messaging at
     # priority 2. Earlier offline images only had com.nokia.messaging-ui.
-    if meta.get('pr13_local_actions') is True:
+    if meta.get('pr13_local_actions') is True or 'pr13_overlay' in meta:
         return (*CONFIGURED_START[:3], 'messaging-ui', *CONFIGURED_START[3:])
     return CONFIGURED_START
 
 
-def check_standby_exits(text, launcher_pid, apps):
+def check_standby_exits(text, launcher_pid, apps, *, core=False):
     # Switching out of boot mode retires unused boosters. Distinguish
     # those from a dispatched client dying and being replaced by applifed.
     home = text.find(' label=final_home front=home ')
     exits = list(re.finditer(r'^LAUNCH (reap|signal)=([1-9]\d*) peer=([1-9]\d*) code=(\d+)$', text, re.M))
-    require(home >= 0 and exits and len(exits) == len(re.findall(r'^LAUNCH ', text, re.M)),
+    require((core or home >= 0) and exits and len(exits) == len(re.findall(r'^LAUNCH ', text, re.M)),
             'missing or malformed standby exit observation')
+    reaped = set()
     for event in exits:
         kind, pid, peer, code = event.groups()
-        require(peer == launcher_pid and pid not in ('1', peer), 'wrong launcher for standby exit')
+        require(peer == launcher_pid and pid not in ('1', peer) and pid not in reaped,
+                'wrong launcher or repeated standby exit')
+        reaped.add(pid)
+        # Core replays deliberately close applications. Require the original
+        # dispatch first. Local Actions keeps every client through final_home.
+        if core and pid in apps:
+            require(re.search(rf'^BOOST app=[1-9]\d* pid={pid}$', text[:event.start()], re.M),
+                    'application exited before dispatch')
         require((kind, code) in (('reap', '0'), ('signal', '15')) and
-                (pid not in apps or event.start() > home),
+                (core or pid not in apps or event.start() > home),
                 'unexpected standby exit '+apps.get(pid, 'booster')+' '+kind+'='+code)
 
 
@@ -276,6 +300,9 @@ def check_runtime(text, meta):
         return dict(service=DAEMON)
     raises = office.warm_raises(text) if 'office' in probe_groups.members(meta.get('probe')) else set()
     entries = ALL_APPS + (('usr/bin/conndlgs', 'usr/bin/applifed.x') if meta.get('pr13_setup') else ())
+    if standby_call(meta):
+        require(meta.get('pr13_setup') == 'configured', 'unexpected CallUi prestart')
+        entries += (CALL_UI,)
     invokers, recipients = set(), set()
     peers, apps, metadata = {}, {}, {}
     for line in re.findall(r'^BOOST (.*)$', text, re.M):
@@ -300,18 +327,38 @@ def check_runtime(text, meta):
             recipients.isdisjoint(map(str, invokers)),
             'incomplete or conflicting booster dispatch')
     if meta.get('pr13_setup'):
+        if 'pr13_overlay' in meta:
+            import audit_pr13
+            snapshots = audit_pr13.overlay_job_snapshots(text)
+            require(len(snapshots) > 1 and snapshots[-2].phase == 'final', 'missing final retail jobs')
+            final = snapshots[-2].jobs
         for path, name, role in (('conndlgs', 'conndlgs', 'Dialogs'), ('applifed.x', 'applifed', 'ApplicationLife')):
             workers = [pid for pid, entry in apps.items() if entry == 'usr/bin/'+path]
             require(len(workers) == 1 and
-                    re.search(r'^SETUP nw-'+name+r'=\d+\.\d+ '+str(peers[workers[0]])+' 0$', text, re.M) and
                     f'OWNER {role} pid={workers[0]} uid=1000 gid=1000' in text.splitlines(),
                     'wrong waiting invoker or booster '+role)
+            invoker = peers[workers[0]]
+            if 'pr13_overlay' in meta:
+                require(final['xsession/'+name] == f'start/running, process {invoker}' and
+                        f'OWNER Invoker pid={invoker} uid=1000 gid=1000' in text.splitlines(),
+                        'wrong retail job invoker '+role)
+            else:
+                require(re.search(r'^SETUP nw-'+name+r'=\d+\.\d+ '+str(invoker)+' 0$', text, re.M),
+                        'wrong waiting invoker or booster '+role)
     configured = tuple('usr/bin/'+app for app in configured_start(meta))
     launches = tuple(apps.values())
     if retail_ui.configured_replay(meta):
         require(launches[:len(configured)] == configured, 'wrong configured startup dispatch')
+    if standby_call(meta):
+        workers = [pid for pid, entry in apps.items() if entry == CALL_UI]
+        retail_ui.client_owners(text, {'StandbyCall': (DAEMON, '/'+CALL_UI),
+                                      'StandbyBooster': (DAEMON, '/usr/lib/applauncherd/libmbooster.so')})
+        require(len(workers) == 1 and re.findall(r'^OWNER StandbyCall pid=(\d+) ', text, re.M) == workers,
+                'wrong original CallUi dispatch or owner')
     if meta.get('probe') == 'local_actions':
         check_standby_exits(text, started[0], apps)
+    elif meta.get('pr13_overlay', {}).get('boot_files') == 1 and retail_ui.replay_case(meta) in retail_ui.CORE_REPLAYS:
+        check_standby_exits(text, started[0], apps, core=True)
     if meta.get('motion_check'):
         # On the configured desktop Contacts already has its one booster.
         # Require the same PID on screen and only Calculator and Clock cold.

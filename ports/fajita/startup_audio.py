@@ -44,6 +44,10 @@ def extract(movie):
 def install(tree, retail, cache):
     for name in PLAYER:
         retail.include('/'+name, executable=name.startswith(('usr/bin/', 'usr/lib/')))
+    install_decoder(tree, cache)
+
+
+def install_decoder(tree, cache):
     for name, pin in DECODER.items():
         package = cache/pin['package']
         require(package.is_file() and sha(package.read_bytes()) == pin['archive_sha256'],
@@ -55,11 +59,12 @@ def install(tree, retail, cache):
         tree.file(name, data, 0o755)
 
 
-def verify(tree, late):
-    for name, pin in (PLAYER | DECODER).items():
+def verify(tree, late, *, overlay=False):
+    for name, pin in (DECODER if overlay else PLAYER | DECODER).items():
         data = late[name] if name in late else tree.resolve(name)
         require(len(data) == pin['size'] and sha(data) == pin['sha256'], 'wrong startup component '+name)
-    extract(late[PIN['source'][1:]])
+    if not overlay:
+        extract(late[PIN['source'][1:]])
     init = tree.resolve('init')
     still = tree.resolve('bin/startup-logo')
     require(b'/bin/startup-logo' in init and b'BOOT_LOGO readback=' in init and
@@ -222,6 +227,33 @@ def check_animation(text, *, dispatched=False, supervised=False, first_boot=Fals
                 wave=wave, movie=movie, max_gap_ms=gap)
 
 
+_HOME_TIMEOUT_MS = 20_000
+
+
+def check_overlay_animation(text, *, replay=False):
+    """Validate the original job-owned lifecycle, including the PIDFD exit.
+
+    start-celluid waits for VIDEO_END. Only DESKTOP_VISIBLE stops the
+    player, well after EOS and the pipeline's transition to NULL. The
+    legacy worker's 17.5 s forced stop does not run in this namespace.
+    """
+    from upstart import CELL_WAIT_MS
+
+    require(bool(re.search(r'^UI_CHECK ', text, re.M)) == replay, 'wrong retail player mode')
+    evidence = inspect_overlay_animation(text)
+    for field in ('owners', 'fifo', 'pidfd', 'pipeline', 'scanout', 'window', 'desktop', 'audio'):
+        require(evidence[field], 'invalid retail startup '+field)
+    facts = evidence['facts']
+    # The retained first-boot captures all have six texture uploads.
+    # Bound player residency separately from the bridge's own clock.
+    require(facts['textures'] == 6, 'wrong retail startup texture count')
+    minimum = _HOME_TIMEOUT_MS + FIRST_BOOT_EXTRA_MS
+    require(re.search(r'^CELL_WAIT first_boot=1 ', text, re.M) and
+            minimum < facts['finish_ms'] < minimum + CELL_WAIT_MS,
+            'wrong retail first-boot player lifetime')
+    return dict(**facts, signal_sender='unverified')
+
+
 def inspect_overlay_animation(text):
     """Report separate retail observations. No receipt identifies the signal
     sender or the original welcome delay, so this cannot certify check_animation.
@@ -366,7 +398,7 @@ def inspect_overlay_animation(text):
         extra = FIRST_BOOT_EXTRA_MS if re.search(r'^CELL_WAIT first_boot=1 ', text, re.M) else 0
         start, deadline, check, stamp = once(
             'CELL_WAIT ', r'(?:first_boot=[01] )?start=(\d+) deadline=(\d+) check=(\d+) stamp=(\d+) root=1 allowed=1')
-        require(0 <= start <= entered <= recorded == stamp <= deadline == start+20000+extra and
+        require(0 <= start <= entered <= recorded == stamp <= deadline == start+_HOME_TIMEOUT_MS+extra and
                 recorded <= checked <= check and deadline < check <= deadline+CELL_WAIT_MS,
                 'invalid no-modem wait')
         early = 'MPI cell-wait=observed recorded='+str(recorded)+' phase=early' in text
@@ -380,8 +412,20 @@ def inspect_overlay_animation(text):
         once('MODE desktop=', 'ready')
         once('EXIT bridge=', '0')
         require('Home timeout' not in text, 'timed out before desktop')
-        ordered('PANEL controls=', 'CELL_WAIT ', 'MPI exit ', 'MPI finished ', 'MPI eos=',
-                'EXIT startup-renderer=', 'MODE desktop=', 'EXIT bridge=', 'UP control=final ')
+        replay = re.search(r'^UI_CHECK ', text, re.M)
+        gate = 'WM overlay_init_ms=' if replay else 'EXIT bridge='
+        # check_view reaps the renderer with WNOHANG. The bridge reports
+        # LOCK_DESKTOP independently. Require both after the player's EOS
+        # summary and before the replay begins or the panel bridge exits.
+        ordered('CELL_WAIT ', 'MPI exit ', 'MPI finished ', 'MPI eos=', 'MODE desktop=', gate)
+        ordered('MPI eos=', 'EXIT startup-renderer=', gate)
+        if replay:
+            import upstart
+            first = upstart.replay_display_exit(text)
+            ordered(gate, 'WM replay_after=INIT_DONE', 'UI_TEST image=0 ',
+                    first, '[OK] Offline final ', 'UP control=final ', 'VIEWER_EXIT=finished')
+        else:
+            ordered('PANEL controls=', 'CELL_WAIT ', gate, 'UP control=final ')
 
     def audio():
         # Check the same first drain as check_playback, even if a later

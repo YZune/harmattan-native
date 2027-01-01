@@ -344,6 +344,12 @@ static int run(const char *tag, char *const argv[], const char *expected) {
     say("[%s] %s rc=%d\n%s\n", ok ? "OK" : "FAIL", tag, code, output);
     return ok;
 }
+static int check_qt(void) {
+    int ok = run("Qt version", (char *[]){"/bin/qt-smoke", "--version-only", 0},
+                 "libc=2.10.1 Qt=4.7.4 pointer=4");
+    ok &= run("Qt threads + timer", (char *[]){"/bin/qt-smoke", 0}, "HARMATTAN_QTCORE_OK");
+    return ok;
+}
 static void devices(void) {
     char buf[256], path[256];
     if (!get("/sys/class/graphics/fb0/virtual_size", buf, sizeof buf))
@@ -511,7 +517,11 @@ static int user_service(int argc, char **argv) {
     }
 #endif
 #if defined(PR13_NETWORKS) || defined(PR13_LIVE_ICD)
+#if defined(PR13_OVERLAY) && defined(WCN739_DAILY)
+    int observer = !strcmp(argv[1], "--networks") && !strcmp(job, "xsession/group-networks");
+#else
     int observer = !strcmp(argv[1], "--networks") && !strcmp(job, "fajita-networks-started");
+#endif
     if (observer
 #if defined(PR13_LIVE_ICD) && !defined(WCN739_DAILY)
         || (!strcmp(argv[1], "--wait-icd") && !strcmp(job, up_names[UP_ICD]))
@@ -594,6 +604,10 @@ static int user_service(int argc, char **argv) {
             return 125;
         if (!strcmp(job, "mce") && !mode_namespace())
             return 125;
+#ifdef REPLAY_KEY_DIR
+        if (i == UP_KEYS && !replay_key_namespace())
+            return 125;
+#endif
         /* libohm_upstart distinguishes first start from respawn. Preserve the
          * retail flag across base_environment(), which clears the environment. */
         /* Only the live ICD needs the real interfaces. CSD and SSC stay isolated. */
@@ -760,7 +774,7 @@ int main(void) {
         mount("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "size=128m,mode=1777") ||
         !make_home())
         reboot_loader();
-#ifdef WITH_RETAIL_UI
+#if defined(WITH_RETAIL_UI) && !defined(PR13_OVERLAY)
     /* MeeGo Terminal opens /dev/ptmx as the desktop user. Keep each slave private. */
     if ((mkdir("/dev/pts", 0755) && errno != EEXIST) ||
         mount("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "mode=0600"))
@@ -827,12 +841,14 @@ int main(void) {
                           "/home/user/.wallpapers",
 #endif
                           "/home/user/.calendar",
+#ifndef PR13_OVERLAY
                           "/home/user/.calendar/db",
                           "/etc/osso-af-init/gconf-dir",
                           "/etc/osso-af-init/gconf-dir/meegotouch",
                           "/etc/osso-af-init/gconf-dir/meegotouch/theme",
                           "/etc/osso-af-init/gconf-dir/meegotouch/%gconf.xml",
                           "/etc/osso-af-init/gconf-dir/meegotouch/theme/%gconf.xml",
+#endif
 #ifdef PR13_NETWORKS
                           "/var/lib/bluetooth",
 #endif
@@ -846,7 +862,9 @@ int main(void) {
         if (chown(dirs[i], 1000, 1000))
             reboot_loader();
     chmod("/home/user", 0700);
+#ifndef PR13_OVERLAY
     chmod("/etc/osso-af-init/gconf-dir", 0700);
+#endif
     int null = open("/dev/null", O_RDWR);
     if (null >= 0) {
         for (int i = 0; i < 3; i++)
@@ -967,12 +985,10 @@ int main(void) {
     ok &= run("Nokia BusyBox",
               (char *[]){"/bin/busybox", "sh", "-c", "echo PR13_BusyBox_$((20+22))", 0},
               "PR13_BusyBox_42");
-    ok &= run("Qt version", (char *[]){"/bin/qt-smoke", "--version-only", 0},
-              "libc=2.10.1 Qt=4.7.4 pointer=4");
-    ok &= run("Qt threads + timer", (char *[]){"/bin/qt-smoke", 0}, "HARMATTAN_QTCORE_OK");
-
 #ifdef PR13_OVERLAY
     ok &= overlay_loaded;
+#else
+    ok &= check_qt();
 #endif
     say("CORE=%s\n", ok ? "PASS" : "FAIL");
 #ifdef WITH_RETAIL_UI
@@ -1243,6 +1259,10 @@ int main(void) {
                     bluetooth_status("final");
 #endif
                 char stamp[64], peers[192];
+#if defined(PR13_OVERLAY) && defined(WCN739_DAILY)
+                if (!get("/run/networks-begin", stamp, sizeof stamp))
+                    say("NETWORK begin=%s\n", stamp);
+#endif
                 if (!get("/run/networks-started", stamp, sizeof stamp))
                     say("NETWORK event=%s\n", stamp);
                 if (!get("/run/network-owners", peers, sizeof peers))

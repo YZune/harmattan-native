@@ -631,6 +631,12 @@ class FirstUse(unittest.TestCase):
         text = 'SETUP INIT_DONE=62.98 INIT_DONE\n'
         steps = [dict(kind='page', us=30443766), dict(kind='step', us=64598963), dict(kind='image', us=64751492)]
         board.check_replay_start(text, steps)
+        stock = 'WM overlay_init_ms=62980\n'
+        board.check_replay_start(stock, steps)
+        for log in (stock*2, stock+text, stock.replace('62980', '62983'), stock.replace('62980', '0'),
+                    stock.replace('62980', '64600')):
+            with self.assertRaisesRegex(ValueError, 'INIT_DONE'):
+                board.check_replay_start(log, steps)
         for log, events in (('', steps), (text*2, steps), (text, []),
                             (text, steps+[dict(kind='image', us=62979999)]),
                             (text, steps+[dict(kind='step', us=62970000)])):
@@ -1374,11 +1380,108 @@ class Upstart(unittest.TestCase):
 
     def test_volume_replay_targets_only_the_private_reader(self):
         with tempfile.TemporaryDirectory() as folder:
-            for flags in ([], ['-DPR13_UPSTART=1']):
+            up = ['-DPR13_UPSTART']
+            overlay = [*up, '-DPR13_OVERLAY']
+            for flags in ([], up, overlay, [*up, '-DDESKTOP_CHECK'], [*overlay, '-DPROBE_INTERACTION'],
+                          [*overlay, '-DDESKTOP_CHECK', '-DEXPECT_PRIVATE_KEYS'],
+                          [*overlay, '-DAPPS_CHECK', '-DEXPECT_PRIVATE_KEYS']):
                 binary = Path(folder)/'volume-keys'
                 subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2', *flags,
                                 Path(__file__).with_name('volume_keys.c'), '-o', binary], check=True)
                 subprocess.run([binary], check=True)
+
+    def test_replay_key_namespace_rejects_mixed_writers(self):
+        shared = b'/proc/1/root/dev/input/gpio-keys\0'
+        private = b'/proc/1/root/dev/.qmkeyd/gpio-keys\0'
+        reader = shared + private + b'REPLAY_KEYS /proc/%d/root/dev/input/gpio-keys\0'
+        board.verify_replay_keys(reader, private, compact=True, keys=True)
+        board.verify_replay_keys(shared, shared, compact=True, keys=True, historical=True)
+        with self.assertRaises(ValueError):
+            board.verify_replay_keys(shared, shared, compact=True, keys=True)
+        board.verify_replay_keys(shared, b'', compact=True, keys=False)
+        for init, bridge in ((reader, shared), (reader, shared+private), (reader, b''),
+                             (shared, private), (private, private), (shared+private, private)):
+            with self.assertRaises(ValueError):
+                board.verify_replay_keys(init, bridge, compact=True, keys=True, historical=True)
+        for compact, keys in ((False, True), (True, False)):
+            with self.assertRaises(ValueError):
+                board.verify_replay_keys(reader, private, compact=compact, keys=keys, historical=True)
+
+    def test_replay_key_bind_is_private_and_checked_after_mount(self):
+        folder = Path(board.__file__).parent
+        source = (folder/'sysuid.h').read_text()
+        namespace = source[source.index('static int replay_key_namespace'):].split('#endif')[0]
+        code = r"""
+#include <assert.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define EV_KEY 1
+#define EV_SYN 0
+#define SYN_REPORT 0
+#include "volume_keys.h"
+
+enum { CLONE_NEWNS = 4, MS_PRIVATE = 8, MS_REC = 16, MS_BIND = 32 };
+static int calls, fault;
+static int fake_unshare(int flags) {
+    assert(!calls && flags == CLONE_NEWNS);
+    ++calls;
+    return fault == 1;
+}
+static int fake_mount(const char *src, const char *dst, void *type, int flags, void *data) {
+    assert(!type && !data && (calls == 1 || calls == 2));
+    if (calls == 1)
+        assert(!src && !strcmp(dst, "/") && flags == (MS_PRIVATE | MS_REC));
+    else
+        assert(!strcmp(src, "/dev/.qmkeyd/gpio-keys") && !strcmp(dst, "/dev/input/gpio-keys") &&
+               flags == MS_BIND);
+    return fault == ++calls;
+}
+static int fake_stat(const char *path, struct stat *st) {
+    *st = (struct stat){.st_mode=S_IFDIR | 0700, .st_ino=1};
+    if (!strcmp(path, "/proc/1/root"))
+        st->st_ino += fault == 4;
+    else if (!strcmp(path, REPLAY_KEY_DIR))
+        st->st_mode |= fault == 5 ? 0050 : 0;
+    else if (strcmp(path, "/")) {
+        st->st_mode = S_IFIFO | 0640;
+        st->st_gid = 1000;
+        if (!strcmp(path, REPLAY_PAD)) {
+            st->st_ino = fault == 6 ? 2 : 3;
+            if (fault == 7)
+                st->st_mode = S_IFCHR | 0640;
+        } else if (!strcmp(path, GPIO_KEYS_SOURCE)) {
+            st->st_ino = fault == 11 ? 2 : 3;
+        } else if (!strcmp(path, VOLUME_PAD)) {
+            st->st_ino = calls == 3 && fault != 8 ? 3 : 2;
+            if (fault == 9)
+                st->st_mode |= 0020;
+        } else {
+            assert(!strcmp(path, GPIO_KEYS));
+            st->st_ino = fault == 10 ? 3 : 2;
+        }
+    }
+    return 0;
+}
+#define unshare fake_unshare
+#define mount fake_mount
+#define stat(path, st) fake_stat(path, st)
+#define lstat(path, st) fake_stat(path, st)
+""" + namespace + r"""
+int main(void) {
+    for (fault = 0; fault <= 11; ++fault) {
+        calls = 0;
+        assert(replay_key_namespace() == (fault == 0));
+        assert(calls == (fault == 0 || fault == 8 || fault == 10 ? 3 : fault <= 3 ? fault : 0));
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as root:
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-DPR13_UPSTART', '-DPR13_OVERLAY',
+                            '-DUI_CHECK', '-DAPPS_CHECK', '-I', folder, '-x', 'c', '-', '-o', 'mount-test'],
+                           cwd=root, text=True, input=code, check=True)
+            subprocess.run(['./mount-test'], cwd=root, check=True)
 
     def test_lock_orientation_abi(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1403,6 +1506,8 @@ class Upstart(unittest.TestCase):
                                  ('upstart/lib.rs', ['--cfg', 'pr13_networks', '--cfg', 'pr13_setup']),
                                  ('upstart/lib.rs', ['--cfg', 'pr13_networks', '--cfg', 'pr13_setup',
                                                     '--cfg', 'pr13_overlay']),
+                                 ('upstart/lib.rs', ['--cfg', 'pr13_networks', '--cfg', 'pr13_setup',
+                                                    '--cfg', 'pr13_overlay', '--cfg', 'daily', '--cfg', 'pr13_bluetooth']),
                                  ('upstart/lib.rs', ['--cfg', 'pr13_networks', '--cfg', 'daily']),
                                  ('player_pcm/lib.rs', []), ('qmkeys/lib.rs', []), ('uim/lib.rs', []), ('memnotify.rs', [])]:
                 subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test', *flags,
@@ -1538,28 +1643,17 @@ class Upstart(unittest.TestCase):
             with self.assertRaises(ValueError):
                 board.receipt(text.replace(board.DIALOGS_READY+' stop/waiting', 'icd2 start/running'), candidate)
 
-    def test_overlay_fifo_evidence_still_requires_the_reader_and_mapping(self):
+    def test_overlay_rejects_old_projected_cell_and_fifo_handoff(self):
         candidate = dict(mode='panel', upstart='networks', pr13_setup='configured', feedback=True,
                          kernel_release=meta()['kernel_release'], hardware=meta()['hardware'],
                          pr13_layer={}, pr13_overlay=dict(offline=True),
                          entries=dict.fromkeys((*stock.TRACKER_STOP_INPUTS, 'pr13-board/etc/init/xsession/dbus.conf')))
         text = example(False, system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True,
                        cell=True, hal=True, haptics=True, media=False)+'SETUP marker=0\n'
-        for role, path in board.OVERLAY_EARLY.items():
-            old = '/bin/dbus-daemon' if role.endswith('Bus') and role != 'UpstartBus' else path[len(board.OVERLAY_ROOT):]
-            text = text.replace(f'PROCESS {role} {old} ', f'PROCESS {role} {path} ')
-        text = text.replace('OWNER SystemBus pid=7 uid=1000 gid=1000', 'OWNER SystemBus pid=7 uid=30007 gid=30015')
-        # This HAL-only fixture ends before the network group.
-        with self.assertRaisesRegex(ValueError, 'PROCESS StartupFifo'):
+        with self.assertRaisesRegex(ValueError, 'wrong UI startup trace'):
             board.receipt(text, candidate)
-        text = text.replace('libc.so.6=1', board.OVERLAY_FIFO_LIBC+'=1')
-        with self.assertRaisesRegex(ValueError, 'PROCESS BlueZ'):
-            board.receipt(text, candidate)
-        for old, bad in ((board.OVERLAY_FIFO_LIBC+'=1', board.OVERLAY_FIFO_LIBC+'=0'),
-                         ('StartupFifo /bin/busybox', 'StartupFifo /bin/sh'),
-                         ('StartupFifo pid=17 uid=0', 'StartupFifo pid=17 uid=1000')):
-            with self.subTest(old=old), self.assertRaisesRegex(ValueError, 'StartupFifo'):
-                board.receipt(text.replace(old, bad), candidate)
+        with self.assertRaisesRegex(ValueError, 'unexpected FIFO trace'):
+            board.receipt('\n'.join(line for line in text.splitlines() if not line.startswith('CELL ')), candidate)
 
     def test_fifo_lifecycle_and_handoff(self):
         options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True)
@@ -1664,6 +1758,47 @@ class Upstart(unittest.TestCase):
             bus = build.session_bus(True, True, extended=True, cell=cell)
             for name in ('celluid', 'devicelockd'):
                 self.assertEqual(bus.count(f'<allow own="com.nokia.{name}"/>'.encode()), int(cell))
+
+    @unittest.skipIf(sys.platform == 'win32', 'requires Unix descriptors')
+    def test_overlay_qmkeys_reads_only_new_fixed_events_from_the_owned_log(self):
+        src = Path(__file__).resolve().parents[1]
+        startup = (src/'startup_session.h').read_text()
+        start = startup.index('static int up_owned_log(')
+        owned = startup[start:startup.index('#elif', start)].replace('st->st_uid != uid', 'st->st_uid != getuid()+uid')
+        jobs = (src/'upstart.h').read_text()
+        start = jobs.index('int up_key_receipt(')
+        reader = jobs[start:jobs.index('\n}', start)+2].replace('"/tmp/', '"')
+        code = r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define say printf
+static int system_ui = 13, key_pid = 17;
+static int key_reader_ready(void) { return 1; }
+''' + owned + reader + r'''
+int main(void) {
+    assert(!up_key_receipt(0));
+    FILE *log = fopen("sysuid.log", "w");
+    assert(log);
+    fputs("KEYLINK unrelated client=13 token=1 peer=17\n", log);
+    fputs("KEYLINK connected client=13 token=1 peer=17\n", log);
+    assert(!fflush(log) && !chmod("sysuid.log", 0666) && !up_key_receipt(0));
+    assert(!chmod("sysuid.log", 0600) && up_key_receipt(0));
+    fputs("KEYLINK delivery client=13 token=1 peer=17\n", log);
+    assert(!fclose(log) && up_key_receipt(1));
+}
+'''
+        with tempfile.TemporaryDirectory() as root:
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-DPR13_OVERLAY', '-DDESKTOP_CHECK',
+                            '-x', 'c', '-', '-o', 'keys'], cwd=root, text=True, input=code, check=True)
+            out = subprocess.check_output(['./keys'], cwd=root, text=True)
+        self.assertEqual(out.splitlines(), [
+            'REPLAY_KEYS sample=0 client=13 peer=17 input=1', 'REPLAY_KEYS connected client=13 token=1 peer=17',
+            'REPLAY_KEYS sample=1 client=13 peer=17 input=1', 'REPLAY_KEYS delivery client=13 token=1 peer=17'])
 
     def test_original_subscribers_must_receive_both_presses(self):
         def sample(phase, peer):

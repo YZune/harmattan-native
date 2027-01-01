@@ -1693,3 +1693,28 @@ fn release_notification_is_scoped_to_our_call() {
     assert!(!io.events.contains("SECRET"));
     assert_eq!(io.sent.len(), 4);
 }
+
+#[cfg(pr13_upstart)]
+#[test]
+fn serving_nas_requires_a_matching_complete_reply() {
+    use serving::network_status;
+    let valid = response(2, 0x24, &[OK, (1, &[2, 2, 2, 0, 0])]);
+    assert!(network_status(&valid).is_ok());
+    let mut packet = valid.clone();
+    packet[0] = 4;
+    assert_eq!(
+        network_status(&packet).err(),
+        Some("serving-nas-indication")
+    );
+    packet[0] = 2;
+    packet[1] = 99;
+    assert_eq!(network_status(&packet).err(), Some("serving-nas-mismatch"));
+    assert_eq!(
+        network_status(&valid[..6]).err(),
+        Some("serving-nas-header")
+    );
+    assert_eq!(
+        network_status(&response(2, 0x24, &[OK])).err(),
+        Some("serving-nas-fields")
+    );
+}

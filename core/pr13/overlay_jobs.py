@@ -23,6 +23,8 @@ _PINS = (upstart.INPUTS | upstart.SYSTEM_INPUTS | upstart.DESKTOP_INPUTS | upsta
              'etc/init/xsession/wappushd.conf': 'c704aec94f780bd521530e9c86574461f77870617e5f7da94f5a070e54eee1b7',
          })
 INPUTS = {path: _PINS[path] for path in exclusions.UPSTART_ADAPTATIONS}
+DAILY_INPUTS = INPUTS | {path: _PINS[path] for path in exclusions.DAILY_ADAPTATIONS
+                         if path.startswith(upstart.PREFIX)}
 
 
 def _edit(text, changes):
@@ -115,14 +117,26 @@ def rcs(data: bytes) -> bytes:
         ': > /var/run/utmp')}).encode()
 
 
-def _timeconfig(text):
+def _timeconfig(text, zone_file=None):
     # The 6T already sampled UTC. Apply the same threshold without changing
     # the clock or consulting an RTC, a keyring or a fixed fallback date.
     text = _omit(text, '# RTC to system time', '# system time value and threshold')
     text = _omit(text, '# Take fallback date from certificates if available', 'echo "Current time settings:"')
+    prepare = None
+    if zone_file is not None:
+        require(re.fullmatch(r'/usr/share/zoneinfo/[A-Za-z_]+/[A-Za-z0-9_+-]+', zone_file),
+                'invalid board time zone')
+        # The RAM upper starts without a link. On restart accept only the same zone.
+        prepare = ('pre-start script\n'
+                   '    if [ -L /etc/localtime ]; then\n'
+                   f'        test "$(readlink /etc/localtime)" = {zone_file}\n'
+                   '    else\n'
+                   f'        /bin/ln -s {zone_file} /etc/localtime\n'
+                   '    fi\n'
+                   'end script')
     return _edit(text, {
         'console output': 'console output\nstop on core_shutdown',
-        'pre-start exec /sbin/udevadm settle --exit-if-exists=/dev/rtc0': None,
+        'pre-start exec /sbin/udevadm settle --exit-if-exists=/dev/rtc0': prepare,
         '# if the system time is too old, it\'s invalid and LOST_FILE is created': None,
         'if [ "$syst_value" -le "$thrs_value" ] && [ ! -f "$LOST_FILE" ] ; then':
             'if [ -f "$LOST_FILE" ] || ! [ "$syst_value" -gt "$thrs_value" ]; then',
@@ -272,12 +286,13 @@ def _service_edits(pulse_command):
 
 
 def project(files: dict[str, bytes], *, session: str, mode: str, sensors: str, panel: str,
-            desktop: str, pulse_command: str) -> dict[str, bytes]:
+            desktop: str, pulse_command: str, daily=False, zone_file=None) -> dict[str, bytes]:
     """Return only changed paths, never an allow-list of the jobs to load."""
     events = (session, mode, sensors, panel, desktop)
     require(all(re.fullmatch(r'[a-z][a-z0-9-]*', name) for name in events) and len(set(events)) == len(events),
             'invalid or repeated board readiness event')
-    for path, digest in INPUTS.items():
+    inputs = DAILY_INPUTS if daily else INPUTS
+    for path, digest in inputs.items():
         require(path in files and sha(files[path]) == digest, 'wrong retail Upstart input '+path)
     result = {'etc/init.conf': _mandatory(files['etc/init.conf'].decode())}
 
@@ -292,7 +307,7 @@ def project(files: dict[str, bytes], *, session: str, mode: str, sensors: str, p
     for name in ('group-system', 'aegis', 'aegis-session'):
         original = _starts(job(name)) if name == 'group-system' else job(name)
         save(name, _edit(original, {'console output': 'console output\nstop on core_shutdown'}))
-    save('timeconfig', _timeconfig(job('timeconfig')))
+    save('timeconfig', _timeconfig(job('timeconfig'), zone_file))
     save('group-console', _edit(_starts(job('group-console')), {
         'start on stopped sysconfig-early': 'start on stopped sysconfig-early RESULT=ok\nstop on core_shutdown'}))
     flags = 'RDFLAGS=rd_flags=$(sysinfoclient -p /device/rd-flags 2> /dev/null)'
@@ -306,7 +321,8 @@ def project(files: dict[str, bytes], *, session: str, mode: str, sensors: str, p
     save('dbus', _bus(job('dbus')))
     save('xsession/dbus', _bus(job('xsession/dbus'), session))
     save('xsession/group-desktop', _edit(_starts(job('xsession/group-desktop')), {
-        'start xsession/dbus || true': None, 'start xsession/wlancond || true': None,
+        'start xsession/dbus || true': None,
+        'start xsession/wlancond || true': 'initctl emit --no-wait fajita-wlan-requested' if daily else None,
         'start xsession/wappushd || true': None}))
     save(audio.TONE, _tone(job(audio.TONE)))
     save('group-dbus', _edit(_starts(job('group-dbus')), {
@@ -337,6 +353,31 @@ def project(files: dict[str, bytes], *, session: str, mode: str, sensors: str, p
     save('xsession', _edit(job('xsession'), {join: join+' RESULT=ok and '+desktop}))
     for name, edits in _service_edits(pulse_command).items():
         save(name, _edit(job(name), edits))
-    require(result.keys() == INPUTS.keys() and not result.keys() & set(exclusions.whiteout_paths()),
+    if daily:
+        # The console can lose an earlier exit when a service respawns.
+        # Keep the first Upstart result and the original post-stop exit status.
+        csd = upstart.PREFIX+'csd.conf'
+        result[csd] = _edit(result[csd], {
+            'post-stop exec $CSD post-stop':
+            'post-stop script\n'
+            '    (umask 077 && set -C && echo "$RESULT $PROCESS $EXIT_STATUS $EXIT_SIGNAL" > /run/csd-exit) || true\n'
+            '    exec $CSD post-stop\nend script'})
+        # Keep the stock group, order, sleep and publication. Observe the
+        # two owners from its post-start process after a successful emit.
+        group = 'xsession/group-networks'
+        emit = 'initctl emit --no-wait NETWORKS_STARTED'
+        save(group, _edit(job(group), {
+            'post-start script': 'post-start script\n    read begin rest < /proc/uptime',
+            emit: (emit+' || exit 1\n    read now rest < /proc/uptime\n'
+                   '    echo "$now NETWORKS_STARTED" > /run/networks-started\n'
+                   '    echo "$begin" > /run/networks-begin\n'
+                   '    exec /init --networks > /run/network-owners')}))
+        bluez = upstart.PREFIX+'xsession/bluetoothd.conf'
+        result[bluez] = _edit(result[bluez], {
+            'console output': 'console output\npre-start exec /init --configure-bt'})
+        result[upstart.WLAN_JOB] = _edit(result[upstart.WLAN_JOB], {
+            'console output': 'console output\nstart on fajita-wlan-requested and fajita-wlan-ready',
+            'exec /usr/sbin/wlancond': 'exec /init /usr/sbin/wlancond'})
+    require(result.keys() == inputs.keys() and not result.keys() & set(exclusions.whiteout_paths()),
             'unregistered or hidden Upstart adaptation')
     return {path: text.encode() for path, text in result.items()}

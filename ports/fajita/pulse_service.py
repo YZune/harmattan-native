@@ -13,6 +13,7 @@ LATE = {n: dict(size=v['size'], sha256=v['sha256']) for n, v in PINS.items()
 SERVER = 'usr/bin/pulseaudio'
 PROFILE = 'etc/pulse/fajita.pa'
 SPEAKER = 'etc/pulse/fajita/algs/mainvolume/speaker'
+SPEAKER_SHA256 = '783e0409a592cc49fdcca5d1b57ddaa2f3ef33a015306b957a558d9f83d4a384'
 ROUTE = 'etc/pulse/fajita/modes/fajita/mainvolume'
 REFERENCE = 'var/lib/pulse-nokia/algs/mainvolume/ihf'
 ACCOUNT = b'pulse:x:1002:1002:PulseAudio:/var/run/pulse:/bin/false\n'
@@ -72,20 +73,22 @@ def audio_accounts(data):
 
 
 def verify(tree, meta, late):
-    for name, pin in PINS.items():
-        data = late[name] if name in LATE else tree.resolve(name)
-        require(meta['sources'].get(name) == dict(source=pin['source'], sha256=pin['sha256']) and
-                len(data) == pin['size'] and sha(data) == pin['sha256'], 'changed PR1.3 audio input '+name)
+    import overlay_boot
     import upstart
     sound = upstart.supervised_audio(meta)
-    files = {name for name, entry in tree.rows.items()
-               if name.startswith('etc/pulse/') and not stat.S_ISDIR(entry.mode)}
-    inputs = PINS.keys() | (audio.DAEMONS.keys() if sound else set())
-    require(files == {name for name in inputs if name.startswith('etc/pulse/')} | {PROFILE, SPEAKER, ROUTE} and
-            tree.resolve(PROFILE) == profile(sound) and tree.resolve(SPEAKER) == steps(tree.resolve(REFERENCE)) and
-            stat.S_ISLNK(tree.rows[ROUTE].mode) and tree.rows[ROUTE].data == b'../../algs/mainvolume/speaker' and
-            audio_accounts(tree.resolve('etc/passwd')) == ACCOUNT and audio_accounts(tree.resolve('etc/group')) == GROUP,
-            'unexpected 6T speaker profile')
+    if not overlay_boot.compact(meta):
+        for name, pin in PINS.items():
+            data = late[name] if name in LATE else tree.resolve(name)
+            require(meta['sources'].get(name) == dict(source=pin['source'], sha256=pin['sha256']) and
+                    len(data) == pin['size'] and sha(data) == pin['sha256'], 'changed PR1.3 audio input '+name)
+        files = {name for name, entry in tree.rows.items()
+                   if name.startswith('etc/pulse/') and not stat.S_ISDIR(entry.mode)}
+        inputs = PINS.keys() | (audio.DAEMONS.keys() if sound else set())
+        require(files == {name for name in inputs if name.startswith('etc/pulse/')} | {PROFILE, SPEAKER, ROUTE} and
+                tree.resolve(PROFILE) == profile(sound) and tree.resolve(SPEAKER) == steps(tree.resolve(REFERENCE)) and
+                stat.S_ISLNK(tree.rows[ROUTE].mode) and tree.rows[ROUTE].data == b'../../algs/mainvolume/speaker' and
+                audio_accounts(tree.resolve('etc/passwd')) == ACCOUNT and audio_accounts(tree.resolve('etc/group')) == GROUP,
+                'unexpected 6T speaker profile')
     service = tree.resolve('bin/hardware')
     monitor = tree.resolve('bin/pulse-output')
     client = tree.resolve('bin/screen-service')
@@ -96,7 +99,8 @@ def verify(tree, meta, late):
         require(sound and launcher.count(upstart.OVERLAY_PULSE_COMMAND.encode()) == 2 and
                 b' -p /lib ' not in launcher and
                 tree.resolve(prefix+PROFILE) == profile(True) and
-                tree.resolve(prefix+SPEAKER) == steps(tree.resolve(REFERENCE)) and
+                (sha(tree.resolve(prefix+SPEAKER)) == SPEAKER_SHA256 if overlay_boot.compact(meta) else
+                 tree.resolve(prefix+SPEAKER) == steps(tree.resolve(REFERENCE))) and
                 tree.target(prefix+ROUTE) == prefix+SPEAKER and
                 re.search(rb'^pulse:[^:]*:1002:1002:', tree.resolve(prefix+'etc/passwd'), re.M) and
                 re.search(rb'^pulse:[^:]*:1002:', tree.resolve(prefix+'etc/group'), re.M),

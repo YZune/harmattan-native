@@ -275,7 +275,7 @@ mod ffi {
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn aegis_parse(
         argc: i32,
-        argv: *const *const c_char,
+        argv: *mut *const c_char,
         out_uid: &mut u32,
         out_gid: &mut u32,
         out_shell: &mut *const c_char,
@@ -299,6 +299,16 @@ mod ffi {
             Ok(parsed) => {
                 let job = unsafe { c_bytes(getenv(c"UPSTART_JOB".as_ptr())) };
                 *relay = i32::from(activation::session_command(job, &slices[..count]));
+                #[cfg(all(daily, pr13_overlay))]
+                if *relay != 0 {
+                    // Only the original xsession/dbus login command matches.
+                    // Loading the peer adapter in the shell would consume its
+                    // one-shot preload before dbus-daemon starts.
+                    let login = c"export LD_PRELOAD=/usr/lib/libfajita-call-peer.so\nexec dbus-daemon --session --nofork --print-address=5 --print-pid=6";
+                    // SAFETY: main passes a writable argv. parse_args verified
+                    // the command index and the replacement has static storage.
+                    unsafe { *argv.add(parsed.cmd_index) = login.as_ptr() };
+                }
                 *out_uid = parsed.uid;
                 *out_gid = parsed.gid;
                 *out_shell = parsed

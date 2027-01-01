@@ -36,7 +36,8 @@ def find_e2fsprogs_tool(name: str) -> str:
     found = shutil.which(name)
     if found:
         return found
-    for prefix in ('/opt/homebrew/opt/e2fsprogs/sbin', '/usr/local/opt/e2fsprogs/sbin'):
+    # Non-root Linux shells can omit /usr/sbin even with e2fsprogs installed.
+    for prefix in ('/opt/homebrew/opt/e2fsprogs/sbin', '/usr/local/opt/e2fsprogs/sbin', '/usr/sbin'):
         candidate = Path(prefix)/name
         if candidate.is_file() and os.access(candidate, os.X_OK):
             return str(candidate)
@@ -324,7 +325,7 @@ def pack_trimmed(
         return info
 
 
-def inspect(stream, pin, *, size=SIZE, expected_raw_sha256=None):
+def inspect(stream, pin, *, size=SIZE, expected_raw_sha256=None, observe=None):
     """Derive the loader plan exclusively from the pinned, decoded original."""
     require(size > 0 and size % PAGE == 0 and 1 <= size // PAGE <= MAX_PAGES, 'invalid layer size')
     expected = expected_raw_sha256 if expected_raw_sha256 is not None else pin
@@ -332,7 +333,7 @@ def inspect(stream, pin, *, size=SIZE, expected_raw_sha256=None):
     digest, transport = sha256(), sha256()
     length = written = 0
     count = size // PAGE
-    for _ in range(count):
+    for index in range(count):
         header = stream.read(LENGTH.size)
         require(len(header) == LENGTH.size, 'truncated layer header')
         n, = LENGTH.unpack(header)
@@ -353,6 +354,8 @@ def inspect(stream, pin, *, size=SIZE, expected_raw_sha256=None):
             written += PAGE
         else:
             raw = ZERO
+        if observe:
+            observe(index*PAGE, raw)
         digest.update(raw)
         plan += RECORD.pack(n, sha256(wire).digest(), sha256(raw).digest())
     require(not stream.read(1) and digest.hexdigest() == expected, 'wrong retail layer identity')

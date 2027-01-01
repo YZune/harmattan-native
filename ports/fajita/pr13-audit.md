@@ -2,7 +2,7 @@
 
 [简体中文](pr13-audit.zh-CN.md) · [Porting plan](../../docs/pr13-port-plan.md) · [Original services](services.md) · [Host audit](audit_pr13.py)
 
-**Offline RAM audit.** For `--pr13-overlay`, compare the locked filesystem with the guest view before transient runtime mounts. The audit subtracts the recorded game directories, checks the packaged whiteouts against [the registry](../../core/pr13/exclusions.py) and applies `pr13-board/`. In `coverage-<profile>.tsv` each path is retained from retail, pruned, masked, overridden or added. `effective-jobs.tsv` reads the resulting `/etc/init`. Historical images use `etc/board-jobs`.
+**RAM audit.** For an offline, daily or core replay [OverlayFS build](pr13-layer.md), compare the locked filesystem with the guest view before transient runtime mounts. The audit subtracts the recorded game directories, checks the packaged whiteouts against [the registry](../../core/pr13/exclusions.py) and applies `pr13-board/`. In `coverage-<profile>.tsv` each path is retained from retail, pruned, masked, overridden or added. `effective-jobs.tsv` reads the resulting `/etc/init`. Additive images use `etc/board-jobs`. Record each mapping once in the merged tree even when a board client also reads that file from the lower layer.
 
 Check `overlay-job-gaps.tsv` for missing mandatory paths, lost event sources and starts of absent jobs. The first required gap per consumer appears in `summary.json` under `overlay_coverage`. Optional starts, alternatives and load-launcher attempts are separate. A literal in the supervisor may indicate a board event source. Confirm emission and service ownership on the phone. D-Bus include files and wildcard declarations give static evidence only.
 

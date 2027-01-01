@@ -36,6 +36,40 @@ def fixture():
 
 
 class OverlayMounts(unittest.TestCase):
+    @unittest.skipIf(sys.platform == 'win32', 'requires a Unix C compiler')
+    def test_only_the_renderer_enters_the_verified_guest_before_dropping_privileges(self):
+        source = (Path(upstart.__file__).parent/'session.h').read_text()
+        begin = source.index('        if (!strcmp(args[0], QMAFW_PROGRAM) &&')
+        branch = source[begin:source.index('#endif', begin)]
+        self.assertLess(begin, source.index('            as_user();', source.index('static pid_t launch(')))
+        code = r'''
+#include <assert.h>
+#include <string.h>
+#define QMAFW_PROGRAM "/usr/bin/qmafw-dbus-wrapper"
+#define AT_FDCWD (-1)
+static int failed, step;
+#define up_guest_root(base, pid) ((base)==AT_FDCWD && (pid)==1 && ++step!=failed)
+#define chroot(path) (strcmp(path, "/proc/1/root") || ++step==failed)
+#define chdir(path) (strcmp(path, "/") || ++step==failed)
+#define _exit(code) return code
+static int launch(const char *const args[]) {
+''' + branch + r'''
+    return 0;
+}
+int main(void) {
+    assert(launch((const char *[]){"/bin/xbridge"})==0 && step==0);
+    for (failed=0; failed<=3; failed++) {
+        step=0;
+        assert(launch((const char *[]){QMAFW_PROGRAM})==(failed ? 125 : 0));
+        assert(step==(failed ? failed : 3));
+    }
+}
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder)/'renderer'
+            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary], input=code.encode(), check=True)
+            subprocess.run([binary], check=True)
+
     @unittest.skipIf(sys.platform == 'win32', 'requires Unix process APIs')
     def test_setup_scan_requires_guest_root_and_running_inode_before_pinning(self):
         source = (Path(upstart.__file__).parent/'upstart.h').read_text()

@@ -23,10 +23,12 @@ The [build command](../scripts/fajita.py) checks additional free space at each s
 | `tools` | 4 GiB on macOS, 5 GiB on Linux | 2 GiB |
 | `prepare` | 1 GiB | 1 GiB |
 | `kernel` | 4 GiB | — |
-| `desktop` | 6 GiB | — |
-| [Repeat with `--reuse-from`](#repeat-a-desktop-build) | 1 GiB | — |
+| `desktop` | 7 GiB | — |
+| [Repeat with `--reuse-from`](#repeat-a-desktop-build) | 2 GiB | — |
 
-On one arm64 Mac, the tool directory with shaders took about 1.1 GiB after setup. The verified kernel directory took 19 MiB, the first desktop 2.06 GiB and the repeat 179 MiB. Both desktops used `--jobs 1`. The first build decodes the firmware directly into a sparse ext4 file. Actual space use depends on filesystem support for holes. These measurements cover retained files only.
+The first PR1.3 trim reserves up to 9.25 GiB of additional temporary space. Reusing a verified layer skips the trim.
+
+In a previous build on one arm64 Mac, the tool directory with shaders took about 1.1 GiB after setup. The verified kernel directory took 19 MiB, the first desktop 2.06 GiB and the repeat 179 MiB. Both desktops used `--jobs 1`. The first build decodes the firmware directly into a sparse ext4 file. Actual space use depends on filesystem support for holes. These measurements cover retained files only.
 
 The 6T builders reserve estimated output and cache space together on each filesystem before writing. Concurrent commands in this checkout share the reservation ledger. A supervisor covers its child builds within the estimate and concurrent children share that allowance. The host releases reservations on exit and ignores abandoned locks after a crash. Unrelated processes can still consume space. The plan also reports the [retained artifact limit](development.md#record-retained-builds). Run one build at a time when space is tight. The tools select up to eight compiler jobs based on CPU and estimated available memory, accounting for Linux cgroup v2 limits. Use `--jobs 1` on the three compilation commands to reduce peak memory. This limits concurrent compilers. Memory used by each process varies.
 

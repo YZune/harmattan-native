@@ -1,6 +1,7 @@
 """Synthetic regressions for details invisible in two stationary frames."""
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import sys
 import unittest
@@ -52,28 +53,33 @@ class LauncherBackdrop(unittest.TestCase):
         self.style = (1, 1, b'')
         self.box = left, top, width, height
 
-    def check_feedback(self, level):
+    def check_feedback(self, level, *, overlay=False):
         # Check the whole button, including its edges and the row above.
         home, style = self.home, self.style
-        left, top, width, height = self.box
+        left, top, width, height = launcher_grid.button_box('CALC', overlay=overlay)
+        caption_y = launcher_grid.caption_top('CALC', overlay=overlay)
         caption = level == motion.CAPTION_ONLY
         moving = bytearray(home)
-        start = launcher_grid.caption_top('CALC') if caption else top
+        start = caption_y if caption else top
         for y in range(start, top + height):
             begin = y*ROW+left*3
             moving[begin:begin+width*3] = bytes([150 if caption else 200 >> level])*(width*3)
-        result = motion.backdrop(moving, home, 300000, style, level)
+        scroll = launcher_grid.BOTTOM_SCROLL if overlay else 0
+        result = motion.backdrop(moving, home, 300000, style, level, scroll=scroll)
         self.assertEqual(result['button_opacity'], 1 if caption else 1/(1 << level))
         self.assertEqual(result['caption_opacity'], .75 if caption else 1/(1 << level))
         points = ((left+width//2, top-100), (left+width//2, top+44),
-                  (left, top), (left, launcher_grid.caption_top('CALC')-1),
-                  (left, launcher_grid.caption_top('CALC')),
+                  (left, top), (left, caption_y-1), (left, caption_y),
                   (left+width-1, top+height-1), (left+width, top+height-1))
         for x, y in points:
             damaged = moving.copy()
             damaged[y*ROW+x*3] = 0
             with self.subTest(level=level, x=x, y=y), self.assertRaises(ValueError):
-                motion.backdrop(damaged, home, 300000, style, level)
+                motion.backdrop(damaged, home, 300000, style, level, scroll=scroll)
+
+    def test_retail_scrolled_button_including_caption(self):
+        self.check_feedback(1, overlay=True)
+        self.check_feedback(motion.CAPTION_ONLY, overlay=True)
 
     def test_full_and_caption_only(self):
         self.check_feedback(0)
@@ -280,6 +286,76 @@ class Motion(unittest.TestCase):
         self.assertEqual(launcher_grid.tile('ANGRY_BIRDS_APP'), (183, 840))
         self.assertEqual(launcher_grid.tile('TERMINAL_APP'), (297, 840))
         self.assertEqual(launcher_grid.tile('POWER_APP'), (411, 840))
+
+    def test_retail_targets_and_motion_button_are_visible(self):
+        for role, point in [('CONTACTS_APP', (183, 100)), ('GALLERY_APP', (183, 396)),
+                            ('DCP_APP', (411, 692)), ('CALC', (69, 840)), ('NOTES', (411, 840)),
+                            ('GUIDE_APP', (183, 988))]:
+            self.assertEqual(launcher_grid.tile(role, overlay=True), point)
+        self.assertEqual(launcher_grid.button_box('CALC', overlay=True), (13, 288, 112, 118))
+        code = r"""
+            #include "replay_grid.h"
+            #define SWIPE(at, x, y, dx, dy) {at, x, y, dx, dy}
+            #define OPEN(at, role, x, y) {at, x, y, 0, 0}
+            int script[][5] = {
+                OPEN_TILE(1, DCP_APP), OPEN_TILE(2, CALC), OPEN_TILE(3, NOTES),
+                SHOW_LOWER_ROWS(4)
+                OPEN(5, GUIDE_APP, TILE_X(GUIDE_APP), SCROLLED_Y(GUIDE_APP)),
+                SHOW_UPPER_ROWS(6)
+            };
+            #ifdef PR13_OVERLAY
+            _Static_assert(sizeof script / sizeof script[0] == 6, "missing vertical scroll");
+            _Static_assert(TAP_Y(DCP_APP) == 692 && TAP_Y(CALC) == 816 && TAP_Y(NOTES) == 816,
+                           "tap outside visible artwork");
+            _Static_assert(SCROLLED_Y(GUIDE_APP) == 480 && BUTTON_Y(CALC) == 288, "wrong bottom clamp");
+            #else
+            _Static_assert(sizeof script / sizeof script[0] == 4, "changed historical actions");
+            _Static_assert(TAP_Y(DCP_APP) == 544 && TAP_Y(CALC) == 692 && BUTTON_Y(CALC) == 648,
+                           "changed historical grid");
+            #endif
+        """
+        for flags in ([], ['-DPR13_OVERLAY']):
+            subprocess.run(['cc', '-std=c11', '-fsyntax-only', '-x', 'c', *flags, '-'],
+                           input=code, cwd=SRC, text=True, check=True)
+
+    def test_observed_row_must_match_both_openings_and_the_correct_page(self):
+        def check(text):
+            return ui.launcher_scroll(text, 'CALC', 'calc', motion.SCROLLED_HOME)
+        for offset in launcher_grid.SCROLLS:
+            y = 840-offset
+            row = f'WM tile=calc y={y}\n'
+            text = 'UI_TEST image=1 label=closed front=home\n'+row
+            text += 'UI_TEST image=2 label=calc_home front=home\n'+row
+            self.assertEqual(check(text), offset)
+            for changed in [text+row, text.replace(row, '', 1), text.replace('closed', 'home'),
+                            text.replace(row, f'WM tile=calc y={y+1}\n'),
+                            text.replace(row, f'WM tile=calc y={812-y}\n', 1)]:
+                with self.assertRaisesRegex(ValueError, 'launcher icon'):
+                    check(changed)
+            guide = f'UI_TEST image=2 label=gallery_home front=home\nWM tile=userguide y={988-offset}\n'
+            self.assertEqual(ui.launcher_scroll(guide, 'GUIDE_APP', 'userguide', ('gallery_home',)), offset)
+
+    def test_scrolled_launcher_requires_original_row_icon_and_full_return(self):
+        for offset in launcher_grid.SCROLLS:
+            home = b'\xff'*SIZE
+            lower = bytearray(home)
+            for row, factor in enumerate(ui.TOP_SHADE, 36):
+                lower[row*ROW:(row+1)*ROW] = bytes([factor])*ROW
+            frames = dict(home=home, closed=lower, calc_home=lower)
+            row = (b'\xff'*(470*3) + bytes(30))*148
+            with patch.object(motion, 'CALC_ROW', ui.sha(row)), \
+                    patch.object(motion, 'GUIDE_ICON', ui.sha(b'\xff'*(80*80*3))):
+                motion.check_scrolled_launcher(frames, offset)
+                for y, x, why in [(36, 0, 'original Home'), (889-offset, 69, 'Calculator row'),
+                                  (988-offset, 183, 'Guide icon')]:
+                    damaged = lower.copy()
+                    damaged[y*ROW+x*3] ^= 1
+                    with self.assertRaisesRegex(ValueError, why):
+                        motion.check_scrolled_launcher(dict(home=home, closed=damaged, calc_home=damaged), offset)
+                damaged = lower.copy()
+                damaged[853*ROW] ^= 1
+                with self.assertRaisesRegex(ValueError, 'restore'):
+                    motion.check_scrolled_launcher(frames | dict(calc_home=damaged), offset)
 
     def test_only_the_desktop_shrinks_and_both_shadows_fade_outward(self):
         # Halfway in space. A uniform source maps to a 90% rectangle at

@@ -10,6 +10,67 @@ import toolchain
 
 
 class AegisExecTests(unittest.TestCase):
+    @unittest.skipIf(sys.platform == 'win32', 'requires Unix exec arguments')
+    def test_only_the_retail_user_bus_receives_desktop_graphics(self):
+        src = (toolchain.SRC/'aegis-exec.c').read_text()
+        # Use the real Rust dispatch and C login path, replacing identity
+        # syscalls, the already tested relay and the final shell exec.
+        code = r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <stdint.h>
+#include <string.h>
+#include <stdlib.h>
+#include "session_graphics.h"
+extern int aegis_parse(int, char **, uint32_t *, uint32_t *, const char **, int *, int *);
+#define aegis_environment(...) 0
+#define aegis_activate(...) 125
+#define setgroups(...) 0
+#define setgid(...) 0
+#define setuid(...) 0
+static int relay_start(void) {
+    assert(!getenv("QT_GRAPHICSSYSTEM") && !getenv("QT_PLUGIN_PATH") && !getenv("LD_LIBRARY_PATH"));
+    return getenv("RELAY_FAIL") != NULL;
+}
+#define aegis_relay relay_start
+#define execl(path, login, flag, cmd, end) inherited(cmd)
+#define execvp(...) abort()
+static void inherited(const char *command) {
+    assert(!getenv("LD_PRELOAD") && !strcmp(command, getenv("EXPECTED_LOGIN")));
+    const char *qt = getenv("QT_GRAPHICSSYSTEM"), *path = getenv("QT_PLUGIN_PATH"), *gl = getenv("LD_LIBRARY_PATH");
+    if (getenv("GRAPHICS"))
+        assert(qt && !strcmp(qt, "raster") && path && !strcmp(path, "/usr/lib/qt4/plugins") &&
+               gl && !strcmp(gl, "/usr/lib/fajita-app-gl"));
+    else
+        assert(!qt && !path && !gl);
+    exit(0);
+}
+''' + src[src.index('int main('):]
+        for overlay, daily in ((False, False), (True, False), (True, True)):
+            with self.subTest(overlay=overlay, daily=daily):
+                self._check_session_command(code, overlay, daily)
+
+    def _check_session_command(self, code, overlay, daily):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            lib = toolchain.rust_library(root, 'aegis_exec', target=None, overlay=overlay, daily=daily)
+            binary = root/'exec'
+            gc = '-Wl,-dead_strip' if sys.platform == 'darwin' else '-Wl,--gc-sections'
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2', gc, '-I', toolchain.SRC,
+                            '-x', 'c', '-', '-x', 'none', lib, '-o', binary], input=code, text=True, check=True)
+            login = 'exec dbus-daemon --session --nofork --print-address=5 --print-pid=6'
+            for job, user, command, extra, expected in (
+                    ('xsession/dbus', 'user', login, {'GRAPHICS': '1'}, 0),
+                    ('xsession/dbus', 'user', login, {'RELAY_FAIL': '1'}, 126),
+                    ('dbus', 'user', login, {}, 0),
+                    ('xsession/dbus', 'root', login, {}, 0),
+                    ('xsession/dbus', 'user', login+' --extra', {}, 0)):
+                prefix = 'export LD_PRELOAD=/usr/lib/libfajita-call-peer.so\n' if daily and 'GRAPHICS' in extra else ''
+                env = {'UPSTART_JOB': job, 'EXPECTED_LOGIN': prefix+command, **extra}
+                result = subprocess.run(['/usr/bin/aegis-exec', '-u', user, '-l', command],
+                                        executable=binary, cwd=root, env=env)
+                self.assertEqual(result.returncode, expected, (job, user, command))
+
     @unittest.skipIf(sys.platform == 'win32', 'requires Unix file and process APIs')
     def test_private_session_environment_and_retail_consumers(self):
         import select

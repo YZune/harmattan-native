@@ -2,7 +2,7 @@
 
 [English](pr13-audit.md) · [后续移植方案](../../docs/pr13-port-plan.zh-CN.md) · [原版服务](services.zh-CN.md) · [主机审计程序](audit_pr13.py)
 
-**离线 RAM 审计。** 对于 `--pr13-overlay`，把锁定原盘与运行时临时挂载前的合并根比较。审计从原盘扣除已登记的游戏目录，按[排除表](../../core/pr13/exclusions.py)核对实包白化清单，再叠加 `pr13-board/`。`coverage-<profile>.tsv` 逐路径区分原版保留、游戏剥离、白化、板级覆盖和新增。`effective-jobs.tsv` 读取合并后的 `/etc/init`，历史镜像仍读取 `etc/board-jobs`。
+**RAM 审计。** 对于离线、日常或核心回放的 [OverlayFS 镜像](pr13-layer.zh-CN.md)，把锁定原盘与运行时临时挂载前的合并根比较。审计从原盘扣除已登记的游戏目录，按[排除表](../../core/pr13/exclusions.py)核对实包白化清单，再叠加 `pr13-board/`。`coverage-<profile>.tsv` 逐路径区分原版保留、游戏剥离、白化、板级覆盖和新增。`effective-jobs.tsv` 读取合并后的 `/etc/init`，加法镜像仍读取 `etc/board-jobs`。即使板级客户端也从下层读取同一个文件，仍按合并目录中的路径只计一次。
 
 在 `overlay-job-gaps.tsv` 查看必需路径缺失、事件来源丢失和指向不存在任务的启动命令。`summary.json` 的 `overlay_coverage` 按调用方列出首个必需依赖缺口。允许失败的启动、备选条件及 load-launcher 尝试单列。外层监督进程里的字符串可提示板级事件来源，实际发射和服务归属须在手机上核实。D-Bus 引入的策略文件与通配声明只作静态证据。
 

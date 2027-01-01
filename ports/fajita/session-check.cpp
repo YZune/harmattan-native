@@ -8,6 +8,14 @@
 #include <sqlite3.h>
 #include <string.h>
 #include <unistd.h>
+#if defined(PR13_OVERLAY) && defined(DESKTOP_CHECK)
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <errno.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include "gallery_seed.h"
+#endif
 
 static bool transfer(int &argc, char **argv, bool put) {
     QApplication::setStyle(new QCommonStyle);
@@ -53,16 +61,85 @@ static unsigned number(const char *query) {
 
 /* The two replays share one Tracker store. Let the original file miner
  * finish the 30 factory JPEGs before adding and removing a resource. */
-static bool photos_indexed() {
+#define PHOTO_FIELDS "SELECT COUNT(?photo) WHERE { ?photo a nmm:Photo ; tracker:available true ; " \
+                     "nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date"
+enum { PhotoDeadline = 5000, PhotoPoll = 200000 };
+
+#if defined(PR13_OVERLAY) && defined(DESKTOP_CHECK)
+extern "C" int gallery_ordered(void *, unsigned, unsigned);
+
+static int photo_count(const char *query) {
+    QByteArray answer;
+    bool ok = false;
+    if (!tracker(query, &answer))
+        return -2;
+    int rows = answer.trimmed().split('\n').last().trimmed().toInt(&ok);
+    return ok && rows >= 0 ? rows : -2;
+}
+
+extern "C" int gallery_count(void *clock, bool wait) {
+    QElapsedTimer *timer = static_cast<QElapsedTimer *>(clock);
+    if (wait)
+        usleep(PhotoPoll);
+    if (timer->elapsed() >= PhotoDeadline)
+        return -1;
+    return photo_count(PHOTO_FIELDS " }");
+}
+
+extern "C" int gallery_present(unsigned i) {
+    if (i >= GALLERY_TIED)
+        return 0;
+    const QByteArray query = QByteArray(PHOTO_FIELDS " ; nfo:fileName \"") + undated[i] + "\" }";
+    int rows = photo_count(query.constData());
+    return rows < 0 ? -1 : rows;
+}
+
+/* The same unprivileged session user owns both directories. A rename
+ * inside MyDocs preserves the bytes and factory time. Ask the active
+ * Files.Index owner to enqueue the path, without activating a new miner. */
+extern "C" int gallery_publish(unsigned i) {
+    if (!i || i >= GALLERY_TIED)
+        return 30;
+    const QByteArray from = QByteArray(GALLERY_WAITING "/") + undated[i];
+    const QByteArray to = QByteArray(GALLERY_PICTURES "/") + undated[i];
+    struct stat src, dst;
+    if (__lxstat(_STAT_VER, from.constData(), &src) || !S_ISREG(src.st_mode) || src.st_uid != 1000 ||
+        src.st_nlink != 1 || (src.st_mode & 07777) != 0600 ||
+        !__lxstat(_STAT_VER, to.constData(), &dst) || errno != ENOENT)
+        return 30;
+    if (rename(from.constData(), to.constData()))
+        return 31;
+    if (__lxstat(_STAT_VER, to.constData(), &dst) || dst.st_dev != src.st_dev || dst.st_ino != src.st_ino ||
+        dst.st_mtime != src.st_mtime)
+        return 32;
+    const QString service = QLatin1String("org.freedesktop.Tracker1.Miner.Files.Index");
+    QDBusMessage input = QDBusMessage::createMethodCall(
+        service, QLatin1String("/org/freedesktop/Tracker1/Miner/Files/Index"), service, QLatin1String("IndexFile"));
+    input.setAutoStartService(false);
+    input << (QLatin1String("file://") + QString::fromLatin1(to.constData()));
+    QDBusMessage reply = QDBusConnection::sessionBus().call(input, QDBus::Block, 1000);
+    return reply.type() == QDBusMessage::ReplyMessage && reply.arguments().isEmpty() ? 0 : 33;
+}
+#endif
+
+static int photo_status() {
     QElapsedTimer timer;
     timer.start();
+#if defined(PR13_OVERLAY) && defined(DESKTOP_CHECK)
+    int status = gallery_ordered(&timer, GALLERY_COUNT, GALLERY_TIED);
+    if (status)
+        return status;
+    if (timer.elapsed() >= PhotoDeadline)
+        return 26;
+    return rmdir(GALLERY_WAITING) ? 34 : 0;
+#else
     do {
-        if (number("SELECT COUNT(?photo) WHERE { ?photo a nmm:Photo ; tracker:available true ; "
-                   "nfo:width 480 ; nfo:height 854 ; nie:contentCreated ?date }") == 30)
-            return true;
-        usleep(200000);
-    } while (timer.elapsed() < 5000);
-    return false;
+        if (number(PHOTO_FIELDS " }") == 30)
+            return 0;
+        usleep(PhotoPoll);
+    } while (timer.elapsed() < PhotoDeadline);
+    return 8;
+#endif
 }
 
 /* The birthday plugin uses the Tracker numeric ID as the event suffix.
@@ -99,8 +176,9 @@ static bool observed(unsigned id, bool removed) {
 }
 
 static int birthday() {
-    if (!photos_indexed())
-        return 8;
+    int status = photo_status();
+    if (status)
+        return status;
     if (!tracker("INSERT { <urn:fajita:session-check> a nco:PersonContact ; "
                  "nco:fullname \"SessionCheck\" ; nco:nameGiven \"SessionCheck\" ; "
                  "nco:birthDate \"1999-08-15T00:00:00Z\"^^xsd:dateTime . }"))

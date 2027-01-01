@@ -135,7 +135,8 @@ int sysinfo(struct sysinfo *info) {
     return rc;
 }
 #endif
-#if defined(PR13_UPSTART) && (defined(PROBE_MEDIA) || defined(PROBE_LOCAL_ACTIONS))
+#if defined(PR13_UPSTART) && (defined(PROBE_MEDIA) || defined(PROBE_LOCAL_ACTIONS) || \
+                              (defined(PR13_OVERLAY) && defined(UI_CHECK)))
 #include <sys/wait.h>
 #ifdef PROBE_MEDIA
 #include "gallery_trace.h"
@@ -156,7 +157,7 @@ static void gallery_invocation(void) {
     gallery_trace("invoke", getpid(), gallery_peer, route);
 }
 #else
-/* The local replay joins these statuses to BOOST app records by PID.
+/* Replays join these statuses to BOOST app records by PID.
  * Keep the session writer's LOCAL records separate. */
 static void trace_reap(const char *event, int pid, int peer, int code) {
     int fd = open("/tmp/boost-check", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
@@ -177,7 +178,7 @@ __attribute__((constructor)) static void gallery_wait_init(void) {
     retail_waitpid = dlsym(RTLD_NEXT, "waitpid");
 }
 pid_t waitpid(pid_t child, int *status, int flags) {
-#ifdef PROBE_LOCAL_ACTIONS
+#ifndef PROBE_MEDIA
     if (!retail_waitpid) {
         errno = ENOSYS;
         return -1;

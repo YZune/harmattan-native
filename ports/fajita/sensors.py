@@ -91,13 +91,17 @@ def prepare(tree, cache, pins, scratch):
 PACK = sorted({MODULE, *DRIVERS} | {dest for mappings in files().values() for dest in mappings.values()})
 
 
-def select(retail, tree, panel, hardware):
+def install_drivers(tree, panel, hardware):
     for name, key in DRIVERS.items():
         path = panel.with_name(Path(name).name)
         require(path.is_file(), 'missing '+path.name+' next to the panel driver, run build_linux739.py')
         data = path.read_bytes()
         require(sha(data) == hardware[key]['sha256'], 'rebuild '+key+' with build_linux739.py')
         tree.file(name, data, 0o600)
+
+
+def select(retail, tree, panel, hardware):
+    install_drivers(tree, panel, hardware)
     for name, pin in PINS.items():
         retail.include(pin['source'], name+'.original' if name == PROVIDER else name,
                        executable=not name.startswith(('etc/', 'usr/share/')))
@@ -114,17 +118,19 @@ def install(tree):
 
 
 def verify(tree, meta, late):
-    for name, pin in PINS.items():
-        key = name+'.original' if name == PROVIDER else name
-        data = late[key] if key in late else tree.resolve(key)
-        require(meta['sources'].get(key) == dict(source=pin['source'], sha256=pin['sha256']) and
-                len(data) == pin['size'] and sha(data) == pin['sha256'], 'changed sensor service '+name)
-    require(tree.resolve(PROVIDER) == provider(tree.resolve(PROVIDER+'.original')),
-            'wrong sensor context provider')
-    for directory in ('etc/sensorfw/', 'usr/lib/sensord/', 'usr/lib/qt4/plugins/sensors/'):
-        names = {p for p, row in tree.rows.items() if p.startswith(directory) and not stat.S_ISDIR(row.mode)}
-        require(names | {p for p in late if p.startswith(directory)} ==
-                {p for p in PINS if p.startswith(directory)}, 'unexpected sensor inputs under '+directory)
+    import overlay_boot
+    if not overlay_boot.compact(meta):
+        for name, pin in PINS.items():
+            key = name+'.original' if name == PROVIDER else name
+            data = late[key] if key in late else tree.resolve(key)
+            require(meta['sources'].get(key) == dict(source=pin['source'], sha256=pin['sha256']) and
+                    len(data) == pin['size'] and sha(data) == pin['sha256'], 'changed sensor service '+name)
+        require(tree.resolve(PROVIDER) == provider(tree.resolve(PROVIDER+'.original')),
+                'wrong sensor context provider')
+        for directory in ('etc/sensorfw/', 'usr/lib/sensord/', 'usr/lib/qt4/plugins/sensors/'):
+            names = {p for p, row in tree.rows.items() if p.startswith(directory) and not stat.S_ISDIR(row.mode)}
+            require(names | {p for p in late if p.startswith(directory)} ==
+                    {p for p in PINS if p.startswith(directory)}, 'unexpected sensor inputs under '+directory)
     transport = tree.resolve('bin/hardware')
     reader = tree.resolve('bin/ssc-reader')
     client = tree.resolve('bin/sensor-check')

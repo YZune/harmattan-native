@@ -21,8 +21,9 @@ PARENT = 'HARMATTAN_SPACE_LEASE'
 # excluding the separate digest cache. These are estimates, not allocations.
 TOOLS = 4 if sys.platform == 'darwin' else 5
 KERNEL = 4
-DESKTOP = 6
-REPEAT = 1
+# Include the sealed PR1.3 layer. The one-time ext4 trim has its own reservation.
+DESKTOP = 7
+REPEAT = 2
 RESERVE = 8
 
 
@@ -313,3 +314,4 @@ def report(out, cache=None):
     print('Additional space per step, in GiB (estimates, excluding original downloads):')
     print(f'  tools {TOOLS}, prepare 1, kernel {KERNEL}, desktop {DESKTOP}')
     print(f'  repeat desktop with --reuse-from {REPEAT}, extra cold cache up to 3')
+    print('  first PR1.3 trim only: up to 9.25 additional temporary GiB')

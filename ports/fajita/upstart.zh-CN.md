@@ -4,9 +4,9 @@
 
 ## 配对 6T 的默认 RAM 桌面
 
-普通 Linux 7.3.9 RAM 桌面统一在私有[配对配置](README.zh-CN.md#真机边界)中使用 `upstart="networks"`。构建时自动选入原版任务，无需指定 `--pr13-upstart`。镜像摘要和无线授权仍逐份绑定。`sh start` 只规划离线流程，换用其他硬件包或旧配对文件不能开启联网。
+普通 Linux 7.3.9 RAM 桌面统一在私有[配对配置](README.zh-CN.md#真机边界)中使用 `upstart="networks"`。构建时自动选入原版任务，无需指定 `--pr13-upstart`。逐份锁定镜像、硬件包和[零售下层](pr13-layer.zh-CN.md)的摘要，下层字段为 `pr13_sha256`。`sh start` 只规划离线流程，换用其他硬件包或旧配对文件不能开启联网。
 
-普通 RAM 桌面和常驻版使用同一套 `networks`、`configured` 启动任务。两种部署均可加 `--offline`。外层 PID 1 选择资源来源，负责存储、超时和退出。常驻版确认关机或重启后，外层 PID 1 只接受其直接子进程正常退出时的专用退出码，先同步存储，再执行相应操作。启用 MyDocs 持久化时，板级进程还要核对原版服务挂载空间中的目录与已授权目录一致。
+普通 RAM 桌面和常驻版均选择 `networks` 和 `configured`。RAM 版读取合并后的 PR1.3 `/etc/init`，常驻版沿用原有任务树。两种部署均可加 `--offline`。外层 PID 1 选择资源来源，负责存储、超时和退出。常驻版确认关机或重启后，外层 PID 1 只接受其直接子进程正常退出时的专用退出码，先同步存储，再执行相应操作。启用 MyDocs 持久化时，板级进程还要核对原版服务挂载空间中的目录与已授权目录一致。
 
 原版 Upstart 在独立的 PID 命名空间中管理两条 D-Bus、DSME、MCE、OHM、sensord、PulseAudio、CSD、SSC、Tonegend、Xorg、合成器、输入法和 Home。原版 FIFO 读取器传递 `VIDEO_END`，启动 Cell UI 和设备锁。`DEVICE_LOCK_DONE` 触发未经修改的 `xsession/group-networks.conf`，由它启动 ICD2 并发出 `NETWORKS_STARTED`。任务失败时不会手动补起另一份 ICD2。板级管理进程负责设备、文件描述符交接、会话期限和返回 fastboot。
 
@@ -19,7 +19,7 @@
 
 离线桌面在 RAM 中创建 MCE 所需的可写状态目录，并使用 `pr13_setup=configured`。只开启无线总开关，避免进入飞行模式确认。实体基带未启动时，原版 Cell UI 可能等待十秒。只有在 `VIDEO_END` 后实际出现 `start-celluid` 标记，才给 Home 增加这段等待。首启延时、会话时限和图形验收各自独立。应用启动器等待 `BASE_BOOT_DONE`。
 
-[日常 RAM 版](hardware.zh-CN.md#日常-ram-联网)与[常驻版](hardware.zh-CN.md#常驻版联网)共用只开总开关的 MCE 默认配置（1）和[请求校验逻辑](wcn739/requests.rs)。配对的 `--wcn-daily-once` 配置在原版插件加载前，通过易失的 `/var/lib/mce/radio_states.online` 和 `radio_states.offline` 两个文件预选总开关、蜂窝、WLAN 和蓝牙（15）。硬件仍需在首次音量握手后单独获准启动。已安装系统逐项等待本地请求，USB ROM 演练无法发放许可。
+[日常 RAM 版](hardware.zh-CN.md#日常-ram-联网)与[常驻版](hardware.zh-CN.md#常驻版联网)共用只开总开关的 MCE 默认配置（1）和[请求校验逻辑](wcn739/requests.rs)。配对的日常 OverlayFS 镜像用 `--boot` 启动，在原版插件加载前，通过易失的 `/var/lib/mce/radio_states.online` 和 `radio_states.offline` 两个文件预选总开关、蜂窝、WLAN 和蓝牙（15）。硬件仍需在首次音量握手后单独获准启动。已安装系统逐项等待本地请求，USB ROM 演练无法发放许可。
 
 共用驱动包括 rfkill 和 pwrseq。收到蓝牙请求后，板级进程加载其余六个模块，只向使用独立 sysfs 的 Upstart 通知 hci0 已出现。蓝牙启动前任务等内核管理接口列出控制器 0 后再配置。原版网络组依次启动 BlueZ 和 ICD2，保留停止条件和重启次数限制。在原版 `group-desktop` 启动 WLAN 的位置，Upstart 记录对 `xsession/wlancond` 的启动请求。WCN3990 驱动就绪事件取代 N9 的 WL1271 校准。PID 1 只在完成驱动握手且已有 WLAN 请求时发送一次该事件。两个事件到齐后启动任务，先后顺序不限，沿用原版停止和重启规则。系统总线通过原版 `/usr/bin/eapd` 脚本按需激活 `com.nokia.eap`。只有原版 FIFO 读取器消费启动事件。
 

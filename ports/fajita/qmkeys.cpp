@@ -17,7 +17,7 @@ struct Retry { unsigned ticks; };
 extern "C" int key_interval();
 extern "C" int key_tick(Retry *, int, int, unsigned, unsigned, bool *);
 
-#ifdef PR13_POLICY_RECOVERY
+#ifdef PR13_KEY_OBSERVER
 // Count only a notification on the original object, never its arguments.
 // This build has an isolated FIFO and receives synthetic volume keys only.
 class Delivery : public QTimer {
@@ -44,14 +44,14 @@ class Subscription : public QTimer {
     QIODevice::OpenMode mode;
     QString path;
     Retry retry;
-#ifdef PR13_POLICY_RECOVERY
+#ifdef PR13_KEY_OBSERVER
     Delivery *delivery;
 #endif
 public:
     Subscription(QObject *socket, const QString &name, QIODevice::OpenMode flags, LocalConnect dial)
         : QTimer(socket), original(dial), mode(flags), path(name) {
         retry.ticks = 0;
-#ifdef PR13_POLICY_RECOVERY
+#ifdef PR13_KEY_OBSERVER
         delivery = new Delivery(socket);
 #endif
         // QObject owns the timers. Deleting the client cancels queued work.
@@ -74,7 +74,7 @@ public:
             original(socket, path, mode);
         if (!delay) {
             setInterval(key_interval());
-#ifdef PR13_POLICY_RECOVERY
+#ifdef PR13_KEY_OBSERVER
             delivery->peer = peer.pid;
             delivery->report("connected");
 #endif

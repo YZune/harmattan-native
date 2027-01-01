@@ -50,11 +50,11 @@ python3.12 -B "$P/verify.py" "$D/motion" --rootfs "$D/retail/retail-rootfs.ext4"
 
 ## 配对回放
 
-按[隔离界面测试](retail-ui.zh-CN.md#隔离界面测试)启用中文，准备已独立核对设备、镜像和硬件包的新私有配置 `MOTION_PROFILE`。将 `wifi_calibration_readonly` 设为 false，`ui_check` 设为 true，`upstart` 设为 `"networks"`。脚本等待 `INIT_DONE` 后再执行。在已配对的专用 6T 上进入 fastboot，保持 USB 连接，不操作屏幕。真实触点会中止回放。
+按[隔离界面测试](retail-ui.zh-CN.md#隔离界面测试)启用中文，准备已独立核对设备、镜像和硬件包的新私有配置 `MOTION_PROFILE`。将 `wifi_calibration_readonly` 设为 false，`ui_check` 设为 true，`upstart` 设为 `"networks"`，`pr13_sha256` 设为已核验的[零售下层](pr13-layer.zh-CN.md)摘要。脚本等待 `INIT_DONE` 后再执行。在已配对的专用 6T 上进入 fastboot，保持 USB 连接，不操作屏幕。真实触点会中止回放。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/motion" --profile "$MOTION_PROFILE" \
-    --fastboot "$FASTBOOT" --panel-status "$D/motion-status" --check-phone
+    --fastboot "$FASTBOOT" --panel-status "$D/motion/status" --check-phone
 ```
 
 单次启动时把 `--check-phone` 换为 `--boot --ui-check-once`。配对工具会在传输前记录一次性请求。遇到意外设备状态或报告中断，立即停止并保留现场，不重试该镜像。正常返回后核验整轮采集。
@@ -63,7 +63,7 @@ python3.12 -B "$P/paired_boot.py" "$D/motion" --profile "$MOTION_PROFILE" \
 
 ```sh
 python3.12 -B "$P/verify.py" "$D/motion" --rootfs "$D/retail/retail-rootfs.ext4" \
-    --check-shader --capture "$D/motion-status" --require-hardware \
+    --check-shader --capture "$D/motion/status" --require-hardware \
     --motion-out "$D/motion-review"
 ```
 
@@ -294,7 +294,23 @@ Maliit 使用 PR1.3 的 `libmeego-keyboard.so` 中原有的 `MPlainWindow::drawB
 
 ### Home 和快速启动
 
-PR1.3 Home 读取 `launcherbuttons.data` 和四个原始快捷链接。[输入检查](launcher.py)锁定启动器数据和原版入口。更新整页基准前，在新位置比对保留的九个图标和文字，每块 114 × 144 区域都完全一致。恢复的四个图标也与原版 Blanco 80 × 80 PNG 叠在黑底上的结果完全一致。日历图标左上角按统一 launcher_grid.py 网格位于 (257, 208)，仍用原来 31 个日期的基准。[常驻电源回放](power_replay.py)在第六行第三列核验新增的 114 × 144 图标及文字（滚动前中心坐标 (297, 840)，上滑 64 像素后可见），只屏蔽该单元格与临时滚动条，并以精确的十行 alpha 值校验滚动后状态栏对 Home 内容的固定遮罩。
+完整的 OverlayFS 桌面按原版顺序保留音乐商店、乐享商店、Facebook 和 Twitter。两次独立的 6T 实拍中，这些图标的可见像素与原版 80 × 80 Blanco 图标叠在黑底上的结果完全一致。日历单独核验，前三行其余内容也和之前的桌面一致。[回放](launcher_grid.py)按第五行定位设置，按第六行定位计算器。打开指南或在 Motion 中核验完整的计算器按钮时，先滚动原版 Home 到底部，定位真实图标后再操作。Home 仍逐像素核验状态栏下所有行，单独处理日期和临时滚动条。
+
+完整系统中，`sysuid` 加载 `libamjpegplugin.so` 解码 `Blue lights.jpg`，锁屏像素与早期只带 `libqjpeg.so` 的布局有差异。两次独立实拍的 540 行基准区域完全一致。[回放验证](retail_ui.py)同时核对窗口所属进程、两种解码器的映射状态和该区域的每个像素。这些未完成的回放只能确立上述图像基准。
+
+OverlayFS 通过 `conf.d/51-local.conf` 加载原版 `/etc/fonts/local.conf`，对 Nokia 字体应用 `hintslight`。旧布局的 fontconfig 选用了相同字体，未包含这组规则。使用原版字体和轻度微调独立运行 FreeType，复现了计算器的 120 px 数字和 72 px 按键、时钟的 18 px GMT 标记以及键盘的 32 px 字母。这些区域中的差异仅涉及文字。
+
+两次 Desktop 实拍中，通讯录和指南的文字变化一致。独立渲染核对了 58 px 的 Nokia N9 字样、26 px 的联系人首字母与斜线、32 px 的头像首字母。键盘仍分别精确核对两个完整的 317 行区域。两次 Apps 实拍的计算器预览和五首曲目列表也分别一致，预览只有数字 5 发生变化。
+
+原版音乐播放器检测到 `/usr/bin/morpheus`，第五行显示乐随享入口。将 32 × 32 的 Blanco 原版图标与菜单背景混合后，1,024 个像素全部匹配。两次 Apps 实拍在原有音乐菜单校验矩形内完全一致。此项仅验证恢复的菜单入口。播放仍须通过原有的控制按钮、进度和音频检查。
+
+6T 上两次独立采集的 Apps 和 Interaction 中，计算器零值、时钟标题、英文键盘、便签输入文字和保存后的文字对应区域逐字节相同。两次返回计算器后，结果全屏均与首次显示一致。拼音键盘在输入前与上屏后完全匹配。[应用回放](apps_replay.py)按镜像格式为每个区域选择唯一的 SHA-256，Interaction 和 Motion 也沿用此规则。OverlayFS 回退到旧字形会验证失败。上述比对仅确立文字区域的基准。
+
+Home 黑色状态栏使用 20 px 的 Nokia Pure Text Regular。用轻度微调的 FreeType 独立渲染，核对了十个数字和冒号。每个字符的完整图像均在多帧 6T 实拍中重复出现。[状态栏时钟检查](retail_pixels.py)为 Desktop、Apps 和 Motion 选择与镜像对应的字形表，仍核对全部 36 行和相邻数字，保留原有 3 秒跨分钟窗口。
+
+离线 Apps 回放在未接入可选传感器的情况下打开相机。五次 6T 实拍的 480 × 854 整帧逐像素一致，包括本地化的 GPS 提示、两个按钮和相机错误横幅。完整系统恢复了原版多文件写入插件和 AAC 编码器。[相机检查](apps_replay.py)要求这两个插件和相机组件与相机应用位于同一 PR1.3 预启动进程内，同时确认客体没有 `/dev/media0`。用原版 Blanco 通知背景逐层叠画，OverlayFS 画面在六层时与四角像素完全吻合，早期布局在三层时吻合。对比可见原版警告重复叠加，额外叠加的具体触发原因仍未确定。实际硬件拍摄由[独立相机诊断](desktop.zh-CN.md)检查。
+
+在早期按文件选取及常驻布局中，PR1.3 Home 读取 `launcherbuttons.data` 和四个原始快捷链接。[输入检查](launcher.py)锁定启动器数据和原版入口。更新整页基准前，在新位置比对保留的九个图标和文字，每块 114 × 144 区域都完全一致。恢复的四个图标也与原版 Blanco 80 × 80 PNG 叠在黑底上的结果完全一致。日历图标左上角按统一 launcher_grid.py 网格位于 (257, 208)，仍用原来 31 个日期的基准。[常驻电源回放](power_replay.py)在第六行第三列核验新增的 114 × 144 图标及文字（滚动前中心坐标 (297, 840)，上滑 64 像素后可见），只屏蔽该单元格与临时滚动条，并以精确的十行 alpha 值校验滚动后状态栏对 Home 内容的固定遮罩。
 
 Nokia Swipe 上移并压暗时钟。[应用回放](apps_replay.py)检查 346 行闹钟画面、完整的 160 行原版快捷栏，并把每个快捷图标与 Home 对比。半透明边缘各通道最多相差一级。打开「网络」显示原版 grob 书签。相机基准涵盖位置提示和原版应用在 6T 上显示的硬件错误。首次欢迎页和多媒体资料授权提示沿用 PR1.3 初始设置。亮度和超时的新基准分别来自原版 GConf 的第 3 档和 30 秒默认值。
 
@@ -343,7 +359,15 @@ Nokia Swipe 上移并压暗时钟。[应用回放](apps_replay.py)检查 346 行
 
 整视口重绘也修复了相册标题下方的一段照片。局部重绘时，第 80 至 89 行有 1,745 个像素与未显示控件时的同一张照片不同。两次独立整视口重绘的第 80 至 772 行均与此前无遮挡照片逐像素一致。底部整条工具栏的各通道最大差异为一个色阶，选中星标时变化的 182 个像素位置相同。两个状态现均核对整条工具栏和照片的所有无遮挡行。
 
+在完整的 PR1.3 根文件系统上，[Desktop 回放](desktop_replay.py)核对图库窗口属主与加载 `libgallerycore.so`、`libamjpegplugin.so` 的预启动进程一致，同时要求未加载备用 Qt JPEG 插件。独立解码原盘照片后，确认依次显示 Feathers 和 Brown-Feathers。黑边内每张 479 × 853 图像与独立解码结果的单通道最大差异为 3 级。这项比较仅用于确认照片身份。两次 6T 实拍在全部六个图库基准矩形内逐字节一致。验证器仍拒绝照片顺序变化，两种工具栏状态均核对全部 693 行无遮挡照片。点亮星标仍恰好改变 182 个像素。
+
+两次 6T 电话界面实拍的全部 818 行完全一致。与旧拨号盘的差异仅涉及数字、符号和字母。独立渲染确认 12 个按键的大字均对应轻度微调的 60 px Nokia Pure Text Bold。精确图像校验与电话进程、CPU 亲和性、滑动检查分别执行。
+
 音乐播放器使用 40 × 40 的 Blanco 播放和暂停图标。独立绘制跟踪测得，画面稳定后原版按 90 度平滑旋转，把图标绘制在 (220, 634.5)。局部重绘时播放三角形落在第 635 行，暂停图标已经使用 634.5，两种采样使播放图标的 887 个颜色通道产生差异，最大相差 93 级。[参考计算](retail_pixels.py)直接使用原版 PNG，先预乘再插值，校验旧的整数位置裁剪和两个半像素位置裁剪。两次启动采集的 84 × 62 区域都与后者逐字节一致。交付驱动不含跟踪逻辑。
+
+完整 PR1.3 字体配置也会影响音乐播放器。一次 6T Apps 回放从开始播放到第二次暂停的五帧分别显示 0:01、0:05、0:06、0:08、0:09，总时长均为 0:18。每帧的 84 × 62 完整按钮区域和 480 × 52 滑轨区域都与早期回放逐字节一致。标题区和 480 × 90 进度条区域的差异都限于文字。按原版轻度微调规则，使用 22 像素 Nokia Pure Text Bold 独立绘制曲名、Light 绘制其他文字，64 个字形的位置均吻合。各字形红色通道的平均误差都小于 4.23 级。
+
+[Apps](apps_replay.py) 按布局选择整块区域的精确哈希。OverlayFS 的首帧要求原始 X 窗口和合成画面的完整进度条区域同时匹配 0:01 或同时匹配 0:02。第二次 6T 回放的 480 × 52 滑轨区域与 50 像素的两条原始边缘均与早期 0:02 画面完全吻合。对照 0:01 的时间读数，只有末位数字变化。用 Light 独立绘制数字 2，红色通道平均误差为 0.56 级。0:06 的混色滑轨单独核验完整区域。两处仍校验原版 Blanco 滑轨的上下边缘。完整原盘布局的 0:03 首帧与 0:04 混色滑轨尚未核实，都会报错。停在 0:00 的滑轨也会报错。回放仍核验进度推进、暂停、恢复和静音播放流。
 
 ### 此前测量记录
 

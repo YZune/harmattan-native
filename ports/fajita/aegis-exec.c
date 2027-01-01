@@ -16,6 +16,7 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include "session_graphics.h"
 
 extern int aegis_parse(int argc, char **argv, uint32_t *uid, uint32_t *gid,
                        const char **shell_argv0, int *cmd_index, int *relay);
@@ -172,7 +173,9 @@ int main(int argc, char **argv) {
     }
     if (!getenv("PATH"))
         setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
-    if (relay && aegis_relay())
+    /* Only the exact user xsession/dbus command gets this flag. The
+     * separate system-service receiver has already forked by this point. */
+    if (relay && (aegis_relay() || session_graphics(1)))
         return 126;
     if (shell_argv0) {
         if (cmd_index + 1 < argc) {

@@ -413,11 +413,18 @@ fn player_snapshot(log: &[u8], capped: bool) -> PlayerSnapshot {
 }
 
 #[cfg(pr13_overlay)]
-fn xorg_error(data: &[u8]) -> &'static core::ffi::CStr {
+fn graphics_error(data: &[u8]) -> &'static core::ffi::CStr {
     for (message, reason) in [
         ("Cannot open log file", c"log-open"),
         ("error while loading shared libraries", c"loader"),
         ("undefined symbol:", c"symbol"),
+        ("symbol lookup error:", c"symbol"),
+        ("DISPLAY environment variable not set", c"display"),
+        ("Failed to load the launcher library", c"launcher"),
+        ("Daemon: dlopening booster failed", c"booster"),
+        ("Daemon: can't find booster plugins", c"booster"),
+        ("Daemon: Invalid booster plugin", c"booster"),
+        ("SocketManager: Failed to", c"socket"),
         ("Server is already active for display", c"display-busy"),
         ("Cannot establish any listening sockets", c"socket"),
         ("Failed to load module", c"module"),
@@ -436,47 +443,239 @@ fn xorg_error(data: &[u8]) -> &'static core::ffi::CStr {
 }
 
 #[cfg(pr13_overlay)]
-fn xorg_exit(data: &[u8], pid: i32) -> (i32, i32) {
-    // Only complete xomap main-process records from the guest PID view.
-    for raw in data.split_inclusive(|&c| c == b'\n').rev() {
-        let Ok(line) = core::str::from_utf8(raw) else {
-            continue;
-        };
-        let Some((id, result)) = line
-            .strip_prefix("init: ")
-            .unwrap_or(line)
-            .strip_prefix("xomap main process (")
-            .and_then(|s| s.split_once(") "))
-        else {
-            continue;
-        };
-        if pid <= 1 || id.parse::<i32>() != Ok(pid) || !result.ends_with('\n') {
-            continue;
-        }
-        let result = result.trim_end();
-        if let Some(status) = result
-            .strip_prefix("terminated with status ")
-            .and_then(|s| s.parse::<u8>().ok())
+fn job_signal(name: &str) -> Option<i32> {
+    match name {
+        "HUP" => Some(1),
+        "ILL" => Some(4),
+        "ABRT" => Some(6),
+        "BUS" => Some(7),
+        "KILL" => Some(9),
+        "USR1" => Some(10),
+        "SEGV" => Some(11),
+        "USR2" => Some(12),
+        "PIPE" => Some(13),
+        "ALRM" => Some(14),
+        "TERM" => Some(15),
+        _ => name.parse().ok().filter(|s| (1..=64).contains(s)),
+    }
+}
+
+#[cfg(all(daily, pr13_overlay))]
+fn csd_exit(record: &[u8]) -> Option<(i32, i32)> {
+    if record == b"ok   \n" {
+        return Some((0, 0));
+    }
+    let data = record.strip_prefix(b"failed main ")?.strip_suffix(b"\n")?;
+    let (status, signal) = core::str::from_utf8(data).ok()?.split_once(' ')?;
+    match (status, signal) {
+        ("", name) => Some((-1, job_signal(name)?)),
+        (code, "") => Some((code.parse::<u8>().ok()?.into(), 0)),
+        _ => None,
+    }
+}
+
+#[cfg(pr13_overlay)]
+fn event_text(raw: &[u8]) -> Option<(Option<i64>, &str)> {
+    let line = core::str::from_utf8(raw.strip_suffix(b"\n")?).ok()?;
+    // The retail file logger uses CLOCK_MONOTONIC and "%lu.%.3lu %s".
+    // The second field is nanoseconds padded to at least three digits.
+    let (stamp, line) = if line.as_bytes().first()?.is_ascii_digit() {
+        let (stamp, body) = line.split_once(' ')?;
+        let (sec, ns) = stamp.split_once('.')?;
+        if !(3..=9).contains(&ns.len())
+            || !sec.bytes().chain(ns.bytes()).all(|b| b.is_ascii_digit())
         {
-            return (i32::from(status), 0);
+            return None;
         }
-        if let Some(signal) = result.strip_prefix("killed by ") {
-            let number = match signal {
-                "SEGV signal" => 11,
-                "ABRT signal" => 6,
-                "BUS signal" => 7,
-                "KILL signal" => 9,
-                "TERM signal" => 15,
-                _ => signal
-                    .strip_prefix("signal ")
-                    .and_then(|s| s.parse().ok())
-                    .filter(|&s| (1..=64).contains(&s))
-                    .unwrap_or(0),
-            };
-            return (-1, number);
+        let ms = i64::from(sec.parse::<u32>().ok()?) * 1000 + ns.parse::<i64>().ok()? / 1_000_000;
+        (Some(ms), body)
+    } else {
+        (None, line)
+    };
+    // Retail logger_kmsg prefixes the init line with one priority character.
+    let line = match line.as_bytes() {
+        [b'<', b'2'..=b'7', b'>', ..] => line[3..].strip_prefix("init: ")?,
+        _ => line.strip_prefix("init: ").unwrap_or(line),
+    };
+    Some((stamp, line))
+}
+
+#[cfg(pr13_overlay)]
+fn job_exit(line: &str) -> Option<(&str, i32, i32, i32)> {
+    let (job, rest) = line.split_once(" process (")?;
+    let (number, result) = rest.split_once(") ")?;
+    let pid = number.parse::<i32>().ok().filter(|&n| n > 1)?;
+    if result == "exited normally" {
+        return Some((job, pid, 0, 0));
+    }
+    if let Some(status) = result.strip_prefix("terminated with status ") {
+        return Some((job, pid, status.parse::<u8>().ok()?.into(), 0));
+    }
+    let signal = result.strip_prefix("killed by ")?;
+    let name = signal
+        .strip_suffix(" signal")
+        .or_else(|| signal.strip_prefix("signal "))?;
+    Some((job, pid, -1, job_signal(name)?))
+}
+
+#[cfg(pr13_overlay)]
+fn main_exit(data: &[u8], expected: &str, pid: i32) -> (i32, i32) {
+    data.split_inclusive(|&c| c == b'\n')
+        .rev()
+        .filter_map(|line| job_exit(event_text(line)?.1))
+        .find_map(|(job, id, status, signal)| {
+            (job == expected && id == pid).then_some((status, signal))
+        })
+        .unwrap_or((-1, 0))
+}
+
+#[cfg(pr13_overlay)]
+fn service_name(name: &str) -> Option<&'static core::ffi::CStr> {
+    // Return only compile-time labels, never log text, process IDs or arguments.
+    let jobs = [
+        c"csd",
+        c"sscd",
+        c"sensord",
+        c"pulseaudio",
+        c"gconfd",
+        c"dbus",
+        c"mce",
+        c"ohmd",
+        c"rich-core-dumps",
+        c"pvrsrv-watch",
+        c"aegis",
+        c"aegis-session",
+        c"timeconfig",
+        c"sysconfig-middle",
+        c"sysconfig-late",
+        c"group-console",
+        c"group-dbus",
+        c"group-hal",
+        c"group-mce",
+        c"group-system",
+        c"group-x",
+        c"xomap",
+        c"xsession",
+        c"xsession/dbus",
+        c"xsession/timed",
+        c"xsession/immvibed",
+        c"xsession/mfeedbackd",
+        c"xsession/ngfd",
+        c"xsession/mthemedaemon",
+        c"xsession/applauncherd",
+        c"xsession/qmkeyd",
+        c"xsession/calendar-icon-update",
+        c"xsession/tracker-stop",
+        c"xsession/applifed",
+        c"xsession/icd2",
+        c"xsession/nped",
+        c"xsession/sysuid",
+        c"xsession/bluetoothd",
+        c"xsession/wlancond",
+    ];
+    jobs.into_iter().find(|s| s.to_bytes() == name.as_bytes())
+}
+
+#[cfg(pr13_overlay)]
+type ServiceExit = (&'static core::ffi::CStr, &'static core::ffi::CStr, i32, i32);
+
+#[cfg(pr13_overlay)]
+fn service_exit(raw: &[u8], stage: &core::ffi::CStr) -> Option<ServiceExit> {
+    let (_, line) = event_text(raw)?;
+    if let Some(name) = line
+        .strip_suffix(" respawning too fast, stopped")
+        .or_else(|| line.strip_suffix(" respawning too fast and is marked unrecoverable"))
+    {
+        return Some((service_name(name)?, c"respawn", -1, 0));
+    }
+    if let Some(rest) = line.strip_prefix("Failed to spawn ") {
+        let (job, _) = rest.split_once(" process: ")?;
+        let (name, phase) = job.split_once(' ')?;
+        let phase = match phase {
+            "main" => c"spawn-main",
+            "pre-start" => c"spawn-pre-start",
+            "post-start" => c"spawn-post-start",
+            "pre-stop" => c"spawn-pre-stop",
+            "post-stop" => c"spawn-post-stop",
+            _ => return None,
+        };
+        return Some((service_name(name)?, phase, -1, 0));
+    }
+    let (job, _, status, signal) = job_exit(line)?;
+    let (name, phase) = job.split_once(' ')?;
+    let name = service_name(name)?;
+    let live = stage == c"session" || stage == c"final";
+    let phase = match phase {
+        "main" if live || signal != 15 => c"main",
+        "pre-start" if live => c"pre-start",
+        "post-start" if live => c"post-start",
+        "pre-stop" => c"pre-stop",
+        "post-stop" => c"post-stop",
+        _ => return None,
+    };
+    // A clean exit still loses a required owner before the stop request.
+    let required = (live && name == c"csd")
+        || (stage == c"final"
+            && (name == c"xsession/applauncherd" || name == c"xsession/applifed"));
+    (status != 0 || (required && phase == c"main")).then_some((name, phase, status, signal))
+}
+
+#[cfg(pr13_overlay)]
+fn shutdown_window(log: &[u8], start: i64) -> (&[u8], bool, i32) {
+    let mut offset = log.len();
+    let mut remaining = offset;
+    let mut marker = false;
+    let mut matched = 0;
+    for row in log.split_inclusive(|&c| c == b'\n').rev() {
+        remaining -= row.len();
+        let Some((Some(stamp), line)) = event_text(row) else {
+            continue;
+        };
+        if stamp < start {
+            break;
+        }
+        offset = remaining;
+        marker |= line == "Handling core_shutdown event";
+        if let Some((job, ..)) = job_exit(line)
+            && let Some((name, _)) = job.split_once(' ')
+            && service_name(name).is_some()
+        {
+            matched += 1;
         }
     }
-    (-1, 0)
+    (&log[offset..], marker, matched)
+}
+
+#[cfg(pr13_overlay)]
+fn complete_tail(log: &[u8], capacity: usize) -> &[u8] {
+    // A full read may have started inside a line. Reserve one lookbehind
+    // byte so a complete first priority tag in the retained tail survives.
+    if log.len() == capacity {
+        return log.splitn(2, |&ch| ch == b'\n').nth(1).unwrap_or_default();
+    }
+    log
+}
+
+#[cfg(pr13_overlay)]
+fn service_tail<'a>(
+    log: &'a [u8],
+    stage: &'a core::ffi::CStr,
+) -> impl Iterator<Item = ServiceExit> + 'a {
+    let events = log
+        .split_inclusive(|&c| c == b'\n')
+        .rev()
+        .filter_map(move |line| service_exit(line, stage));
+    // Keep a failing stop script or failed spawn visible even after many
+    // daemon exits. Each observation appears once, newest first per group.
+    let urgent = move |e: &ServiceExit| {
+        stage == c"shutdown"
+            && (e.1 == c"post-stop" || e.1 == c"respawn" || e.1.to_bytes().starts_with(b"spawn-"))
+    };
+    events
+        .clone()
+        .filter(urgent)
+        .chain(events.filter(move |e| !urgent(e)))
+        .take(6)
 }
 
 // These Linux arm64 signal numbers belong to the three locked jobs.
@@ -506,6 +705,41 @@ fn bus_slot(command: &[u8]) -> i32 {
         | (true, b"dbus-daemon\0--session\0--nofork\0--print-address=5\0--print-pid=6\0") => 2,
         _ => -1,
     }
+}
+
+// launcher-compat's memnotify adapter publishes /proc/meminfo samples
+// through these private files. Never mount or change a board cgroup.
+#[cfg(pr13_overlay)]
+fn standby_nodes(mut create: impl FnMut(&core::ffi::CStr, i32) -> bool) -> bool {
+    let directory = 0;
+    let file = 1;
+    let fifo = 2;
+    [
+        (c"/syspart", directory),
+        (c"/syspart/system", directory),
+        (c"/syspart/system/applications", directory),
+        (c"/syspart/system/applications/standby", directory),
+        (c"/syspart/memory.memsw.limit_in_bytes", file),
+        (c"/syspart/memory.memsw.usage_in_bytes", file),
+        (c"/syspart/registered", file),
+        (c"/syspart/cgroup.event_control", fifo),
+        (
+            c"/syspart/system/applications/standby/memory.limit_in_bytes",
+            file,
+        ),
+        (
+            c"/syspart/system/applications/standby/memory.memsw.usage_in_bytes",
+            file,
+        ),
+        (c"/syspart/system/applications/standby/registered", file),
+        (
+            c"/syspart/system/applications/standby/cgroup.event_control",
+            fifo,
+        ),
+        (c"/var/run/applifed.lock", file),
+    ]
+    .into_iter()
+    .all(|(path, kind)| create(path, kind))
 }
 
 #[cfg(pr13_overlay)]
@@ -1593,6 +1827,10 @@ mod native {
         #[cfg(pr13_overlay)]
         fn up_job_tail(path: *const c_char, uid: u32, data: *mut u8, size: usize) -> usize;
         #[cfg(pr13_overlay)]
+        static up_file_log: i32;
+        #[cfg(pr13_overlay)]
+        fn up_shutdown_events(marker: i32, matched: i32);
+        #[cfg(pr13_overlay)]
         fn up_mpi_session_clock() -> i64;
         #[cfg(pr13_overlay)]
         fn up_mpi_cell_wait(
@@ -1603,7 +1841,21 @@ mod native {
             entered: i64,
         );
         #[cfg(pr13_overlay)]
-        fn up_xorg_report(errors: *const c_char, log: *const c_char, status: i32, signal: i32);
+        fn up_graphics_report(
+            job: *const c_char,
+            errors: *const c_char,
+            log: *const c_char,
+            status: i32,
+            signal: i32,
+        );
+        #[cfg(pr13_overlay)]
+        fn up_job_report(
+            stage: *const c_char,
+            job: *const c_char,
+            phase: *const c_char,
+            status: i32,
+            signal: i32,
+        );
         fn up_retire_renderer() -> i32;
         fn up_exited(slot: i32, timeout: i32) -> i32;
         fn up_interrupt(slot: i32, pid: i32) -> i32;
@@ -1676,6 +1928,12 @@ mod native {
     unsafe extern "C" fn up_graphics_init(exe: *const c_char) -> i32 {
         // SAFETY: jobs_attach passes a terminated, untruncated readlink result.
         graphics_init(unsafe { CStr::from_ptr(exe) }.to_bytes()) as i32
+    }
+
+    #[cfg(pr13_overlay)]
+    #[unsafe(no_mangle)]
+    extern "C" fn up_standby_nodes(create: extern "C" fn(*const c_char, i32) -> i32) -> i32 {
+        standby_nodes(|path, kind| create(path.as_ptr(), kind) == 1) as i32
     }
 
     #[cfg(pr13_overlay)]
@@ -1920,6 +2178,42 @@ mod native {
     use core::sync::atomic::{AtomicI32, Ordering::Relaxed};
     static MIX: AtomicI32 = AtomicI32::new(0);
 
+    #[cfg(all(daily, pr13_overlay))]
+    fn observe_csd(label: &CStr, pid: i32) {
+        static DEVICE_CSD: AtomicI32 = AtomicI32::new(0);
+        if label == c"devices" {
+            DEVICE_CSD.store(pid, Relaxed);
+            return;
+        }
+        // A respawn can satisfy the live process count before session sampling.
+        // Look up only the original guest PID before later exits obscure it.
+        let first = DEVICE_CSD.load(Relaxed);
+        if first <= 1 || first == pid || (pid <= 1 && label != c"stalled") {
+            return;
+        }
+        DEVICE_CSD.store(0, Relaxed);
+        let result = csd_exit(tail(c"/run/csd-exit", 0, &mut [0; 64]));
+        let (status, signal) = if let Some(exit) = result {
+            exit
+        } else if pid > 1 {
+            let mut buf = [0; 32768];
+            let log = event_tail(&mut buf);
+            main_exit(log, "csd main", first)
+        } else {
+            return;
+        };
+        // SAFETY: only fixed labels and the original owner's exit codes reach the report.
+        unsafe {
+            up_job_report(
+                c"session".as_ptr(),
+                c"csd".as_ptr(),
+                c"main".as_ptr(),
+                status,
+                signal,
+            )
+        }
+    }
+
     #[unsafe(no_mangle)]
     unsafe extern "C" fn up_audio_event(line: *const c_char) {
         // SAFETY: event_byte supplies one complete NUL-terminated line
@@ -1976,6 +2270,10 @@ mod native {
                     up_audio_poll();
                 }
                 let scanned = up_scan(rows) == 1;
+                #[cfg(all(daily, pr13_overlay))]
+                if scanned && (label == c"session" || label == c"final") {
+                    observe_csd(label, rows.owners[CSD].inner);
+                }
                 #[cfg(pr13_overlay)]
                 if label == c"devices" {
                     issue = Some((c"device", rows.device_issue(scanned, MIX.load(Relaxed))));
@@ -2024,6 +2322,10 @@ mod native {
             },
             || unsafe { up_wait(OBSERVE_MS) },
         ) {
+            #[cfg(all(daily, pr13_overlay))]
+            if label == c"devices" {
+                observe_csd(label, rows.owners[CSD].inner);
+            }
             // SAFETY: up_report only reads the counted prefix and init record.
             unsafe { up_report(label.as_ptr(), &rows, count) };
             #[cfg(pr13_overlay)]
@@ -2090,6 +2392,18 @@ mod native {
     }
 
     #[cfg(pr13_overlay)]
+    fn event_tail(buf: &mut [u8]) -> &[u8] {
+        // SAFETY: immutable board flag for the Desktop replay.
+        let path = if unsafe { up_file_log } == 1 {
+            c"/proc/1/root/var/lib/upstart/events.log"
+        } else {
+            c"/proc/1/root/dev/upstart-log"
+        };
+        let capacity = buf.len();
+        complete_tail(tail(path, 0, buf), capacity)
+    }
+
+    #[cfg(pr13_overlay)]
     fn tail<'a>(path: &CStr, uid: u32, buf: &'a mut [u8]) -> &'a [u8] {
         // SAFETY: synchronous bounded pread into this buffer.
         let n = unsafe { up_job_tail(path.as_ptr(), uid, buf.as_mut_ptr(), buf.len()) };
@@ -2112,13 +2426,28 @@ mod native {
     }
 
     #[cfg(pr13_overlay)]
-    fn diagnose_xorg(pid: i32) {
+    #[unsafe(no_mangle)]
+    extern "C" fn up_graphics_failure(slot: i32, pid: i32) {
         let mut buf = [0; 4096];
-        let errors = xorg_error(tail(c"/tmp/xserver.log", 0, &mut buf));
-        let log = xorg_error(tail(c"/tmp/Xorg.0.log", 1000, &mut buf));
-        let (status, signal) = xorg_exit(tail(c"/proc/1/root/dev/upstart-log", 0, &mut buf), pid);
+        let (job, main, stderr, log) = match slot {
+            XORG => (
+                c"xorg",
+                "xomap main",
+                c"/tmp/xserver.log",
+                graphics_error(tail(c"/tmp/Xorg.0.log", 1000, &mut buf)),
+            ),
+            LAUNCHER => (
+                c"launcher",
+                "xsession/applauncherd main",
+                c"/tmp/launcher.log",
+                c"none",
+            ),
+            _ => return,
+        };
+        let errors = graphics_error(tail(stderr, 0, &mut buf));
+        let (status, signal) = main_exit(event_tail(&mut buf), main, pid);
         // SAFETY: only static labels and parsed exit numbers reach the paired report.
-        unsafe { up_xorg_report(errors.as_ptr(), log.as_ptr(), status, signal) }
+        unsafe { up_graphics_report(job.as_ptr(), errors.as_ptr(), log.as_ptr(), status, signal) }
     }
 
     #[unsafe(no_mangle)]
@@ -2152,11 +2481,15 @@ mod native {
         }
         if pid <= 1 {
             control(c"missing", &[c"list"]);
+            #[cfg(pr13_overlay)]
+            if slot == LAUNCHER {
+                report_job_tail(c"session");
+            }
             return 0;
         }
         if slot == XORG && !observe(c"x", 4, 80) {
             #[cfg(pr13_overlay)]
-            diagnose_xorg(pid);
+            up_graphics_failure(XORG, pid);
             return 0;
         }
         if slot == HOME {
@@ -2217,6 +2550,10 @@ mod native {
         let ok = observe(c"session", persistent(), session_polls(extra));
         if !ok {
             control(c"stalled", &[c"list"]);
+            #[cfg(all(daily, pr13_overlay))]
+            observe_csd(c"stalled", 0);
+            #[cfg(pr13_overlay)]
+            report_job_tail(c"session");
         }
         ok as i32
     }
@@ -2427,9 +2764,52 @@ mod native {
         true
     }
 
+    #[cfg(pr13_overlay)]
+    fn report_job_tail(stage: &'static CStr) {
+        report_events(stage, None, false);
+    }
+
+    #[cfg(pr13_overlay)]
+    fn report_events(stage: &'static CStr, start: Option<i64>, success: bool) {
+        // Failure-only, bounded tail. A reported exit is a clue to the failed phase.
+        let mut buf = [0; 32769];
+        let log = event_tail(&mut buf);
+        let log = if let Some(start) = start {
+            let (window, marker, matched) = shutdown_window(log, start);
+            // SAFETY: aggregate counters only, independent of the control result.
+            unsafe { up_shutdown_events(marker as i32, matched) };
+            window
+        } else {
+            log
+        };
+        if success {
+            return;
+        }
+        let mut issues = service_tail(log, stage).peekable();
+        let report = |job: &CStr, phase: &CStr, status, signal| {
+            // SAFETY: only static labels and bounded codes reach the synchronous writer.
+            unsafe { up_job_report(stage.as_ptr(), job.as_ptr(), phase.as_ptr(), status, signal) };
+        };
+        if issues.peek().is_none() {
+            let reason = if log.is_empty() {
+                c"unavailable"
+            } else {
+                c"unknown"
+            };
+            report(reason, c"none", -1, 0);
+        }
+        for (name, phase, status, signal) in issues {
+            report(name, phase, status, signal);
+        }
+    }
+
     #[unsafe(no_mangle)]
     extern "C" fn up_shutdown(replay: i32) -> i32 {
         let stable = observe(c"final", persistent(), 1);
+        #[cfg(pr13_overlay)]
+        if !stable {
+            report_job_tail(c"final");
+        }
         let tested = stable
             && match replay {
                 0 => true,
@@ -2437,8 +2817,15 @@ mod native {
                 2 => policy_recovery(),
                 _ => false,
             };
+        #[cfg(pr13_overlay)]
+        // SAFETY: same CLOCK_MONOTONIC clock as the retail events log.
+        let start = (unsafe { up_file_log } == 1).then(|| unsafe { up_mpi_session_clock() });
         let stopped = control(c"stop", &[c"stop", c"xomap"]);
         let down = control(c"shutdown", &[c"emit", c"core_shutdown"]);
+        #[cfg(pr13_overlay)]
+        if !down || start.is_some() {
+            report_events(c"shutdown", start, stopped && down);
+        }
         let power = control(c"power", &[c"emit", c"dsme_shutdown"]);
         (observe(c"stopped", 0, 40) && tested && stopped && down && power) as i32
     }
@@ -2548,12 +2935,47 @@ mod tests {
 
     #[cfg(pr13_overlay)]
     #[test]
+    fn standby_nodes_are_private_and_stop_at_first_failure() {
+        let mut rows = Vec::new();
+        assert!(standby_nodes(|path, kind| {
+            rows.push((path.to_str().unwrap().to_owned(), kind));
+            true
+        }));
+        assert_eq!(rows.len(), 13);
+        assert!(rows[..4].iter().all(|(_, kind)| *kind == 0));
+        for prefix in ["/syspart", "/syspart/system/applications/standby"] {
+            for (name, kind) in [
+                ("memory.memsw.usage_in_bytes", 1),
+                ("registered", 1),
+                ("cgroup.event_control", 2),
+            ] {
+                assert!(rows.contains(&(format!("{prefix}/{name}"), kind)));
+            }
+        }
+        for i in 0..rows.len() {
+            let mut attempts = 0;
+            assert!(!standby_nodes(|_, _| {
+                attempts += 1;
+                attempts <= i
+            }));
+            assert_eq!(attempts, i + 1);
+        }
+    }
+
+    #[cfg(pr13_overlay)]
+    #[test]
     fn guest_observers_require_the_resolved_executable_mapping() {
         let path = "/lib/libc-2.10.1.so";
         let maps = |row: &str| guest_mapping(row.as_bytes(), path.as_bytes());
         let fields = "400000-480000 r-xp 00000000 07:00 135978  ";
         for prefix in ["", "/run/pr13/merged"] {
-            for app in ["/usr/bin/conndlgs", "/usr/bin/applifed.x"] {
+            for app in [
+                "/usr/bin/conndlgs",
+                "/usr/bin/applifed.x",
+                "/usr/lib/applauncherd/libmbooster.so",
+                "/usr/lib/libfajita-call-peer.so",
+                "/usr/bin/duicontrolpanel.launch",
+            ] {
                 let row = format!("{fields}{prefix}{app}\n");
                 assert!(guest_mapping(row.as_bytes(), app.as_bytes()));
                 assert!(!guest_mapping(
@@ -3305,14 +3727,23 @@ mod tests {
     #[cfg(pr13_overlay)]
     #[test]
     fn xorg_diagnostics_never_copy_log_content_or_another_exit() {
-        assert_eq!(xorg_error(b""), c"unavailable");
-        assert_eq!(xorg_error(b"private details"), c"unknown");
+        assert_eq!(graphics_error(b""), c"unavailable");
+        assert_eq!(graphics_error(b"private details"), c"unknown");
+        assert_eq!(graphics_error(b"symbol lookup error: /private"), c"symbol");
         assert_eq!(
-            xorg_error(b"Fatal server error:\nCannot open log file /private"),
+            graphics_error(b"Daemon: dlopening booster failed: /private"),
+            c"booster"
+        );
+        assert_eq!(
+            graphics_error(b"SocketManager: Failed to bind /private"),
+            c"socket"
+        );
+        assert_eq!(
+            graphics_error(b"Fatal server error:\nCannot open log file /private"),
             c"log-open"
         );
         assert_eq!(
-            xorg_error(b"Failed to load module private\nno screens found"),
+            graphics_error(b"Failed to load module private\nno screens found"),
             c"module"
         );
         let exits = b"init: xomap main process (72) terminated with status 127\n\
@@ -3320,9 +3751,15 @@ mod tests {
                       xomap post-stop process (72) terminated with status 2\n\
                       other main process (72) terminated with status 3\n\
                       xomap main process (72) killed by signal 4";
+        let xorg_exit = |data: &[u8], pid| main_exit(data, "xomap main", pid);
         assert_eq!(xorg_exit(exits, 72), (127, 0));
         assert_eq!(xorg_exit(exits, 73), (-1, 11));
         assert_eq!(xorg_exit(exits, 7), (-1, 0));
+        let errors = b"init: xsession/applauncherd main process (72) killed by BUS signal\n";
+        let launcher = "xsession/applauncherd main";
+        assert_eq!(main_exit(errors, launcher, 72), (-1, 7));
+        assert_eq!(main_exit(errors, launcher, 7), (-1, 0));
+        assert_eq!(main_exit(exits, launcher, 72), (-1, 0));
         assert_eq!(
             xorg_exit(b"xomap main process (12) killed by signal 4\n", 12),
             (-1, 4)
@@ -3479,6 +3916,20 @@ mod tests {
             };
         }
         assert!(end.ready(count));
+        #[cfg(daily)]
+        {
+            // WLAN is gated by its driver, independently of group-networks.
+            let mut live = Snapshot {
+                owners: end.owners,
+                ..Snapshot::default()
+            };
+            live.owners[NETWORKS + 2] = Owner::default();
+            assert!(live.matches(count, true) && end.keeps_session(&live));
+            assert!(!live.ready(count));
+            live.owners[NETWORKS + 2] = end.owners[NETWORKS + 2];
+            live.owners[NETWORKS + 2].outer += 1;
+            assert!(!end.keeps_session(&live));
+        }
         for mask in 0..8 {
             let mut live = Snapshot {
                 owners: end.owners,
@@ -3750,6 +4201,199 @@ mod tests {
         assert_eq!(launch_arg(b"xsession/messageserver", b"0", false), c"0");
         assert_eq!(launch_arg(b"xsession/messageserver", b"0", true), c"1");
         assert_eq!(launch_arg(b"xsession/messageserver", b"", false), c"1");
+    }
+
+    #[cfg(all(daily, pr13_overlay))]
+    #[test]
+    fn csd_post_stop_reports_only_fixed_exit_fields() {
+        assert_eq!(csd_exit(b"ok   \n"), Some((0, 0)));
+        assert_eq!(csd_exit(b"failed main 125 \n"), Some((125, 0)));
+        assert_eq!(csd_exit(b"failed main  SEGV\n"), Some((-1, 11)));
+        assert_eq!(csd_exit(b"failed main  6\n"), Some((-1, 6)));
+        for invalid in [
+            "failed main 256 \n",
+            "failed main  BUS",
+            "failed main 1 TERM\n",
+            "failed main  other\n",
+            "failed post-start 1 \n",
+            "ok   \nfailed main  KILL\n",
+        ] {
+            assert_eq!(csd_exit(invalid.as_bytes()), None);
+        }
+    }
+
+    #[cfg(pr13_overlay)]
+    #[test]
+    fn session_exit_targets_the_first_csd_owner() {
+        let data = b"init: csd main process (73) terminated with status 0\n\
+                     csd post-start process (73) terminated with status 1\n\
+                     csd main process (74) killed by SEGV signal\n";
+        assert_eq!(main_exit(data, "csd main", 73), (0, 0));
+        assert_eq!(main_exit(data, "csd main", 75), (-1, 0));
+        assert_eq!(main_exit(data, "csd main", 74), (-1, 11));
+    }
+
+    #[cfg(pr13_overlay)]
+    #[test]
+    fn desktop_shutdown_reads_only_complete_retail_records_in_the_stop_window() {
+        let log = b"72.999999999 xsession/dbus post-stop process (9) terminated with status 1\n\
+                    73.003 xsession/dbus post-stop process (10) terminated with status 126\n\
+                    73.1000000 Handling core_shutdown event\n\
+                    73.12000000 csd pre-stop process (11) exited normally\n\
+                    73.12345678 csd main process (12) killed by TERM signal\n\
+                    73.12345679 csd post-stop process (13) terminated with status 2\n\
+                    73.12345680 csd post-stop process (14) terminated with status 25";
+        let (window, marker, matched) = shutdown_window(log, 73000);
+        assert!(marker);
+        assert_eq!(matched, 4);
+        assert_eq!(
+            service_tail(window, c"shutdown").collect::<Vec<_>>(),
+            [
+                (c"csd", c"post-stop", 2, 0),
+                (c"xsession/dbus", c"post-stop", 126, 0)
+            ]
+        );
+        assert_eq!(shutdown_window(log, 73002).1, false);
+        assert_eq!(shutdown_window(log, 73013), (&b""[..], false, 0));
+        let partial = b"csd main process (9) killed by KILL signal\n<2>init: csd post-stop process (9) terminated with status 1\n";
+        assert_eq!(
+            service_tail(complete_tail(partial, partial.len()), c"shutdown").collect::<Vec<_>>(),
+            [(c"csd", c"post-stop", 1, 0)]
+        );
+        for stamp in ["2", "222.11", "1.0000000000", "1.123other", "2.+123"] {
+            let row = format!("{stamp} Handling core_shutdown event\n");
+            assert!(event_text(row.as_bytes()).is_none());
+        }
+    }
+
+    #[cfg(pr13_overlay)]
+    #[test]
+    fn desktop_shutdown_preserves_stop_and_spawn_failures_before_noisy_exits() {
+        let mut log = String::from(
+            "2.003 xsession/dbus post-stop process (42) killed by PIPE signal\n\
+                                   2.004 Failed to spawn csd pre-stop process: private details\n\
+                                   2.005 group-dbus respawning too fast, stopped\n",
+        );
+        log.push_str(&"2.006 csd main process (9) terminated with status 1\n".repeat(8));
+        let issues = service_tail(log.as_bytes(), c"shutdown").collect::<Vec<_>>();
+        assert_eq!(issues.len(), 6);
+        assert_eq!(
+            &issues[..3],
+            &[
+                (c"group-dbus", c"respawn", -1, 0),
+                (c"csd", c"spawn-pre-stop", -1, 0),
+                (c"xsession/dbus", c"post-stop", -1, 13)
+            ]
+        );
+        for row in [
+            "5.123 private respawning too fast, stopped\n",
+            "5.123 csd respawning too fast, stopped extra\n",
+            "5.123 Failed to spawn csd private process: private\n",
+            "5.123 Failed to spawn other main process: private\n",
+        ] {
+            assert!(service_exit(row.as_bytes(), c"shutdown").is_none());
+        }
+    }
+
+    #[cfg(pr13_overlay)]
+    #[test]
+    fn service_tail_reports_only_known_jobs_and_phases() {
+        let shutdown_exit = |line: &[u8]| service_exit(line, c"shutdown");
+        assert_eq!(
+            shutdown_exit(
+                b"init: xsession/dbus post-stop process (86) terminated with status 126\n"
+            ),
+            Some((c"xsession/dbus", c"post-stop", 126, 0))
+        );
+        assert_eq!(
+            shutdown_exit(b"csd main process (73) killed by SEGV signal\n"),
+            Some((c"csd", c"main", -1, 11))
+        );
+        for row in [
+            "csd main process (73) killed by TERM signal\n",
+            "csd main process (3) terminated with status 0\n",
+            "csd main process (3) terminated with status 1",
+            "csd main process (3) terminated with status 2 other\n",
+            "unknown main process (23) killed by signal 11\n",
+            "csd pre-start process (23) killed by signal 11\n",
+        ] {
+            assert!(shutdown_exit(row.as_bytes()).is_none());
+        }
+        for (row, phase, status, signal) in [
+            (
+                "csd main process (73) killed by TERM signal\n",
+                c"main",
+                -1,
+                15,
+            ),
+            (
+                "csd main process (3) terminated with status 0\n",
+                c"main",
+                0,
+                0,
+            ),
+            (
+                "csd pre-start process (23) killed by signal 11\n",
+                c"pre-start",
+                -1,
+                11,
+            ),
+            (
+                "csd post-start process (23) terminated with status 3\n",
+                c"post-start",
+                3,
+                0,
+            ),
+        ] {
+            assert_eq!(
+                service_exit(row.as_bytes(), c"session"),
+                Some((c"csd", phase, status, signal))
+            );
+        }
+        for row in [
+            "unknown main process (23) killed by signal 11\n",
+            "csd other process (23) killed by signal 11\n",
+            "csd main process (3) terminated with status 1",
+            "csd main process (3) terminated with status 2 other\n",
+            "csd main process (3) terminated with status 256\n",
+        ] {
+            assert!(service_exit(row.as_bytes(), c"session").is_none());
+        }
+    }
+
+    #[cfg(pr13_overlay)]
+    #[test]
+    fn final_tail_distinguishes_exits_before_the_stop_request() {
+        for job in [c"xsession/applauncherd", c"xsession/applifed"] {
+            for (outcome, status, signal) in [
+                ("exited normally", 0, 0),
+                ("terminated with status 125", 125, 0),
+                ("killed by USR1 signal", -1, 10),
+                ("killed by TERM signal", -1, 15),
+            ] {
+                let row = format!(
+                    "<4>init: {} main process (9) {outcome}\n",
+                    job.to_str().unwrap()
+                );
+                assert_eq!(
+                    service_exit(row.as_bytes(), c"final"),
+                    Some((job, c"main", status, signal))
+                );
+                if status == 0 || signal == 15 {
+                    assert!(service_exit(row.as_bytes(), c"shutdown").is_none());
+                }
+            }
+        }
+        for row in [
+            "<8>init: xsession/applauncherd main process (9) killed by USR1 signal\n",
+            "<2>unknown: xsession/applifed main process (10) terminated with status 125\n",
+            "<2>init: xsession/private main process (10) terminated with status 125\n",
+            "xsession/applifed post-start process (10) exited normally\n",
+            "xsession/applauncherd main process (9) killed by PRIVATE signal\n",
+            "xsession/applifed main process (10) terminated with status 125",
+        ] {
+            assert!(service_exit(row.as_bytes(), c"final").is_none());
+        }
     }
 
     #[test]

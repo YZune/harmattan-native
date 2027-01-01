@@ -1419,6 +1419,10 @@ int main(int argc, char **argv) {
                     budget = delay / 1000;
             }
 #endif
+#if defined(PR13_OVERLAY) && defined(DESKTOP_CHECK)
+            if (ringer_release_us)
+                budget = scanout_ringer_wait(ringer_release_us, frame_us(), budget);
+#endif
             if (poll_redraw(input, budget, listen)) {
                 next = msec();
                 phase = 0;

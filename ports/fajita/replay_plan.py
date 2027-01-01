@@ -2,11 +2,11 @@
 
 import probe_groups
 
-VERSION = 2
+VERSION = 3
 STAGES = ('quick', 'graphics', 'core', 'full', 'targeted')
 
-# Preserve the order of unversioned receipts. Only move the three late cases
-# ahead of the uninterrupted Desktop block in new batches.
+# V2 moved three cases ahead of the Desktop block. V3 keeps the order
+# and changes the core RAM root. Older batches retain their own contracts.
 _FIRST = ('appgl', 'motion', 'raster', 'retina', 'interaction', 'navigation_comms',
           'services', 'subscriptions', 'library', 'settings')
 _DESKTOP = ('desktop',) * 4
@@ -14,6 +14,7 @@ _LATE = ('apps', 'wallpaper', 'history')
 _LAST = ('search', 'maps_clean', 'drive_clean', 'feedback', 'density')
 ORDERS = {1: _FIRST + _DESKTOP + _LATE + _LAST,
           2: _FIRST + _LATE + _DESKTOP + _LAST}
+ORDERS[3] = ORDERS[2]
 
 # Starting points for the affected original clients. These never certify
 # coverage of first use, failure recovery, hardware or a new activation path.
@@ -40,9 +41,13 @@ SECONDS = dict(appgl=92, motion=230, raster=97, retina=97, interaction=146,
                search=188, maps_clean=117, drive_clean=113, feedback=80, density=93, power=195)
 
 
-def estimate(cases):
+def estimate(cases, *, version=VERSION):
+    from retail_ui import CORE_REPLAYS
     missing = [name for name in cases if name not in SECONDS]
-    return dict(estimated_device_seconds=None if missing else round(sum(SECONDS[k] for k in cases)),
+    # The trimmed 345-page layer took about 38 seconds on the paired panel.
+    # This is a planning allowance, independent of the verified receipt.
+    transfer = 38 * sum(k in CORE_REPLAYS for k in cases) if version >= 3 else 0
+    return dict(estimated_device_seconds=None if missing else round(sum(SECONDS[k] for k in cases) + transfer),
                 unmeasured_cases=missing)
 
 

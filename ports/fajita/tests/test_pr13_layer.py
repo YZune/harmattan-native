@@ -38,6 +38,23 @@ def meta(wire):
 
 
 class Pages(unittest.TestCase):
+    def test_trim_tools_outside_user_path(self):
+        with patch.dict(os.environ, HARMATTAN_E2FSPROGS='', HARMATTAN_DEBUGFS='/custom/debugfs'), \
+                patch.object(layer.shutil, 'which', return_value=None) as which, \
+                patch.object(Path, 'is_file', lambda p: p.parent == Path('/usr/sbin')), \
+                patch.object(os, 'access', return_value=True) as executable:
+            self.assertEqual(layer.find_e2fsprogs_tool('debugfs'), '/custom/debugfs')
+            for name in ('e2fsck', 'resize2fs', 'e2image', 'dumpe2fs'):
+                self.assertEqual(layer.find_e2fsprogs_tool(name), '/usr/sbin/'+name)
+            executable.return_value = False
+            with self.assertRaisesRegex(ValueError, 'missing e2fsprogs'):
+                layer.find_e2fsprogs_tool('e2image')
+            which.return_value = '/local/e2image'
+            self.assertEqual(layer.find_e2fsprogs_tool('e2image'), '/local/e2image')
+            os.environ['HARMATTAN_E2FSPROGS'] = '/missing'
+            with self.assertRaisesRegex(ValueError, '/missing/e2image'):
+                layer.find_e2fsprogs_tool('e2image')
+
     def test_loader(self):
         import toolchain
         with tempfile.TemporaryDirectory() as folder:
@@ -596,19 +613,34 @@ class Overlay(unittest.TestCase):
         original = b'# ENABLE=1\nENABLE=1\n#ARGS=""\n'
         entries = {path: (1, 0o100644, len(original))}
         retail = SimpleNamespace(lookup=entries.get, read=lambda _: original.decode())
-        with self.assertRaisesRegex(ValueError, 'changed retail CSD GPRS'):
-            board._offline_gprs(retail)
+        with self.assertRaisesRegex(ValueError, 'changed retail CSD switch'):
+            board._csd_switch(retail, board.CSD_GPRS)
         with patch.object(board, 'CSD_GPRS_SHA256', sha(original)):
-            self.assertEqual(board._offline_gprs(retail), b'# ENABLE=1\nENABLE=0\n#ARGS=""\n')
+            self.assertEqual(board._csd_switch(retail, board.CSD_GPRS), b'# ENABLE=1\nENABLE=0\n#ARGS=""\n')
             for key in (path, '/usr/lib/csd/variant-settings/csd-gprs'):
                 with self.subTest(key=key), patch.dict(entries, {key: (2, 0o120777, 4)}), self.assertRaises(ValueError):
-                    board._offline_gprs(retail)
+                    board._csd_switch(retail, board.CSD_GPRS)
             with patch.dict(board.exclusions.SCRIPT_ADAPTATIONS, clear=True), self.assertRaises(ValueError):
-                board._offline_gprs(retail)
+                board._csd_switch(retail, board.CSD_GPRS)
         duplicate = original+b'ENABLE=1\n'
         retail.read = lambda _: duplicate.decode()
         with patch.object(board, 'CSD_GPRS_SHA256', sha(duplicate)), self.assertRaises(ValueError):
-            board._offline_gprs(retail)
+            board._csd_switch(retail, board.CSD_GPRS)
+
+    def test_daily_csd_switches_use_only_the_declared_last_assignment(self):
+        call, sms = 'usr/lib/csd/variant-settings/csd-call', 'etc/default/csd-sms'
+        self.assertEqual(set(board.DAILY_CSD), {call, sms})
+        raw = b'# fixture\nENABLE=1\nARGS="keep"\n'
+        paths = {'/'+path: (1, 0o100644, len(raw)) for path in (call, sms, 'etc/default/csd-call')}
+        retail = SimpleNamespace(lookup=paths.get, read=lambda _: raw.decode())
+        with patch.dict(board.DAILY_CSD, {k: sha(raw) for k in (call, sms)}):
+            for path in (call, sms):
+                self.assertEqual(board._csd_switch(retail, path), raw.replace(b'ENABLE=1', b'ENABLE=0'))
+                with patch.dict(board.exclusions.DAILY_ADAPTATIONS, clear=True), self.assertRaises(ValueError):
+                    board._csd_switch(retail, path)
+            with patch.dict(paths, {'/usr/lib/csd/variant-settings/csd-sms': (1, 0o100644, len(raw))}):
+                self.assertRaises(ValueError, board._csd_switch, retail, sms)
+            self.assertRaises(ValueError, board._csd_switch, retail, 'etc/default/csd-call')
 
     def test_touchsense_requires_the_existing_retail_link_and_parameter(self):
         import feedback
@@ -676,12 +708,13 @@ class Overlay(unittest.TestCase):
     def test_session_inputs_and_inactive_charging_mode(self):
         import upstart
         entries = {'/var/run': (1, 0o40755, 0), '/var/tmp': (2, 0o41777, 0),
+                   '/var/lib/upstart': (4, 0o40755, 0),
                    '/'+board.ACTD_INDICATOR: (3, 0o100755, 85)}
         retail = SimpleNamespace(lookup=entries.get, fs=Path('fixture'))
         with patch('core.pr13.retail.read_originals', return_value=[board.ACTD_SHA256]) as reads:
             board._session_inputs(retail)
             reads.assert_called_once_with(retail.fs, [(3, 85)], hashes=True)
-            for path in (*entries, '/'+board.AEGIS_STATE):
+            for path in (*entries, '/'+board.AEGIS_STATE, '/var/lib/upstart/events.log', '/var/lib/upstart/log_to_file'):
                 with self.subTest(path=path), patch.dict(entries, {path: (4, 0o120777, 1)}), self.assertRaises(ValueError):
                     board._session_inputs(retail)
             reads.return_value = ['0'*64]
@@ -702,6 +735,20 @@ class Overlay(unittest.TestCase):
                     self.assertRaisesRegex(ValueError, 'conflicting PR1.3 session mount'):
                 board._check_job_guards()
 
+    def test_ohm_console_isolation_requires_the_original_registered_file(self):
+        import sysuid
+        data = b'console = 0.0.0.0:3000\nruleset = /usr/share/policy/rules/current/policy\n'
+        path = sysuid.DRES
+        entries = {'/'+path: (1, 0o100644, len(data))}
+        retail = SimpleNamespace(lookup=entries.get, read=lambda _: data.decode())
+        self.assertEqual(board._ohm_policy(retail), {path: data.split(b'\n', 1)[1]})
+        with patch.dict(board.exclusions.OHM_ADAPTATIONS, clear=True), self.assertRaises(ValueError):
+            board._ohm_policy(retail)
+        with patch.dict(entries, {'/'+path: (1, 0o120777, 4)}), self.assertRaises(ValueError):
+            board._ohm_policy(retail)
+        with patch.object(retail, 'read', return_value=data.decode()+'console = 1\n'), self.assertRaises(ValueError):
+            board._ohm_policy(retail)
+
     @unittest.skipUnless(os.environ.get('HARMATTAN_TEST_ROOTFS'), 'needs the locked retail ext4')
     def test_policy_lock_keeps_both_original_programs_and_activation_declarations(self):
         from core.pr13.retail import Retail
@@ -710,9 +757,21 @@ class Overlay(unittest.TestCase):
         files = board._policy_files(retail)
         policy = Tree()
         for path, data in files.items():
-            self.assertTrue(path.startswith('etc/') or path == board.CSD_SCRIPT)
+            self.assertTrue(path.startswith('etc/') or path in (board.CSD_SCRIPT, board.time_service.PROFILE))
             policy.file(path, data, {board.CSD_SCRIPT: 0o755, board.RCS: 0o740}.get(path, 0o644))
         self.assertEqual(sha(json.dumps(policy.manifest(), sort_keys=True).encode()), board.POLICY_SHA256)
+        self.assertIn(b'name="call-ui" service="Com.Nokia.Telephony.CallUi" priority="1"',
+                      files['etc/prestart/nokia.conf'])
+        self.assertNotIn(b'name="camera-ui"', files['etc/prestart/nokia.conf'])
+        self.assertIn(b'/bin/ln -s /usr/share/zoneinfo/Asia/Shanghai /etc/localtime', files['etc/init/timeconfig.conf'])
+        self.assertEqual(files[board.time_service.PROFILE], board.time_service.customize(
+            retail.read('cat "/usr/share/timed/customization.data"').encode()))
+        self.assertNotIn('etc/localtime', files)
+        old = board._policy_files(retail, standby=False)
+        self.assertNotIn('etc/ohm/plugins.d/dres.ini', old)
+        self.assertEqual(files['etc/ohm/plugins.d/dres.ini'], b'ruleset = /usr/share/policy/rules/current/policy\n')
+        self.assertNotIn(board.time_service.PROFILE, old)
+        self.assertNotIn(b'/bin/ln -s', old['etc/init/timeconfig.conf'])
         self.assertEqual(sum(p.startswith('etc/dbus-1/') for p in files), board.DBUS_TRANSLATED+4)
         self.assertEqual(retail.lookup('/'+board.RCS)[1], 0o100740)
         self.assertEqual(files[board.RCS], board.overlay_jobs.rcs(retail.read('cat /'+board.RCS).encode()))
@@ -737,9 +796,13 @@ class Overlay(unittest.TestCase):
         grants = ohm.findall('policy[@user="user"]/allow[@send_interface]')
         self.assertEqual([r.attrib for r in grants], [
             dict(send_type='method_call', send_interface='org.maemo.resource.client',
-                 send_member='grant', send_path='/org/maemo/resource/client0')])
+                 send_member='grant', send_path=f'/org/maemo/resource/client{number}') for number in (0, 1, 2)])
+        for number in (1, 2):
+            self.assertNotIn(f'/org/maemo/resource/client{number}'.encode(), old[board.dbus_subtractive.OHM_POLICY])
         self.assertIsNotNone(ohm.find('policy[@context="default"]/deny[@send_interface="org.freedesktop.ohm.Manager"]'))
         self.assertNotIn('etc/ohm/plugins.d/resource.ini', files)
+        self.assertIn(b'post-stop exec $CSD post-stop', files['etc/init/csd.conf'])
+        self.assertNotIn(b'/run/csd-exit', files['etc/init/csd.conf'])
         self.assertFalse(any(p.startswith('etc/immvibed/') for p in files))
         self.assertNotIn('etc/dbus-1/system.d/ngfd.conf', files)
         self.assertEqual({p for p in files if p.startswith(('etc/default/', 'usr/lib/csd/'))},
@@ -754,6 +817,77 @@ class Overlay(unittest.TestCase):
         self.assertEqual(defaults.count(b'=true'), 1)
         self.assertEqual(defaults.count(b'=false'), 5)
 
+    @unittest.skipUnless(os.environ.get('HARMATTAN_TEST_ROOTFS'), 'needs the locked retail ext4')
+    def test_daily_policy_binds_original_radio_jobs_and_adapters(self):
+        import upstart
+        from core.pr13.retail import Retail
+        from core.pr13 import first_use, overlay_jobs
+        retail = Retail(Path(os.environ['HARMATTAN_TEST_ROOTFS']), board.PIN)
+        upstart.check_overlay_targets(retail, daily=True)
+        self.assertNotIn(b'name="call-ui"', board._standby_policy(retail, daily=True)[upstart.PRESTART])
+        files = board._policy_files(retail, daily=True)
+        offline = board._policy_files(retail)
+        self.assertEqual(files[board.dbus_subtractive.OHM_POLICY], offline[board.dbus_subtractive.OHM_POLICY])
+        self.assertNotIn(board.RING_ACTIVATION, offline)
+        self.assertEqual(files['etc/ohm/plugins.d/dres.ini'], b'ruleset = /usr/share/policy/rules/current/policy\n')
+        policy = Tree()
+        for path, data in files.items():
+            policy.file(path, data, board._policy_mode(path))
+        self.assertEqual(sha(json.dumps(policy.manifest(), sort_keys=True).encode()), board.DAILY_POLICY_SHA256)
+        self.assertIn(b'/bin/ln -s /usr/share/zoneinfo/Asia/Shanghai /etc/localtime', files['etc/init/timeconfig.conf'])
+        self.assertIn(b'Asia/Shanghai', files[board.time_service.PROFILE])
+        self.assertEqual(board.overlay_counts(daily=True)['upstart_overrides'], len(overlay_jobs.DAILY_INPUTS))
+        self.assertIn(b'fajita-wlan-requested and fajita-wlan-ready', files['etc/init/xsession/wlancond.conf'])
+        self.assertIn(b'pre-start exec /init --configure-bt', files['etc/init/xsession/bluetoothd.conf'])
+        self.assertIn(b'libfajita-uim.so', files[board.CSD_SCRIPT])
+        self.assertIn(b'(umask 077 && set -C && echo "$RESULT $PROCESS $EXIT_STATUS $EXIT_SIGNAL" '
+                      b'> /run/csd-exit) || true\n    exec $CSD post-stop\nend script', files['etc/init/csd.conf'])
+        from xml.etree import ElementTree as ET
+        for suffix, path in (('Call', board.CSD_CALL), ('SMS', 'etc/default/csd-sms'), ('GPRS', board.CSD_GPRS)):
+            original = retail.read(f'cat "/{path}"').encode()
+            self.assertEqual(files[path], original.replace(b'\nENABLE=1\n', b'\nENABLE=0\n'))
+            policy = ET.fromstring(files['etc/dbus-1/system.d/aegis.csd-'+suffix.lower()+'.conf'])
+            owners = [p.attrib for p in policy if p.find(f'allow[@own="com.nokia.csd.{suffix}"]') is not None]
+            self.assertEqual(owners, [{'user': 'user'}])
+        self.assertNotIn('etc/default/csd-call', files)
+        sim = ET.fromstring(files['etc/dbus-1/system.d/aegis.csd-sim.conf'])
+        self.assertIsNotNone(sim.find('policy[@user="user"]/allow[@own="com.nokia.csd.SIM"]'))
+        for interface in ('com.nokia.csd.SIM', 'com.nokia.csd.SIM.Identity'):
+            self.assertIsNotNone(sim.find(f'policy[@context="default"]/allow[@send_interface="{interface}"]'))
+        from core.pr13 import dbus_subtractive as db
+        from core.pr13.retail import read_originals
+        plugin = '/usr/lib/csd/plugins/libcsd-sim1.so'
+        data, = read_originals(retail.fs, [(plugin, retail.lookup(plugin)[2])])
+        for name in (*db.UNSUPPORTED_UIM, 'GetSIMStatus', 'GetIMSI', 'GetICCID', '/com/nokia/csd/sim'):
+            self.assertIn(name.encode()+b'\0', data)
+        self.assertNotIn(db.SYSTEM_D+'aegis.csd-sim.conf', db.DAILY_CELLULAR)
+        self.assertIn(b'GetMessageWaitingIndicationStatus', files[db.SYSTEM_LOCAL])
+        self.assertFalse(any(name.startswith('usr/lib/csd/plugins/') for name in files))
+        self.assertIn(b'libfajita-call-mc.so', files[first_use.ACTIVATION])
+        manager = 'org.freedesktop.Telepathy.ConnectionManager.ring'
+        self.assertEqual(files[board.RING_ACTIVATION], (
+            f'[D-BUS Service]\nName={manager}\nExec=/bin/telephony --activate-ring '
+            '/usr/lib/telepathy/telepathy-ring\n\n').encode())
+        with patch.dict(board.exclusions.DAILY_ADAPTATIONS, clear=True), self.assertRaisesRegex(ValueError, 'activation'):
+            board._check_ring_activation(retail)
+        policy = ET.fromstring(files['etc/dbus-1/session.d/aegis.telepathy-ring.conf'])
+        self.assertEqual([rule.attrib for rule in policy.findall('policy[@user="user"]/allow')],
+                         [{'own': manager}, {'send_destination': manager}])
+        self.assertEqual(retail.read(f'cat "/usr/share/dbus-1/services/{manager}.service"'),
+                         f'[D-BUS Service]\nName={manager}\nExec=/usr/lib/telepathy/telepathy-ring\n\n')
+        self.assertIn(f'\nBusName={manager}\n', retail.read('cat "/usr/share/telepathy/managers/ring.manager"'))
+        with patch.object(retail, 'read', return_value='Exec=/other\n'), self.assertRaisesRegex(ValueError, 'activation'):
+            board._check_ring_activation(retail)
+        with patch('core.pr13.retail.read_originals', return_value=['0'*64]), self.assertRaisesRegex(ValueError, 'account input'):
+            board._check_ring_activation(retail)
+        group = files['etc/init/xsession/group-networks.conf']
+        steps = [group.index(k) for k in (b'start xsession/bluetoothd', b'start xsession/icd2', b'sleep 1',
+                                         b'emit --no-wait NETWORKS_STARTED', b'exec /init --networks')]
+        self.assertEqual(steps, sorted(steps))
+        with patch('upstart.radio_overrides', return_value={'etc/passwd': ('bin/mobile', '0'*64)}), \
+                self.assertRaisesRegex(ValueError, 'unregistered'):
+            upstart.check_overlay_targets(retail, daily=True)
+
     def test_original_projection_requires_exact_data_and_mode(self):
         data = {'etc/passwd': b'user', board.CSD_SCRIPT: b'#!/bin/sh\n', board.RCS: b'early'}
         t = Tree()
@@ -761,13 +895,13 @@ class Overlay(unittest.TestCase):
             t.file(board.BOARD_DIR+'/'+path, raw, {board.CSD_SCRIPT: 0o755, board.RCS: 0o740}.get(path, 0o644))
         with patch('core.pr13.retail.Retail'), patch('upstart.check_overlay_targets'), \
                 patch.object(board, '_policy_files', return_value=data):
-            self.assertEqual(board.verify_original(None, dict(entries=t.manifest())), 3)
+            self.assertEqual(board.verify_original(None, dict(pr13_overlay={'boot_files': 1}, entries=t.manifest())), 3)
             for name in (board.RCS, board.CSD_SCRIPT):
                 for key, bad in (('sha256', '0'*64), ('size', 8), ('mode', '0o100644')):
                     entries = t.manifest()
                     entries[board.BOARD_DIR+'/'+name][key] = bad
                     with self.subTest(name=name, key=key), self.assertRaisesRegex(ValueError, 'projection'):
-                        board.verify_original(None, dict(entries=entries))
+                        board.verify_original(None, dict(pr13_overlay={'boot_files': 1}, entries=entries))
 
     def test_boot_only_check_rejects_extra_file_changed_policy_or_seed(self):
         import desktop
@@ -847,6 +981,7 @@ class Overlay(unittest.TestCase):
             info.update(trim, excluded_games=sorted(board.GAME_DIRS))
             value = meta(wire)
             value['pr13_layer'] = info
+            value.update(upstart='networks', pr13_setup='configured', feedback=True)
             whiteouts = board.exclusions.whiteout_paths()
             count = len(whiteouts)
             value['pr13_overlay'] = dict(
@@ -865,6 +1000,18 @@ class Overlay(unittest.TestCase):
                     f'PR13 ext4=ro pages=2 wire={len(wire)} allocated={layer.PAGE} ms=1000 first_us=20\n'
                     f'{mounted}SESSION_BUS=PASS\nMODE desktop=ready\n')
             self.assertEqual(board.receipt(text, value), 1000)
+            replay = value | dict(mode='ui-check', apps_check=True, chinese=True, trace_version=2,
+                                  hardware=value['hardware'] | dict(seconds=150, retail_ui=True),
+                                  pr13_overlay=value['pr13_overlay'] | dict(boot_files=1))
+            self.assertEqual(board.receipt(text, replay), 1000)
+            for change in (dict(pr13_overlay=value['pr13_overlay']),
+                           *(dict(pr13_overlay=value['pr13_overlay'] | dict(boot_files=x))
+                             for x in (True, 1.0, 0, '1')),
+                           dict(probe='history'), dict(pr13_setup='fresh'), dict(feedback=False),
+                           dict(pr13_media=True), dict(upstart='hal'), dict(angry_birds=True),
+                           dict(meego_terminal=True), dict(trace_version=1)):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    board.check_mode(replay | change)
             markers = ('PACK ready', 'PR13 request=1', 'PACK result=0', 'PR13 loader_kib=', 'PR13 ext4=ro',
                        'PR13 overlay=1', 'SESSION_BUS=PASS', 'MODE desktop=ready')
             for line, marker in zip(text.splitlines(keepends=True)[1:], markers, strict=True):
@@ -882,10 +1029,13 @@ class Overlay(unittest.TestCase):
                 text.replace(mounted, ''),
                 text.replace('SESSION_BUS=PASS', 'SESSION_BUS=FAIL'),
                 text.replace('pages=2', 'pages=1024', 1),
+                text.replace('ms=1000', 'ms=2000', 1),
+                text.replace('first_us=20', 'first_us=21', 1),
+                text.replace('PACK result=0\n', '').replace('MODE desktop', 'PACK result=0\nMODE desktop'),
             ):
                 with self.assertRaises(ValueError):
                     board.receipt(bad, value)
-            for key, bad in dict(whiteouts=count-1, whiteouts_sha256='0'*64, offline=False,
+            for key, bad in dict(whiteouts=count-1, whiteouts_sha256='0'*64, offline=False, extra=True,
                                  upstart_overrides=0, dbus_overrides=40, dbus_translated=36,
                                  overlay_module_sha256='0'*64, excluded_games=[]).items():
                 bad_value = dict(value, pr13_overlay=value['pr13_overlay'] | {key: bad})

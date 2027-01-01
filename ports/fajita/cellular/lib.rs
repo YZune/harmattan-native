@@ -10,9 +10,12 @@ use core::ffi::CStr;
 mod bus;
 #[cfg(any(test, all(phone,daily)))]
 mod text;
-#[cfg(mobile)]
+#[cfg(any(mobile, all(phone, daily, pr13_overlay)))]
 #[path = "../baseband/timing.rs"]
 mod timing;
+#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[path = "../upstart/session_address.rs"]
+mod session_address;
 #[cfg(not(any(test, mobile, phone)))]
 mod replay;
 
@@ -22,18 +25,85 @@ type Text = &'static CStr;
 // Let the session bus serialize them. Once acquired, never silently attach
 // to a replacement service or issue a second activation in this session.
 #[cfg(any(test, all(phone, daily)))]
-fn mission_owner(
+fn activation_owner(
     current: i32,
     start: impl FnOnce() -> Option<u32>,
     lookup: impl FnOnce() -> Option<i32>,
-) -> Result<i32, i32> {
+) -> Option<i32> {
     if current == 0 && !matches!(start(), Some(1 | 2)) {
-        return Err(36);
+        return None;
     }
-    match lookup() {
-        Some(pid) if pid > 1 && (current == 0 || current == pid) => Ok(pid),
-        _ => Err(36),
+    lookup().filter(|&pid| pid > 1 && (current == 0 || current == pid))
+}
+
+// The complete retail root can activate ring through AccountManager before
+// the phone bridge arrives. Pin its executable once, then retain its bus PID.
+#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+fn ring_owner(
+    current: i32,
+    owner: Option<i32>,
+    verify: impl FnOnce(i32) -> bool,
+) -> Result<i32, i32> {
+    let pid = owner.ok_or(if current == 0 { 61 } else { 35 })?;
+    if current == 0 && !verify(pid) {
+        return Err(62);
     }
+    Ok(pid)
+}
+
+#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+const RING_PROGRAM: Text = c"/usr/lib/telepathy/telepathy-ring";
+
+#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+fn ring_activation(args: [&CStr; 3], bus: &CStr, address: &CStr) -> bool {
+    args == [c"/bin/telephony", c"--activate-ring", RING_PROGRAM]
+        && bus == c"session"
+        && session_address::session_address(address.to_bytes())
+}
+
+#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+fn ring_timeout(deadline: i64, now: i64) -> Option<i32> {
+    let us = i32::try_from(deadline.checked_sub(now)?).ok()?;
+    (us > 0).then(|| 1 + (us - 1) / 1000)
+}
+
+#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+fn acquired(expected: &CStr, name: &CStr, old: &CStr, new: &CStr) -> Option<bool> {
+    if expected != name {
+        return Some(false);
+    }
+    // A release or replacement is terminal, never a reason to activate again.
+    (old.to_bytes().is_empty() && new.to_bytes().starts_with(b":")).then_some(true)
+}
+
+// The bridge claims Call first and SMS last on one connection. Subscribe
+// before taking the initial sample. A wakeup only permits an owner check.
+#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+fn ring_ready(
+    deadline: i64,
+    mut now: impl FnMut() -> i64,
+    mut sms: bool,
+    mut change: impl FnMut(i32) -> Option<bool>,
+    mut owners: impl FnMut() -> (Option<i32>, Option<i32>),
+    verify: impl FnOnce(i32) -> bool,
+) -> bool {
+    while !sms {
+        let Some(event) = ring_timeout(deadline, now()).and_then(&mut change) else {
+            return false;
+        };
+        sms = event;
+    }
+    if now() >= deadline {
+        return false;
+    }
+    let (Some(call), Some(messages)) = owners() else {
+        return false;
+    };
+    call > 1
+        && call == messages
+        && verify(call)
+        && owners() == (Some(call), Some(call))
+        && now() < deadline
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -301,21 +371,126 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mission_control_joins_either_start_order_and_pins_the_owner() {
+    fn session_activation_joins_either_start_order_and_pins_the_owner() {
         // DBUS_START_REPLY_SUCCESS and DBUS_START_REPLY_ALREADY_RUNNING.
         for reply in [1, 2] {
-            let pid = mission_owner(0, || Some(reply), || Some(52)).unwrap();
-            assert_eq!(mission_owner(pid, || panic!(), || Some(52)), Ok(52));
+            let first = activation_owner(0, || Some(reply), || Some(52));
+            assert_eq!(first, Some(52));
+            assert_eq!(ring_owner(0, first, |_| false), Err(62));
+            let pid = ring_owner(0, first, |p| p == 52).unwrap();
+            let live = activation_owner(pid, || panic!(), || Some(52));
+            assert_eq!(ring_owner(pid, live, |_| panic!()), Ok(52));
             for lost in [None, Some(53)] {
-                assert_eq!(mission_owner(pid, || panic!(), || lost), Err(36));
+                let owner = activation_owner(pid, || panic!(), || lost);
+                assert_eq!(owner, None);
+                assert_eq!(ring_owner(pid, owner, |_| panic!()), Err(35));
             }
         }
         for bad in [None, Some(0), Some(3)] {
-            assert_eq!(mission_owner(0, || bad, || panic!()), Err(36));
+            let owner = activation_owner(0, || bad, || panic!());
+            assert_eq!(owner, None);
+            assert_eq!(ring_owner(0, owner, |_| panic!()), Err(61));
         }
         for bad in [None, Some(0), Some(1)] {
-            assert_eq!(mission_owner(0, || Some(1), || bad), Err(36));
+            let owner = activation_owner(0, || Some(1), || bad);
+            assert_eq!(owner, None);
+            assert_eq!(ring_owner(0, owner, |_| panic!()), Err(61));
         }
+    }
+
+    #[test]
+    fn ring_activation_accepts_only_the_fixed_session_request() {
+        let args = [c"/bin/telephony", c"--activate-ring", RING_PROGRAM];
+        let session = c"unix:path=/tmp/bus";
+        assert!(ring_activation(args, c"session", session));
+        let published = c"unix:path=/tmp/bus,guid=0123456789abcdef0123456789abcdef";
+        assert!(ring_activation(args, c"session", published));
+        assert!(!ring_activation(
+            args,
+            c"session",
+            c"unix:path=/tmp/bus,guid=bad"
+        ));
+        assert!(!ring_activation(args, c"system", session));
+        assert!(!ring_activation(args, c"session", c"unix:path=/tmp/other"));
+        for i in 0..3 {
+            let mut bad = args;
+            bad[i] = c"other";
+            assert!(!ring_activation(bad, c"session", session));
+        }
+    }
+
+    #[test]
+    fn only_the_requested_name_acquisition_wakes_ring() {
+        let sms = c"com.nokia.csd.SMS";
+        assert_eq!(acquired(sms, c"other", c"", c":1.5"), Some(false));
+        assert_eq!(acquired(sms, sms, c"", c":1.5"), Some(true));
+        for (old, new) in [(c":1.5", c""), (c":1.5", c":1.6"), (c"", c"")] {
+            assert_eq!(acquired(sms, sms, old, new), None);
+        }
+    }
+
+    #[test]
+    fn ring_checks_both_names_before_and_after_the_executable() {
+        let current = (Some(41), Some(41));
+        let ready = |first, last, verified| {
+            let mut pairs = [first, last].into_iter();
+            let owners = || pairs.next().unwrap();
+            ring_ready(
+                10,
+                || 1,
+                true,
+                |_| panic!(),
+                owners,
+                |id| verified && id == 41,
+            )
+        };
+        assert!(ready(current, current, true));
+        assert!(!ready(current, current, false));
+        for pair in [
+            (None, Some(41)),
+            (Some(41), None),
+            (Some(41), Some(42)),
+            (Some(1), Some(1)),
+            (Some(42), Some(42)),
+        ] {
+            assert!(!ready(pair, current, true));
+            assert!(!ready(current, pair, true));
+        }
+    }
+
+    #[test]
+    fn no_sim_timeout_or_disconnect_never_starts_ring() {
+        let clock = core::cell::Cell::new(1000);
+        let now = || clock.get();
+        let owners = || (Some(41), Some(41));
+        let mut events = [(9, false), (6, true)].into_iter();
+        let delayed = |ms| {
+            let (left, event) = events.next().unwrap();
+            assert_eq!(ms, left);
+            clock.set(now() + 3000);
+            Some(event)
+        };
+        assert!(ring_ready(10_000, now, false, delayed, owners, |_| true));
+        for event in [None, Some(false), Some(true)] {
+            clock.set(9999);
+            let timed_out = |ms| {
+                assert_eq!(ms, 1);
+                clock.set(10_000);
+                event
+            };
+            let missing = || panic!("no matching subscription");
+            assert!(!ring_ready(
+                10_000,
+                now,
+                false,
+                timed_out,
+                missing,
+                |_| panic!()
+            ));
+        }
+        assert_eq!(ring_timeout(10_000, 10_000), None);
+        assert_eq!(ring_timeout(10_000, 10_001), None);
+        assert_eq!(ring_timeout(10_000, 8_999), Some(2));
     }
 
     #[test]

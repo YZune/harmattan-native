@@ -115,7 +115,7 @@ class DbusSubtractiveTests(unittest.TestCase):
                                          [{'user': uid}])
                         self.assertIsNotNone(root.find('policy[@context="default"]/deny[@own]'))
 
-    def test_user_ohm_can_call_only_the_first_resource_grant(self):
+    def test_user_ohm_can_grant_only_the_player_and_verified_volume_resource_sets(self):
         sensor, ohm, dsme = [db.SYSTEM_D+name+'.conf' for name in ('sensorfw', 'ohm', 'dsme')]
         manager = 'org.freedesktop.ohm.Manager'
         names = ('org.freedesktop.ohm', 'org.maemo.resource.manager', 'com.nokia.NonGraphicFeedback1')
@@ -151,6 +151,19 @@ class DbusSubtractiveTests(unittest.TestCase):
         self.assertEqual([r.attrib for r in actual.findall('policy[@user="root"]/allow')],
                          [dict(send_interface=x) for x in (manager, client, backend)])
         self.assertIsNotNone(actual.find(f'policy[@context="default"]/deny[@send_interface="{manager}"]'))
+        volume = jobs | {'etc/init/xsession/sysuid.conf': b'exec /init /usr/bin/sysuid',
+                         'etc/init/xsession/qmkeyd.conf': b'exec /init /usr/sbin/qmkeyd2'}
+        with_keys = db.project_dbus_tree(retail, jobs=volume, volume_keys=True)
+        self.assertEqual({k for k in with_keys if with_keys[k] != projected[k]}, {ohm})
+        original = [r.attrib for r in actual.findall('policy[@user="user"]/*')]
+        self.assertEqual([r.attrib for r in ET.fromstring(with_keys[ohm]).findall('policy[@user="user"]/*')],
+                         original+[dict(send_type='method_call', send_interface=client,
+                                        send_member='grant', send_path=f'/org/maemo/resource/client{n}')
+                                   for n in (1, 2)])
+        for job in ('ohmd', 'xsession/sysuid', 'xsession/qmkeyd'):
+            with self.subTest(missing=job), self.assertRaisesRegex(ValueError, 'volume keys'):
+                db.project_dbus_tree(retail, jobs=volume | {'etc/init/'+job+'.conf': b'# disabled'},
+                                     volume_keys=True)
         callback = f'<allow send_interface="{client}"/>'.encode()
         for invalid in (b'', callback*2, callback.replace(b'client', b'other'),
                         callback.replace(b'<allow', b'<deny'), callback.replace(b'/>', b' send_member="other"/>')):
@@ -199,6 +212,67 @@ class DbusSubtractiveTests(unittest.TestCase):
             ('deny', dict(send_type='method_call', send_destination='org.bluez')),
             ('allow', dict(send_type='method_call', send_destination='org.bluez', send_path='/',
                            send_interface='org.bluez.Manager', send_member='ListAdapters'))])
+
+    def test_daily_grants_are_limited_to_the_live_services_and_keep_the_offline_rules(self):
+        for daily in (False, True):
+            policies = db.build_system_local_conf(offline=not daily, daily=daily, bluez=True)
+            self.assertIn(b'req_trigger_powerkey_event', policies)
+            self.assertIn(b'dataWipe', policies)
+            for key in (b'req_radio_states_change', b'RequestRadio', b'org.bluez', b'com.nokia.wlancond'):
+                self.assertEqual(key in policies, not daily)
+            self.assertEqual(b'sendSMS' in db.build_session_local_conf(daily=daily), not daily)
+            for source, creds, member, live in (
+                    ('aegis.csd-gprs.conf', 'Cellular', 'Connect', True),
+                    ('aegis.csd-sim.conf', 'Cellular', 'Unlock', False),
+                    ('aegis.mce.conf', 'mce::DeviceModeControl', 'req_trigger_powerkey_event', False),
+                    ('aegis.mce.conf', 'mce::DeviceModeControl', 'req_radio_states_change', True)):
+                raw = gated(creds, f'send_member="{member}"')
+                rules = ET.fromstring(db.translate_aegis_policy(raw, source_path=db.SYSTEM_D+source, daily=daily))
+                self.assertEqual(len(rules.findall('policy[@user="user"]/allow')), int(live and daily))
+                self.assertEqual(len(rules.findall('policy[@context="default"]/deny')), 1)
+        with self.assertRaisesRegex(ValueError, 'radio jobs'):
+            db.project_dbus_tree({db.SYSTEM_CONF: SYSTEM_XML, db.SESSION_CONF: SESSION_XML},
+                                 jobs={}, daily=True, offline=False)
+
+    def test_daily_uim_denies_only_incompatible_sim1_calls_independent_of_destination(self):
+        from unittest.mock import patch
+        path = '/com/nokia/csd/sim'
+        for daily in (True, False):
+            conf = db.build_system_local_conf(offline=not daily, daily=daily)
+            safety = ET.fromstring(conf).find('policy[@context="mandatory"]')
+            rules = [r for r in safety if r.get('send_path', '').startswith(path)]
+            if not daily:
+                self.assertEqual(rules, [])
+                continue
+            self.assertEqual(len(rules), 17)
+            members = {r.attrib['send_member'] for r in rules}
+            self.assertEqual(len(members), 17)
+            self.assertTrue({'GetHPLMN', 'GetMessageWaitingIndicationStatus', 'GetSIMLockStatus',
+                             'GetServiceProviderName', 'GetMMSIssuerConnectivityParameters'} <= members)
+            self.assertFalse(members & {'GetSIMStatus', 'GetIMSI', 'GetICCID', 'GetFDNStatus', 'Introspect'})
+            for rule in rules:
+                self.assertEqual(rule.tag, 'deny')
+                self.assertEqual(rule.attrib, dict(send_type='method_call', send_path=path,
+                                                   send_member=rule.get('send_member')))
+        with patch.dict(exclusions.DAILY_ADAPTATIONS, clear=True), self.assertRaises(ValueError):
+            db.build_system_local_conf(offline=False, daily=True)
+
+    def test_daily_mission_control_grant_reaches_only_the_ring_manager(self):
+        manager = 'org.freedesktop.Telepathy.ConnectionManager.ring'
+        source = db.SESSION_D+'aegis.telepathy-ring.conf'
+        raw = gated('Cellular', f'send_destination="{manager}"')
+        for daily in (False, True):
+            rules = ET.fromstring(db.translate_aegis_policy(raw, source_path=source, daily=daily))
+            self.assertEqual([r.attrib for r in rules.findall('policy[@user="user"]/allow')],
+                             [{'send_destination': manager}] if daily else [])
+            self.assertEqual([r.attrib for r in rules.findall('policy[@context="default"]/deny')],
+                             [{'send_destination': manager}])
+        other = 'org.freedesktop.Telepathy.ConnectionManager.mmscm'
+        raw = gated('Cellular', f'send_destination="{other}"')
+        with self.assertRaisesRegex(ValueError, 'Telepathy ring grant'):
+            db.translate_aegis_policy(raw, source_path=source, daily=True)
+        rules = db.translate_aegis_policy(raw, source_path=db.SESSION_D+'aegis.mms-manager.conf', daily=True)
+        self.assertNotIn(b'<allow', rules)
 
     def test_battery_allows_the_status_request_and_signals_without_charger_control(self):
         source = b'''<busconfig>

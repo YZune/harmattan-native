@@ -79,7 +79,8 @@ class OverlayObservations(unittest.TestCase):
                 patch.object(startup_audio, 'inspect_overlay_animation', side_effect=ValueError('private')), \
                 patch.object(feedback, 'check_runtime', return_value={}) as check_feedback:
             observed = self.audit()
-            check_bus.assert_called_once_with(self.text, haptics=True, sound=True, overlay=True, activation=True)
+            check_bus.assert_called_once_with(self.text, haptics=True, sound=True, overlay=True, activation=True,
+                                              desktop_replay=False)
             self.review.assert_called_once()
             self.assertEqual(observed['jobs'], dict(state='observed', owners=1))
             self.assertEqual(observed['buses']['tracker_stop'], 'unverified')

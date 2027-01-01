@@ -46,13 +46,17 @@ AUDIO_CLIENTS = {
 }
 
 
-def select(retail, tree, panel, hardware, *, sound=False):
+def install_driver(tree, panel, hardware):
     path = panel.with_name(MODULE)
     require(path.is_file(), 'missing '+MODULE+' next to the panel driver, run build_linux739.py')
     data = path.read_bytes()
     pin = hardware['vibra']
     require(sha(data) == pin['sha256'] and len(data) == pin['size'], 'wrong SPMI haptics module')
     tree.file(MODULE, data, 0o600)
+
+
+def select(retail, tree, panel, hardware, *, sound=False):
+    install_driver(tree, panel, hardware)
     if sound:
         for name in audio.PLUGINS | audio.SOUNDS:
             retail.include('/'+name, executable=name.startswith('usr/lib/'))
@@ -94,6 +98,13 @@ def verify(tree, meta):
     import upstart
     active = enabled(meta)
     sound = active and upstart.supervised_audio(meta)
+    import overlay_boot
+    if overlay_boot.compact(meta):
+        require(active and sound and MODULE in tree.rows and
+                all(path in tree.resolve('init') for path in (b'/fajita_vibra.ko', b'/dev/input/vibra',
+                    b'/dev/input/ts', b'/usr/sbin/immvibed', b'/usr/bin/meegofeedbackd', b'/usr/bin/ngfd')),
+                'incomplete OverlayFS feedback path')
+        return
     for name, digest in (audio.PLUGINS | audio.SOUNDS).items():
         require((name in tree.rows) == sound and (not sound or
                 (meta['sources'].get(name) == dict(source='/'+name, sha256=digest) and

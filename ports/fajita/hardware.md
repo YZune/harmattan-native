@@ -32,7 +32,7 @@ USB ROM rehearsals cannot grant power. Power replays use the offline profile. On
 
 The standard paired `--mcompositor` build with `--hardware` and `--panel-usb` selects **one daily RAM desktop** for 600 seconds. The same image includes Bluetooth, WLAN and the cellular adapters with or without a SIM. Missing modules fail the build. Choose 300–1800 seconds with `--session-seconds`. Use `--offline` for radio-free tests. Short checks, replays, performance and storage tools keep their isolated paths. [Resident builds](#resident-wi-fi) and explicit diagnostics keep separate pairing and authorization.
 
-Prepare the [`daily` inputs](../../docs/guest-inputs.md#prepare-inputs-by-profile) and the [radio kernel](linux739.md#separate-739-radio-bundle) built with `--wcn-739 --wcn-settings --rmnet --bluetooth`. Keep `rmnet.ko` and `bluetooth/` beside `bundle/`. Use the [hardware build function](#build-and-verify) with the daily hardware cache and a fresh output directory. The modem may register automatically. A crash can require manual recovery. Keep USB connected and stop on failure.
+Prepare the [`daily` inputs](../../docs/guest-inputs.md#prepare-inputs-by-profile) and the [radio kernel](linux739.md#separate-739-radio-bundle) built with `--wcn-739 --wcn-settings --rmnet --bluetooth --overlay`. Keep `rmnet.ko`, `bluetooth/` and `overlay.ko` beside `bundle/` for daily RAM. Use the [hardware build function](#build-and-verify) with the daily hardware cache and a fresh output directory. The modem may register automatically. A crash can require manual recovery. Keep USB connected and stop on failure.
 
 ```sh
 export HARMATTAN_WCN_739="$D/wcn739/bundle"
@@ -43,10 +43,10 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
 
 ### Wi-Fi, China Mobile data and VoLTE
 
-The [hardware cache](#china-mobile-ipv4) can supply the pinned RMNET module. The daily pack keeps the transport filename `hardware.gz`. Its single Zstandard frame uses the pinned decoder in the boot image. The loader checks the digest, frame and exact decoded lengths before installing files. Pair both new digests with `upstart="networks"`, `wcn739="daily"` and `wifi_calibration_readonly=true`. This request allows cellular registration and IMS. Cellular connections selected by the user or ICD2 can incur charges. No separate preflight image or volume-key chord is needed.
+The [hardware cache](#china-mobile-ipv4) can supply the pinned RMNET module. The daily pack keeps the transport filename `hardware.gz`. Its single Zstandard frame uses the pinned decoder in the boot image. The loader checks the digest, frame and exact decoded lengths before installing files. Pin the boot image, hardware pack and `pr13_sha256` for [`retail.z`](pr13-layer.md) together with `upstart="networks"`, `wcn739="daily"` and `wifi_calibration_readonly=true`. This request allows cellular registration and IMS. Cellular connections selected by the user or ICD2 can incur charges. A matching daily OverlayFS profile selects the radio mode on `--boot`. The one-use request, battery, identity and A/B checks still apply. The older `--wcn-daily-once` switch remains available for historical builds.
 
 ```sh
-python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot --wcn-daily-once \
+python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \
   --fastboot "$FASTBOOT" --panel-status "$D/daily/status" --rootfs "$D/retail/retail-rootfs.ext4"
 python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" \
   --check-shader --capture "$D/daily/status" --require-hardware
@@ -174,7 +174,7 @@ Use the [desktop build](linux739.md#reproduce-offline) with an explicit radio bu
 | `ims` | 300 | `--wcn-ims-once` | Only for an explicit [IMS data observation](#ims-data-observation). One eligible IMS IPv6 request only. No separate preflight image or call. |
 | `voice` | 300 | `--wcn-voice-once` | One explicitly requested [10086 test call](#china-mobile-test-call). No separate preflight image. |
 | `phone` | 300 | `--wcn-phone-once` | One original CallUi request. Enter the agreed 11-digit mobile number privately at the prompt. No default destination. |
-| `daily` | 300–1800 | `--wcn-daily-once` | [Wi-Fi, China Mobile data and VoLTE](#wi-fi-china-mobile-data-and-volte) with immediate desktop input. |
+| `daily` | 300–1800 | `--boot` | [Wi-Fi, China Mobile data and VoLTE](#wi-fi-china-mobile-data-and-volte) with immediate desktop input. |
 | `incoming` | 480 | `--wcn-incoming-once` | Wait for one incoming call. Answer in CallUi or explicitly request pickup over the paired USB link. |
 | `data` | 300 | `--wcn-data-once` | One authorized [China Mobile IPv4 session](#china-mobile-ipv4) and two small HTTPS requests. No separate preflight image. |
 | `mobile` | 420–1800 | `--wcn-mobile-once` | [Interactive China Mobile desktop](#interactive-china-mobile-desktop), with no screen captures. |
@@ -454,19 +454,19 @@ New builds, normal startup and maintenance support only 7.3.9. Historical 6.16.7
 - `--mcompositor PREFIX` includes Home, Clock, Calendar, the keyboard, Settings and the original window manager.
 - The offline desktop defaults to 120 seconds and the daily Wi-Fi desktop to 600. Both accept `--session-seconds` up to 1800. See the [standalone design](rom.md) for candidate and rehearsal modes.
 - The base image contains early GPU firmware, programs and a fixed file list. Standard hardware builds put extra resources in `hardware.gz`. The host checks the image, manifest and payload, then sends it once over the serial link after matching the paired USB ID, run ID, clock and request. The phone checks the SHA-256 with kernel AF_ALG before expanding into RAM. The embedded list fixes names, modes and lengths. Do not concatenate images or send the payload with the generic receiver.
-- Independently verify `image_sha256` and `panel_usb_id` in the existing [private pairing profile](README.md). Add `hardware_sha256` (`hardware.sha256` from `manifest.json`) and the boolean `wifi_calibration_readonly`. For this offline example set it to `false` and leave out `manual_wifi` and `usb_network`. The old radio hold remains in place. Never trust a profile generated from an unchecked manifest.
+- Independently verify `image_sha256` and `panel_usb_id` in the existing [private pairing profile](README.md). Add `hardware_sha256` (`hardware.sha256` from `manifest.json`) and the boolean `wifi_calibration_readonly`. For this offline example set it to `false` and leave out `manual_wifi` and `usb_network`. For this OverlayFS desktop, also pin `upstart="networks"` and the digest of `retail.z` as `pr13_sha256`. Never trust a profile generated from an unchecked manifest.
 
 This command checks only local files. `OFFLINE_PROFILE` points to the private profile.
 
 ```sh
-python3.12 -B "$P/paired_boot.py" "$D/offline" --profile "$OFFLINE_PROFILE" --panel-status "$D/offline-status"
+python3.12 -B "$P/paired_boot.py" "$D/offline" --profile "$OFFLINE_PROFILE" --panel-status "$D/offline/status"
 ```
 
 For an offline interactive session on the [paired phone](README.md#physical-device-precautions), append `--fastboot "$FASTBOOT" --boot` directly. Use `--check-phone` instead of `--boot` for a read-only check. Use a new `--panel-status` directory every time. Keep USB connected. The paired launcher repeats the model, unlock, battery and A/B checks before launch and on return. An acknowledgement, disconnection or reboot alone cannot pass a full session.
 
 ```sh
 python3.12 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" \
-  --capture "$D/offline-status" --require-hardware
+  --capture "$D/offline/status" --require-hardware
 ```
 
 Use `--require-hardware` for the radio-free build and dedicated diagnostics. Historical wireless captures remain available for offline analysis, including the original `--require-connection` checks. A passed log check cannot lift the hold.

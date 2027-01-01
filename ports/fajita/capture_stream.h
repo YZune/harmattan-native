@@ -1,10 +1,10 @@
-/* Fixed offline replay only. A nonblocking ACM write may be short, even
+/* A nonblocking ACM write may be short, even
  * for the image header. Keep one cursor across all fragments and bound
  * each burst so the host can drain its TTY while checking a previous PNG.
  * After a broken record there must be no new header or repeated image. */
 static int stream_failed;
 
-static int send_record(int fd, const void *data, size_t n, long deadline) {
+static int send_fragmented(int fd, const void *data, size_t n, long deadline, int connecting) {
     const unsigned char *cursor = data;
     if (stream_failed)
         return 0;
@@ -26,8 +26,11 @@ static int send_record(int fd, const void *data, size_t n, long deadline) {
             if (++burst < 8)
                 continue;
 #endif
-        } else if (sent < 0 && errno != EAGAIN && errno != EINTR)
+        } else if (sent < 0 && errno != EAGAIN && errno != EINTR) {
+            if (connecting && cursor == data)
+                return -1;
             break;
+        }
 #ifdef WITH_BILINEAR
         burst = 0;
 #endif
@@ -36,6 +39,13 @@ static int send_record(int fd, const void *data, size_t n, long deadline) {
 #endif
         usleep(1800);
     }
-    stream_failed = 1;
+    /* The boot supervisor starts advertising before ACM is connected.
+     * Only an entirely unwritten announcement may wait for enumeration.
+     * Any partial BEGIN locks the same stream as a broken PNG or trace. */
+    stream_failed = !connecting || cursor != data;
     return 0;
+}
+
+static int send_record(int fd, const void *data, size_t n, long deadline) {
+    return send_fragmented(fd, data, n, deadline, 0);
 }

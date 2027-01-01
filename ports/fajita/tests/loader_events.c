@@ -30,7 +30,11 @@ static pid_t loader_status(pid_t pid, int *status, int options) {
 #define ms() 1
 #define kill(pid, sig) abort()
 #define waitpid loader_status
-#define start_buses() 1
+#ifndef TEST_QT_OK
+#define TEST_QT_OK 1
+#endif
+#define check_qt() (puts("qt-check"), TEST_QT_OK)
+#define start_buses() (puts("bus-start"), 1)
 #define open(path, flags, mode) dup(1)
 #define fork() (puts("hardware-start"), 23)
 #define access(path, mode) (-1)
@@ -58,7 +62,7 @@ int main(void) {
     queue("PR13 ext4=ro pages=300\nPR13 overlay=1 pages=300\n");
     completed = 1;
     monitor_hardware();
-    assert(loader == -1 && hardware_service == 23);
+    assert(loader == -1 && hardware_service == (TEST_QT_OK ? 23 : 0));
     monitor_hardware();
     close(events[1]);
     close(events[0]);

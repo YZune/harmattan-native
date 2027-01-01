@@ -731,6 +731,11 @@ class Desktop(unittest.TestCase):
             self.assertEqual(row.count(f'file:///etc/tone{i}.mp3'), 2)
             self.assertIn(f'nie:contentCreated "{created}" ; nie:title "{title}"', row)
             self.assertIn(f'nfo:duration {seconds} ; nmm:trackNumber {i}', row)
+            original = hardware.TONES[i-1]
+            uri = 'file:///usr/share/sounds/ring-tones/'+original.replace(' ', '%20')
+            expected = row.replace(f'file:///etc/tone{i}.mp3', uri).replace(f'tone{i}.mp3', original)
+            self.assertEqual(desktop.songs(overlay=True)[i+1], expected)
+            self.assertIn(expected.encode(), desktop.music_index(overlay=True))
         self.assertEqual(len(set(desktop.PLAYLISTS)), 16)
         for service in desktop.PLAYLISTS:
             self.assertRegex(service, r'^com\.nokia\.mafw\.playlist\.mafw[0-9a-f]{36}$')
@@ -778,7 +783,8 @@ class Desktop(unittest.TestCase):
         for y, colour in ((1, pixels.TRACK_TOP), (7, bytes.fromhex('cc09ba')), (8, pixels.TRACK_CENTRE)):
             rgba[y*96:(y+1)*96] = (colour+b'\xff')*24
         self.assertEqual(pixels.player_edges(rgba, 120), pixels.TRACK_TOP*120+pixels.TRACK_CENTRE*120)
-        for n, pin in ((96, 'FOUR_SECONDS'), (143, 'SIX_SECONDS')):
+        for n, pin, overlay in ((96, 'FOUR_SECONDS', False), (143, 'SIX_SECONDS', False),
+                                (143, 'RETAIL_SIX_SECONDS', True)):
             edges = pixels.player_edges(rgba, n)
             self.assertEqual(edges[:3*n], pixels.TRACK_TOP+bytes.fromhex('9a2d8f')*(n-2)+pixels.TRACK_TOP)
             self.assertEqual(edges[3*n:], pixels.TRACK_CENTRE+bytes.fromhex('c309b2')*(n-2)+pixels.TRACK_CENTRE)
@@ -786,50 +792,83 @@ class Desktop(unittest.TestCase):
             top, bottom = (y*1440+30*3 for y in (724, 731))
             frame[top:top+3*n], frame[bottom:bottom+3*n] = edges[:3*n], edges[3*n:]
             with patch.object(apps, pin, pixels.sha(frame[694*1440:784*1440])):
-                self.assertRaises(ValueError, apps.progress, frame)
+                self.assertRaises(ValueError, apps.progress, frame, overlay=overlay)
                 with patch.dict(pixels.TRACK_EDGES, {n: pixels.sha(edges)}):
-                    self.assertEqual(apps.progress(frame), n+6)
+                    self.assertEqual(apps.progress(frame, overlay=overlay), n+6)
+                    self.assertRaises(ValueError, apps.progress, frame, overlay=not overlay)
                     for point in (top+5, bottom+15, 728*1440+124*3, 752*1440+40*3, 752*1440+438*3):
                         broken = frame.copy()
                         broken[point] ^= 1
-                        self.assertRaises(ValueError, apps.progress, broken)
+                        self.assertRaises(ValueError, apps.progress, broken, overlay=overlay)
 
     def test_redirected_slider_requires_both_original_window_and_exact_overlay_strip(self):
-        proof = 'WM player=playing id=2a00011 strip=862af57e top=3289aa23 bottom=6a70211b\n'
-        apps.check_redirected_track(proof, '2a00011')
-        for bad in ('', proof*2, proof.replace('2a00011', '2b00011'), proof.replace('862a', '062a'),
-                    proof.replace('3289', '3280'), proof.replace('6a70', '6a71')):
-            self.assertRaises(ValueError, apps.check_redirected_track, bad, '2a00011')
         frame = bytearray(480*854*3)
         top, bottom = (y*1440+30*3 for y in (724, 731))
         frame[top:top+150] = pixels.TRACK_TOP*50
         for offset in (45, 47, 49):
             frame[top+offset*3:top+offset*3+3] = bytes.fromhex('a22e96')
         frame[bottom:bottom+150] = pixels.TRACK_END*50
-        with patch.object(apps, 'TWO_SECONDS', pixels.sha(frame[694*1440:784*1440])):
-            self.assertRaises(ValueError, apps.progress, frame, redirected=True)
-            with patch.dict(pixels.TRACK_EDGES, {50: pixels.sha(pixels.TRACK_TOP*50 + pixels.TRACK_END*50)}):
-                self.assertEqual(apps.progress(frame, redirected=True), 56)
-                self.assertRaises(ValueError, apps.progress, frame)
-                for point in (top+135, bottom+57, 728*1440+80*3, 752*1440+40*3, 752*1440+438*3):
-                    broken = frame.copy()
-                    broken[point] ^= 1
-                    self.assertRaises(ValueError, apps.progress, broken, redirected=True)
+        edges = {50: pixels.sha(pixels.TRACK_TOP*50 + pixels.TRACK_END*50)}
+        for pin, strip, overlay in (('TWO_SECONDS', '862af57e', False), ('RETAIL_TWO_SECONDS', '379ed819', True)):
+            proof = f'WM player=playing id=2a00011 strip={strip} top=3289aa23 bottom=6a70211b\n'
+            apps.check_redirected_track(proof, '2a00011', overlay=overlay)
+            self.assertRaises(ValueError, apps.check_redirected_track, proof, '2a00011', overlay=not overlay)
+            self.assertRaises(ValueError, apps.check_redirected_track, proof, '2a00011', 33, overlay=overlay)
+            for bad in ('', proof*2, proof.replace('2a00011', '2b00011'), proof.replace(strip, '00000000'),
+                        proof.replace('3289', '3280'), proof.replace('6a70', '6a71')):
+                self.assertRaises(ValueError, apps.check_redirected_track, bad, '2a00011', overlay=overlay)
+            with patch.object(apps, pin, pixels.sha(frame[694*1440:784*1440])):
+                self.assertRaises(ValueError, apps.progress, frame, redirected=True, overlay=overlay)
+                with patch.dict(pixels.TRACK_EDGES, edges):
+                    self.assertEqual(apps.progress(frame, redirected=True, overlay=overlay), 56)
+                    self.assertRaises(ValueError, apps.progress, frame, redirected=True, overlay=not overlay)
+                    self.assertRaises(ValueError, apps.progress, frame, overlay=overlay)
+                    for point in (top+135, bottom+57, 728*1440+80*3, 752*1440+40*3, 752*1440+438*3):
+                        broken = frame.copy()
+                        broken[point] ^= 1
+                        self.assertRaises(ValueError, apps.progress, broken, redirected=True, overlay=overlay)
 
     def test_one_second_overlay_checks_the_full_strip_and_original_edges(self):
-        proof = 'WM player=playing id=2a00011 strip=67e25d9b top=f78e2050 bottom=b4072e90\n'
-        apps.check_redirected_track(proof, '2a00011', 33)
-        self.assertRaises(ValueError, apps.check_redirected_track, proof, '2a00011', 79)
         frame = bytearray(480*854*3)
         top, bottom = (y*1440+30*3 for y in (724, 731))
         frame[top:top+81] = pixels.TRACK_TOP*27
         frame[bottom:bottom+81] = pixels.TRACK_END*27
-        with patch.object(apps, 'ONE_SECOND', pixels.sha(frame[694*1440:784*1440])):
-            self.assertRaises(ValueError, apps.progress, frame, redirected=True)
-            with patch.dict(pixels.TRACK_EDGES, {27: pixels.sha(pixels.TRACK_TOP*27 + pixels.TRACK_END*27)}):
-                self.assertEqual(apps.progress(frame, redirected=True), 33)
-                frame[760*1440+21] ^= 1
-                self.assertRaises(ValueError, apps.progress, frame, redirected=True)
+        for pin, strip, overlay in (('ONE_SECOND', '67e25d9b', False), ('RETAIL_ONE_SECOND', 'c7ad04f8', True)):
+            proof = f'WM player=playing id=2a00011 strip={strip} top=f78e2050 bottom=b4072e90\n'
+            apps.check_redirected_track(proof, '2a00011', 33, overlay=overlay)
+            self.assertRaises(ValueError, apps.check_redirected_track, proof, '2a00011', 33, overlay=not overlay)
+            self.assertRaises(ValueError, apps.check_redirected_track, proof, '2a00011', 79, overlay=overlay)
+            for bad in (proof*2, proof.replace('2a00', '2b00'), proof.replace('f78e', '078e'),
+                        proof.replace('b407', '0407')):
+                self.assertRaises(ValueError, apps.check_redirected_track, bad, '2a00011', 33, overlay=overlay)
+            with patch.object(apps, pin, pixels.sha(frame[694*1440:784*1440])):
+                self.assertRaises(ValueError, apps.progress, frame, redirected=True, overlay=overlay)
+                with patch.dict(pixels.TRACK_EDGES, {27: pixels.sha(pixels.TRACK_TOP*27 + pixels.TRACK_END*27)}):
+                    self.assertEqual(apps.progress(frame, redirected=True, overlay=overlay), 33)
+                    self.assertRaises(ValueError, apps.progress, frame, redirected=True, overlay=not overlay)
+                    broken = frame.copy()
+                    broken[760*1440+21] ^= 1
+                    self.assertRaises(ValueError, apps.progress, broken, redirected=True, overlay=overlay)
+
+    def test_retail_player_requires_full_title_duration_button_and_progress(self):
+        frame = bytearray(480*854*3)
+        top, bottom = (y*1440+30*3 for y in (724, 731))
+        pins = {'playing_name': ui.sha(bytes(480*145*3)), 'duration': ui.sha(bytes(78*39*3))}
+        control = {pixels.PLAY: ui.sha(bytes(84*62*3))}
+        with patch.dict(apps.RETAIL_PLAYER, pins), patch.dict(pixels.PLAYER, control):
+            for n in (4, 30):
+                frame[top:top+3*n] = pixels.TRACK_TOP*n
+                frame[bottom:bottom+3*n] = pixels.TRACK_END+pixels.TRACK_CENTRE*(n-2)+pixels.TRACK_END
+                self.assertEqual(apps.progress(frame), n+6)
+                if n == 4:
+                    self.assertRaises(ValueError, apps.check_render, 'paused', frame, overlay=True)
+            self.assertEqual(apps.check_render('paused', frame, overlay=True), 36)
+            self.assertRaises(ValueError, apps.check_render, 'paused', frame)
+            self.assertRaises(ValueError, apps.check_render, 'resumed', frame, overlay=True)
+            for x, y in ((105, 521), (440, 759), (211, 630)):
+                broken = frame.copy()
+                broken[y*1440+x*3] ^= 1
+                self.assertRaises(ValueError, apps.check_render, 'paused', broken, overlay=True)
 
     def test_three_second_overlay_binds_exact_window_and_blanco_edges(self):
         proof = 'WM player=playing id=2a00011 strip=0f818455 top=3289aa23 bottom=c1b4cc40\n'
@@ -846,6 +885,7 @@ class Desktop(unittest.TestCase):
             self.assertRaises(ValueError, apps.progress, frame, redirected=True)
             with patch.dict(pixels.TRACK_EDGES, {73: pixels.sha(pixels.TRACK_TOP*73 + pixels.TRACK_END*73)}):
                 self.assertEqual(apps.progress(frame, redirected=True), 79)
+                self.assertRaises(ValueError, apps.progress, frame, redirected=True, overlay=True)
                 for offset in (top+186, bottom+195, 751*1440+55*3):
                     bad = frame.copy()
                     bad[offset] ^= 1
@@ -943,6 +983,161 @@ class Desktop(unittest.TestCase):
         for label in (*replay.REGIONS, *replay.MENU, 'switcher', 'after_switch', 'events', 'scrolled'):
             with self.subTest(label=label), self.assertRaises(ValueError):
                 replay.check_render(label, bytes(480*854*3))
+
+    def test_retail_camera_requires_the_stock_pipeline_in_the_camera_booster(self):
+        text = 'UI_TEST image=35 label=advanced front=music-suite\nBOOSTED Camera /usr/bin/camera-ui pid=42\n'
+        for role, lib in [('Camera', 'libqcamera.so'), ('CameraBin', 'libgstcamerabin2.so'),
+                          ('CameraSink', 'libgstmultifile.so'), ('CameraAudio', 'libgstnokiaaacenc.so'),
+                          ('CameraSource', 'libgstcamsrcbin.so'), ('CameraDevice', 'libgstsubdevcam2.so')]:
+            path = lib if role == 'Camera' else '/usr/lib/gstreamer-0.10/'+lib
+            text += (f'PROCESS {role} /usr/bin/applauncherd.bin pid=42 QtGui=1 {path}=1 emulation=0\n'
+                     f'OWNER {role} pid=42 uid=1000 gid=1000\n')
+        text += 'CAMERA pid=42 media_absent=1\nUI_TEST image=36 label=paused front=music-suite\n'
+        apps.check_camera_pipeline(text)
+        for bad in (text.replace('libgstmultifile.so=1', 'libgstmultifile.so=0'),
+                    text.replace('libgstnokiaaacenc.so', 'libgstnokiaaacenc.so.bak'),
+                    text.replace('CameraSource', 'AnotherSource'),
+                    text.replace('media_absent=1', 'media_absent=0'),
+                    text.replace('CAMERA pid=42', 'CAMERA pid=43'),
+                    text.replace('pid=42', 'pid=43', 3),
+                    text.replace('OWNER CameraAudio pid=42', 'OWNER CameraAudio pid=43'),
+                    text.replace('UI_TEST image=36', 'UI_TEST image=37'),
+                    text+'CAMERA pid=42 media_absent=1\n'):
+            with self.assertRaises(ValueError):
+                apps.check_camera_pipeline(bad)
+        self.assertEqual(apps.REGIONS['camera'][0], (0, 0, 480, 854))
+
+    def test_retail_apps_require_their_own_exact_pixels(self):
+        self.assertEqual(set(apps.RETAIL_REGIONS),
+                         {'zero', 'five', 'clock', 'note', 'text', 'stored', 'layout_en', 'layout_zh',
+                          'camera', 'music', 'songs'})
+        frame = bytes(480*854*3)
+        for label, digest in apps.RETAIL_REGIONS.items():
+            box, old = apps.REGIONS[label]
+            x, y, right, bottom = box
+            self.assertRegex(digest, r'^[0-9a-f]{64}$')
+            self.assertNotEqual(digest, old)
+            for overlay, actual in ((True, digest), (False, old)):
+                with self.subTest(label=label, overlay=overlay):
+                    with patch.object(apps, 'sha', side_effect=[actual, apps.COMPOSITED['alarmsclock']]) as sha:
+                        apps.check_render(label, frame, overlay=overlay)
+                        self.assertEqual(len(sha.call_args_list[0].args[0]), (bottom-y)*(right-x)*3)
+                    with patch.object(apps, 'sha', return_value=actual), \
+                            self.assertRaisesRegex(ValueError, 'wrong application content'):
+                        apps.check_render(label, frame, overlay=not overlay)
+            with patch.dict(apps.RETAIL_REGIONS, {label: ui.sha(replay.crop(frame, *box))}), \
+                    patch.dict(apps.COMPOSITED, alarmsclock=ui.sha(frame[508*1440:])):
+                apps.check_render(label, frame, overlay=True)
+                changed = bytearray(frame)
+                changed[1440*(bottom-1)+right*3-1] ^= 1
+                with self.assertRaisesRegex(ValueError, 'wrong application content'):
+                    apps.check_render(label, bytes(changed), overlay=True)
+                if label == 'clock':
+                    for key in ('clock', 'cancelled'):
+                        probes.check_clock(key, frame, overlay=True)
+                        with self.assertRaisesRegex(ValueError, 'wrong application content'):
+                            probes.check_clock(key, frame)
+
+    def test_retail_desktop_and_calculator_card_have_exclusive_references(self):
+        self.assertEqual(set(replay.RETAIL_REGIONS), {
+            'book_intro', 'name', 'saved', 'chapter', 'phone', 'faces', 'grid', 'picture', 'next', 'tools', 'favorite',
+        })
+        self.assertEqual(set(replay.RETAIL_KEYS), set(replay.COMPOSITED_KEYS))
+        frame = bytes(854*1440)
+        for label, digest in replay.RETAIL_REGIONS.items():
+            box, old = replay.REGIONS[label]
+            self.assertRegex(digest, r'^[0-9a-f]{64}$')
+            self.assertNotEqual(digest, old)
+            for overlay, actual in ((True, digest), (False, old)):
+                with self.subTest(label=label, overlay=overlay), patch.object(replay, 'sha', return_value=actual):
+                    replay.check_region(label, frame, overlay=overlay)
+                    with self.assertRaisesRegex(ValueError, 'desktop content'):
+                        replay.check_region(label, frame, overlay=not overlay)
+        for label, digest in replay.RETAIL_KEYS.items():
+            old = replay.COMPOSITED_KEYS[label]
+            self.assertRegex(digest, r'^[0-9a-f]{64}$')
+            self.assertNotEqual(digest, old)
+            for overlay, actual in ((True, digest), (False, old)):
+                with self.subTest(label=label, overlay=overlay), patch.object(replay, 'check_region'), \
+                        patch.object(replay.pixels, 'keyboard_shadow', return_value=bytes(13*1440)), \
+                        patch.object(replay, 'sha', side_effect=[replay.pixels.CONTACT_EDGE, actual]*2) as sha:
+                    replay.check_render(label, frame, overlay=overlay)
+                    self.assertEqual(len(sha.call_args_list[1].args[0]), 317*1440)
+                    with self.assertRaisesRegex(ValueError, 'keyboard'):
+                        replay.check_render(label, frame, overlay=not overlay)
+        for overlay, actual in ((True, apps.RETAIL_SWITCHER), (False, apps.COMPOSITED['app_switcher'])):
+            with patch.object(apps, 'sha', return_value=actual), \
+                    patch.object(ui, 'bright_pixels', side_effect=[0, 25001, 25001, 25001]*2):
+                apps.check_render('switcher', frame, overlay=overlay)
+                with self.assertRaisesRegex(ValueError, 'cards'):
+                    apps.check_render('switcher', frame, overlay=not overlay)
+            with patch.object(apps, 'sha', return_value=actual), patch.object(ui, 'bright_pixels', return_value=0), \
+                    self.assertRaisesRegex(ValueError, 'cards'):
+                apps.check_render('switcher', frame, overlay=overlay)
+
+    def test_retail_gallery_decoder_is_in_the_booster_and_first_photo(self):
+        def booster(role, pid):
+            return (f'BOOSTED {role} /usr/bin/gallery pid={pid}\n'
+                    f'PROCESS {role} /usr/bin/applauncherd.bin pid={pid} QtGui=1 libgallerycore.so=1 emulation=0\n'
+                    f'OWNER {role} pid={pid} uid=1000 gid=1000\n')
+
+        text = 'UI_TEST image=21 label=picture front=gallery\n'+booster('GalleryDecoder', 42)
+        for role, file in (('GalleryAmJpeg', 'libamjpegplugin.so=1'), ('GalleryQtJpeg', 'libqjpeg.so=0')):
+            text += (f'PROCESS {role} /usr/bin/applauncherd.bin pid=42 QtGui=1 '
+                     f'/usr/lib/qt4/plugins/imageformats/{file} emulation=0\n'
+                     f'OWNER {role} pid=42 uid=1000 gid=1000\n')
+        text += 'WM jpeg_window=gallery pid=42\nUI_TEST image=22 label=next front=gallery\n'+booster('Gallery', 42)
+        replay.check_gallery_decoder(text)
+        for old, new in (('libamjpegplugin.so=1', 'libamjpegplugin.so=0'), ('libqjpeg.so=0', 'libqjpeg.so=1'),
+                         ('jpeg_window=gallery pid=42', 'jpeg_window=gallery pid=43'),
+                         ('OWNER GalleryAmJpeg pid=42', 'OWNER GalleryAmJpeg pid=43'),
+                         ('OWNER GalleryQtJpeg pid=42 uid=1000', 'OWNER GalleryQtJpeg pid=42 uid=0'),
+                         ('label=picture', 'label=next'), (booster('Gallery', 42), booster('Gallery', 43)),
+                         (booster('GalleryDecoder', 42), ''), ('emulation=0', 'emulation=1')):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                replay.check_gallery_decoder(text.replace(old, new))
+        with self.assertRaises(ValueError):
+            replay.check_gallery_decoder(text+'WM jpeg_window=gallery pid=42\n')
+
+    def test_retail_gallery_toolbar_still_checks_the_entire_underlying_photo(self):
+        frame = bytes(480*854*3)
+        for label in ('tools', 'favorite'):
+            with self.subTest(label=label), patch.dict(replay.RETAIL_REGIONS, {
+                key: ui.sha(replay.crop(frame, *replay.REGIONS[key][0])) for key in ('next', label)
+            }):
+                replay.check_render(label, frame, overlay=True)
+                for row in (80, 772, 773, 853):
+                    damaged = bytearray(frame)
+                    damaged[1440*row+1439] ^= 1
+                    with self.assertRaisesRegex(ValueError, 'desktop content'):
+                        replay.check_render(label, bytes(damaged), overlay=True)
+
+    def test_full_launcher_and_shade_use_only_the_matching_reference(self):
+        frame = b'\xff'*(36*1440) + bytes(818*1440)
+        with patch.dict(ui.TITLES, home=ui.sha(bytes(60*468*3))), \
+                patch.object(ui, 'RETAIL_HOME', ui.sha(frame[36*1440:])):
+            for check in (ui.check_render, replay.check_render, apps.check_render):
+                check('home', frame, overlay=True)
+                for x, y in [(297, 544), (411, 544), (183, 692), (297, 692), (411, 692),
+                             (69, 816), (411, 816)]:
+                    changed = bytearray(frame)
+                    changed[1440*y+x*3] ^= 1
+                    with self.subTest(x=x, y=y), self.assertRaisesRegex(ValueError, 'retail launcher'):
+                        check('home', bytes(changed), overlay=True)
+            for game in (True, False):
+                with self.assertRaisesRegex(ValueError, 'desktop content'):
+                    replay.check_render('home', frame, game=game)
+        with patch.dict(replay.SLIDERS, menu=ui.sha(frame[36*1440:202*1440])), \
+                patch.object(replay, 'DISCONNECTED', ui.sha(frame[202*1440:382*1440])), \
+                patch.object(replay, 'RETAIL_SHADED_HOME', ui.sha(frame[382*1440:])):
+            replay.check_menu('menu', frame, configured=True, overlay=True)
+            with self.assertRaisesRegex(ValueError, 'shade'):
+                replay.check_menu('menu', frame, configured=True)
+            for y, message in [(49, 'slider'), (275, 'connection'), (382, 'shade'), (853, 'shade')]:
+                damaged = bytearray(frame)
+                damaged[1440*y+1439] ^= 1
+                with self.assertRaisesRegex(ValueError, message):
+                    replay.check_menu('menu', bytes(damaged), configured=True, overlay=True)
 
     def test_full_repaint_references_include_the_edges_of_the_photo_and_guide(self):
         self.assertEqual(replay.REGIONS['guide'][0], (0, 38, 472, 451))

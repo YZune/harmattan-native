@@ -113,6 +113,17 @@ static int mount_overlay_root(size_t page_count, long begin, long first, long en
         return 50;
     if (stat(LAYER_MERGED "/usr/share/applications/defaults.list", &st) || !S_ISREG(st.st_mode))
         return 51;
+    /* Only host-validated, compiled source/target pairs, never USB paths.
+     * The boot tree owns the empty parents. Do not cover existing files. */
+    static const char inputs[] = PR13_BOARD_INPUTS;
+    for (const char *src = inputs; *src;) {
+        const char *dst = src + strlen(src) + 1;
+        int file = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0000);
+        if (file < 0 || close(file) || mount(src, dst, NULL, MS_BIND, NULL) ||
+            mount(NULL, dst, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NODEV | MS_NOSUID, NULL))
+            return 52;
+        src = dst + strlen(dst) + 1;
+    }
     dprintf(1, "PR13 overlay=1 pages=%zu whiteouts=%zu merged=1 ms=%ld first_us=%ld\n",
             page_count, whiteouts, (end - begin) / 1000, end - first);
     return 0;

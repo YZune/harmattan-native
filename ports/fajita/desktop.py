@@ -1,5 +1,6 @@
 """Offline PR1.3 desktop clients and their session-local Tracker store."""
 from pathlib import Path
+from urllib.parse import quote
 import json
 import re
 import stat
@@ -117,6 +118,7 @@ SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', 'com.nokia.syncui', 'com.no
             'com.nokia.mafw.renderer.MafwGstRendererPlugin.mafw_gst_internal_video_renderer',
             *PLAYLISTS)
 MEDIA_LIST = b'#EXTM3U\n#EXTINF:10,Calendar 1\ntone3.mp3\n#EXTINF:30,Clock 1\ntone4.mp3\n'
+RING_TONES = '/usr/share/sounds/ring-tones/'
 # Only the Music replay inserts a fixed album.
 # Durations are rounded to whole seconds. Dates are factory file mtimes.
 TRACKS = (
@@ -183,15 +185,17 @@ PINS = {
 }
 
 
-def songs():
+def songs(*, overlay=False):
     rows = ['  <urn:artist:nokia> a nmm:Artist ; nmm:artistName "Nokia" .',
             '  <urn:album:tones> a nmm:MusicAlbum ; nie:title "Nokia N9" ; nmm:albumArtist <urn:artist:nokia> .']
     for i, (title, seconds, created) in enumerate(TRACKS, 1):
-        url = f'file:///etc/tone{i}.mp3'
+        # The original renderer and Music Suite both open this URL in the guest.
+        name = title+'.mp3' if overlay else f'tone{i}.mp3'
+        url = 'file://'+quote((RING_TONES if overlay else '/etc/')+name)
         rows.append(f'  <{url}> a nfo:FileDataObject, nmm:MusicPiece, nfo:Audio ; nie:url "{url}" ; '
                     f'nie:contentCreated "{created}" ; nie:title "{title}" ; '
                     f'nmm:performer <urn:artist:nokia> ; nmm:musicAlbum <urn:album:tones> ; '
-                    f'nfo:duration {seconds} ; nmm:trackNumber {i} ; nfo:fileName "tone{i}.mp3" ; '
+                    f'nfo:duration {seconds} ; nmm:trackNumber {i} ; nfo:fileName "{name}" ; '
                     f'nie:mimeType "audio/mpeg" ; tracker:available true .')
     return rows
 
@@ -334,15 +338,17 @@ def check_index(text, meta):
     rows = re.search(r'^\[OK\] PR1.3 photo metadata rc=0\nResults:\n((?:  [^\n]+\n)+)\n', text, re.M)
     require(rows, 'missing Gallery metadata')
     names = [line[2:] for line in rows[1].splitlines()]
-    require(set(names) == gallery_files(meta['sources']) and
+    import overlay_boot
+    files = meta['pr13_overlay']['board_inputs'] if overlay_boot.compact(meta) else meta['sources']
+    require(set(names) == gallery_files(files) and
             sha(('\n'.join(names)+'\n').encode()) == PHOTO_ORDER, 'wrong Gallery files or date order')
     return len(names)
 
 
-def music_index():
+def music_index(*, overlay=False):
     # The Music replay uses a fixed test album. Gallery uses the stock
     # file miner and extractor against actual, writable PR1.3 JPEGs.
-    return ('INSERT {\n'+'\n'.join(songs())+'\n}\n').encode()
+    return ('INSERT {\n'+'\n'.join(songs(overlay=overlay))+'\n}\n').encode()
 
 
 def info_service(original):
@@ -397,6 +403,13 @@ SEARCH_LIBS = {
 
 
 def verify(tree, meta):
+    import overlay_boot
+    if overlay_boot.compact(meta):
+        require(tree.resolve(MODEL) == MODEL_VALUE, 'unexpected system information cache')
+        require(('etc/media.rq' in tree.rows) == bool(meta.get('apps_check')) and
+                (not meta.get('apps_check') or tree.resolve('etc/media.rq') == music_index(overlay=True)),
+                'unexpected desktop content')
+        return verify_clients(tree, meta, overlay=True)
     media_pack.verify(tree, meta)
     local_actions.verify(tree, meta)
     enabled = (meta.get('hardware') or {}).get('desktop', False)
@@ -467,13 +480,18 @@ def verify(tree, meta):
     for i, (title, _, _) in enumerate(TRACKS, 1):
         require(meta['sources'][f'etc/tone{i}.mp3']['source'] == '/usr/share/sounds/ring-tones/'+title+'.mp3',
                 'wrong decoder test input')
+    verify_clients(tree, meta)
+
+
+def verify_clients(tree, meta, *, overlay=False):
+    music = bool(meta.get('apps_check'))
     init = tree.resolve('init')
     require(all(item in init for item in (b'/home\0', b'mode=0755,size=96m', b'@/tmp/smartsearch-p2p',
                                           b'/home/user/.smartsearch/search_basic.ln', b'/proc/net/unix',
                                           b'/home/user/.cache/tracker/first-index.txt',
-                                          b'/home/user/.cache/tracker/miner-applications-locale.txt',
-                                          b'/usr/share/applications/defaults.list',
-                                          b'/usr/share/applications/mimeinfo.cache')),
+                                          b'/home/user/.cache/tracker/miner-applications-locale.txt')) and
+            all((name in init) != overlay for name in (b'/usr/share/applications/defaults.list',
+                                                       b'/usr/share/applications/mimeinfo.cache')),
             'missing session home or SmartSearch startup checks')
     require(b'GST_REGISTRY_FORK' in init and b'/home/user/.cache/registry.arm.bin' in init,
             'missing local GStreamer registry')
@@ -509,5 +527,5 @@ def verify(tree, meta):
             b'TrackerReadAccess' in adapter and b'TrackerWriteAccess' in adapter and
             'usr/lib/libfajita-contacts.so' not in tree.rows and
             'home/user/.local/share/contacts.ram' not in tree.rows and
-            b'Extension=libstatusindicatormenu-volume-nokia.so' in tree.resolve(INDICATOR),
+            (overlay or b'Extension=libstatusindicatormenu-volume-nokia.so' in tree.resolve(INDICATOR)),
             'incomplete desktop services')

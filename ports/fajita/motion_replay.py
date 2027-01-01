@@ -193,10 +193,14 @@ def menu_readbacks(text, offsets):
     require(re.findall(r'^WM menu=(.*)$', text, re.M) == expected, 'menu source and readback differ')
 
 
-def menu_motion(frames, masks):
+def menu_motion(frames, masks, *, overlay=False):
     offsets = []
     for opened, closing, after in MENU_FRAMES:
         try:
+            # The fourth dismissal is followed by a vertical scroll before
+            # the next snapshot. Use the verified top page just before it.
+            if overlay and after == 'closed':
+                after = 'third_return'
             shift, fractions = menu_offset(frames[opened], frames[closing])
             menu_dimmer(frames[after], frames[opened], 0, masks, [0.])
             menu_dimmer(frames[after], frames[closing], shift, masks, fractions)
@@ -536,7 +540,7 @@ def button_feedback(text, serial):
     return errors.index(0)
 
 
-def backdrop(moving, home, milli, style, pressed=0):
+def backdrop(moving, home, milli, style, pressed=0, *, scroll=0):
     """Check the exposed Home independently of the app's translation."""
     zoom, dim, alpha = style
     width = abs(milli)/1000
@@ -556,7 +560,7 @@ def backdrop(moving, home, milli, style, pressed=0):
     if pressed:
         # Apply the observed opacity inside Calculator's tile using the same
         # PR1.3 grid geometry as the C sampler and replay steps.
-        left, top, width, height = launcher_grid.button_box('CALC')
+        left, top, width, height = launcher_grid.button_box('CALC', overlay=bool(scroll), scroll=scroll)
         caption = pressed == CAPTION_ONLY
         shade_button = bytes(caption_channel(c) if caption else c >> pressed for c in range(256))
         start = top + launcher_grid.BUTTON_CAPTION_Y if caption else top
@@ -652,7 +656,7 @@ def splash_handoffs(text, windows):
     return result
 
 
-def entrances(text, frames, capture, handoffs):
+def entrances(text, frames, capture, handoffs, *, scroll=0):
     results = {}
     require(text.count('WM button=') == 2, 'incorrect number of launcher button observations')
     for name, target, direction in (('opening_calc', 'zero', 1), ('raising_calc', 'resumed_calc', -1),
@@ -677,7 +681,7 @@ def entrances(text, frames, capture, handoffs):
         if target != 'from_card':
             home = frames['closed' if direction > 0 else 'calc_home']
             pressed = button_feedback(before[-2], serial)
-            results[name].update(backdrop(frames[name], home, milli, capture.style, pressed))
+            results[name].update(backdrop(frames[name], home, milli, capture.style, pressed, scroll=scroll))
     require(sum(data.get('shadow_channels', 0) for data in results.values()) >= 300,
             'insufficient window shadow detail')
     charging = charging_observed(text)
@@ -933,7 +937,30 @@ def pan_trace(text):
     return dict(frames=count, positions=positions, left=left, right=right, max_jump=jump, pages=pages)
 
 
-def check_session(session, text, capture, *, game=True, terminal=False, bilinear=False, configured=False):
+# Calculator, Office, Feeds and Notes occupied the complete fifth row in
+# the earlier verified launcher. Their icons and captions are unchanged.
+CALC_ROW = '24b6bcf1019a57ebad38630f92630df519b7bf2c9dc5f35927681066c3e9c8dc'
+# PR1.3 icon-l-user-guide.png composited over black at native resolution.
+GUIDE_ICON = '0c3829cdc3911d80ac76a4f0ab5bec08fbf90e957b594b9a3e1266d349901936'
+SCROLLED_HOME = ('closed', 'calc_home')
+
+
+def check_scrolled_launcher(frames, scroll):
+    require(scroll in launcher_grid.SCROLLS, 'invalid Home offset')
+    actual, restored = (ui.home_clean(frames[k], scroll=scroll) for k in SCROLLED_HOME)
+    require(actual[36*1440:] == restored[36*1440:], 'failed to restore the scrolled launcher')
+    ui.check_scroll_overlap(actual, ui.home_clean(frames['home']), scroll)
+    _, y, _, _ = launcher_grid.cell_box('CALC', overlay=True)
+    start = y - scroll
+    require(sha(actual[start*1440:(start+launcher_grid.STEP_Y)*1440]) == CALC_ROW,
+            'wrong scrolled Calculator row')
+    x, y, width, height = launcher_grid.icon_box('GUIDE_APP', overlay=True)
+    require(sha(shell.crop(actual, x, y-scroll, x+width, y-scroll+height)) == GUIDE_ICON,
+            'wrong scrolled Guide icon')
+
+
+def check_session(session, text, capture, *, game=True, terminal=False, bilinear=False, configured=False,
+                  transfer_ms=0, overlay=False):
     locks = shell.check_desktop(text)
     require('EGL status_refresh=1' in text.splitlines(), 'no live status pixmap refresh')
     clients = ui.client_owners(text, CLIENTS)
@@ -943,25 +970,30 @@ def check_session(session, text, capture, *, game=True, terminal=False, bilinear
     images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
                               swipes=5, cancelled=0)
     windows, frames, bodies = {}, {}, {}
-    clocks = ui.clock_checks(text, images, 'final_home', configured_case='motion' if configured else None)
+    scroll = ui.launcher_scroll(text, 'CALC', 'calc', SCROLLED_HOME) if overlay else 0
+    top = tuple(k for k in LAUNCHER if not overlay or k not in SCROLLED_HOME)
+    clocks = ui.clock_checks(text, images, 'final_home', configured_case='motion' if configured else None,
+                             transfer_ms=transfer_ms)
     for label, window, _, rgb in ui.verified_frames(session, images, originals=capture.pngs,
-                                                   clocks=clocks, bilinear=bilinear):
+                                                   clocks=clocks, bilinear=bilinear, overlay=overlay):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
         if label in MENUS:
-            shell.check_menu('menu', rgb, game=game, terminal=terminal, configured=configured)
+            shell.check_menu('menu', rgb, game=game, terminal=terminal, configured=configured, overlay=overlay)
         if label in ('zero', 'resumed_calc', 'clock'):
-            apps.check_render('clock' if label == 'clock' else 'zero', rgb)
+            apps.check_render('clock' if label == 'clock' else 'zero', rgb, overlay=overlay)
         if label in ('contacts', 'from_card'):
             shell.check_region('contacts', rgb)
         if label in ('home', 'lock', 'locked_again'):
-            shell.check_render(label, rgb, game=game, terminal=terminal)
-        bodies[label] = ui.body_digest(label, rgb, text, LAUNCHER)
+            shell.check_render(label, rgb, game=game, terminal=terminal, overlay=overlay)
+        bodies[label] = ui.body_digest(label, rgb, text, top)
         frames[label] = rgb
-    require(len(set(windows.values())) == 4 and all(bodies[k] == bodies['home'] for k in LAUNCHER),
+    require(len(set(windows.values())) == 4 and all(bodies[k] == bodies['home'] for k in top),
             'failed to restore the entire launcher')
+    if overlay:
+        check_scrolled_launcher(frames, scroll)
     menu_status(frames, charging=charging_observed(text))
-    offsets = menu_motion(frames, capture.masks)
+    offsets = menu_motion(frames, capture.masks, overlay=overlay)
     menu_readbacks(text, offsets)
     pan = [pan_offset(frames['final_home'], frames['pan_left'], -1),
            pan_offset(frames['final_home'], frames['pan_right'], 1)]
@@ -970,7 +1002,7 @@ def check_session(session, text, capture, *, game=True, terminal=False, bilinear
     pinch = switcher_replay.check(text, windows['home'], frames, grid_tag)
     handoffs = splash_handoffs(text, windows)
     return dict(**locks, clients=clients, frames=len(images), pan_px=pan, menu_px=offsets, pinch=pinch,
-                entrances=entrances(text, frames, capture, handoffs), pan_trace=pan_trace(text),
+                entrances=entrances(text, frames, capture, handoffs, scroll=scroll), pan_trace=pan_trace(text),
                 fades=fade_trace(text, handoffs, frames,
                                  capture_done_us=_capture_done_us(session, text, 'opening_calc')),
                 edges=edge_traces(text, windows, frames, capture),

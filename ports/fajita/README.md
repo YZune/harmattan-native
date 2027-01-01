@@ -7,9 +7,9 @@ The **OnePlus 6T (fajita)** boots a 64-bit Linux kernel from RAM and runs the No
 ## Choose a RAM session
 
 - **First trial or regression.** Follow the [three-minute quick start](../../docs/start.md) or [build offline](#offline-build). The network services start with the modem, WLAN and Bluetooth controller off.
-- **Everyday testing on a paired phone.** The [daily RAM desktop](hardware.md#daily-ram-wi-fi) includes Bluetooth, [Wi-Fi](services.md#original-wlan-station) and cellular service in one image. The default is 600 s. ICD2 starts independently of mobile account availability. `--wcn-daily-once` leaves network selection to the original connection settings. Mobile data can incur charges. See [tested configurations](../../STATUS.md).
+- **Everyday testing on a paired phone.** The [daily RAM desktop](hardware.md#daily-ram-wi-fi) includes Bluetooth, [Wi-Fi](services.md#original-wlan-station) and cellular service in one image. The default is 600 s. ICD2 starts independently of mobile account availability. The paired daily image uses `--boot` and the original connection settings. Mobile data can incur charges. See [tested configurations](../../STATUS.md).
 
-Both use the [original PR1.3 Upstart jobs](upstart.md) for the two buses, desktop, device lock and network group. Upstart starts `bluetoothd` and `icd2` and follows the configured first-use path through `INIT_DONE`. The daily build feeds physical modem state to SSC and CSNet. The [modem diagnostic](upstart.md#physical-modem-and-retail-sim1-plugin) separately tests registration loss and recovery. See the [PR1.3 inventory](pr13-audit.md), [read-only filesystem experiment](pr13-layer.md) and [porting plan](../../docs/pr13-port-plan.md).
+Both boot the [PR1.3 OverlayFS root](pr13-layer.md) and use the [original PR1.3 Upstart jobs](upstart.md) for the two buses, desktop, device lock and network group. Upstart starts `bluetoothd` and `icd2` and follows the configured first-use path through `INIT_DONE`. The daily build feeds physical modem state to SSC and CSNet. The [modem diagnostic](upstart.md#physical-modem-and-retail-sim1-plugin) separately tests registration loss and recovery. See the [PR1.3 inventory](pr13-audit.md) and [porting plan](../../docs/pr13-port-plan.md).
 
 The [hardware guide](hardware.md) covers pairing, display, audio and [separate radio diagnostics](hardware.md#paired-739-radio-stages). The [Wi-Fi web checks](hardware.md#public-web-checks) need separate opt-in. USB networking and microphone trials remain disabled. Three earlier sessions entered Qualcomm CrashDump Mode after modem startup, including the [passive scan trial](hardware.md#failed-passive-scan). Follow the [device precautions](#physical-device-precautions). RAM boots cannot install a ROM. New [resident builds](hardware.md#resident-wi-fi) start with Wi-Fi, cellular and Bluetooth off. Any one of their MCE requests can start the shared drivers.
 
@@ -78,7 +78,7 @@ D="$(mktemp -d "$PWD/extracted/fajita.XXXXXX")"
 
 # Kernel build. It uses LINUX_INPUTS, repository sources and the toolchain.
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --make "$GNUMAKE" --llvm "$LLVM_BIN" --bluetooth --out "$D/k739"
+  --make "$GNUMAKE" --llvm "$LLVM_BIN" --bluetooth --overlay --out "$D/k739"
 export HARMATTAN_LINUX_739="$D/k739/bundle"
 
 # Later desktop inputs. The kernel build does not use them.
@@ -90,7 +90,7 @@ python3.12 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
 ```
 
-The `export` above applies only to this example's current shell and subsequent steps in that shell. Later offline examples that call `fajita_hardware_build` without `--linux-739` reuse it. With an existing bundle, set `HARMATTAN_LINUX_739` directly, pass `--linux-739 DIR`, or use the `PACKAGES/linux-739` convention. The ordinary offline RAM desktop requires the protocol modules exported by `--bluetooth` above. When reusing an older bundle, set `HARMATTAN_BT_739` to the matching `bluetooth/` directory.
+The `export` above applies only to this example's current shell and subsequent steps in that shell. Later offline examples that call `fajita_hardware_build` without `--linux-739` reuse it. With an existing bundle, set `HARMATTAN_LINUX_739` directly, pass `--linux-739 DIR`, or use the `PACKAGES/linux-739` convention. The offline desktop and core replays require the matching `bluetooth/` and `overlay.ko` exports beside `bundle/`. Use `HARMATTAN_BT_739` and `HARMATTAN_OVERLAY_739` for separate exports. The first build prepares a private [retail layer](pr13-layer.md) from the locked ext4 unless one is supplied.
 
 Prepare the [hardware cache](hardware.md#build-and-verify) and [locked Mesa and display driver inputs](mcompositor.md). Set `DUMMY_INPUTS` to the display source and header directory. All desktop builds use these inputs.
 
@@ -101,9 +101,9 @@ fajita_hardware_build --offline --linux-739 "$D/k739/bundle" \
 python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-Debug and resident desktops include [Nokia Terminal](services.md#nokia-terminal) by default. Scroll to the bottom of Applications and tap Terminal in row six, column three. For the isolated check, use a fresh output directory and replace `--session-seconds 1800` above with `--replay-739 terminal`.
+The resident desktop and dedicated Terminal replay include [Nokia Terminal](services.md#nokia-terminal) by default. Scroll to the bottom of Applications and tap Terminal in row six, column three. For the isolated check, use a fresh output directory and replace `--session-seconds 1800` above with `--replay-739 terminal`.
 
-Both debug and resident desktops include [Angry Birds Free with Magic](services.md#angry-birds-free-with-magic) from the locked PR1.3 filesystem. To check just the game, use a fresh output directory, replace `--session-seconds 1800` with `--replay-739 angrybirds`, and use the matching private profile for the paired replay.
+The resident desktop and dedicated game replay include [Angry Birds Free with Magic](services.md#angry-birds-free-with-magic) from the locked PR1.3 filesystem. To check just the game, use a fresh output directory, replace `--session-seconds 1800` with `--replay-739 angrybirds`, and use the matching private profile for the paired replay.
 
 Checks cover ELF dependencies, kernel modules, device tree, boot header, decompressed archive, original files and mode isolation. The builder extracts by inode. The verifier's `--rootfs` option reads every selected source again by pathname and compares the contents. Rebuild in a fresh directory with the same tools and `--run-id` to compare the base image and manifest. Only a one-use transport copy gets the UTC sample. The host creates an independent copy-on-write file where available (APFS or Linux FICLONE) and updates just the 512-byte command line. Otherwise it copies in blocks. It checks the full base digest and compares every transfer byte before writing the USB request. A standalone RAM trial uses an unmodified private copy. Neither path writes through a hard link. Keep firmware, SDK files, fonts, generated images, serials, private data and device reports out of public trees.
 
@@ -119,11 +119,11 @@ Use only a previously unlocked, independently identified test handset with suffi
 
 The [paired launcher](paired_boot.py) defaults to a local check. Independently verify the hardware and image in a trusted environment and supply a private JSON profile. Fields are `model` (`oneplus,fajita`), `serial_sha256` (fastboot serial without a trailing newline), `image_sha256` (base image before stamping) and `ab`. Under `ab`, record `current-slot` and both slots' `slot-unbootable`, `slot-successful` and `slot-retry-count` with the respective slot suffixes. Keep the values as strings. See the [A/B state definitions](https://source.android.com/docs/core/architecture/bootloader/updating).
 
-Pin `upstart="networks"` for every new ordinary RAM desktop, including the unified Bluetooth, WLAN and cellular build. Add the same `panel_usb_id` and the [hardware pairing fields](hardware.md) to the private profile. The receiver uses macOS IOKit. Use a fresh directory per session. This checks the phone without booting.
+For both offline and daily OverlayFS builds, pin `upstart="networks"` and set `pr13_sha256` to the independently verified digest of `retail.z`. A new boot consumes one request, with the capture under `BUILD/status`. Add the same `panel_usb_id` and the [hardware pairing fields](hardware.md) to the private profile. The receiver uses macOS IOKit. Use a fresh directory per session. This checks the phone without booting.
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \
-  --fastboot "$FASTBOOT" --panel-status "$D/status" --check-phone
+  --fastboot "$FASTBOOT" --panel-status "$D/interactive/status" --check-phone
 ```
 
 For a temporary boot, replace `--check-phone` with `--boot`. For an offline interactive session, go straight to `--boot`. It runs the same device checks before transfer. The launcher checks the battery flag and an experimental range of 3750 to 4500 mV, observes USB disconnection, waits for the same handset and verifies the slot flags. Voltage alone cannot establish charge percentage. The launcher has no flash, wipe, slot selection or repair operations. macOS can request accessory approval for the status interface or fastboot. See [Apple's guidance](https://support.apple.com/en-us/102282).
@@ -134,7 +134,7 @@ The receiver matches the image ID and session UTC. Its private `request.json` re
 
 ```sh
 python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" \
-  --check-shader --capture "$D/status" --require-hardware
+  --check-shader --capture "$D/interactive/status" --require-hardware
 ```
 
 ## Validation

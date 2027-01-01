@@ -95,8 +95,9 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
     modules = dict(lock['modules'])
     if overlay:
         from pr13_layer import OVERLAY_MODULE
-        require(lock['vmlinuz'] == llvm739.OFFLINE['vmlinuz'] and bt_stack and haptics and
-                not (bluetooth or resident or daily_board or trials is not None),
+        kernel_pin = llvm739.STATION if bluetooth else llvm739.OFFLINE
+        require(lock['vmlinuz'] == kernel_pin['vmlinuz'] and bt_stack and haptics and
+                not (resident or daily_board or trials is not None),
                 'unexpected OverlayFS kernel or desktop mode')
         modules[OVERLAY_MODULE] = OVERLAY_SHA256
     if daily_board:
