@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import select
 import shutil
 import subprocess
@@ -275,6 +276,22 @@ def check_used_directory(directory):
             pass
     info = host_work.private(directory, directory=True)
     require(info.st_mode & 0o300 == 0o300, 'registry directory is not writable')
+    probe = directory/('.check-'+secrets.token_hex(8))
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(probe, flags, 0o600)
+    except OSError:
+        raise ValueError('registry directory is not writable') from None
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+    finally:
+        try:
+            probe.unlink()
+        except FileNotFoundError:
+            pass
     return directory
 
 
@@ -625,51 +642,84 @@ def ram_return_timeout(boot_started):
     return max(BOOTLOADER_TIMEOUT, boot_started + RAM_RETURN_TIMEOUT - time.monotonic())
 
 
-def safe_android_return(serial, usb_path, deadline):
-    """Return only the confirmed original device, then wait for stock Android."""
+def safe_android_return(serial, usb_path, deadline, deferred=None):
+    """Return only the confirmed original device, then wait for stock Android.
+
+    With a list in `deferred`, the first KeyboardInterrupt is recorded there
+    and waiting continues from its current progress. A second interrupt
+    propagates.
+    """
     rebooted = False
+    reboot_attempted = False
     confirm_deadline = None
     while True:
-        state = android_target_state(serial, usb_path)
-        if state is None:
-            return 'other_device'
-        if state:
-            return 'android_returned' if rebooted else 'already_android'
-        if not rebooted:
-            try:
-                found = fastboot_devices()
-            except (OSError, ValueError):
-                return 'unconfirmed'
-            if found is not None:
-                if found != serial:
-                    return 'other_device'
+        try:
+            state = android_target_state(serial, usb_path)
+            if state is None:
+                status = 'other_device'
+                break
+            if state:
+                status = 'android_returned' if rebooted else 'already_android'
+                break
+            if not rebooted:
                 try:
-                    usb = find_usb(FASTBOOT_IDS)
+                    found = fastboot_devices()
                 except (OSError, ValueError):
-                    return 'unconfirmed'
-                if usb is None or usb.name != usb_path:
-                    return 'other_device'
-                try:
-                    userspace = bootloader_value(serial, 'is-userspace')
-                except (OSError, ValueError):
-                    return 'unconfirmed'
-                if userspace != 'no':
-                    return 'unconfirmed'
-                try:
-                    result = run_fastboot(['-s', serial, 'reboot'], timeout=20)
-                except (OSError, ValueError):
-                    return 'unknown'
-                if result.returncode != 0:
-                    return 'failed'
-                rebooted = True
-                confirm_deadline = time.monotonic() + ANDROID_TIMEOUT
-        now = time.monotonic()
-        if rebooted:
-            if now >= confirm_deadline:
-                return 'reboot_sent'
-        elif now >= deadline:
-            return 'not_found'
-        time.sleep(0.5)
+                    status = 'unconfirmed'
+                    break
+                if found is not None:
+                    if found != serial:
+                        status = 'other_device'
+                        break
+                    try:
+                        usb = find_usb(FASTBOOT_IDS)
+                    except (OSError, ValueError):
+                        status = 'unconfirmed'
+                        break
+                    if usb is None or usb.name != usb_path:
+                        status = 'other_device'
+                        break
+                    try:
+                        userspace = bootloader_value(serial, 'is-userspace')
+                    except (OSError, ValueError):
+                        status = 'unconfirmed'
+                        break
+                    if userspace != 'no':
+                        status = 'unconfirmed'
+                        break
+                    reboot_attempted = True
+                    try:
+                        result = run_fastboot(['-s', serial, 'reboot'], timeout=20)
+                    except (OSError, ValueError):
+                        status = 'unknown'
+                        break
+                    if result.returncode != 0:
+                        status = 'failed'
+                        break
+                    rebooted = True
+                    confirm_deadline = time.monotonic() + ANDROID_TIMEOUT
+            now = time.monotonic()
+            if rebooted:
+                if now >= confirm_deadline:
+                    status = 'reboot_sent'
+                    break
+            elif now >= deadline:
+                status = 'not_found'
+                break
+            time.sleep(0.5)
+        except KeyboardInterrupt:
+            if deferred is None or deferred:
+                raise
+            deferred.append(True)
+            if rebooted:
+                status = 'reboot_sent'
+                break
+            if reboot_attempted:
+                status = 'unknown'
+                break
+            time.sleep(0.5)
+            continue
+    return status
 
 
 def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
@@ -768,11 +818,13 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
                                    == after_path))
         verify.check_run(obs, image, manifest)
         return obs, manifest
-    except BaseException:
+    except BaseException as error:
         if transitioned and android_serial is not None and android_path is not None:
             deadline = recovery_deadline(booted, boot_started, transitioned_at)
+            deferred = []
             try:
-                status = safe_android_return(android_serial, android_path, deadline)
+                status = safe_android_return(
+                    android_serial, android_path, deadline, deferred)
             except Exception:
                 status = 'unknown'
             try:
@@ -781,6 +833,8 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
                 pass
             print(f'Ace 3 recovery: {status} ({RECOVERY_MESSAGES.get(status, "unknown")})',
                   file=sys.stderr)
+            if deferred:
+                raise KeyboardInterrupt from error
         raise
 
 
