@@ -186,7 +186,7 @@ def summary(response):
     return result
 
 
-def adb(*args):
+def adb(*args, timeout=12):
     env = os.environ.copy()
     for key in ('ANDROID_SERIAL', 'ADB_TRACE', 'ADB_SERVER_SOCKET', 'ANDROID_ADB_SERVER_ADDRESS',
                 'ANDROID_ADB_SERVER_PORT'):
@@ -194,7 +194,8 @@ def adb(*args):
     env['ADB_MDNS_AUTO_CONNECT'] = '0'
     try:
         return subprocess.run(['adb', *args], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, check=True, text=True, env=env, timeout=12).stdout
+                              stderr=subprocess.DEVNULL, check=True, text=True, env=env,
+                              timeout=timeout).stdout
     except (OSError, subprocess.SubprocessError, UnicodeError):
         raise ValueError('USB survey stopped. Check local adb, authorization and stock identity.') from None
 

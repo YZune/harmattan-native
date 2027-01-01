@@ -12,6 +12,7 @@
 - Ace 3 主机会话控制层现在用同一套显式状态机处理正常执行、失败恢复和取消。阶段、命令尝试和期限由共享会话对象持有；Android 与 Fastboot 查询分别返回 `unknown`、`conflict`、`reconnecting`、`identifying`、`offline`、`booting`、`ready`、`absent`、`pending`、`wrong` 等明确观测结果，只有成功的空 ADB 列表或已确认的传统 Fastboot 才能证明旧 Android 已离开。恢复沿用已记录的期限，对已确认正在启动的原 Android 只建立一个有界确认窗口，不重发引导程序切换、RAM 启动或已记录的返回重启命令，并把失败阶段、原始错误或信号、采集状态、最终设备观测和命令尝试与 `recovery.json` 一同写入 `failure.json`。
 - Ace 3 主机会话的每个阶段现在会在进入时保存一个绝对截止时间，正常等待、取消和恢复都基于同一个值计算剩余时间。ADB 引导程序切换命令的耗时计入切换预算；经 Fastboot 返回阶段保存 `max(进入时间 + BOOTLOADER_TIMEOUT, 启动结束时间 + RAM_RETURN_TIMEOUT)`。`wait_classic_fastboot` 与恢复使用相同的 Fastboot 观测结果，包括 USB 路径暂未出现的 `pending`。只有在 RAM 启动应答与配件确认都完成后才进入 `capture` 阶段；启动超时、中断或应答不合格时，失败阶段保留为 `request_ram`、采集状态为 `not_started`。
 - Ace 3 主机会话切换现在会先准备期限和进入字段，最后才写入新阶段，因此在切换边界收到信号会保留上一个完整阶段；恢复入口会在缺失期限时补充有上限的备用期限。阻塞的 Fastboot 查询按剩余阶段时间限时，返回后重新核对时钟，迟到的 `ready` 不会触发 RAM 启动或返回重启。已确认的身份冲突会在会话和 `failure.json` 中保存为终止原因 `other_device`，后续观测不能重新授权设备命令。
+- Ace 3 主机会话现在会把非超时的 Fastboot `unknown` 保存为终止原因 `unconfirmed`，把配件产品、序列号摘要或 USB 端口冲突保存为 `other_device`，恢复流程不能重新授权设备命令。经 Fastboot 返回时的槽位复核和返回重启受已保存的阶段期限约束；已开始的 Android 确认窗口会按剩余时间限制每次 ADB 设备枚举和 `getprop` 查询，并在查询前后重新核对期限。
 
 ## 2026-12-31
 
