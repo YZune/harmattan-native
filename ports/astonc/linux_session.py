@@ -48,8 +48,9 @@ SERIAL_TIMEOUT = 140
 ANDROID_TIMEOUT = 180
 BOOTLOADER_TIMEOUT = 40
 GADGET_TIMEOUT = 35
-# init.rs observes for 75 s after boot; observed Fastboot returns from the
-# boot request took 96.5-101 s. Let a failed capture wait through that window.
+# init.rs observes for 75 s after PID 1 starts; observed Fastboot returns
+# from the boot request took 96.5-101 s. Time this from the boot
+# acknowledgement so a slow image transfer cannot shorten recovery.
 RAM_RETURN_TIMEOUT = 110
 SERIAL_BASE_LIMIT = 64 * 1024**2
 SERIAL_EXTRA = 16 * 1024**2
@@ -210,26 +211,33 @@ def fastboot_getvar(text, name):
     return matches[0]
 
 
-def wait_classic_fastboot(timeout):
+def wait_classic_fastboot(serial, usb_path, timeout):
     deadline = time.monotonic()+timeout
     while time.monotonic() < deadline:
         result = run_fastboot(['devices'], timeout=10)
-        if classic_fastboot_ready((result.stdout or '')+(result.stderr or '')):
-            return
+        found = classic_fastboot_serial((result.stdout or '')+(result.stderr or ''))
+        if found is not None:
+            require(found == serial, 'different Fastboot device')
+            usb = find_usb(FASTBOOT_IDS)
+            if usb is None:
+                time.sleep(0.25)
+                continue
+            require(usb.name == usb_path, 'USB path changed before Fastboot')
+            return usb
         time.sleep(0.25)
     raise ValueError('classic Fastboot did not appear')
 
 
-def bootloader_value(name):
-    result = run_fastboot(['getvar', name], timeout=15)
+def bootloader_value(serial, name):
+    result = run_fastboot(['-s', serial, 'getvar', name], timeout=15)
     return fastboot_getvar((result.stdout or '')+(result.stderr or ''), name)
 
 
-def bootloader_values():
-    values = {name: bootloader_value(name) for name in BOOTLOADER_FIELDS}
+def bootloader_values(serial):
+    values = {name: bootloader_value(serial, name) for name in BOOTLOADER_FIELDS}
     # Query slot state again after the other fields. Reading every value at
     # once would accept a slot change during the remaining partition queries.
-    confirmed = {name: bootloader_value(name) for name in SLOT_FIELDS}
+    confirmed = {name: bootloader_value(serial, name) for name in SLOT_FIELDS}
     return dict(values=values, confirmed_ab=confirmed)
 
 
@@ -241,8 +249,8 @@ def acknowledgement(returncode, text):
                 booting=('Booting' in text))
 
 
-def boot_image(path):
-    result = run_fastboot(['boot', str(path)], timeout=120)
+def boot_image(serial, path):
+    result = run_fastboot(['-s', serial, 'boot', str(path)], timeout=120)
     return acknowledgement(result.returncode, (result.stdout or '')+(result.stderr or ''))
 
 
@@ -260,7 +268,12 @@ def wait_android_path(timeout=ANDROID_TIMEOUT, serial=None):
                 raise ValueError('different Android device')
             path = device[1]
             try:
-                boot = survey.adb('-d', 'shell', '-T', 'getprop sys.boot_completed').strip()
+                if serial is not None:
+                    boot = survey.adb('-s', serial, 'shell', '-T',
+                                      'getprop sys.boot_completed').strip()
+                else:
+                    boot = survey.adb('-d', 'shell', '-T',
+                                      'getprop sys.boot_completed').strip()
             except ValueError:
                 boot = ''
             if boot == '1':
@@ -384,7 +397,7 @@ def open_raw_tty(path):
     return fd
 
 
-def capture_serial(obs, manifest, request, wire, timeout=SERIAL_TIMEOUT):
+def capture_serial(obs, manifest, gadget, request, wire, timeout=SERIAL_TIMEOUT):
     serial_path = obs/'serial.bin'
     deadline = time.monotonic()+timeout
     fd = open_error = permission_since = None
@@ -399,11 +412,17 @@ def capture_serial(obs, manifest, request, wire, timeout=SERIAL_TIMEOUT):
     with os.fdopen(raw_fd, 'wb') as raw:
         try:
             while time.monotonic() < deadline:
-                gadget = find_usb(GADGET_IDS)
-                if gadget is None:
+                current = find_usb(GADGET_IDS)
+                if current is None:
                     break
+                if (current.name, current.product, current.serial) != (
+                        gadget.name, gadget.product, gadget.serial):
+                    raise ValueError('different RAM accessory')
+                require(current.serial is not None
+                        and sha(current.serial.encode('ascii')) == manifest['usb_sha256'],
+                        'different RAM accessory')
                 if fd is None:
-                    if not (entry := gadget_tty(gadget)):
+                    if not (entry := gadget_tty(current)):
                         time.sleep(0.1)
                         continue
                     try:
@@ -490,6 +509,7 @@ RECOVERY_MESSAGES = {
     'other_device': 'different device or USB path found; no command sent',
     'unconfirmed': 'could not confirm the original device; no command sent',
     'failed': 'Fastboot reboot command failed',
+    'unknown': 'recovery command result could not be confirmed',
 }
 
 
@@ -508,7 +528,8 @@ def android_target_state(serial, usb_path):
     if device != (serial, usb_path):
         return None
     try:
-        boot = survey.adb('-d', 'shell', '-T', 'getprop sys.boot_completed').strip()
+        boot = survey.adb('-s', serial, 'shell', '-T',
+                          'getprop sys.boot_completed').strip()
     except ValueError:
         return False
     return boot == '1'
@@ -545,7 +566,10 @@ def safe_android_return(serial, usb_path, deadline):
                     return 'unconfirmed'
                 if usb is None or usb.name != usb_path:
                     return 'other_device'
-                result = run_fastboot(['-s', serial, 'reboot'], timeout=20)
+                try:
+                    result = run_fastboot(['-s', serial, 'reboot'], timeout=20)
+                except (OSError, ValueError):
+                    return 'unknown'
                 if result.returncode != 0:
                     return 'failed'
                 rebooted = True
@@ -576,8 +600,8 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
         android_serial, android_path = android
         require(find_usb(FASTBOOT_IDS) is None and find_usb(GADGET_IDS) is None,
                 'unexpected USB device before session')
-        stock = survey.summary(survey.adb('-d', 'shell', '-T', survey.query()))
-        power = power_summary(survey.adb('-d', 'shell', '-T', 'dumpsys battery'))
+        stock = survey.summary(survey.adb('-s', android_serial, 'shell', '-T', survey.query()))
+        power = power_summary(survey.adb('-s', android_serial, 'shell', '-T', 'dumpsys battery'))
         write_observation(obs, 'android', stock)
         write_observation(obs, 'power', power)
         ram_report.stock(stock, tree)
@@ -585,21 +609,19 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
         transitioned = True
         transitioned_at = time.monotonic()
         try:
-            survey.adb('-d', 'reboot', 'bootloader')
+            survey.adb('-s', android_serial, 'reboot', 'bootloader')
         except ValueError:
             pass
-        wait_classic_fastboot(BOOTLOADER_TIMEOUT)
-        boot_usb = find_usb(FASTBOOT_IDS)
-        require(boot_usb is not None, 'Fastboot USB device missing')
-        require(boot_usb.name == android_path, 'USB path changed before Fastboot')
-        before = bootloader_values()
+        boot_usb = wait_classic_fastboot(android_serial, android_path, BOOTLOADER_TIMEOUT)
+        before = bootloader_values(android_serial)
         write_observation(obs, 'bootloader', before)
         ram_report.boot_observation(before, boot_size, stock=stock)
         write_observation(obs, 'used', dict(method='fastboot boot', bytes=boot_size,
                                             sha256=boot_sha))
         boot_started = time.monotonic()
         booted = True
-        ack = boot_image(image/'boot.img')
+        ack = boot_image(android_serial, image/'boot.img')
+        boot_started = time.monotonic()
         write_observation(obs, 'ack', ack)
         require(not ack['fail'] and ack['ok_count'] == 2
                 and ack['sending'] and ack['booting'],
@@ -612,7 +634,7 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
         desktop = 'desktop' in manifest
         wire = (image/ram.desktop_pack.PACK).read_bytes() if desktop else None
         request = desktop_report.request(tag, wire) if desktop else None
-        sent = capture_serial(obs, manifest, request, wire, timeout=timeout)
+        sent = capture_serial(obs, manifest, gadget, request, wire, timeout=timeout)
         require(not desktop or sent, 'desktop supplement was not requested')
         if desktop:
             write_observation(obs, 'upload', dict(bytes=len(wire), sha256=sha(wire)))
@@ -621,14 +643,11 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
         if desktop:
             desktop_from_serial(obs/'serial.bin', image, manifest, obs, tag)
         if manifest.get('return_to') == 'bootloader':
-            wait_classic_fastboot(BOOTLOADER_TIMEOUT)
-            after_usb = find_usb(FASTBOOT_IDS)
-            require(after_usb is not None, 'Fastboot USB device missing after return')
-            require(after_usb.name == android_path, 'USB path changed after return')
-            after = bootloader_values()
+            after_usb = wait_classic_fastboot(android_serial, android_path, BOOTLOADER_TIMEOUT)
+            after = bootloader_values(android_serial)
             write_observation(obs, 'return-bootloader', after)
             ram_report.boot_observation(after, boot_size, before=before['values'])
-            result = run_fastboot(['reboot'], timeout=20)
+            result = run_fastboot(['-s', android_serial, 'reboot'], timeout=20)
             require(result.returncode == 0, 'could not leave Fastboot')
             returned_path = wait_android_path(serial=android_serial)
             require(returned_path == android_path, 'USB path changed after returning to Android')
@@ -639,7 +658,8 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
         else:
             after_path = wait_android_path(serial=android_serial)
             require(after_path == android_path, 'USB path changed after returning to Android')
-            after_stock = survey.summary(survey.adb('-d', 'shell', '-T', survey.query()))
+            after_stock = survey.summary(
+                survey.adb('-s', android_serial, 'shell', '-T', survey.query()))
             write_observation(obs, 'return', after_stock)
             write_observation(obs, 'start',
                               dict(mode='android',
@@ -650,7 +670,10 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
     except Exception:
         if transitioned and android_serial is not None and android_path is not None:
             deadline = recovery_deadline(booted, boot_started, transitioned_at)
-            status = safe_android_return(android_serial, android_path, deadline)
+            try:
+                status = safe_android_return(android_serial, android_path, deadline)
+            except Exception:
+                status = 'unknown'
             try:
                 write_observation(obs, 'recovery', dict(status=status))
             except (OSError, ValueError):
