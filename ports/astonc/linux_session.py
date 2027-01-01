@@ -51,6 +51,8 @@ verify = load_verifier()
 
 FASTBOOT_IDS = ('18d1', 'd00d')
 GADGET_IDS = ('1d6b', '0104')
+FASTBOOT_PRODUCT = 'kalama'
+FASTBOOT_SLOT_COUNT = '2'
 SERIAL_TIMEOUT = 140
 ANDROID_TIMEOUT = 180
 BOOTLOADER_TIMEOUT = 40
@@ -77,6 +79,7 @@ BOOTLOADER_FIELDS = (
 )
 SLOT_FIELDS = tuple(name for name in BOOTLOADER_FIELDS
                     if name == 'current-slot' or name.startswith('slot-'))
+SLOT_STATE_FIELDS = tuple(name for name in SLOT_FIELDS if name != 'slot-count')
 
 
 class AndroidState(Enum):
@@ -95,6 +98,7 @@ class FastbootState(Enum):
     PENDING = 'pending'
     EXPIRED = 'expired'
     WRONG = 'wrong'
+    USERSPACE = 'userspace'
     UNKNOWN = 'unknown'
 
 
@@ -150,6 +154,28 @@ class TerminationRequest(SystemExit):
 
 class IdentityConflict(ValueError):
     """A confirmed device or accessory identity mismatch."""
+
+
+class FastbootConflict(ValueError):
+    """A confirmed Fastboot mode or boot state contradiction."""
+    def __init__(self, reason, message, *, state=None, detail=None):
+        self.reason = reason
+        self.state = state
+        self.detail = detail
+        super().__init__(message)
+
+
+def fastboot_mode_conflict(value):
+    """Classify one is-userspace value; only explicit no is classic Fastboot."""
+    if value == 'no':
+        return None
+    if value == 'yes':
+        detail = 'fastbootd is not classic Fastboot'
+        return FastbootConflict('wrong_mode', detail,
+                                state=FastbootState.USERSPACE, detail=detail)
+    return FastbootConflict('wrong_mode', 'classic Fastboot required',
+                            state=FastbootState.UNKNOWN,
+                            detail='classic Fastboot required')
 
 
 @contextmanager
@@ -209,6 +235,27 @@ def find_usb(ids, root=Path('/sys/bus/usb/devices')):
     if len(matches) > 1:
         raise IdentityConflict('multiple USB devices match')
     return matches[0] if matches else None
+
+
+def ram_accessory_conflict(device, manifest, usb_path=None, expected_product=None):
+    """Return a conflict message for each known RAM accessory field."""
+    if usb_path is not None and device.name != usb_path:
+        return 'USB path changed for RAM accessory'
+    product = usb_identity.PRODUCT if expected_product is None else expected_product
+    if device.product and device.product != product:
+        return 'unexpected RAM accessory'
+    if device.serial:
+        try:
+            digest = sha(device.serial.encode('ascii'))
+        except UnicodeEncodeError:
+            return 'different RAM accessory'
+        if digest != manifest['usb_sha256']:
+            return 'different RAM accessory'
+    return None
+
+
+def ram_accessory_complete(device):
+    return bool(device.product and device.serial)
 
 
 def gadget_tty(gadget, sys_root=Path('/sys'), dev_root=Path('/dev')):
@@ -466,8 +513,9 @@ def observe_fastboot(serial, usb_path, deadline=None):
         userspace = bootloader_value(serial, 'is-userspace', timeout=timeout)
     except (OSError, ValueError) as exc:
         return failure(str(exc))
-    if userspace != 'no':
-        return FastbootObservation(FastbootState.UNKNOWN, detail='classic Fastboot required')
+    conflict = fastboot_mode_conflict(userspace)
+    if conflict is not None:
+        return FastbootObservation(conflict.state, detail=conflict.detail)
     if past_deadline(deadline, time.monotonic()):
         return FastbootObservation(FastbootState.EXPIRED, detail='Fastboot deadline expired')
     return FastbootObservation(FastbootState.READY, usb=usb)
@@ -588,7 +636,55 @@ def bootloader_value(serial, name, timeout=15):
     return fastboot_getvar(text, name)
 
 
-def bootloader_values(serial, deadline=None):
+def slot_state_matches(state, name, value):
+    if name == 'current-slot':
+        return state['current'] == value
+    side = name[-1]
+    if side not in ('a', 'b'):
+        return False
+    index = 0 if side == 'a' else 1
+    if name.startswith('slot-successful:'):
+        return state['successful'][index] == value
+    if name.startswith('slot-unbootable:'):
+        return state['unbootable'][index] == value
+    if name.startswith('slot-retry-count:'):
+        allowed = state['retry'][index]
+        return value in ((allowed,) if isinstance(allowed, str) else allowed)
+    return False
+
+
+def bootloader_values(serial, deadline=None, *, session=None, stock_slot=None,
+                      before=None):
+    conflict = None
+    slot_states = list(ram_report.SLOTS)
+
+    def lock(candidate):
+        nonlocal conflict
+        if candidate is None:
+            return
+        if conflict is None:
+            conflict = candidate
+        elif conflict.reason == 'unconfirmed' and candidate.reason != 'unconfirmed':
+            conflict = candidate
+        else:
+            return
+        if session is not None:
+            session.note_fastboot_conflict(candidate)
+
+    def check_slot_field(name, value):
+        nonlocal slot_states
+        slot_states = [state for state in slot_states
+                       if slot_state_matches(state, name, value)]
+        if not slot_states:
+            lock(FastbootConflict('slot_conflict', 'unexpected bootloader slot state'))
+
+    def before_changed(name, value):
+        if (not isinstance(before, dict) or name == 'battery-voltage'
+                or name not in before or value == before[name]):
+            return None
+        reason = 'slot_conflict' if name in SLOT_FIELDS else 'unconfirmed'
+        return FastbootConflict(reason, 'bootloader observations changed')
+
     def read(name):
         timeout = remaining_timeout(deadline, 15)
         if timeout is None:
@@ -598,11 +694,105 @@ def bootloader_values(serial, deadline=None):
             raise ValueError('Fastboot deadline expired')
         return value
 
-    values = {name: read(name) for name in BOOTLOADER_FIELDS}
-    # Query slot state again after the other fields. Reading every value at
-    # once would accept a slot change during the remaining partition queries.
-    confirmed = {name: read(name) for name in SLOT_FIELDS}
+    values = {}
+    confirmed = {}
+    try:
+        for name in BOOTLOADER_FIELDS:
+            values[name] = read(name)
+            value = values[name]
+            if name == 'product':
+                if value != FASTBOOT_PRODUCT:
+                    lock(FastbootConflict('other_device',
+                                          'unexpected bootloader field product'))
+            elif name == 'is-userspace':
+                lock(fastboot_mode_conflict(value))
+            elif name == 'slot-count':
+                if value != FASTBOOT_SLOT_COUNT:
+                    lock(FastbootConflict('unconfirmed',
+                                          'unexpected bootloader field slot-count'))
+            elif name == 'current-slot':
+                if (isinstance(stock_slot, str) and stock_slot in ('_a', '_b')
+                        and value != stock_slot[1:]):
+                    lock(FastbootConflict('slot_conflict',
+                                          'Android and Fastboot slots differ'))
+            if name in SLOT_STATE_FIELDS:
+                check_slot_field(name, value)
+            lock(before_changed(name, value))
+        # Query slot state again after the other fields. Reading every value at
+        # once would accept a slot change during the remaining partition queries.
+        for name in SLOT_FIELDS:
+            value = read(name)
+            confirmed[name] = value
+            if value != values[name]:
+                lock(FastbootConflict('slot_conflict',
+                                      'inconsistent A/B observations'))
+            if name in SLOT_STATE_FIELDS:
+                check_slot_field(name, value)
+            lock(before_changed(name, value))
+    except ValueError:
+        if conflict is not None:
+            raise conflict from None
+        raise
     return dict(values=values, confirmed_ab=confirmed)
+
+
+def validate_bootloader(loader, image_bytes, *, before=None, stock=None):
+    """Classify complete Fastboot reads before accepting or recovering.
+
+    Query failures happen before this function and stay ValueError so recovery
+    may revalidate the original serial, USB path and classic mode. Confirmed
+    userspace Fastboot, slot/retry contradictions and changed boot states are
+    terminal and leave the handset in Fastboot for manual confirmation.
+    """
+    values = loader.get('values') if isinstance(loader, dict) else None
+    if not isinstance(values, dict):
+        raise ValueError('missing bootloader fields')
+    if 'is-userspace' in values:
+        conflict = fastboot_mode_conflict(values['is-userspace'])
+        if conflict is not None:
+            raise conflict
+    if 'product' in values and values['product'] != FASTBOOT_PRODUCT:
+        raise FastbootConflict('other_device', 'unexpected bootloader field product')
+    slots = {key: value for key, value in values.items()
+             if key == 'current-slot' or key.startswith('slot-')}
+    if loader.get('confirmed_ab') != slots:
+        raise FastbootConflict('slot_conflict', 'inconsistent A/B observations')
+    if (isinstance(stock, dict) and stock.get('slot') in ('_a', '_b')
+            and values.get('current-slot') != stock['slot'][1:]):
+        raise FastbootConflict('slot_conflict', 'Android and Fastboot slots differ')
+    if isinstance(before, dict) and before.keys() == values.keys():
+        changed = {key for key in before if key != 'battery-voltage'
+                   and values.get(key) != before[key]}
+        if changed:
+            message = 'bootloader observations changed'
+            reason = 'slot_conflict' if changed & set(SLOT_FIELDS) else 'unconfirmed'
+            raise FastbootConflict(reason, message)
+    try:
+        return ram_report.boot_observation(loader, image_bytes,
+                                           before=before, stock=stock)
+    except ValueError as exc:
+        raise_bootloader_conflict(exc)
+
+
+def raise_bootloader_conflict(error):
+    """Map one offline bootloader validation error to a terminal reason."""
+    message = str(error)
+    if message == 'unexpected bootloader slot state':
+        raise FastbootConflict('slot_conflict', message) from None
+    prefix = 'unexpected bootloader field '
+    if message.startswith(prefix):
+        field = message[len(prefix):]
+        if field == 'product':
+            raise FastbootConflict('other_device', message) from None
+        if field == 'is-userspace':
+            raise FastbootConflict('wrong_mode', message,
+                                   state=FastbootState.UNKNOWN,
+                                   detail=message) from None
+        raise FastbootConflict('unconfirmed', message) from None
+    if message in ('inconsistent A/B observations', 'Android and Fastboot slots differ',
+                   'bootloader observations changed'):
+        raise FastbootConflict('slot_conflict', message) from None
+    raise error
 
 
 def acknowledgement(returncode, text):
@@ -670,6 +860,27 @@ def write_json(path, value):
 
 def write_observation(path, name, result):
     write_json(path/(name+'.json'), {'result': result})
+
+
+def record_bootloader(obs, name, loader, image_bytes, session, *, before=None, stock=None):
+    """Classify and lock a conflict before attempting to persist its evidence."""
+    try:
+        result = validate_bootloader(loader, image_bytes, before=before, stock=stock)
+    except FastbootConflict as conflict:
+        session.note_fastboot_conflict(conflict)
+        try:
+            write_observation(obs, name, loader)
+        except (OSError, ValueError):
+            pass
+        raise
+    except BaseException:
+        try:
+            write_observation(obs, name, loader)
+        except (OSError, ValueError):
+            pass
+        raise
+    write_observation(obs, name, loader)
+    return result
 
 
 def create_observations(path):
@@ -747,16 +958,16 @@ def write_all(fd, data, deadline):
     return True
 
 
-def wait_gadget(manifest):
+def wait_gadget(manifest, usb_path=None):
     deadline = time.monotonic()+GADGET_TIMEOUT
     while time.monotonic() < deadline:
         gadget = find_usb(GADGET_IDS)
-        if gadget and gadget.product and gadget.serial:
-            if gadget.product != usb_identity.PRODUCT:
-                raise IdentityConflict('unexpected RAM accessory')
-            if sha(gadget.serial.encode('ascii')) != manifest['usb_sha256']:
-                raise IdentityConflict('different RAM accessory')
-            return gadget
+        if gadget:
+            conflict = ram_accessory_conflict(gadget, manifest, usb_path)
+            if conflict:
+                raise IdentityConflict(conflict)
+            if ram_accessory_complete(gadget):
+                return gadget
         time.sleep(0.25)
     raise ValueError('RAM USB accessory did not appear')
 
@@ -790,12 +1001,13 @@ def capture_serial(obs, manifest, gadget, request, wire, timeout=SERIAL_TIMEOUT)
                 current = find_usb(GADGET_IDS)
                 if current is None:
                     break
-                if (current.name, current.product, current.serial) != (
-                        gadget.name, gadget.product, gadget.serial):
+                conflict = ram_accessory_conflict(
+                    current, manifest, gadget.name, gadget.product)
+                if conflict:
                     raise IdentityConflict('different RAM accessory')
-                if (current.serial is None
-                        or sha(current.serial.encode('ascii')) != manifest['usb_sha256']):
-                    raise IdentityConflict('different RAM accessory')
+                if not ram_accessory_complete(current):
+                    time.sleep(0.1)
+                    continue
                 if fd is None:
                     if not (entry := gadget_tty(current)):
                         time.sleep(0.1)
@@ -882,6 +1094,8 @@ RECOVERY_MESSAGES = {
     'reboot_sent': 'reboot accepted; stock Android was not confirmed before timeout',
     'not_found': 'confirmed original device did not appear before the deadline',
     'other_device': 'different device or USB path found; no command sent',
+    'wrong_mode': 'Fastboot userspace mode or another non-classic mode; no command sent',
+    'slot_conflict': 'A/B slot, retry or boot state conflict; no command sent',
     'unconfirmed': 'could not confirm the original device; no command sent',
     'failed': 'Fastboot reboot command failed',
     'unknown': 'recovery command result could not be confirmed',
@@ -1168,12 +1382,25 @@ class Session:
             self.stop_reason = 'other_device'
         return observation
 
+    def note_fastboot_conflict(self, conflict):
+        if self.stop_reason is None:
+            self.stop_reason = conflict.reason
+        elif (self.stop_reason == 'unconfirmed'
+              and conflict.reason != 'unconfirmed'):
+            self.stop_reason = conflict.reason
+        if conflict.state is not None:
+            usb = self.last_fastboot.usb if self.last_fastboot is not None else None
+            self.last_fastboot = FastbootObservation(
+                conflict.state, usb=usb, detail=conflict.detail or str(conflict))
+
     def observe_fastboot(self, deadline=None):
         observation = observe_fastboot(self.android_serial, self.android_path,
                                        deadline=deadline)
         self.last_fastboot = observation
         if observation.state is FastbootState.WRONG:
             self.stop_reason = 'other_device'
+        elif observation.state is FastbootState.USERSPACE:
+            self.stop_reason = 'wrong_mode'
         elif observation.state is FastbootState.UNKNOWN:
             if deadline is None or not past_deadline(deadline, time.monotonic()):
                 self.stop_reason = 'unconfirmed'
@@ -1188,6 +1415,8 @@ class Session:
             now = time.monotonic()
             if observation.state is FastbootState.WRONG:
                 raise ValueError(observation.detail or 'different Fastboot device')
+            if observation.state is FastbootState.USERSPACE:
+                raise ValueError(observation.detail or 'classic Fastboot required')
             if observation.state is FastbootState.EXPIRED or past_deadline(deadline, now):
                 raise ValueError('classic Fastboot did not appear')
             if observation.state is FastbootState.UNKNOWN:
@@ -1299,6 +1528,8 @@ class Session:
             now = time.monotonic()
             if fastboot.state is FastbootState.WRONG:
                 return 'other_device'
+            if fastboot.state is FastbootState.USERSPACE:
+                return 'wrong_mode'
             if fastboot.state is FastbootState.EXPIRED or past_deadline(deadline, now):
                 return 'not_found' if android.state is AndroidState.OFFLINE else 'unconfirmed'
             if fastboot.state is FastbootState.UNKNOWN:
@@ -1320,6 +1551,8 @@ class Session:
         now = time.monotonic()
         if fastboot.state is FastbootState.WRONG:
             return 'other_device'
+        if fastboot.state is FastbootState.USERSPACE:
+            return 'wrong_mode'
         if fastboot.state is FastbootState.EXPIRED or past_deadline(deadline, now):
             return 'not_found' if self.left_android else 'unconfirmed'
         if fastboot.state is FastbootState.UNKNOWN:
@@ -1344,6 +1577,8 @@ class Session:
             now = time.monotonic()
             if fastboot.state is FastbootState.WRONG:
                 return 'other_device'
+            if fastboot.state is FastbootState.USERSPACE:
+                return 'wrong_mode'
             if fastboot.state is FastbootState.EXPIRED or past_deadline(deadline, now):
                 return 'not_found' if android.state is AndroidState.OFFLINE else 'unconfirmed'
             if fastboot.state is FastbootState.UNKNOWN:
@@ -1428,9 +1663,10 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
         boot_usb = wait_classic_fastboot(android_serial, android_path,
                                          session.transition_deadline, session=session)
         session.confirm_bootloader()
-        before = bootloader_values(android_serial)
-        write_observation(obs, 'bootloader', before)
-        ram_report.boot_observation(before, boot_size, stock=stock)
+        before = bootloader_values(
+            android_serial, session=session,
+            stock_slot=stock.get('slot') if isinstance(stock, dict) else None)
+        record_bootloader(obs, 'bootloader', before, boot_size, session, stock=stock)
         require(file_sha(image/'boot.img') == boot_sha,
                 'boot image changed after verification')
         reserve_image(tag, boot_sha)
@@ -1446,7 +1682,7 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
                 and ack['sending'] and ack['booting'],
                 'Fastboot boot was not acknowledged')
         session.acknowledge_ram()
-        gadget = wait_gadget(manifest)
+        gadget = wait_gadget(manifest, android_path)
         if gadget.name != android_path:
             raise IdentityConflict('USB path changed for RAM accessory')
         session.confirm_accessory()
@@ -1474,9 +1710,10 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
                 android_serial, android_path, session.fastboot_return_deadline,
                 session=session)
             after = bootloader_values(android_serial,
-                                      deadline=session.fastboot_return_deadline)
-            write_observation(obs, 'return-bootloader', after)
-            ram_report.boot_observation(after, boot_size, before=before['values'])
+                                      deadline=session.fastboot_return_deadline,
+                                      session=session, before=before['values'])
+            record_bootloader(obs, 'return-bootloader', after, boot_size, session,
+                              before=before['values'])
             result = session.send_return_reboot(session.fastboot_return_deadline)
             require(result.returncode == 0, 'could not leave Fastboot')
             returned_path = wait_android_path(
@@ -1517,6 +1754,8 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
     except BaseException as error:
         if isinstance(error, IdentityConflict):
             session.stop_reason = 'other_device'
+        elif isinstance(error, FastbootConflict):
+            session.note_fastboot_conflict(error)
         if session.recoverable():
             failed_stage = session.stage
             deferred = []
