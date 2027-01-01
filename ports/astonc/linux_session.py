@@ -52,6 +52,7 @@ verify = load_verifier()
 FASTBOOT_IDS = ('18d1', 'd00d')
 GADGET_IDS = ('1d6b', '0104')
 FASTBOOT_PRODUCT = 'kalama'
+FASTBOOT_SLOT_COUNT = '2'
 SERIAL_TIMEOUT = 140
 ANDROID_TIMEOUT = 180
 BOOTLOADER_TIMEOUT = 40
@@ -78,6 +79,7 @@ BOOTLOADER_FIELDS = (
 )
 SLOT_FIELDS = tuple(name for name in BOOTLOADER_FIELDS
                     if name == 'current-slot' or name.startswith('slot-'))
+SLOT_STATE_FIELDS = tuple(name for name in SLOT_FIELDS if name != 'slot-count')
 
 
 class AndroidState(Enum):
@@ -634,17 +636,47 @@ def bootloader_value(serial, name, timeout=15):
     return fastboot_getvar(text, name)
 
 
+def slot_state_matches(state, name, value):
+    if name == 'current-slot':
+        return state['current'] == value
+    side = name[-1]
+    if side not in ('a', 'b'):
+        return False
+    index = 0 if side == 'a' else 1
+    if name.startswith('slot-successful:'):
+        return state['successful'][index] == value
+    if name.startswith('slot-unbootable:'):
+        return state['unbootable'][index] == value
+    if name.startswith('slot-retry-count:'):
+        allowed = state['retry'][index]
+        return value in ((allowed,) if isinstance(allowed, str) else allowed)
+    return False
+
+
 def bootloader_values(serial, deadline=None, *, session=None, stock_slot=None,
                       before=None):
     conflict = None
+    slot_states = list(ram_report.SLOTS)
 
     def lock(candidate):
         nonlocal conflict
-        if candidate is None or conflict is not None:
+        if candidate is None:
             return
-        conflict = candidate
+        if conflict is None:
+            conflict = candidate
+        elif conflict.reason == 'unconfirmed' and candidate.reason != 'unconfirmed':
+            conflict = candidate
+        else:
+            return
         if session is not None:
             session.note_fastboot_conflict(candidate)
+
+    def check_slot_field(name, value):
+        nonlocal slot_states
+        slot_states = [state for state in slot_states
+                       if slot_state_matches(state, name, value)]
+        if not slot_states:
+            lock(FastbootConflict('slot_conflict', 'unexpected bootloader slot state'))
 
     def before_changed(name, value):
         if (not isinstance(before, dict) or name == 'battery-voltage'
@@ -674,11 +706,17 @@ def bootloader_values(serial, deadline=None, *, session=None, stock_slot=None,
                                           'unexpected bootloader field product'))
             elif name == 'is-userspace':
                 lock(fastboot_mode_conflict(value))
+            elif name == 'slot-count':
+                if value != FASTBOOT_SLOT_COUNT:
+                    lock(FastbootConflict('unconfirmed',
+                                          'unexpected bootloader field slot-count'))
             elif name == 'current-slot':
                 if (isinstance(stock_slot, str) and stock_slot in ('_a', '_b')
                         and value != stock_slot[1:]):
                     lock(FastbootConflict('slot_conflict',
                                           'Android and Fastboot slots differ'))
+            if name in SLOT_STATE_FIELDS:
+                check_slot_field(name, value)
             lock(before_changed(name, value))
         # Query slot state again after the other fields. Reading every value at
         # once would accept a slot change during the remaining partition queries.
@@ -688,6 +726,8 @@ def bootloader_values(serial, deadline=None, *, session=None, stock_slot=None,
             if value != values[name]:
                 lock(FastbootConflict('slot_conflict',
                                       'inconsistent A/B observations'))
+            if name in SLOT_STATE_FIELDS:
+                check_slot_field(name, value)
             lock(before_changed(name, value))
     except ValueError:
         if conflict is not None:
@@ -1344,6 +1384,9 @@ class Session:
 
     def note_fastboot_conflict(self, conflict):
         if self.stop_reason is None:
+            self.stop_reason = conflict.reason
+        elif (self.stop_reason == 'unconfirmed'
+              and conflict.reason != 'unconfirmed'):
             self.stop_reason = conflict.reason
         if conflict.state is not None:
             usb = self.last_fastboot.usb if self.last_fastboot is not None else None

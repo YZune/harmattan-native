@@ -440,6 +440,65 @@ class Parsing(unittest.TestCase):
                 self.assertEqual(error.exception.reason, reason)
                 self.assertRegex(str(error.exception), message)
 
+    def test_bootloader_values_locks_each_known_slot_state_conflict(self):
+        data, slots = bootloader_data('b')
+        cases = (
+            ('current-slot', 'a', 'slot_conflict'),
+            ('slot-count', '3', 'unconfirmed'),
+            ('slot-successful:a', 'no', 'slot_conflict'),
+            ('slot-successful:b', 'no', 'slot_conflict'),
+            ('slot-unbootable:a', 'no', 'slot_conflict'),
+            ('slot-unbootable:b', 'yes', 'slot_conflict'),
+            ('slot-retry-count:a', '5', 'slot_conflict'),
+            ('slot-retry-count:b', '5', 'slot_conflict'),
+        )
+        for field, bad, reason in cases:
+            for failure in ('value', 'signal'):
+                with self.subTest(field=field, failure=failure):
+                    session = linux_session.Session()
+                    modified = data | {field: bad}
+
+                    def fastboot(args, timeout=30):
+                        if args[:3] == ['-s', PRIVATE, 'getvar']:
+                            name = args[3]
+                            if name == 'partition-size:boot_a':
+                                if failure == 'signal':
+                                    raise linux_session.TerminationRequest(signal.SIGTERM)
+                                raise ValueError('partition query failed')
+                            return SimpleNamespace(
+                                returncode=0,
+                                stdout=f'{name}: {modified[name]}\n', stderr='')
+                        self.fail(args)
+
+                    with patch.object(linux_session, 'run_fastboot', side_effect=fastboot):
+                        if failure == 'signal':
+                            with self.assertRaises(linux_session.TerminationRequest):
+                                linux_session.bootloader_values(
+                                    PRIVATE, session=session, stock_slot='_b')
+                        else:
+                            with self.assertRaises(ValueError):
+                                linux_session.bootloader_values(
+                                    PRIVATE, session=session, stock_slot='_b')
+                    self.assertEqual(session.stop_reason, reason)
+
+    def test_bootloader_values_upgrades_unconfirmed_to_slot_conflict(self):
+        data, slots = bootloader_data('b')
+        session = linux_session.Session()
+        after = data | {'snapshot-update-status': 'pending', 'slot-retry-count:b': '7'}
+
+        def fastboot(args, timeout=30):
+            if args[:3] == ['-s', PRIVATE, 'getvar']:
+                name = args[3]
+                return SimpleNamespace(returncode=0,
+                                       stdout=f'{name}: {after[name]}\n', stderr='')
+            self.fail(args)
+
+        with patch.object(linux_session, 'run_fastboot', side_effect=fastboot):
+            loader = linux_session.bootloader_values(
+                PRIVATE, session=session, before=data)
+        self.assertEqual(session.stop_reason, 'slot_conflict')
+        self.assertEqual(loader['values']['snapshot-update-status'], 'pending')
+
 
 class Usb(unittest.TestCase):
     def test_sysfs_scan(self):
@@ -2083,6 +2142,65 @@ class Guards(unittest.TestCase):
         self.assertEqual([call for call in commands
                           if call == ('-s', PRIVATE, 'reboot')], [])
 
+    def test_first_entry_invalid_slot_state_survives_later_failure(self):
+        data, slots = bootloader_data('b')
+        state = {'phase': 'android', 'reboots': 0}
+        commands = []
+
+        def adb(*args, **kwargs):
+            if args == ('devices', '-l'):
+                return HEADER+PHONE if state['phase'] == 'android' else HEADER
+            if args == ('-s', PRIVATE, 'shell', '-T', 'QUERY'):
+                return ''
+            if args == ('-s', PRIVATE, 'shell', '-T', 'dumpsys battery'):
+                return 'status: 2\nhealth: 2\nlevel: 77\nscale: 100\ntemperature: 300\n'
+            if args == ('-s', PRIVATE, 'reboot', 'bootloader'):
+                state['phase'] = 'bootloader'
+                return ''
+            self.fail(args)
+
+        def fastboot(args, timeout=30):
+            commands.append(tuple(args))
+            if args == ['devices']:
+                return SimpleNamespace(returncode=0,
+                                       stdout=f'{PRIVATE}\tfastboot\n', stderr='')
+            if args == ['-s', PRIVATE, 'getvar', 'is-userspace']:
+                return SimpleNamespace(returncode=0, stdout='is-userspace: no\n', stderr='')
+            if args[:3] == ['-s', PRIVATE, 'getvar']:
+                name = args[3]
+                if name == 'partition-size:boot_a':
+                    raise ValueError('partition query failed')
+                value = data[name]
+                if name == 'slot-unbootable:b':
+                    value = 'yes'
+                return SimpleNamespace(returncode=0,
+                                       stdout=f'{name}: {value}\n', stderr='')
+            if args == ['-s', PRIVATE, 'reboot']:
+                state['reboots'] += 1
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+            self.fail(args)
+
+        run_fastboot = Mock(side_effect=fastboot)
+        controls = self.prepare(None, real_fastboot_wait=True,
+                                real_bootloader_values=True,
+                                real_safe_return=True,
+                                run_fastboot=run_fastboot, adb_handler=adb)
+        with contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaisesRegex(ValueError, 'unexpected bootloader slot state'):
+            linux_session.run_session(controls.image, controls.obs)
+        controls.boot_image.assert_not_called()
+        self.assertEqual(state['reboots'], 0)
+        self.assertEqual(
+            json.loads((controls.obs/'recovery.json').read_text())['result'],
+            {'status': 'slot_conflict'})
+        failure = json.loads((controls.obs/'failure.json').read_text())['result']
+        self.assertEqual(failure['stage'], 'confirm_stock')
+        self.assertEqual(failure['stop_reason'], 'slot_conflict')
+        self.assertEqual(failure['capture'], 'not_started')
+        self.assertIn(('-s', PRIVATE, 'getvar', 'slot-unbootable:b'), commands)
+        self.assertEqual([call for call in commands
+                          if call == ('-s', PRIVATE, 'reboot')], [])
+
     def test_return_retry_change_survives_later_partition_failure(self):
         data, slots = bootloader_data('b')
         state = {'phase': 'android', 'booted': False, 'reboots': 0}
@@ -2112,8 +2230,10 @@ class Guards(unittest.TestCase):
                 if state['booted'] and name == 'partition-size:boot_a':
                     raise ValueError('partition query failed')
                 value = data[name]
+                if state['booted'] and name == 'snapshot-update-status':
+                    value = 'pending'
                 if state['booted'] and name == 'slot-retry-count:b':
-                    value = '5'
+                    value = '7'
                 return SimpleNamespace(returncode=0,
                                        stdout=f'{name}: {value}\n', stderr='')
             if args == ['-s', PRIVATE, 'reboot']:
