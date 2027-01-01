@@ -85,13 +85,13 @@ Harmattan Native 是一个开源移植项目，让原版 MeeGo 1.2 Harmattan 桌
 
 ## 离线检查源码
 
-在仓库根目录使用 Git 和 Python 3.12 或更高版本运行以下命令。先检查环境，再用合成数据检查源码规则和软件包收集工具，无需连接手机，也无需准备固件、SDK 或编译器。
+在仓库根目录使用 Git 和 Python 3.12 或更高版本运行以下命令。示例使用 `python3`；如果你的 Python 3.12 或更高版本解释器名称不同，请相应替换。先检查环境，再用合成数据检查源码规则和软件包收集工具，无需连接手机，也无需准备固件、SDK 或编译器。
 
 ```sh
-python3.12 -B scripts/doctor.py quick
-python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_public_tree.py' -v
-python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packages.py' -v
-python3.12 -B scripts/check-public-tree.py
+python3 -B scripts/doctor.py quick
+python3 -B -m unittest discover -s ports/fajita/tests -p 'test_public_tree.py' -v
+python3 -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packages.py' -v
+python3 -B scripts/check-public-tree.py
 ```
 
 在 Git 仓库中，检查器读取**暂存区**并报告[调试遗留文件](docs/development.zh-CN.md#调试结束后清理)，不会删除文件。在导出包中，检查器直接读取文件。完整主机测试、依赖和预期跳过项见[开发指南](docs/development.zh-CN.md)。Linux x86_64 上的[仅内核构建和主机测试](STATUS.zh-CN.md#linux-x86_64-主机验证)也已有记录。欢迎用中文或英文提交小范围改进，包括主机工具和测试。

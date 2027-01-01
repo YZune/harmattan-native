@@ -12,11 +12,10 @@ Ubuntu arm64 and macOS arm64 have produced [matching offline images](STATUS.md#r
 
 ## Start with a small change
 
-Tasks 01–03 suit a first contribution (`good first issue`). All other tasks welcome help (`help wanted`). No phone or original media is needed for the tasks below.
+Tasks 02–03 suit a first contribution (`good first issue`). All other tasks welcome help (`help wanted`). No phone or original media is needed for the tasks below.
 
 | Task | Starting point | A useful first PR |
 | --- | --- | --- |
-| 01 · Try the quick start on a clean host · [Issue #1](https://github.com/YZune/harmattan-native/issues/1) | [Setup](docs/development.md) and [FAQ](docs/faq.md) | Run the quick checks from a fresh export. Record the host and the first unclear step, then test a bilingual fix in another fresh directory. |
 | 02 · Test package search order · [Issue #2](https://github.com/YZune/harmattan-native/issues/2) | [Collector tests](ports/fajita/tests/test_collect_packages.py) | Put a corrupt synthetic APK at the mirror path and a valid copy in the flat cache. Expect a digest failure and no output. Remove the corrupt file and show the fallback succeeds. |
 | 03 · Compare a mirror listing with the lock | [Input inventory](scripts/inputs.py) and [tests](ports/fajita/tests/test_inputs_cli.py) | Write an offline example using a synthetic listing with one exact match, one newer revision and one missing name. Report both gaps and keep digest checks and locks intact. |
 | 05 · Diagnose missing X11 dependencies | [Xvfb runner](ports/fajita/tests/run_windows.py) | Simulate a missing `pkg-config` module, name it without a traceback or local paths and return failure. Show the existing Xvfb test still passes with the module present. |
@@ -32,6 +31,8 @@ Tasks 01–03 suit a first contribution (`good first issue`). All other tasks we
 | 10 · [Another SDM845 board](docs/porting.md) · [Issue #5](https://github.com/YZune/harmattan-native/issues/5) | What is shared with fajita and what is board-specific? | Compare published kernel and device-tree sources. List differences in panel, input and power. Begin with a source-only proposal. |
 
 ## Completed work
+
+**01 · Clean-host quick start.** A fresh export at `ea57bac` passed all four [offline quick-start commands](README.md#check-the-source-offline) on Ubuntu 26.10 x86_64 with Python 3.14.8; the [Linux x86_64 host record](STATUS.md#linux-x86_64-host-verification) also covers the kernel-only build and full public host suite. The quick-start examples now use `python3` and explain how to select another Python 3.12 or newer interpreter. This closed [Issue #1](https://github.com/YZune/harmattan-native/issues/1).
 
 **04 · Linux x86_64 kernel build.** The kernel-only build at `cb46421` and the full host suite passed on Ubuntu 26.10 x86_64 and closed [Issue #3](https://github.com/YZune/harmattan-native/issues/3). The build printed `Verified 7.3.9 kernel in build/bundle`; the suite ran 1,107 tests with six expected original-media skips. A full offline desktop build on x86_64 remains separate.
 
