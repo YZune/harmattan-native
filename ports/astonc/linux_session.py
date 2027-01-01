@@ -71,6 +71,7 @@ BOOTLOADER_FIELDS = (
 )
 SLOT_FIELDS = tuple(name for name in BOOTLOADER_FIELDS
                     if name == 'current-slot' or name.startswith('slot-'))
+ANDROID_UNKNOWN = object()
 
 
 @dataclass(frozen=True)
@@ -687,17 +688,20 @@ RECOVERY_MESSAGES = {
 
 
 def android_target_state(serial, usb_path):
-    """True when the original Android is ready, None for another device."""
+    """True ready, False confirmed offline, None another device, UNKNOWN a failed query."""
     try:
         listing = survey.adb('devices', '-l')
     except ValueError:
-        return False
+        return ANDROID_UNKNOWN
     try:
         device = android_ready(listing, serial=serial, usb_path=usb_path,
                                allow_identifying=True)
     except ValueError:
         return None
     if device is None:
+        rows = [line.split() for line in listing.splitlines() if line.strip()][1:]
+        if rows and rows[0][1] == 'device':
+            return ANDROID_UNKNOWN
         return False
     if device != (serial, usb_path):
         return None
@@ -705,7 +709,7 @@ def android_target_state(serial, usb_path):
         boot = survey.adb('-s', serial, 'shell', '-T',
                           'getprop sys.boot_completed').strip()
     except ValueError:
-        return False
+        return ANDROID_UNKNOWN
     return boot == '1'
 
 
@@ -731,6 +735,9 @@ def safe_android_return(serial, usb_path, deadline, deferred=None, reboot=None,
     """
     if reboot is None:
         reboot = RebootState()
+    effective_deadline = deadline
+    if not (reboot.rebooted or reboot.attempted) and reboot.confirm_deadline is not None:
+        effective_deadline = max(effective_deadline, reboot.confirm_deadline)
     saw_android_offline = False
     while True:
         try:
@@ -738,9 +745,29 @@ def safe_android_return(serial, usb_path, deadline, deferred=None, reboot=None,
             if state is None:
                 status = 'other_device'
                 break
+            if state is ANDROID_UNKNOWN:
+                now = time.monotonic()
+                if reboot.failed:
+                    status = 'failed'
+                    break
+                if reboot.rebooted:
+                    if now >= reboot.confirm_deadline:
+                        status = 'reboot_sent'
+                        break
+                elif reboot.attempted:
+                    if reboot.confirm_deadline is None:
+                        reboot.confirm_deadline = now + ANDROID_TIMEOUT
+                    if now >= reboot.confirm_deadline:
+                        status = 'unknown'
+                        break
+                elif now >= effective_deadline:
+                    status = 'unconfirmed'
+                    break
+                time.sleep(0.5)
+                continue
             if state:
                 if awaiting_transition and not saw_android_offline:
-                    if time.monotonic() < deadline:
+                    if time.monotonic() < effective_deadline:
                         time.sleep(0.5)
                         continue
                 status = ('android_returned'
@@ -800,7 +827,7 @@ def safe_android_return(serial, usb_path, deadline, deferred=None, reboot=None,
                 if now >= reboot.confirm_deadline:
                     status = 'unknown'
                     break
-            elif now >= deadline:
+            elif now >= effective_deadline:
                 status = 'not_found'
                 break
             time.sleep(0.5)
@@ -906,6 +933,7 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
                                    same_usb=android_path == boot_usb.name == gadget.name
                                    == after_usb.name == returned_path))
         else:
+            reboot.confirm_deadline = time.monotonic() + ANDROID_TIMEOUT
             after_path = wait_android_path(serial=android_serial, usb_path=android_path)
             require(after_path == android_path, 'USB path changed after returning to Android')
             after_stock = survey.summary(

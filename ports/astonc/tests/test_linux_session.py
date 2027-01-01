@@ -99,9 +99,18 @@ class Parsing(unittest.TestCase):
                 linux_session.android_ready(
                     listing, serial=PRIVATE, usb_path='1-1.2', allow_identifying=True)
         with patch.object(linux_session.survey, 'adb', return_value=partial):
-            self.assertFalse(linux_session.android_target_state(PRIVATE, '1-1.2'))
+            self.assertIs(linux_session.android_target_state(PRIVATE, '1-1.2'),
+                          linux_session.ANDROID_UNKNOWN)
         with patch.object(linux_session.survey, 'adb', return_value=wrong_product):
             self.assertIsNone(linux_session.android_target_state(PRIVATE, '1-1.2'))
+        with patch.object(linux_session.survey, 'adb',
+                          side_effect=ValueError('devices failed')):
+            self.assertIs(linux_session.android_target_state(PRIVATE, '1-1.2'),
+                          linux_session.ANDROID_UNKNOWN)
+        with patch.object(linux_session.survey, 'adb',
+                          side_effect=[HEADER+PHONE, ValueError('getprop failed')]):
+            self.assertIs(linux_session.android_target_state(PRIVATE, '1-1.2'),
+                          linux_session.ANDROID_UNKNOWN)
 
     def test_android_non_ready_states_check_known_identity(self):
         original_offline = (HEADER + f'{PRIVATE}\toffline usb:1-1.2 product:PJE110 '
@@ -676,6 +685,7 @@ class Guards(unittest.TestCase):
         if run_fastboot is None:
             run_fastboot = Mock(return_value=SimpleNamespace(returncode=0, stdout='', stderr=''))
         wait_classic = Mock(return_value=boot_usb)
+        wait_android = Mock(return_value=wait_path)
         patches = [
             patch.object(linux_session, 'load_image', return_value=(manifest, object())),
             patch.object(linux_session, 'find_usb', side_effect=find_usb),
@@ -683,7 +693,7 @@ class Guards(unittest.TestCase):
             patch.object(linux_session, 'wait_gadget', return_value=gadget),
             patch.object(linux_session, 'capture_serial', side_effect=capture),
             patch.object(linux_session, 'report_from_serial', return_value={'matches': 2}),
-            patch.object(linux_session, 'wait_android_path', return_value=wait_path),
+            patch.object(linux_session, 'wait_android_path', wait_android),
             patch.object(linux_session, 'run_fastboot', run_fastboot),
             patch.object(linux_session.time, 'monotonic', side_effect=lambda: now[0]),
             patch.object(linux_session.ram_report, 'stock'),
@@ -714,7 +724,7 @@ class Guards(unittest.TestCase):
         return SimpleNamespace(root=root, image=image, obs=root/obs_name, boot_image=boot_image,
                                safe_return=safe_return, run_fastboot=run_fastboot,
                                fastboot_calls=fastboot_calls, adb=adb_mock,
-                               wait_classic=wait_classic,
+                               wait_classic=wait_classic, wait_android=wait_android,
                                used_dir=root/'artifacts'/'astonc-local'/'used',
                                boot_sha=boot_sha)
 
@@ -923,14 +933,14 @@ class Guards(unittest.TestCase):
     def test_recovery_waits_for_android_to_leave_before_fastboot(self):
         data, slots = bootloader_data('b')
         clock = [1000]
-        state = {'phase': 'android', 'reboots': 0}
+        state = {'phase': 'android', 'reboots': 0, 'getprop_failed': False}
 
         def adb(*args):
             if args == ('devices', '-l'):
                 if state['phase'] == 'android':
                     return HEADER+PHONE
                 if state['phase'] == 'reboot_requested':
-                    return HEADER+PHONE if clock[0] < 1010 else HEADER
+                    return HEADER+PHONE if clock[0] < 1020 else HEADER
                 if state['phase'] == 'returning':
                     return HEADER+PHONE
                 self.fail(args)
@@ -942,12 +952,15 @@ class Guards(unittest.TestCase):
                 state['phase'] = 'reboot_requested'
                 return ''
             if args == ('-s', PRIVATE, 'shell', '-T', 'getprop sys.boot_completed'):
+                if state['phase'] == 'reboot_requested' and not state['getprop_failed']:
+                    state['getprop_failed'] = True
+                    raise ValueError('transient getprop failure')
                 return '1\n'
             self.fail(args)
 
         def fastboot(args, timeout=30):
             if args == ['devices']:
-                ready = clock[0] >= 1010
+                ready = clock[0] >= 1020
                 return SimpleNamespace(returncode=0,
                                        stdout=f'{PRIVATE}\tfastboot\n' if ready else '',
                                        stderr='')
@@ -967,6 +980,7 @@ class Guards(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()), \
              self.assertRaises(KeyboardInterrupt):
             linux_session.run_session(controls.image, controls.obs)
+        self.assertTrue(state['getprop_failed'])
         self.assertEqual(state['reboots'], 1)
         self.assertEqual(
             json.loads((controls.obs/'recovery.json').read_text())['result'],
@@ -999,6 +1013,48 @@ class Guards(unittest.TestCase):
             linux_session.run_session(controls.image, controls.obs)
         controls.safe_return.assert_not_called()
         self.assertFalse((controls.obs/'recovery.json').exists())
+
+    def test_direct_android_return_keeps_confirmation_window(self):
+        data, slots = bootloader_data('b')
+        clock = [1000]
+        state = {'complete_at': 1130}
+
+        def adb(*args):
+            if args == ('devices', '-l'):
+                return HEADER+PHONE
+            if args == ('-s', PRIVATE, 'shell', '-T', 'QUERY'):
+                return ''
+            if args == ('-s', PRIVATE, 'shell', '-T', 'dumpsys battery'):
+                return 'status: 2\nhealth: 2\nlevel: 77\nscale: 100\ntemperature: 300\n'
+            if args == ('-s', PRIVATE, 'reboot', 'bootloader'):
+                return ''
+            if args == ('-s', PRIVATE, 'shell', '-T', 'getprop sys.boot_completed'):
+                return '1\n' if clock[0] >= state['complete_at'] else ''
+            self.fail(args)
+
+        def fastboot(args, timeout=30):
+            if args == ['devices']:
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+            self.fail(args)
+
+        controls = self.prepare(dict(values=data, confirmed_ab=slots),
+                                real_safe_return=True, clock=clock,
+                                capture_advance=90, sleep_step=5,
+                                run_fastboot=Mock(side_effect=fastboot),
+                                adb_handler=adb)
+
+        def interrupt_wait(*args, **kwargs):
+            clock[0] = 1115
+            raise KeyboardInterrupt()
+
+        controls.wait_android.side_effect = interrupt_wait
+        with contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaises(KeyboardInterrupt):
+            linux_session.run_session(controls.image, controls.obs)
+        self.assertGreaterEqual(clock[0], 1130)
+        self.assertEqual(
+            json.loads((controls.obs/'recovery.json').read_text())['result'],
+            {'status': 'android_returned'})
 
     def test_normal_return_reboot_failure_is_not_repeated(self):
         data, slots = bootloader_data('b')
