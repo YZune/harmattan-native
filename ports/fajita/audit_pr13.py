@@ -118,15 +118,20 @@ def _overlay_job_states(lines, expected):
     return jobs
 
 
+def _overlay_jobs(retail_jobs):
+    included, excluded = exclusions.partition_jobs(retail_jobs)
+    require([p for p in exclusions.whiteout_paths() if descriptor(p) == 'upstart'] == sorted(excluded),
+            'inconsistent PR1.3 job whiteouts')
+    return set(included)
+
+
 def overlay_job_snapshots(text):
     """Audit list structure only. Callers decide which phases and states are required.
 
     scan() checks the retail job inventory against review_queues(). Retain
     every diagnostic list in order, including repeated missing snapshots.
     """
-    included, excluded = exclusions.partition_jobs(set(review_queues()))
-    require({p for p in exclusions.whiteout_paths() if descriptor(p) == 'upstart'} == excluded.keys(),
-            'inconsistent PR1.3 job whiteouts')
+    included = _overlay_jobs(set(review_queues()))
     expected = {p.removeprefix(original.PREFIX).removesuffix('.conf') for p in included}
     snapshots = []
     phase = None
@@ -1712,6 +1717,9 @@ def project_overlay(retail, texts, image):
         if keep_text(dest) and entry.kind == '-':
             require(path in data, 'unreadable board declaration '+dest)
             content[dest] = data[path]
+    expected = _overlay_jobs({p for p in retail if descriptor(p) == 'upstart'})
+    require({p for p in merged if descriptor(p) == 'upstart'} == expected and expected <= content.keys(),
+            'unexpected or missing PR1.3 overlay job declaration')
     files.clear()
     files.update(merged)
     data.clear()

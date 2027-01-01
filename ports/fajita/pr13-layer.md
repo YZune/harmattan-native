@@ -48,6 +48,38 @@ The frozen `verify.py --capture` still rejected the report because it lacked the
 | Player | `efceb114f9b5`, `03dc9012d8f8` | The [OHM exception](../../core/pr13/exclusions.py) allows `user` to call only `org.maemo.resource.client.grant` on `/org/maemo/resource/client0` for the resource callback. The player loaded XImage, Xvid, MP3 and PulseAudio modules and reached end of stream. The FIFO reader loaded retail libc. |
 | ICD2 | `41e532685277`, `14c84e93e1b2` | The [only new permission](../../core/pr13/exclusions.py) transferred ownership of `org.freedesktop.NetworkManager` from root to the plugin's user. Build 14 first confirmed that the same process held this name and `com.nokia.icd`, `com.nokia.icd2` and `com.nokia.icd2.context`, with none on the session bus. |
 
+### Review of the original 55 masked jobs
+
+The [registry](../../core/pr13/exclusions.py) initially hid 55 of 147 jobs. This review covers the locked retail image and the offline 6T mounts. Restoring a declaration lets Upstart evaluate the original conditions. A job can legitimately stay idle or exit.
+
+| Restored unchanged in the first batch | What the original job does |
+|---|---|
+| `klogd`, `syslogd`, `ssh`, `rich-core-dumps` | Each tests for a missing daemon or helper. The image also lacks the existing log that would trigger rotation. The four mandatory checks and both original starts in `group-mce` return. |
+| `sim-snitch`, `xsession/crash-reporter-daemon`, `xsession/bugreporter` | The SIM agent stops if absent. The crash job exits normally with 99. The bug job can still read GConf. All three executables are absent. |
+| `xsession/backup-framework` | The program exists. It runs only for a restore record or a backup or restore lock. The fresh RAM home contains none. |
+
+[Host checks](pr13_layer.py) reject the seven absent programs in the source or guest bindings. The 47 jobs below remain masked. The first two rows describe candidates for separate tests.
+
+| Still masked | Original behavior and condition for review |
+|---|---|
+| `aegis` | Checks for a securityfs directory and an audit helper. Both are absent. Verify that neither becomes available to this guest. |
+| `sysconfig-early`, `group-console` | Recover the RAM boot count and original Tracker preparation order only after separating system mounts, sysctl writes, the persistent home, serial console and dump setup. |
+| `sysconfig-middle`, `sysconfig-late`, `timeconfig`, `group-system` | Set the host name, Bluetooth timeout, FIFO ownership and clock, run package updates or start privileged system jobs. Keep board ownership of shared resources. |
+| `aegis-session`, `aegisfs` | The session adapter lacks the original clear/set operations. The credential filesystem needs FUSE and Nokia services. |
+| `bme`, `no-bme`, `dsme-thermal` | Control charging, emit `BME_OK` when the charger job is absent or replace thermal settings. Review fallback consumers separately from physical battery control. |
+| `xsession/group-actd-daemons`, `xsession/act-dead-charging-indicator` | Charging-only mode requires a compatible power source and low-power display interface. |
+| `hal`, `udev`, `udevtrigger`, `infoserver`, `stserver`, `stserver-normal` | Run privileged device discovery, replay hardware events or query N9 sensors and diagnostic nodes. Isolate the required read-only interfaces first. |
+| `sgx`, `pvrsrv-watch`, `xsession/extra-modules`, `xsession/mxt-configure` | Target PowerVR debugfs, OMAP modules or maXTouch configuration. These interfaces do not match the 6T. |
+| `select-usb-module`, `xsession/usb_moded`, `xsession/wl1271-cal` | Change USB gadget modes or calibrate TI WLAN. Preserve paired USB and offline radio isolation. |
+| `xsession/pkgm-timed-checks`, `dnsmasq`, `xsession/immvbsd` | Schedule package cache refreshes, serve loopback DNS or accept UDP discovery for a host bridge. Each requires separate network review. The local haptics job is `immvibed`. |
+| `group-local-test-mode`, `testserver`, `ttyS0`, `ttyUSB0`, `rich-core-pattern` | Factory mode changes CPU and USB settings. Serial gettys and changes to privileged core dumping require separate isolation. |
+| `check_malf`, `check_wipe`, `flash-check`, `mount-home`, `enable-swap` | The malfunction handler can change USB and reboot. Other paths can wipe, flash, repair partitions or enable swap. Keep storage and recovery outside the guest. |
+| `rc-default`, `runlevel-switch`, `boot-watchdog`, `reboot`, `reboot-failsafe`, `shutdown`, `shutdown-failsafe` | Boot-state handling, timeouts and shutdown paths can force a restart or power-off. The outer supervisor controls the paired return. |
+
+**First batch on the paired 6T, build 18 (`3222e8f3e9c6`).** All 348 host tests passed and the image was checked against the locked source. The offline session mounted 345 pages with 72 whiteouts, passed `CORE`, `PACK` and `SESSION_BUS`, and reached `MODE desktop=ready`. Each of nine lists contained 100 jobs. The final list showed 69 jobs in `start/running`, 45 with a main PID. All 39 long-running processes kept their PIDs. Of the eight restored jobs, `rich-core-dumps` was running without a main process and seven were waiting.
+
+The audit verified 36 supervised processes and 14 names on each bus. All 100 jobs stopped and A/B state was unchanged. The legacy `CELL` and MPI checks still failed. Visibility and L4 remain unverified.
+
 ### Build the offline panel image
 
 ```sh
@@ -56,7 +88,7 @@ python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/reta
 
 For the paired offline panel, add `--offline --pr13-layer "$PRIVATE/retail-trimmed.z" --pr13-overlay` to the [6T build](README.md#offline-build). Use the pinned kernel with `--bluetooth --overlay`. The extra module is locked separately beside the unchanged bundle. This path requires configured RAM with no powered radio or controller. Use a new build and one-use profile per session.
 
-The original init reads the merged `/etc/init`. The image omits the synthetic `etc/board-jobs` tree and the selective action packs. Of 147 original jobs, 55 are excluded by the [registry](../../core/pr13/exclusions.py). Of the remaining 92, 52 keep their bytes and 40 have [registered edits](../../core/pr13/overlay_jobs.py). The separate `/etc/init.conf` retains mandatory entries for every unmasked target. The adapter hands hardware access to existing 6T components. Only specific runtime directories and verified board files are bound into the guest.
+The original init reads the merged `/etc/init`. The image omits the synthetic `etc/board-jobs` tree and the selective action packs. Of 147 original jobs, 47 are excluded by the [registry](../../core/pr13/exclusions.py). Of the remaining 100, 60 keep their bytes and 40 have [registered edits](../../core/pr13/overlay_jobs.py). The separate `/etc/init.conf` retains mandatory entries for every unmasked target. The adapter hands hardware access to existing 6T components. Only specific runtime directories and verified board files are bound into the guest.
 
 The session helper checks the address and PID published by the retail bus job before exporting them. It does not emulate the Nokia LSM. The battery status add-on can publish read-only information from the 6T provider. The N9 charging daemon stays masked. Verify against the locked rootfs to reproduce the board files and check each destination. A verified build, a successful mount and a running desktop require separate evidence.
 

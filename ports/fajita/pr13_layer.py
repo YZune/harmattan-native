@@ -39,7 +39,7 @@ BOARD_EVENTS = dict(session='fajita-session-requested', mode='fajita-mode-ready'
                     desktop='fajita-desktop-ready')
 # A paired check may only have the private image. Pin paths, modes and
 # contents of the deterministic output, including unchanged parent directories.
-POLICY_SHA256 = '72b6da2ea5b31806d9f48dfb492534a5547d6cf5394927f38391df03b8448d27'
+POLICY_SHA256 = '85dfc49ae3c5f58902e7893626171002e129ff63964074e8f3d0884f469cd658'
 DBUS_TRANSLATED = 43
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
@@ -133,8 +133,20 @@ def _check_offline_mce(tree):
                 'unexpected preloaded MCE state')
 
 
+def _check_job_guards(retail=None):
+    """Keep the stock jobs without supplying their absent optional programs."""
+    import upstart
+    targets = upstart.OVERLAY_RUNTIME | {dst for _, dst in upstart.overlay_bindings()}
+    for path in ('sbin/klogd', 'sbin/syslogd', 'usr/sbin/sshd', 'usr/sbin/sim-snitch',
+                 'etc/init.d/rich-core-dumps', 'usr/bin/crash-reporter-daemon', 'usr/bin/bugreporter-daemon'):
+        require((retail is None or retail.lookup('/'+path) is None) and
+                not any(path == dst or path.startswith(dst+'/') for dst in targets),
+                'unexpected optional PR1.3 program '+path)
+
+
 def _policy_files(retail):
     """Project the registered offline 6T overrides onto the retail layer."""
+    _check_job_guards(retail)
     for path in exclusions.whiteout_paths():
         parent, name = path.rsplit('/', 1)
         require(name in retail.listing('/'+parent), 'missing retail exclusion '+path)
@@ -194,6 +206,7 @@ def _check_board(tree, run_id):
     import desktop
     import pulse_service
     import upstart
+    _check_job_guards()
     _check_offline_mce(tree)
     policy = Tree()
     expected = Tree()

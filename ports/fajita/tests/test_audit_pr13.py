@@ -38,7 +38,8 @@ class OverlaySnapshots(unittest.TestCase):
                 f'UP end={phase}\n')
 
     def test_exact_lists_preserve_diagnostics_without_claiming_success(self):
-        self.assertEqual(len(self.names), 92)
+        self.assertEqual({'etc/init/'+name+'.conf' for name in self.names},
+                         audit.review_queues().keys()-exclusions.EXCLUDED_JOBS.keys())
         self.assertIn('dbus', self.names)
         self.assertIn('xsession/dbus', self.names)
         self.assertNotIn('bme', self.names)
@@ -95,9 +96,11 @@ class OverlaySnapshots(unittest.TestCase):
                 audit.overlay_job_snapshots(self.block(self.rows))
             snapshot, = audit.overlay_job_snapshots(self.block(self.rows+['new stop/waiting']))
             self.assertIn('new', snapshot.jobs)
-        with patch.object(exclusions, 'whiteout_paths', return_value=[]), \
-                self.assertRaisesRegex(ValueError, 'job whiteouts'):
-            audit.overlay_job_snapshots(self.block(self.rows))
+        duplicate = sorted(exclusions.whiteout_paths()+[next(iter(exclusions.EXCLUDED_JOBS))])
+        for masks in ([], duplicate):
+            with patch.object(exclusions, 'whiteout_paths', return_value=masks), \
+                    self.assertRaisesRegex(ValueError, 'job whiteouts'):
+                audit.overlay_job_snapshots(self.block(self.rows))
 
 
 class OverlayJobReceipt(unittest.TestCase):
@@ -239,6 +242,23 @@ class OverlayJobReceipt(unittest.TestCase):
         earlier = earlier.replace('xsession/group-load-launcher start/running, process 212',
                                   'xsession/group-load-launcher stop/waiting')
         self.assertEqual(audit.overlay_job_receipt(before+'UP control=session rc=0\n'+earlier), self.owners)
+
+    def test_restored_job_required_in_every_snapshot(self):
+        snapshots = audit.overlay_job_snapshots(self.report)
+        path = next(iter(exclusions.EXCLUDED_JOBS))
+        row = path.removeprefix('etc/init/').removesuffix('.conf')+' stop/waiting\n'
+        current = self.report
+        for snapshot in snapshots:
+            marker = 'UP end='+snapshot.phase+'\n'
+            current = current.replace(marker, row+marker)
+        with patch.dict(exclusions.EXCLUDED_JOBS):
+            del exclusions.EXCLUDED_JOBS[path]
+            self.assertEqual(audit.overlay_job_receipt(current), self.owners)
+            for bad, reason in ((self.report, 'incomplete'), (current.replace(row, '', 1), 'incomplete'),
+                                (current.replace(row, row*2, 1), 'duplicate'),
+                                (current.replace(row, 'foreign stop/waiting\n', 1), 'unexpected')):
+                with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
+                    audit.overlay_job_receipt(bad)
 
     def changes(self, *edits):
         for old, replacement in edits:
@@ -1010,6 +1030,15 @@ class OverlayTest(unittest.TestCase):
                 audit.project_overlay(self.retail, self.texts, self.image)
         self.files['pr13-board/etc/init/bme.conf'] = file()
         with self.assertRaisesRegex(ValueError, 'excluded path'):
+            audit.project_overlay(self.retail, self.texts, self.image)
+
+    def test_merged_jobs_are_exactly_retail_minus_registered_exclusions(self):
+        extra = 'pr13-board/etc/init/foreign.conf'
+        with patch.dict(self.files, {extra: file()}), patch.dict(self.data, {extra: 'task'}), \
+                self.assertRaisesRegex(ValueError, 'overlay job declaration'):
+            audit.project_overlay(self.retail, self.texts, self.image)
+        with patch.dict(self.texts), self.assertRaisesRegex(ValueError, 'overlay job declaration'):
+            del self.texts['etc/init/xomap.conf']
             audit.project_overlay(self.retail, self.texts, self.image)
 
 

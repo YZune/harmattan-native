@@ -200,7 +200,7 @@ def build_system_conf(original_system_conf: bytes, *, system_info=False) -> byte
             'unexpected retail system bus identity, helper or socket')
     if system_info:
         root.find('servicehelper').text = SYSTEM_INFO_HELPER
-    # syslogd is an explicit RAM exclusion. Keep startup diagnostics on stderr.
+    # The retail syslogd job stops when /sbin/syslogd is absent. Keep diagnostics on stderr.
     for child in root.findall('syslog'):
         root.remove(child)
     return _serialize(root)

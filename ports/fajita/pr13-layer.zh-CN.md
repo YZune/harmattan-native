@@ -48,6 +48,38 @@ Tracker 停止任务的退出码、`boot-complete` 和启动信号来源仍未�
 | 播放器 | `efceb114f9b5`、`03dc9012d8f8` | 对资源回调，[OHM 例外](../../core/pr13/exclusions.py)仅允许 `user` 对 `/org/maemo/resource/client0` 调用 `org.maemo.resource.client.grant`。播放器加载了 XImage、Xvid、MP3 和 PulseAudio 模块，播放到流末尾。FIFO 读取进程加载了原版 libc。 |
 | ICD2 | `41e532685277`、`14c84e93e1b2` | [此次权限调整](../../core/pr13/exclusions.py)仅将 `org.freedesktop.NetworkManager` 的持有权限从 root 转给插件用户。第十四版首次确认同一进程同时持有此名称及 `com.nokia.icd`、`com.nokia.icd2`、`com.nokia.icd2.context`，会话总线无重名。 |
 
+### 最初屏蔽的 55 项任务复核
+
+[登记表](../../core/pr13/exclusions.py)最初屏蔽了原版 147 项任务中的 55 项。以下依据锁定原盘和 6T 离线挂载复核。恢复声明后由 Upstart 按原条件判断，任务可以保持等待或正常退出。
+
+| 首批原样恢复 | 原版任务的实际行为 |
+|---|---|
+| `klogd`、`syslogd`、`ssh`、`rich-core-dumps` | 各自检查的守护进程或脚本均缺失，也没有会触发轮转的旧日志。恢复四条强制检查和 `group-mce` 中的两条原启动命令。 |
+| `sim-snitch`、`xsession/crash-reporter-daemon`、`xsession/bugreporter` | SIM 代理缺失时任务自行停止。崩溃报告任务以 99 正常退出。问题报告任务仍可能查询 GConf。三个可执行文件均不存在。 |
+| `xsession/backup-framework` | 原程序存在，仅在有恢复记录、备份锁或恢复锁时执行。新建的内存用户目录中均不存在。 |
+
+[主机检查](pr13_layer.py)会拒绝原盘或客体绑定意外引入上述七个程序。下面 47 项仍受屏蔽，前两行可另行定向验证。
+
+| 仍屏蔽的任务 | 原版行为及复核条件 |
+|---|---|
+| `aegis` | 检查 securityfs 目录和审计程序。两者均缺失，需验证客体始终无法访问这两项。 |
+| `sysconfig-early`、`group-console` | 可恢复内存中的启动计数和原版 Tracker 准备顺序，须先隔离系统挂载、sysctl 写入、持久用户目录、串口和转储设置。 |
+| `sysconfig-middle`、`sysconfig-late`、`timeconfig`、`group-system` | 会设置主机名、蓝牙超时、FIFO 属主和时钟，执行软件包更新或启动特权系统任务。共享资源仍由板级管理。 |
+| `aegis-session`、`aegisfs` | 会话适配器缺少原版清空与设置操作，凭据文件系统依赖 FUSE 和 Nokia 服务。 |
+| `bme`、`no-bme`、`dsme-thermal` | 控制充电、在充电任务缺失时发出 `BME_OK`，或改写温控设置。需分别复核回退事件的使用方和实际电池控制。 |
+| `xsession/group-actd-daemons`、`xsession/act-dead-charging-indicator` | 关机充电模式需要兼容的电源和低功耗显示接口。 |
+| `hal`、`udev`、`udevtrigger`、`infoserver`、`stserver`、`stserver-normal` | 以特权发现设备、重发硬件事件或查询 N9 传感器和诊断节点。需先隔离所需的只读接口。 |
+| `sgx`、`pvrsrv-watch`、`xsession/extra-modules`、`xsession/mxt-configure` | 使用 PowerVR 调试节点、OMAP 模块或 maXTouch 配置，与 6T 硬件不匹配。 |
+| `select-usb-module`、`xsession/usb_moded`、`xsession/wl1271-cal` | 会切换 USB 功能或校准 TI 无线芯片。须保留配对 USB 和离线无线隔离。 |
+| `xsession/pkgm-timed-checks`、`dnsmasq`、`xsession/immvbsd` | 分别安排软件包缓存刷新、提供本机回环 DNS 服务、接收 UDP 广播并连接主机。各自需要网络边界复核。本机触觉任务是 `immvibed`。 |
+| `group-local-test-mode`、`testserver`、`ttyS0`、`ttyUSB0`、`rich-core-pattern` | 工厂模式改动 CPU 和 USB 设置。串口登录和特权进程转储变更需要单独隔离。 |
+| `check_malf`、`check_wipe`、`flash-check`、`mount-home`、`enable-swap` | 故障处理可切换 USB 并重启，其余路径可能擦除、刷写、修复分区或启用交换。存储和恢复操作留在客体外。 |
+| `rc-default`、`runlevel-switch`、`boot-watchdog`、`reboot`、`reboot-failsafe`、`shutdown`、`shutdown-failsafe` | 启动状态处理、超时和关机路径均可能强制重启或断电。配对返回仍由外层监督器管理。 |
+
+**首批配对 6T 实测，第十八版（`3222e8f3e9c6`）。** 348 项主机测试全部通过，镜像已对照锁定原盘核验。离线会话挂载 345 页，核实了 72 个屏蔽路径，通过 `CORE`、`PACK` 和 `SESSION_BUS`，达到 `MODE desktop=ready`。9 份清单各有 100 项。最终 69 项为 `start/running`，45 项有主进程，39 个持续运行的进程 PID 均未变。恢复的 8 项中，`rich-core-dumps` 显示运行但无主进程，另 7 项等待。
+
+审计核实了 36 个受监督进程和两条总线各 14 个名称。关停后 100 项全部停止，A/B 状态未变。旧 `CELL` 和 MPI 判据仍未通过。目视可见性和 L4 仍待验证。
+
 ### 构建离线面板镜像
 
 ```sh
@@ -56,7 +88,7 @@ python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/reta
 
 按[6T 离线构建说明](README.zh-CN.md#离线构建)准备配对面板镜像，附加 `--offline --pr13-layer "$PRIVATE/retail-trimmed.z" --pr13-overlay`。用锁定的内核和 `--bluetooth --overlay` 构建，单独锁定原内核包旁的额外模块。此路径仅用于已配置的离线 RAM，不给无线硬件或控制器上电。每次使用新的构建目录和一次性配对配置。
 
-原版 init 直接读取合并后的 `/etc/init`。镜像不生成合成的 `etc/board-jobs` 任务树，也不打包按动作选取的文件集。原版 147 项任务中，[登记表](../../core/pr13/exclusions.py)排除 55 项。保留的 92 项中，52 项逐字节保留，40 项有[登记改动](../../core/pr13/overlay_jobs.py)。单独的 `/etc/init.conf` 保留所有未屏蔽路径的强制检查。硬件访问沿用已有的 6T 适配组件，仅绑定指定运行目录和经过核验的板级文件。
+原版 init 直接读取合并后的 `/etc/init`。镜像不生成合成的 `etc/board-jobs` 任务树，也不打包按动作选取的文件集。原版 147 项任务中，[登记表](../../core/pr13/exclusions.py)排除 47 项。保留的 100 项中，60 项逐字节保留，40 项有[登记改动](../../core/pr13/overlay_jobs.py)。单独的 `/etc/init.conf` 保留所有未屏蔽路径的强制检查。硬件访问沿用已有的 6T 适配组件，仅绑定指定运行目录和经过核验的板级文件。
 
 会话助手核对原版总线任务发布的地址和 PID 后才导出，不模拟 Nokia LSM。电量插件可发布来自 6T 提供方的只读状态，仍屏蔽 N9 充电守护进程。校验时传入锁定的原盘，重新生成板级文件并检查每个目标路径。构建、挂载、进入桌面三项分别记录证据。
 

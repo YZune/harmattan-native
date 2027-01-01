@@ -1,19 +1,70 @@
 """Host checks for the subtractive PR1.3 exclusion and whiteout registries."""
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import audit_pr13 as audit
+import pr13_layer
 import upstart as board
 from core.pr13 import exclusions, overlay_jobs, upstart
 from tools.host.checks import sha
 
 
 class ExclusionsTests(unittest.TestCase):
+    def test_optional_jobs_stay_in_the_original_layer(self):
+        names = ('ssh', 'sim-snitch', 'rich-core-dumps', 'klogd', 'syslogd',
+                 'xsession/crash-reporter-daemon', 'xsession/bugreporter', 'xsession/backup-framework')
+        paths = {upstart.PREFIX+name+'.conf' for name in names}
+        self.assertTrue(paths <= set(audit.review_queues()))
+        self.assertTrue(paths.isdisjoint(exclusions.whiteout_paths()))
+        self.assertTrue(paths.isdisjoint(overlay_jobs.INPUTS))
+
+    def test_optional_programs_cannot_be_supplied_by_the_lower_layer_or_a_bind(self):
+        absent = SimpleNamespace(lookup={}.get)
+        pr13_layer._check_job_guards(absent)
+        error = 'unexpected optional PR1.3 program usr/sbin/sshd'
+        for mode in (0o100755, 0o120777):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ValueError, error):
+                pr13_layer._check_job_guards(SimpleNamespace(lookup={'/usr/sbin/sshd': (42, mode)}.get))
+        for target in ('usr/sbin/sshd', 'usr/sbin'):
+            with self.subTest(target=target), patch.object(board, 'overlay_bindings',
+                                                          return_value=(('usr/lib/adapt', target),)):
+                with self.assertRaisesRegex(ValueError, error):
+                    pr13_layer._check_job_guards()
+
+    @unittest.skipUnless(os.environ.get('HARMATTAN_TEST_ROOTFS'), 'needs the locked retail ext4')
+    def test_stock_optional_program_checks_and_backup_state(self):
+        from core.pr13.retail import Retail
+        retail = Retail(Path(os.environ['HARMATTAN_TEST_ROOTFS']), pr13_layer.PIN)
+        files = pr13_layer._policy_files(retail)
+        for name, program in (('ssh', '/usr/sbin/sshd'), ('sim-snitch', '/usr/sbin/sim-snitch'),
+                              ('rich-core-dumps', '/etc/init.d/rich-core-dumps'), ('klogd', '/sbin/klogd'),
+                              ('syslogd', '/sbin/syslogd'), ('xsession/crash-reporter-daemon', '/usr/bin/crash-reporter-daemon'),
+                              ('xsession/bugreporter', '/usr/bin/bugreporter-daemon')):
+            path = upstart.PREFIX+name+'.conf'
+            self.assertNotIn(path, files)
+            self.assertIsNone(retail.lookup(program))
+            original = retail.read(f'cat "/{path}"')
+            self.assertIn('-x '+program, ' '.join(original.split()))
+        backup = '/home/user/.backup-framework'
+        self.assertIsNone(retail.lookup(backup))
+        self.assertIn('home', board.OVERLAY_RUNTIME)
+        self.assertEqual(retail.lookup('/usr/bin/backup-framework')[1], 0o100755)
+        task = retail.read('cat "/etc/init/xsession/backup-framework.conf"')
+        for marker in ('last-restore.xml', 'backuplockfile', 'restorelockfile'):
+            self.assertIn('[ -f '+backup+'/'+marker+' ]', task)
+        self.assertIn('exec /usr/bin/backup-framework -f', task)
+        for name in ('ssh', 'klogd', 'syslogd', 'rich-core-dumps'):
+            self.assertIn('mandatory /etc/init/'+name+'.conf', files['etc/init.conf'].decode().splitlines())
+        group = files['etc/init/group-mce.conf'].decode()
+        self.assertEqual(audit.job(group)[3], 'mce|ssh|ohmd|sensord|rich-core-dumps')
+
     def test_gprs_default_switch_keeps_the_plugin_job_and_bus_policy_visible(self):
         path = 'etc/default/csd-gprs'
         self.assertEqual(exclusions.SCRIPT_ADAPTATIONS[path].category, 'hardware-incompatible')
@@ -114,7 +165,8 @@ class OverlayJobsTest(unittest.TestCase):
             'group-dsme': ('start on runlevel [2345]\npost-start script\nstart dsme\nstart bme\n'
                            'initctl emit --no-wait BME_OK\ninitctl emit --no-wait BME_LOCAL_OK\nend script\n'),
             'dsme': 'stop on dsme_shutdown\nscript\ngetbootstate\nexec /sbin/dsme\nend script\n',
-            'group-mce': after_test+'start sysconfig-late\nstart mce\nstart ssh || true\nstart ohmd\nstart sensord\n',
+            'group-mce': (after_test+'start sysconfig-late\nstart mce\nstart ssh || true\nstart ohmd\nstart sensord\n'
+                          'start dnsmasq || true\nstart rich-core-dumps || true\n'),
             'group-hal': after_test+'start hal\nmodprobe bridgedriver\nstart pulseaudio\nstart infoserver\nstart csd\nstart sscd\n',
             'group-x': after_test+'start sgx\nstart --no-wait pvrsrv-watch || true\nstart xomap\n',
             'xomap': 'stop on stopping sgx\nreboot\nexpect stop\nnice -15\nexec /usr/bin/Xorg -sigstop\n',
@@ -318,8 +370,10 @@ class OverlayJobsTest(unittest.TestCase):
         self.assertEqual(audit.job(jobs['group-dsme'])[:4],
                          ['runlevel [2345] and board-mode', 'dsme_shutdown', '', 'dsme'])
         self.assertEqual(jobs['dsme'], 'stop on dsme_shutdown\nexec /init /sbin/dsme-server\n')
-        for name, order in (('group-mce', 'mce|ohmd|sensord'), ('group-hal', 'pulseaudio|csd|sscd')):
+        for name, order in (('group-mce', 'mce|ssh|ohmd|sensord|rich-core-dumps'), ('group-hal', 'pulseaudio|csd|sscd')):
             self.assertEqual(audit.job(jobs[name])[:4], ['started group-dsme and board-samples', 'core_shutdown', '', order])
+        for name in ('ssh', 'rich-core-dumps'):
+            self.assertIn('start '+name+' || true', jobs['group-mce'].splitlines())
         self.assertNotIn('modprobe', jobs['group-hal'])
         self.assertEqual(audit.job(jobs['group-x'])[:4], ['board-panel', 'core_shutdown', '', 'xomap'])
         self.assertIn('expect stop\nnice -15\nexec /init /usr/bin/Xorg', jobs['xomap'])
