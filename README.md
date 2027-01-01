@@ -87,13 +87,13 @@ To explore the N9 on a computer, see [Harmattan QEMU](https://github.com/YZune/h
 
 ## Check the source offline
 
-Run these commands at the repository root with Git and Python 3.12 or newer. Check the environment first, then test the source rules and package collector with synthetic inputs. You can leave the phone disconnected and the firmware, SDK and compilers uninstalled.
+Run these commands at the repository root with Git and Python 3.12 or newer. The examples use `python3`; substitute your Python 3.12 or newer interpreter if it has a different name. Check the environment first, then test the source rules and package collector with synthetic inputs. You can leave the phone disconnected and the firmware, SDK and compilers uninstalled.
 
 ```sh
-python3.12 -B scripts/doctor.py quick
-python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_public_tree.py' -v
-python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packages.py' -v
-python3.12 -B scripts/check-public-tree.py
+python3 -B scripts/doctor.py quick
+python3 -B -m unittest discover -s ports/fajita/tests -p 'test_public_tree.py' -v
+python3 -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packages.py' -v
+python3 -B scripts/check-public-tree.py
 ```
 
 In a Git checkout the checker reads **staged files** and reports [abandoned debug work](docs/development.md#clean-up-after-debugging) without deleting anything. In an exported tree it checks files on disk. For the full host suite, prerequisites and expected skips, see [Development](docs/development.md). The [Linux x86_64 kernel-only build and host suite](STATUS.md#linux-x86_64-host-verification) are also recorded. We welcome small fixes in English or Chinese, including improvements to the host tools and tests.
