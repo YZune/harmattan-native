@@ -7,6 +7,7 @@ import json
 import os
 import re
 import select
+import shutil
 import subprocess
 import sys
 import termios
@@ -65,6 +66,7 @@ BOOTLOADER_FIELDS = (
 )
 SLOT_FIELDS = tuple(name for name in BOOTLOADER_FIELDS
                     if name == 'current-slot' or name.startswith('slot-'))
+USED_DIR = usb_identity.DEFAULT/'used'
 
 
 @dataclass(frozen=True)
@@ -233,11 +235,16 @@ def fastboot_getvar(text, name):
     return matches[0]
 
 
+def fastboot_devices():
+    result = run_fastboot(['devices'], timeout=10)
+    require(result.returncode == 0, 'Fastboot device listing failed')
+    return classic_fastboot_serial((result.stdout or '')+(result.stderr or ''))
+
+
 def wait_classic_fastboot(serial, usb_path, timeout):
     deadline = time.monotonic()+timeout
     while time.monotonic() < deadline:
-        result = run_fastboot(['devices'], timeout=10)
-        found = classic_fastboot_serial((result.stdout or '')+(result.stderr or ''))
+        found = fastboot_devices()
         if found is not None:
             require(found == serial, 'different Fastboot device')
             usb = find_usb(FASTBOOT_IDS)
@@ -248,6 +255,35 @@ def wait_classic_fastboot(serial, usb_path, timeout):
             return usb
         time.sleep(0.25)
     raise ValueError('classic Fastboot did not appear')
+
+
+def require_tools():
+    for name in ('adb', 'fastboot'):
+        require(shutil.which(name) is not None, name + ' is not available on PATH')
+
+
+def used_marker(tag, directory=None):
+    require(isinstance(tag, str) and re.fullmatch('[0-9a-f]{16}', tag), 'invalid image tag')
+    marker = Path(USED_DIR if directory is None else directory)/tag
+    host_work.durable(marker)
+    return marker
+
+
+def reserve_image(tag, boot_sha, directory=None):
+    """Atomically claim this image tag before the first boot request."""
+    marker = used_marker(tag, directory)
+    marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(marker.parent, 0o700)
+    host_work.private(marker.parent, directory=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    try:
+        fd = os.open(marker, flags, 0o600)
+    except FileExistsError:
+        raise ValueError('this one-use image has already been requested') from None
+    with os.fdopen(fd, 'wb') as out:
+        os.fchmod(out.fileno(), 0o600)
+        out.write((json.dumps(dict(tag=tag, sha256=boot_sha), sort_keys=True)+'\n').encode())
+    return marker
 
 
 def bootloader_value(serial, name):
@@ -580,8 +616,7 @@ def safe_android_return(serial, usb_path, deadline):
             return 'android_returned' if rebooted else 'already_android'
         if not rebooted:
             try:
-                result = run_fastboot(['devices'], timeout=10)
-                found = classic_fastboot_serial((result.stdout or '')+(result.stderr or ''))
+                found = fastboot_devices()
             except (OSError, ValueError):
                 return 'unconfirmed'
             if found is not None:
@@ -617,16 +652,22 @@ def safe_android_return(serial, usb_path, deadline):
 
 
 def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
-    image, observations = Path(image), Path(observations)
-    manifest, tree = load_image(Path(image), rootfs)
+    image, observations = Path(image).resolve(), Path(observations)
+    manifest, tree = load_image(image, rootfs)
     obs = create_observations(Path(observations))
     tag = manifest['tag']
     boot_size = (image/'boot.img').stat().st_size
     boot_sha = file_sha(image/'boot.img')
+    require(boot_sha == manifest.get('sha256', {}).get('boot.img'),
+            'image changed after verification')
     transitioned = booted = False
     android_serial = android_path = None
     transitioned_at = boot_started = None
     try:
+        require_tools()
+        marker = used_marker(tag)
+        require(not marker.exists() and not marker.is_symlink(),
+                'this one-use image has already been requested')
         listing = survey.adb('devices', '-l')
         android = android_ready(listing)
         require(android is not None, 'start from stock Android with one authorized device')
@@ -649,6 +690,9 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
         before = bootloader_values(android_serial)
         write_observation(obs, 'bootloader', before)
         ram_report.boot_observation(before, boot_size, stock=stock)
+        require(file_sha(image/'boot.img') == boot_sha,
+                'boot image changed after verification')
+        reserve_image(tag, boot_sha)
         write_observation(obs, 'used', dict(method='fastboot boot', bytes=boot_size,
                                             sha256=boot_sha))
         boot_started = time.monotonic()

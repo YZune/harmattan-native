@@ -8,7 +8,7 @@
 
 - 一加 Ace 3 现报告 Android 17 构建 `PJE110_17.0.1.200(CN01)`，当前槽位为 B。传统 Fastboot 曾停止枚举，fastbootd 也拒绝 `fastboot boot`；向 B 槽刷入官方 Android 16 的 `abl` 和 `engineering_cdt` 后已恢复。离线[原厂与引导程序检查](ports/astonc/ram_report.py)接受已实测的 Android 16 和 17 状态，并分别核对其槽位、DTBO 序号与槽位标记。新的最小镜像、PR1.3 Xorg/QtGui 连续刷新镜像和 softpipe 桌面边缘回放镜像随后通过验证并返回 Fastboot，Adreno 740 与实体多指检查仍待执行。
 - Ace 3 记录补充 Linux 主机采集、范围受限的 ACM udev 规则（含 ModemManager 端口忽略标记）和同端口核对；Linux 7.3.9 指南与常见问题补充 GitLab 标签移动时按锁定提交 `3910829c` 重建内核归档，以及较新 Linux 发行版补充锁定 LLVM 兼容库的方法。
-- 新增经过测试的一加 Ace 3 [Linux 主机会话工具](ports/astonc/linux_session.py)。它在访问 USB 前校验镜像，只接受一台已授权设备，支持 Fastboot 和 Android 两种返回目标，仅在请求完全一致时发送一次桌面补充包，遇到被截断的串口行时重新对齐，校验已保存记录，并包含合成测试。新的最小探针会话已在 Android 17 / B 槽手机上通过验证并返回 Android。工具会二次读取 A/B 字段、核对 Android 与 Fastboot 槽位、检查返回后的 USB 路径，将 Android 重启和 Fastboot 命令绑定到已确认序列号，将串口重试绑定到已核验配件，在返回阶段等待未补齐的 ADB 身份字段而不是把已知冲突当作暂时状态，在 ADB 非就绪时也核对已知设备身份，拒绝返回非零退出码的 Fastboot `getvar` 结果，确认经典 Fastboot 的 `is-userspace=no`，并把失败恢复限制在已确认的原设备上。离线校验器会对从引导程序进入的会话按入口模式核对 `previous-bootloader.json`，无论最终返回哪个目标。
+- 新增经过测试的一加 Ace 3 [Linux 主机会话工具](ports/astonc/linux_session.py)。它在访问 USB 前校验镜像，只接受一台已授权设备，支持 Fastboot 和 Android 两种返回目标，仅在请求完全一致时发送一次桌面补充包，遇到被截断的串口行时重新对齐，校验已保存记录，并包含合成测试。新的最小探针会话已在 Android 17 / B 槽手机上通过验证并返回 Android。工具会二次读取 A/B 字段、核对 Android 与 Fastboot 槽位、检查返回后的 USB 路径，将 Android 重启和 Fastboot 命令绑定到已确认序列号，将串口重试绑定到已核验配件，在返回阶段等待未补齐的 ADB 身份字段而不是把已知冲突当作暂时状态，在 ADB 非就绪时也核对已知设备身份，拒绝返回非零退出码的 Fastboot `getvar` 结果和设备枚举结果，确认经典 Fastboot 的 `is-userspace=no`，并把失败恢复限制在已确认的原设备上。它在会话开始时固定解析后的镜像目录、重新核对启动镜像摘要、在更改设备状态前要求主机具备 `adb` 和 `fastboot`，并将镜像标签原子登记到跨会话的私有记录中，避免更换观测目录后再次使用同一镜像。离线校验器会对从引导程序进入的会话按入口模式核对 `previous-bootloader.json`，无论最终返回哪个目标。
 
 ## 2026-12-31
 

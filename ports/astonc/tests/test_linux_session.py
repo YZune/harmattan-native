@@ -167,6 +167,19 @@ class Parsing(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     linux_session.bootloader_value(PRIVATE, 'product')
 
+    def test_fastboot_devices_requires_success(self):
+        def result(returncode, text):
+            return SimpleNamespace(returncode=returncode, stdout=text, stderr='')
+
+        with patch.object(linux_session, 'run_fastboot',
+                          return_value=result(0, f'{PRIVATE}\tfastboot\n')):
+            self.assertEqual(linux_session.fastboot_devices(), PRIVATE)
+        for value in (result(1, f'{PRIVATE}\tfastboot\n'), result(1, '')):
+            with self.subTest(value=value), \
+                 patch.object(linux_session, 'run_fastboot', return_value=value), \
+                 self.assertRaisesRegex(ValueError, 'Fastboot device listing failed'):
+                linux_session.fastboot_devices()
+
     def test_boot_acknowledgement(self):
         good = ("Sending 'boot.img' (1024 KB) OKAY [ 0.010s]\n"
                 "Booting OKAY [ 0.010s]\nFinished. Total time: 0.020s\n")
@@ -336,6 +349,22 @@ class Uploader(unittest.TestCase):
 
 
 class Evidence(unittest.TestCase):
+    def test_one_use_marker_is_atomic_and_private(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)/'used'
+            marker = linux_session.reserve_image(TAG, 'a'*64, directory)
+            self.assertEqual(marker.name, TAG)
+            self.assertEqual(stat.S_IMODE(marker.parent.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(marker.stat().st_mode), 0o600)
+            self.assertEqual(json.loads(marker.read_text()),
+                             {'tag': TAG, 'sha256': 'a'*64})
+            with self.assertRaisesRegex(ValueError, 'already been requested'):
+                linux_session.reserve_image(TAG, 'a'*64, directory)
+            with self.assertRaises(ValueError):
+                linux_session.used_marker('bad tag', directory)
+            with self.assertRaises(ValueError):
+                linux_session.reserve_image('bad', 'a'*64, directory)
+
     def test_private_json_and_fresh_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             obs = linux_session.create_observations(Path(tmp)/'run')
@@ -417,7 +446,8 @@ class Flow(unittest.TestCase):
         image = root/'image'
         image.mkdir()
         (image/'boot.img').write_bytes(b'boot')
-        manifest = {'tag': TAG, 'usb_sha256': linux_session.sha(SERIAL.encode())}
+        manifest = {'tag': TAG, 'usb_sha256': linux_session.sha(SERIAL.encode()),
+                    'sha256': {'boot.img': linux_session.sha(b'boot')}}
         if return_to:
             manifest['return_to'] = 'bootloader'
         boot_usb = linux_session.UsbDevice('1-1.2', '18d1', 'd00d', None, None)
@@ -475,6 +505,8 @@ class Flow(unittest.TestCase):
             patch.object(linux_session.survey, 'summary', side_effect=summary),
             patch.object(linux_session.survey, 'query', return_value='QUERY'),
             patch.object(linux_session.verify, 'check_run'),
+            patch.object(linux_session, 'require_tools'),
+            patch.object(linux_session, 'USED_DIR', root/'used'),
         ]
         stack = self.enterContext(contextlib.ExitStack())
         for item in patches:
@@ -524,13 +556,20 @@ class Guards(unittest.TestCase):
                 adb_listing=HEADER+PHONE, return_to=False, wait_path='1-1.2',
                 real_fastboot_wait=False, real_safe_return=False, clock=None,
                 boot_advance=0, boot_error=None, sleep_step=0, run_fastboot=None,
-                adb_handler=None, real_bootloader_values=False):
-        tmp = self.enterContext(tempfile.TemporaryDirectory())
-        root = Path(tmp)
+                adb_handler=None, real_bootloader_values=False,
+                real_require_tools=False, work_root=None, obs_name='obs'):
+        if work_root is None:
+            tmp = self.enterContext(tempfile.TemporaryDirectory())
+            root = Path(tmp)
+        else:
+            root = Path(work_root)
         image = root/'image'
-        image.mkdir()
-        (image/'boot.img').write_bytes(b'boot')
-        manifest = {'tag': TAG, 'usb_sha256': linux_session.sha(SERIAL.encode())}
+        if not image.exists():
+            image.mkdir()
+            (image/'boot.img').write_bytes(b'boot')
+        boot_sha = linux_session.sha((image/'boot.img').read_bytes())
+        manifest = {'tag': TAG, 'usb_sha256': linux_session.sha(SERIAL.encode()),
+                    'sha256': {'boot.img': boot_sha}}
         if return_to:
             manifest['return_to'] = 'bootloader'
         boot_usb = linux_session.UsbDevice('1-1.2', '18d1', 'd00d', None, None)
@@ -555,6 +594,7 @@ class Guards(unittest.TestCase):
             if args in adb_answers:
                 return adb_answers[args]
             raise AssertionError(args)
+        adb_mock = Mock(side_effect=adb_handler if adb_handler is not None else adb)
 
         def capture(obs, manifest, gadget, request, wire, timeout=linux_session.SERIAL_TIMEOUT):
             if capture_error is not None:
@@ -588,8 +628,7 @@ class Guards(unittest.TestCase):
             patch.object(linux_session.time, 'monotonic', side_effect=lambda: now[0]),
             patch.object(linux_session.ram_report, 'stock'),
             patch.object(linux_session.ram_report, 'power'),
-            patch.object(linux_session.survey, 'adb',
-                         side_effect=adb_handler if adb_handler is not None else adb),
+            patch.object(linux_session.survey, 'adb', adb_mock),
             patch.object(linux_session.survey, 'summary',
                          return_value={'battery_percent': '77', 'slot': stock_slot}),
             patch.object(linux_session.survey, 'query', return_value='QUERY'),
@@ -606,12 +645,17 @@ class Guards(unittest.TestCase):
             patches.append(patch.object(
                 linux_session.time, 'sleep',
                 side_effect=lambda _: now.__setitem__(0, now[0]+sleep_step)))
+        if not real_require_tools:
+            patches.append(patch.object(linux_session, 'require_tools'))
+        patches.append(patch.object(linux_session, 'USED_DIR', root/'used'))
         stack = self.enterContext(contextlib.ExitStack())
         for item in patches:
             stack.enter_context(item)
-        return SimpleNamespace(root=root, image=image, obs=root/'obs', boot_image=boot_image,
+        return SimpleNamespace(root=root, image=image, obs=root/obs_name, boot_image=boot_image,
                                safe_return=safe_return, run_fastboot=run_fastboot,
-                               fastboot_calls=fastboot_calls)
+                               fastboot_calls=fastboot_calls, adb=adb_mock,
+                               wait_classic=wait_classic, used_dir=root/'used',
+                               boot_sha=boot_sha)
 
     def test_preflight_failure_does_not_touch_fastboot(self):
         controls = self.prepare(loader={'values': {}, 'confirmed_ab': {}},
@@ -621,6 +665,90 @@ class Guards(unittest.TestCase):
         controls.run_fastboot.assert_not_called()
         controls.safe_return.assert_not_called()
         self.assertFalse((controls.obs/'recovery.json').exists())
+
+    def test_missing_fastboot_stops_before_any_device_command(self):
+        controls = self.prepare(loader=None, real_require_tools=True)
+        with patch.object(linux_session.shutil, 'which', side_effect=lambda name: (
+                None if name == 'fastboot' else '/usr/bin/'+name)):
+            with contextlib.redirect_stderr(io.StringIO()), \
+                 self.assertRaisesRegex(ValueError, 'fastboot is not available'):
+                linux_session.run_session(controls.image, controls.obs)
+        controls.adb.assert_not_called()
+        controls.run_fastboot.assert_not_called()
+        controls.safe_return.assert_not_called()
+        self.assertFalse((controls.obs/'recovery.json').exists())
+
+    def test_failed_device_listing_aborts_before_boot(self):
+        data, slots = bootloader_data('b')
+
+        def fastboot(args, timeout=30):
+            return SimpleNamespace(returncode=1,
+                                   stdout=f'{PRIVATE}\tfastboot\n', stderr='')
+
+        run_fastboot = Mock(side_effect=fastboot)
+        controls = self.prepare(dict(values=data, confirmed_ab=slots),
+                                real_fastboot_wait=True, run_fastboot=run_fastboot)
+        with contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaisesRegex(ValueError, 'Fastboot device listing failed'):
+            linux_session.run_session(controls.image, controls.obs)
+        controls.boot_image.assert_not_called()
+        self.assertEqual([call.args[0] for call in run_fastboot.call_args_list],
+                         [['devices']])
+
+    def test_symlink_switch_cannot_change_boot_image(self):
+        data, slots = bootloader_data('b')
+        controls = self.prepare(dict(values=data, confirmed_ab=slots))
+        link = controls.root/'latest'
+        link.symlink_to(controls.image, target_is_directory=True)
+        other = controls.root/'other-image'
+        other.mkdir()
+        (other/'boot.img').write_bytes(b'other')
+
+        def switch(*args, **kwargs):
+            link.unlink()
+            link.symlink_to(other, target_is_directory=True)
+            return linux_session.UsbDevice('1-1.2', '18d1', 'd00d', None, None)
+
+        controls.wait_classic.side_effect = switch
+        obs = controls.root/'obs'
+        self.assertEqual(linux_session.run_session(link, obs), obs.resolve())
+        controls.boot_image.assert_called_once_with(
+            PRIVATE, controls.image.resolve()/'boot.img')
+        used = json.loads((obs/'used.json').read_text())['result']
+        self.assertEqual(used['sha256'], controls.boot_sha)
+
+    def test_boot_image_change_is_detected_before_boot(self):
+        data, slots = bootloader_data('b')
+        controls = self.prepare(dict(values=data, confirmed_ab=slots))
+
+        def modify(*args, **kwargs):
+            (controls.image/'boot.img').write_bytes(b'evil')
+            return linux_session.UsbDevice('1-1.2', '18d1', 'd00d', None, None)
+
+        controls.wait_classic.side_effect = modify
+        with contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaisesRegex(ValueError, 'boot image changed after verification'):
+            linux_session.run_session(controls.image, controls.obs)
+        controls.boot_image.assert_not_called()
+
+    def test_timed_out_image_cannot_be_reused_from_another_observation(self):
+        data, slots = bootloader_data('b')
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        first = self.prepare(dict(values=data, confirmed_ab=slots),
+                             work_root=root, obs_name='first',
+                             boot_error='Fastboot boot timed out')
+        with contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaisesRegex(ValueError, 'Fastboot boot timed out'):
+            linux_session.run_session(first.image, first.obs)
+        first.boot_image.assert_called_once()
+        self.assertTrue((first.used_dir/TAG).is_file())
+        second = self.prepare(dict(values=data, confirmed_ab=slots),
+                              work_root=root, obs_name='second')
+        with contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaisesRegex(ValueError, 'already been requested'):
+            linux_session.run_session(second.image, second.obs)
+        second.adb.assert_not_called()
+        second.boot_image.assert_not_called()
 
     def test_failed_getvar_reading_aborts_before_boot(self):
         data, _ = bootloader_data('b')
@@ -892,6 +1020,22 @@ class Recovery(unittest.TestCase):
                 PRIVATE, '1-1.2', linux_session.time.monotonic()+10)
         self.assertEqual(result, 'other_device')
         self.assertEqual(calls, [])
+
+    def test_failed_device_listing_does_not_reboot(self):
+        calls = []
+
+        def fastboot(args, timeout=30):
+            calls.append(tuple(args))
+            return SimpleNamespace(returncode=1,
+                                   stdout=f'{PRIVATE}\tfastboot\n', stderr='')
+
+        with patch.object(linux_session, 'run_fastboot', side_effect=fastboot), \
+             patch.object(linux_session.survey, 'adb', return_value=HEADER), \
+             patch.object(linux_session, 'find_usb'):
+            result = linux_session.safe_android_return(
+                PRIVATE, '1-1.2', linux_session.time.monotonic()+10)
+        self.assertEqual(result, 'unconfirmed')
+        self.assertEqual(calls, [('devices',)])
 
     def test_original_offline_device_still_allows_return(self):
         state = {'rebooted': False}
