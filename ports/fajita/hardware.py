@@ -475,7 +475,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
          modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False,
          resident=False, mcompositor=False, cache=None, resources=None, wcn=None, nl80211=False, web=False,
          interactive=False, upstart_feedback=False, live_icd=False, setup=None, bt_stack=False, bluetooth=False,
-         write_product=image_store.write_product, overlay=False):
+         write_product=image_store.write_product, overlay=False, resident_layer=None):
     require(bool(mcompositor) == bool(retail), 'invalid compositor pack')
     require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
     if retail:
@@ -575,7 +575,9 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     if usb_network:
         info['usb_network'] = True
     if rom_source:
-        info['rom'] = rom.save(out, wire, info, source=rom_source, seed=seed, write_product=write_product)
+        require(overlay == (resident_layer is not None), 'missing or unexpected resident layer')
+        info['rom'] = rom.save(out, wire, info, source=rom_source, seed=seed, write_product=write_product,
+                               layer=resident_layer)
     else:
         write_product(out/NAME, wire)
     return info

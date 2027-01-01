@@ -1433,7 +1433,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                 result['retail_ui'] = probes.check_session(session, text, meta, phone_trace=phone_trace)
             elif meta.get('power_check'):
                 import power_replay
-                result['retail_ui'] = power_replay.check_session(session, text, game=game, terminal=terminal, bilinear=filtered)
+                result['retail_ui'] = power_replay.check_session(
+                    session, text, game=game, terminal=terminal, bilinear=filtered, overlay='pr13_overlay' in meta)
             elif meta.get('motion_check'):
                 import motion_replay
                 require(motion is not None, 'missing verified Swipe reference')
@@ -1483,7 +1484,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                                  standby_only=meta.get('power_check') and meta.get('pr13_setup') == 'configured')
         if 'pr13_overlay' in meta:
             animation = startup_audio.check_overlay_animation(
-                text, replay=meta['mode'] == 'ui-check', panel_lifecycle=upstart.offline_panel_lifecycle(meta))
+                text, replay=meta['mode'] == 'ui-check', panel_lifecycle=upstart.offline_panel_lifecycle(meta),
+                preview=upstart.resident_desktop(meta))
         else:
             animation = startup_audio.check_animation(
                 text, dispatched=meta.get('mpi_stop_dispatch', False), supervised=meta.get('upstart') in upstart.SHELL_MODES,
@@ -1918,19 +1920,39 @@ def compare_ram(candidate, meta, ram, other):
             meta.get('pr13_setup') == other.get('pr13_setup') == 'configured' and
             left.get('wcn739') == right.get('wcn739') and linux739.same_kernel(meta, other),
             'expected the matching configured RAM desktop and ROM build')
-    for key in ('chinese', 'retail_sha256', 'sources', 'system_files'):
-        require(meta[key] == other[key], 'different desktop '+key)
-    # The current daily pair shares its MCE defaults. Only the explicit
-    # paired session seeds volatile state before the retail plugin starts.
-    if upstart.daily_desktop(meta):
-        from wcn_station import RADIOS
-        require(RADIOS in meta['entries'] and meta['entries'][RADIOS] == other['entries'].get(RADIOS),
-                'different MCE radio defaults')
+    import overlay_boot
+    from wcn_station import RADIOS
+    overlay = overlay_boot.compact(meta)
+    require(overlay == overlay_boot.compact(other), 'different desktop layouts')
+    common = ('chinese', 'retail_sha256', 'sources')
+    for key in common + (('pr13_layer',) if overlay else ('system_files',)):
+        require(key in meta and meta[key] == other.get(key), 'different desktop '+key)
+    if overlay:
+        # Both lower filesystems and their page plans have been verified.
+        # Only the reviewed resident service masks and MCE defaults differ.
+        import pr13_layer
+
+        def projection(build, resident):
+            ov = build['pr13_overlay'].copy()
+            for key, value in pr13_layer.mask_counts(resident=resident).items():
+                require(ov.pop(key, None) == value, 'wrong desktop masks')
+            return ov
+
+        require(projection(meta, True) == projection(other, False), 'different desktop overlay')
+        seed = 'pr13-board/'+RADIOS
+        require(upstart.daily_desktop(meta) and seed not in meta['entries'] and seed in other['entries'],
+                'wrong overlay radio defaults')
+        prefix, init, mce = 'pr13-board/etc/init', 'pr13-board/etc/init.conf', 'pr13-board/etc/init/mce.conf'
+    else:
+        if upstart.daily_desktop(meta):
+            require(RADIOS in meta['entries'] and meta['entries'][RADIOS] == other['entries'].get(RADIOS),
+                    'different MCE radio defaults')
+        prefix, init, mce = 'etc/board-', 'etc/board-init.conf', 'etc/board-jobs/mce.conf'
+
     def jobs(build):
-        return {p: entry for p, entry in build['entries'].items() if p.startswith('etc/board-')}
+        return {p: entry for p, entry in build['entries'].items() if p.startswith(prefix)}
     projected = jobs(meta)
-    require('etc/board-init.conf' in projected and 'etc/board-jobs/mce.conf' in projected and
-            projected == jobs(other), 'different system jobs')
+    require(init in projected and mce in projected and projected == jobs(other), 'different system jobs')
     require(hardware.wire_bytes(candidate, left) == hardware.wire_bytes(ram, right),
             'different system payload bytes')
     return left['bytes']

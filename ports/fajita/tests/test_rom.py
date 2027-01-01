@@ -3,6 +3,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -13,6 +14,7 @@ import image
 import layout
 import linux739
 import receiver
+import wcn739
 import rom
 
 
@@ -100,6 +102,33 @@ class Candidate(unittest.TestCase):
                 hardware.transfer_bytes(Path(b), native)
             with self.assertRaisesRegex(ValueError, 'standalone'):
                 clock_image.prepare(Path(b), dict(mode='standalone'), Path(b)/'stamped.img')
+
+    def test_retail_envelope_uses_two_checked_usb_streams(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rom, 'BANK_SIZE', 32768), \
+                mock.patch.object(rom, 'OVERLAY_SIZE', 98304):
+            root = Path(tmp)
+            layer = b'lower' * 8000
+            info = self.info | dict(resident=True, wifi=False, wcn739='daily', desktop=True,
+                                    baseband_gw=True, baseband_rf=True, baseband_causes=True,
+                                    retail_ui=True, mcompositor=True)
+            desc = rom.save(root, self.wire, info, source='usb', seed=None, layer=layer)
+            info['rom'] = desc
+            raw = rom.read(root, info)
+            meta = dict(mode='panel', hardware=info, pr13_layer=dict(bytes=len(layer), sha256=image.sha(layer)),
+                        page_flip=True, card_cache=True, card_filter=True, card_worker=True, keyboard=True,
+                        organiser=True, ams641rw=True, chinese=True, system_ui=True,
+                        upstart='networks', pr13_setup='configured', kernel_release=linux739.RELEASE,
+                        kernel_sha256=wcn739.KERNEL['vmlinuz'])
+            meta['dtb_sha256'] = wcn739.panel_for(meta)
+            sender = receiver.Sender(meta, raw, 123)
+            self.assertEqual(sender.wire, rom.wrap(self.wire, info))
+            self.assertEqual(raw[len(sender.wire):], image.padded(layer, image.PAGE))
+            meta['pr13_layer']['sha256'] = image.sha(b'other')
+            self.assertRaises(ValueError, receiver.Sender, meta, raw, 123)
+            for pos in (len(sender.wire) - 1, len(sender.wire), len(raw) - 1):
+                corrupt = raw[:pos]+bytes([raw[pos]^1])+raw[pos+1:]
+                (root/rom.NAME).write_bytes(corrupt)
+                self.assertRaises(ValueError, rom.read, root, info | dict(rom=desc | dict(sha256=image.sha(corrupt))))
 
     def test_clock_seed_and_build_mode(self):
         for value in (0, True, rom.MIN_SEED-1, rom.MAX_SEED+1, 'now'):

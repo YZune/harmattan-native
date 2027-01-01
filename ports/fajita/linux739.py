@@ -163,7 +163,7 @@ def desktop_defaults(args):
         return
     # A ROM preview carries the daily system with all radio grants disabled.
     # Scripted Power uses the radio-free system just like other replays.
-    if getattr(args, 'power_check', False):
+    if getattr(args, 'power_check', False) and not (args.resident and getattr(args, 'pr13_overlay', False)):
         return
     if not args.resident and not getattr(args, 'wcn_settings_check', False) and (
             not ram_desktop(args) or getattr(args, 'startup_sound', False)):
@@ -274,9 +274,20 @@ def _check_build_args(args):
             'wireless options on an offline desktop')
     require(not get('overlay_module') or get('pr13_overlay'), '--overlay-module requires --pr13-overlay')
     if get('pr13_overlay'):
-        require((get('offline') or get('wcn_739') == 'daily') and overlay_session(args)
-                and get('pr13_setup') in (None, 'configured'),
-                '--pr13-overlay requires a configured RAM desktop or offline core replay')
+        if resident:
+            # An explicit choice. A USB preview uses the identical daily payload
+            # with the hardware grant writer compiled out, including Power.
+            require(retail and get('wcn_739') == 'daily' and not get('offline') and
+                    (standalone != rehearse) and get('pr13_setup') in (None, 'configured') and
+                    not any(get(key) for key in ('pr13_media', 'pr13_bluetooth', 'camera', 'pr13_policy_recovery',
+                                                 'pr13_graphics_recovery', 'startup_sound', 'ui_check')) and
+                    (not get('system_bank') or standalone and get('system_bank') in (2, 3)),
+                    'resident OverlayFS needs a dedicated daily candidate or paired USB preview')
+            reject_extra('unexpected resident OverlayFS option', NON_DESKTOP_OPTIONS - {'system_bank', 'power_check'})
+        else:
+            require((get('offline') or get('wcn_739') == 'daily') and overlay_session(args)
+                    and get('pr13_setup') in (None, 'configured'),
+                    '--pr13-overlay requires a configured RAM desktop or offline core replay')
     if get('wcn_interactive'):
         require(get('wcn_739') == 'station' and not (get('wcn_web') or get('startup_sound')),
                 'interactive WLAN requires the settings-capable desktop')
@@ -285,7 +296,7 @@ def _check_build_args(args):
     if resident and get('wcn_739') is not None:
         require(get('wcn_739') == 'daily' and not get('wcn_interactive') and retail
                 and not any((survey, install, rescue, audit, data_check, get('wcn_settings_check'),
-                             get('power_check'), get('wcn_web'))) and 120 <= seconds <= 1800,
+                             get('power_check') and not get('pr13_overlay'), get('wcn_web'))) and 120 <= seconds <= 1800,
                 'resident radio requires the daily desktop without diagnostics')
     elif get('wcn_739') is not None:
         stage = get('wcn_739')
@@ -417,10 +428,12 @@ def check_mode(meta, pins):
         if meta['dtb_sha256'] == bluetooth739.PANEL:
             pins = pins | dict(panel_dtb=bluetooth739.PANEL)
     elif wcn739.resident(info):
+        overlay = 'pr13_overlay' in meta
         require(stage != 'daily' or (meta.get('upstart') == 'networks' and
-                meta.get('pr13_setup') == 'configured' and 'power_check' not in meta),
+                meta.get('pr13_setup') == 'configured' and ('power_check' not in meta or
+                (overlay and meta['power_check'] is True and wcn739.rehearsal(info) and meta['mode'] == 'ui-check'))),
                 'resident daily requires the original network group')
-        require(meta.get('feedback') is True and meta.get('angry_birds') is True and
+        require(meta.get('feedback') is True and (overlay or meta.get('angry_birds') is True) and
                 meta.get('kernel_source') in ('argument', 'environment', 'packages') and
                 not (set(meta) & ((REPLAY_META - {'power_check'}) | {'maintenance', 'rescue_copy'})),
                 'wrong resident radio desktop')

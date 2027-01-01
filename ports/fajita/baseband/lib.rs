@@ -6,6 +6,8 @@
 
 #[cfg(any(test, data, ims))]
 mod data;
+#[cfg(any(test, all(daily, pr13_overlay)))]
+mod net_attrs;
 #[cfg(phone)]
 mod handset;
 #[cfg(any(test, ims))]

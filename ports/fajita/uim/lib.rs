@@ -29,10 +29,8 @@ fn binding(path: &[u8], mode: i32) -> i32 {
     }
 }
 
-// Ten-second refresh, five-second transaction timeout, one second to
-// deliver the change. Never reuse a previous registration after expiry.
-const VALID_MS: i64 = 16_000;
-const INTERVAL_MS: u32 = 250;
+mod timing;
+use timing::{INTERVAL_MS, VALID_MS};
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 struct Sample {
     mode: u8,

@@ -21,8 +21,24 @@
 extern int aegis_parse(int argc, char **argv, uint32_t *uid, uint32_t *gid,
                        const char **shell_argv0, int *cmd_index, int *relay);
 extern int aegis_activate(int argc, char **argv);
+extern int aegis_prepare_relay(void);
 extern int aegis_relay(void);
 extern int prctl(int, ...);
+extern int capset(void *header, const void *data);
+
+/* The PR1.3 headers predate ambient capabilities. No effective bits in
+ * the listener. Only the final exec child requests ambient bits. */
+int aegis_keep(int enable) {
+    return prctl(8 /* PR_SET_KEEPCAPS */, (unsigned long)enable, 0L, 0L, 0L);
+}
+int aegis_limit(uint32_t mask) {
+    struct { uint32_t version; int pid; } header = {0x20080522u, 0};
+    struct { uint32_t effective, permitted, inheritable; } data[2] = {{0, mask, mask}, {0, 0, 0}};
+    return capset(&header, data);
+}
+int aegis_raise(unsigned bit) {
+    return prctl(47 /* PR_CAP_AMBIENT */, 2L /* RAISE */, (unsigned long)bit, 0L, 0L);
+}
 
 /* ARM EABI numbers for the pinned 7.3.9 kernel. The PR1.3 SDK predates
  * close_range and PR_SET_NO_NEW_PRIVS. Preserve at most the listener in
@@ -41,9 +57,9 @@ int aegis_confine(int keep) {
 
 /* Abstract name scoped to the current session daemon. Listening before
  * fork makes SO_PEERCRED identify the published daemon PID on connect. */
-int aegis_socket(int pid, int server) {
+int aegis_socket(int pid, int server, int eap) {
     struct sockaddr_un addr = {.sun_family = AF_UNIX};
-    int len = snprintf(addr.sun_path + 1, sizeof addr.sun_path - 1, "fajita.dbus.%d", pid);
+    int len = snprintf(addr.sun_path + 1, sizeof addr.sun_path - 1, "fajita.dbus.%d.%d", pid, eap);
     if (len <= 0 || len >= (int)sizeof addr.sun_path - 1)
         return -1;
     socklen_t size = sizeof addr.sun_family + 1 + len;
@@ -161,7 +177,11 @@ int main(int argc, char **argv) {
     if (rc)
         return 126;
     if (uid != 0) {
+        if (relay && aegis_prepare_relay())
+            return 126;
         if (setgroups(0, NULL) || setgid(gid) || setuid(uid))
+            return 126;
+        if (relay && aegis_relay())
             return 126;
         if (uid == 1000) {
             setenv("HOME", "/home/user", 1);
@@ -175,7 +195,7 @@ int main(int argc, char **argv) {
         setenv("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 1);
     /* Only the exact user xsession/dbus command gets this flag. The
      * separate system-service receiver has already forked by this point. */
-    if (relay && (aegis_relay() || session_graphics(1)))
+    if (relay && session_graphics(1))
         return 126;
     if (shell_argv0) {
         if (cmd_index + 1 < argc) {

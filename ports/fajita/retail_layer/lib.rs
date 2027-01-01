@@ -18,6 +18,32 @@ trait Loader {
     fn reread(&mut self, offset: usize, bytes: &mut [u8]) -> bool;
 }
 
+// Only a partition has final page padding. Bound the whole transfer before
+// reading any bytes so even an invalid plan cannot cross into the next bank.
+fn load(
+    io: &mut impl Loader, plan: &[u8], wire: &mut [u8], raw: &mut [u8],
+    count: usize, limit: usize,
+) -> Result<usize, i32> {
+    if limit != 0 {
+        let mut remaining = limit - limit % BLOCK;
+        for entry in plan.chunks_exact(HEADER) {
+            let n = u32::from_le_bytes(entry[..4].try_into().unwrap()) as usize;
+            if n > MAX || n + 4 > remaining {
+                return Err(23);
+            }
+            remaining -= n + 4;
+        }
+    }
+    let n = restore(io, plan, wire, raw, count)?;
+    if limit != 0 {
+        let pad = &mut wire[..n.next_multiple_of(BLOCK) - n];
+        if !pad.is_empty() && (!io.read(pad) || pad.iter().any(|&byte| byte != 0)) {
+            return Err(29);
+        }
+    }
+    Ok(n)
+}
+
 fn restore(
     io: &mut impl Loader,
     plan: &[u8],
@@ -232,13 +258,14 @@ mod linux {
         wire: &mut [u8; MAX],
         raw: &mut [u8; PAGE],
         total: &mut usize,
+        limit: usize,
     ) -> i32 {
         if plan.is_null() || count == 0 || count > COUNT {
             return 21;
         }
         // SAFETY: Caller passes a valid boot-owned plan buffer of count * HEADER bytes.
         let plan_slice = unsafe { core::slice::from_raw_parts(plan, count * HEADER) };
-        match restore(&mut Disk(fd), plan_slice, wire, raw, count) {
+        match load(&mut Disk(fd), plan_slice, wire, raw, count, limit) {
             Ok(n) => {
                 *total = n;
                 0
@@ -384,6 +411,26 @@ mod tests {
     fn run(disk: &mut Fake, plan: &[u8]) -> Result<usize, i32> {
         restore(disk, plan, &mut vec![0; MAX], &mut vec![0; PAGE], 2)
     }
+    #[test]
+    fn partition_limit_and_padding_are_not_usb_input() {
+        for (limit, len, last, expected) in [
+            (0, 9, 7, Ok(9)),
+            (BLOCK, BLOCK, 0, Ok(9)),
+            (BLOCK - 1, BLOCK, 0, Err(23)),
+            (BLOCK, BLOCK - 1, 0, Err(29)),
+            (BLOCK, BLOCK, 1, Err(29)),
+        ] {
+            let (mut disk, plan) = sample();
+            disk.input.get_mut().resize(len, 0);
+            disk.input.get_mut()[len - 1] = last;
+            let result = load(&mut disk, &plan, &mut vec![0; MAX], &mut vec![0; PAGE], 2, limit);
+            assert_eq!(result, expected);
+            if expected == Err(23) {
+                assert_eq!(disk.input.position(), 0);
+            }
+        }
+    }
+
     #[test]
     fn preserve_holes_and_offsets() {
         let (mut disk, plan) = sample();

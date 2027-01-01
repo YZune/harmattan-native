@@ -457,6 +457,35 @@ static int wlan_guard(void *context) {
 extern int baseband_tick(int64_t now, uint32_t local, int permit);
 #endif
 
+#if defined(WCN739_DAILY) && defined(PR13_OVERLAY)
+#include <linux/mount.h>
+#include <sys/statvfs.h>
+extern int baseband_carrier(void);
+
+/* A detached, single-file mount must already be read-only when it
+ * propagates. A later remount would only change the board's copy. */
+int network_bind(const char *src, const char *dst) {
+    const struct mount_attr attr = {
+        .attr_set = MOUNT_ATTR_RDONLY | MOUNT_ATTR_NOSUID | MOUNT_ATTR_NODEV | MOUNT_ATTR_NOEXEC,
+    };
+    int fd = syscall(SYS_open_tree, AT_FDCWD, src, OPEN_TREE_CLONE | OPEN_TREE_CLOEXEC);
+    if (fd < 0)
+        return 0;
+    int ok = !syscall(SYS_mount_setattr, fd, "", AT_EMPTY_PATH, &attr, sizeof attr) &&
+             !syscall(SYS_move_mount, fd, "", AT_FDCWD, dst, MOVE_MOUNT_F_EMPTY_PATH);
+    close(fd);
+    return ok;
+}
+
+int network_visible(const char *src, const char *guest) {
+    struct stat a, b;
+    struct statvfs fs;
+    return !stat(src, &a) && S_ISREG(a.st_mode) && !stat(guest, &b) &&
+           a.st_dev == b.st_dev && a.st_ino == b.st_ino &&
+           !statvfs(guest, &fs) && (fs.f_flag & ST_RDONLY);
+}
+#endif
+
 /* Keep modem loading separate from the first playback and UI startup.
  * Never attempt to recover a failing modem by cycling it or a partition. */
 static int radio_step(long now, int quiet, struct radio_inputs *in) {
@@ -520,6 +549,10 @@ static int radio_step(long now, int quiet, struct radio_inputs *in) {
 #endif
     } else if (stage == RADIO_RUNNING) {
 #ifdef WCN739_DAILY
+#ifdef PR13_OVERLAY
+        if (!baseband_carrier())
+            return radio_fail("interface");
+#endif
 #define MODEM_ENDPOINT " wlfw=1"
 #elif defined(WCN739_MOBILE)
 #define MODEM_ENDPOINT " wlfw=1 wlan_down=1"

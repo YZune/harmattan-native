@@ -20,8 +20,15 @@ static pid_t music_index;
 #ifdef PR13_UPSTART
 int up_welcomed(void) { return mpi_welcome != 0; }
 
+#if defined(PR13_OVERLAY) && defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP)
+static int retail_radios;
+#endif
+
 void up_session_checks(void) {
-#if defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
+#if defined(PR13_OVERLAY) && defined(WCN739_RESIDENT) && defined(INSTALLED_DESKTOP)
+    /* The HAL observer checks MCE ownership and the locked retail mask. */
+    retail_radios = run("Modem session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, " radios=7 ");
+#elif defined(PR13_MODEM_OBSERVER) || defined(WCN739_DAILY)
     run("Modem session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);
 #else
     run("Offline session", (char *[]){"/bin/bus-check", "hal", "session", NULL}, NULL);

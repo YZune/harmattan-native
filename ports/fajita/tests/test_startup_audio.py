@@ -478,9 +478,15 @@ int main(void) {
         assert(!indicator_gone() && mpi_pid == 34 && mpi_handle == saved);
         events = POLLERR;
         assert(!indicator_gone() && !reads);
-        events = POLLIN | POLLHUP;
+        int final = response;
+        events = POLLIN;
+        response = 0;
         recorded = -2;
-        assert(indicator_gone() && reads == 1 && recorded == (response > 0 ? 9 << 8 : -1));
+        assert(!indicator_gone() && reads == 1 && recorded == -2);
+        assert(mpi_pid == 34 && mpi_handle == saved && fcntl(saved, F_GETFD) >= 0);
+        events = POLLIN | POLLHUP;
+        response = final;
+        assert(indicator_gone() && reads == 2 && recorded == (response > 0 ? 9 << 8 : -1));
         assert(mpi_pid == -1 && mpi_handle == -1 && fcntl(saved, F_GETFD) < 0 && errno == EBADF);
     }
     struct stat st;

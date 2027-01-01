@@ -148,7 +148,7 @@ def image_output(args):
         import pr13_layer
         if overlay:
             source, layer_cache = pr13_layer.overlay_input(args)
-        names = ('boot.img', 'hardware.gz', 'retail.z', 'manifest.json')
+        names = (*names[:2], 'retail.z', 'manifest.json')
         space += pr13_layer.SPACE_GIB
     if ref:
         import verify

@@ -230,6 +230,10 @@ impl Link {
         if self.child == 0 {
             return Err("rmnet-index");
         }
+        #[cfg(all(daily, pr13_overlay))]
+        if !self.ims && !crate::net_attrs::counters(true) {
+            return Err("counters");
+        }
         Ok(())
     }
 
@@ -422,6 +426,10 @@ impl Link {
             Message::state(self.parent, false).ack("ipa-down")?;
         }
         if self.child != 0 {
+            #[cfg(all(daily, pr13_overlay))]
+            if !self.ims && !crate::net_attrs::counters(false) {
+                return Err("counters");
+            }
             // Removing this child also removes its address and default route.
             let mut del = Message::new(17, 0, 16);
             del.set(20, self.child);

@@ -1225,8 +1225,10 @@ def check_mode(meta):
     overlay = 'pr13_overlay' in meta
     if overlay:
         daily = daily_desktop(meta)
-        require((daily or offline_desktop(meta)) and not hw.get('resident') and
-                (meta.get('mode') == 'panel' or retail_ui.replay_case(meta) in retail_ui.CORE_REPLAYS) and
+        resident = hw.get('resident') is True
+        require((daily or offline_desktop(meta)) and
+                ((daily and resident_desktop(meta) and not {'companion', 'mydocs'}.intersection(meta)) if resident else
+                 (meta.get('mode') == 'panel' or retail_ui.replay_case(meta) in retail_ui.CORE_REPLAYS)) and
                 isinstance(meta['pr13_overlay'], dict) and meta['pr13_overlay'].get('offline') is (not daily) and
                 isinstance(meta.get('pr13_layer'), dict) and 'media' not in meta['pr13_layer'] and
                 not {'pr13_media', 'pr13_local_actions'}.intersection(meta),
@@ -1242,7 +1244,8 @@ def check_mode(meta):
                 (mode == 'ui-check') == (meta.get('power_check') is True) and
                 (mode != 'ui-check' or 'companion' not in meta) and
                 ('mydocs' not in meta or (mode == 'standalone' and 'companion' in meta)) and
-                not ((linux739.REPLAY_META - {'power_check'}) | {'maintenance', 'pr13_layer',
+                ('pr13_layer' in meta) == overlay and
+                not ((linux739.REPLAY_META - {'power_check'}) | {'maintenance',
                      'live_session', 'rescue_copy', 'camera'}).intersection(meta) and
                 wcn739.stage(hw) in (None, 'daily') and
                 ('wcn739' in hw or set(hw) <= linux739.DESKTOP_INFO | {'resident', 'rom'}),
@@ -1420,6 +1423,15 @@ def verify_overlay_bindings(tree, late=None, *, daily=False, slide=False):
         runtime |= DAILY_RUNTIME
     init = tree.resolve('init')
     require((OVERLAY_FIFO_LIBC+'\0').encode() in init, 'missing OverlayFS FIFO reader libc target')
+    # Retained daily builds predate the three read-only sysfs mounts.
+    attributes = (b'wlan0/carrier', b'rmnet0/statistics/rx_bytes', b'rmnet0/statistics/tx_bytes')
+    leaves = set(re.findall(rb'/run/pr13/net/([^\0]+)\0', init))
+    if leaves or b'/run/pr13/net\0' in init:
+        require(daily and b'/run/pr13/net\0' in init and
+                leaves == {*attributes, b'wlan0', b'rmnet0', b'rmnet0/statistics'} and
+                all(b'/proc/1/root/sys/class/net/'+name+b'\0' in tree.resolve('bin/hardware')
+                    for name in attributes), 'wrong live network attributes')
+        runtime |= {'sys/class/net'}
     destinations = set(re.findall(OVERLAY_ROOT.encode()+rb'/([^\0]+)\0', init))
     require(destinations == {name.encode() for name in runtime | {dst for _, dst in pairs}},
             'wrong OverlayFS adapter mount table')
@@ -1541,14 +1553,15 @@ def verify(tree, meta):
     compact = overlay and meta['pr13_overlay'].get('boot_files') == 1
     if overlay:
         verify_overlay_lifecycle(tree.resolve('init'), meta)
+    replay_gate = retail_ui.core_replay(meta) or (compact and meta.get('power_check') is True)
     if compact:
         bridge = tree.resolve('bin/xbridge')
         require((b'/proc/1/root/var/run/boot.log' in bridge) == (b'WM overlay_init_ms=' in bridge) ==
-                retail_ui.core_replay(meta) and b'/run/INIT_DONE' not in bridge,
+                replay_gate and b'/run/INIT_DONE' not in bridge,
                 'wrong original OverlayFS replay completion check')
     enabled = 'upstart' in meta
     if enabled:
-        require((b'WM replay_after=INIT_DONE' in tree.resolve('bin/xbridge')) == retail_ui.core_replay(meta),
+        require((b'WM replay_after=INIT_DONE' in tree.resolve('bin/xbridge')) == replay_gate,
                 'wrong replay startup gate')
         require((b'UP media=%zu ro=1' in tree.resolve('init')) == media_binds(meta),
                 'wrong Upstart media mount checks')
@@ -1569,12 +1582,15 @@ def verify(tree, meta):
     from core.pr13 import first_use
     setup = meta.get('pr13_setup')
     standby = setup == 'configured' and not overlay
-    require(('pr13_setup' not in meta or (setup in SETUP_MODES and
+    # The storage-only maintenance and rescue images have no desktop bus client.
+    bus = tree.resolve('bin/bus-check') if 'bin/bus-check' in tree.rows else b''
+    require((bool(bus) or not (enabled or retail_ui.mode(meta))) and
+            ('pr13_setup' not in meta or (setup in SETUP_MODES and
             (meta.get('upstart') in (NETWORK_MODEM, BLUETOOTH_MODE) or
              (setup == 'configured' and meta.get('upstart') == 'networks' and
               (meta.get('probe') == 'feedback' or offline_desktop(meta) or daily_desktop(meta))))))
             and (b'--checker' in tree.resolve('init')) == bool(setup)
-            and (b'WIZARD phase=' in tree.resolve('bin/bus-check')) == bool(setup and meta.get('upstart') in MODEM_MODES)
+            and (b'WIZARD phase=' in bus) == bool(setup and meta.get('upstart') in MODEM_MODES)
             and all((k in tree.rows) == (not compact and k in setup_files(setup)) for k in setup_files('configured'))
             and (PRESTART_RAM in tree.rows) == standby
             and (BROWSER_RAM in tree.rows) == standby
@@ -1645,7 +1661,7 @@ def verify(tree, meta):
             all((k in tree.rows) == (not compact and (networks or wireless and k in ICD_INPUTS))
                 for k in original.NETWORK_INPUTS) and
             (b'/run/networks-started' in tree.resolve('init')) == (networks or wireless) and
-            (b'ListAdapters' in tree.resolve('bin/bus-check')) == networks,
+            (b'ListAdapters' in bus) == networks,
             'wrong network group generation')
     modem = daily or meta.get('upstart') in MODEM_MODES
     live = daily or meta.get('upstart') in (LIVE_MODEM, *EARLY_CELL)
@@ -2233,7 +2249,7 @@ def cellular_receipt(text, csd, ssc, mce, plugin, status, *, bluetooth=False, wi
                 recovered_ms=next(int(r[1]) for r in rows if r.start() > mode[1].start() and r[4] == '1'))
 
 
-def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellular=False, bluetooth=False, setup=None, ram=False, replay=False, daily=False, station=False, preview=False):
+def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellular=False, bluetooth=False, setup=None, ram=False, replay=False, daily=False, station=False, preview=False, factory=False):
     csd, ssc, mce, cell, lock = (owners[n][1] for n in ('csd', 'sscd', 'mce', CELL, DEVLOCK))
     require(owners['dsme'][1] < csd < ssc < owners[FIFO][1], 'wrong group-hal service order')
     require(process('CellularNetwork', HAL_JOBS['csd'][1], 1000, r'libcsd-csnet\.so') == csd and
@@ -2259,14 +2275,15 @@ def hal_receipt(text, owners, process, once, *, modem=False, live=False, cellula
                 'wrong daily UIM or SSC owner')
         if preview:
             # Same GPRS, SIM and SSC owners as daily RAM, no driver permit.
+            radios = 7 if factory else 1
             state = (f'sim={csd} ssc={ssc} phone={ssc} mce={mce} csnet={csd} status=ModemNotReady '
-                     'modem=Starting power=None phonet=None radios=1 card=None net=None '
+                     f'modem=Starting power=None phonet=None radios={radios} card=None net=None '
                      'service=None registration=Unknown coverage=Unknown')
             session, final = ('HAL phase='+phase+' '+state for phase in ('session', 'final'))
             require(re.findall(r'^HAL .+$', text, re.M) == [session, plugin, final] and
                     '[OK] Modem session rc=0\n'+session in text and '[OK] Modem final rc=0\n'+final in text and
                     '[OK] Lock plugin rc=0\n'+plugin in text, 'wrong idle daily desktop HAL')
-            return dict(sim='ModemNotReady', modem='Starting', csnet=True, radios=1, plugin='LockUIPlugin')
+            return dict(sim='ModemNotReady', modem='Starting', csnet=True, radios=radios, plugin='LockUIPlugin')
         return daily_serving_receipt(text, csd, ssc, mce, plugin, bluetooth=bluetooth)
     if modem:
         import baseband
@@ -2397,7 +2414,7 @@ def check_bluetooth(text, once, bluetooth, *, wlan=False):
             'unpowered or unexpected Bluetooth controller')
 
 
-def wireless_receipt(text, owners, process, once, *, daily, bluetooth=False, overlay=False):
+def wireless_receipt(text, owners, process, once, *, daily, bluetooth=False, overlay=False, preview=False):
     icd = owners[ICD][1]
     plugins = [('Policy', r'libicd_policy_one\.so'), ('Network', r'libicd_network_wlan\.so')]
     if daily:
@@ -2411,13 +2428,27 @@ def wireless_receipt(text, owners, process, once, *, daily, bluetooth=False, ove
         # entry, before either daemon, and the successful NETWORKS_STARTED.
         done = once('NETWORK begin=', r'(\d+\.\d{2})')
         start = once('CELL_WAIT ', r'first_boot=1 start=(\d+) deadline=\d+ check=\d+ stamp=\d+ root=1 allowed=1')
-        require(daily and bluetooth and WLAN in owners and not re.search(r'^(?:CELL |FIFO VIDEO_END=)', text, re.M) and
+        require(daily and bluetooth and (WLAN in owners) != preview and not re.search(r'^(?:CELL |FIFO VIDEO_END=)', text, re.M) and
                 0 < int(start[1]) < int(done[1].replace('.', ''))*10, 'stale or mixed network startup')
         begin = ['NETWORK begin='+done[0]]
     else:
         done = once('CELL ', r'cell=.+ done=(\d+\.\d{2})')
         begin = []
     delay = (int(stamp[1].replace('.', ''))-int(done[1].replace('.', '')))*10
+    if preview:
+        require(overlay and daily and bluetooth and owners[CELL][1] < owners[BLUETOOTH][1] < icd,
+                'wrong preview network owners')
+        check_bluetooth(text, once, False)
+        idle = (f'bluetooth={owners[BLUETOOTH][1]} adapters=0 powered=0 icd={icd} names=4 other=0 '
+                'active=0 wlancond=0 context=disconnected')
+        require(980 <= delay < 62_000 and re.findall(r'^NETWORK .+$', text, re.M) == [
+                *begin, 'NETWORK event='+stamp[0], 'NETWORK phase=started '+idle, 'NETWORK phase=final '+idle]
+                and '[OK] Networks final rc=0\nNETWORK phase=final '+idle+'\n' in text and
+                0 <= text.find('MPI cell-wait=observed ') < text.index('NETWORK begin=') <
+                text.index('NETWORK phase=final ') < text.find('UP init=final '),
+                'unexpected activity in resident radio preview')
+        return dict(delay_ms=delay, icd=icd, wlancond=False, gprs=False, adapters=0,
+                    powered=False, context='disconnected')
     suffix = f'icd={icd} names=4 other=0 wlancond=1'
     managed = WLAN in owners
     require(managed == ('MOBILE wlan-ready\n' in text), 'wrong WLAN startup path')
@@ -2687,7 +2718,7 @@ def offline_panel_lifecycle(meta):
             and not daily_desktop(meta) and pr13_layer.lifecycle(meta))
 
 
-def overlay_display_exit(text, *, replay):
+def overlay_display_exit(text, *, replay, preview=False):
     """Either successful display child can start shutdown. Reap both exactly once."""
     def marker(prefix, value):
         rows = list(re.finditer('^'+re.escape(prefix)+r'(.*)$', text, re.M))
@@ -2697,7 +2728,7 @@ def overlay_display_exit(text, *, replay):
     controls = marker('PANEL controls=', 'ready')
     bridge = marker('EXIT bridge=', '0')
     screen = marker('EXIT screen-service=', '0')
-    final = marker('[OK] Offline final ', 'rc=0')
+    final = marker('[OK] Modem final ' if preview else '[OK] Offline final ', 'rc=0')
     finished = marker('VIEWER_EXIT=', 'finished')
     first, second = sorted((bridge, screen))
     # screen-service reports controls after its first successful settings
@@ -2782,6 +2813,8 @@ def _overlay_receipt(text, meta):
     import retail_ui
 
     replay = retail_ui.replay_case(meta) if retail_ui.configured_replay(meta) else None
+    if meta.get('power_check'):
+        replay = 'power'
     standby = meta['pr13_overlay'].get('boot_files') == 1
     daily = daily_desktop(meta)
     require(standby or not (replay or daily), 'incomplete overlay image')
@@ -2789,7 +2822,7 @@ def _overlay_receipt(text, meta):
                           r'DESK (?:ready |normal |stopped )|\[OK\] Desktop Home launch )', text, re.M),
             'unexpected synthetic overlay startup evidence')
     owners, final, details = audit_pr13.overlay_session(text, replay=replay, standby=standby, daily=daily,
-                                                       lifecycle=pr13_layer.lifecycle(meta))
+                                                       lifecycle=pr13_layer.lifecycle(meta), preview=resident_desktop(meta))
     # Tie both launch jobs and the video consumer to the same completed
     # session as bootcount. The two bus replies were matched to the
     # supervised celluid and devicelockd processes by overlay_job_receipt.
@@ -3326,7 +3359,7 @@ def receipt(text, meta):
     if rejoin:
         result['graphics_recovery'] = list(replacements)
     import retail_ui
-    if retail_ui.core_replay(meta):
+    if retail_ui.core_replay(meta) or (overlay and meta.get('power_check')):
         check_replay_gate(text, settings=retail_ui.replay_case(meta) == 'settings')
         result['replay_after'] = 'INIT_DONE'
     if setup:

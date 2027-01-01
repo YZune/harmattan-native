@@ -575,6 +575,18 @@ class Overlay(unittest.TestCase):
         expected = b'MasterRadioState=true\n'+b''.join(key+b'RadioState=false\n' for key in keys[1:])
         return raw, expected
 
+    def test_resident_masks_only_the_early_call_history_activation(self):
+        from core.pr13 import exclusions
+        early = 'usr/share/dbus-1/services/Com.Nokia.Telephony.CallUi.service'
+        ram = set(exclusions.whiteout_paths())
+        resident = set(exclusions.whiteout_paths(resident=True))
+        self.assertNotIn(early, ram)
+        self.assertEqual(resident, ram | {early})
+        self.assertEqual(board.mask_counts(resident=True)['whiteouts'], len(resident))
+        self.assertEqual(exclusions.summary(resident=True)['whiteouts'], len(resident))
+        self.assertIn(early.encode(), board._whiteouts(resident=True).splitlines())
+        self.assertRaises(ValueError, exclusions.whiteout_paths, ram, resident=True)
+
     def test_mce_uses_identical_offline_defaults_and_has_no_initial_state(self):
         raw, expected = self.mce_fixture()
         config = wcn_station.RADIOS
@@ -605,6 +617,24 @@ class Overlay(unittest.TestCase):
                 with patch.dict(t.rows), self.assertRaisesRegex(ValueError, 'preloaded MCE state'):
                     t.file(prefix+'var/lib/mce/radio_states.'+state, b'1')
                     board._check_offline_mce(t)
+
+    def test_resident_uses_locked_mce_ini_from_lower_only(self):
+        raw = (b'MasterRadioState=true\nCellularRadioState=true\nWLANRadioState=true\n'
+               b'BluetoothRadioState=false\nNFCRadioState=false\nFMTXRadioState=false\n')
+        config = wcn_station.RADIOS
+        entries = {'/'+config: (1, 0o100644, len(raw)), '/var/lib/mce': (2, 0o40755, 0)}
+        retail = SimpleNamespace(lookup=entries.get, read=lambda _: raw.decode(), listing=lambda _: {})
+        with patch.dict(wcn_station.PINS, {config: ('/fixture', sha(raw))}):
+            self.assertEqual(board._offline_mce(retail, factory=True), {})
+            retail.read = lambda _: raw.decode().replace('CellularRadioState=true', 'CellularRadioState=false')
+            self.assertRaises(ValueError, board._offline_mce, retail, factory=True)
+        board._check_offline_mce(Tree(), compact=True, factory=True)
+        for prefix in ('', board.BOARD_DIR+'/'):
+            for name in (config, wcn_station.ORIGINAL, 'var/lib/mce/radio_states.online',
+                         'var/lib/mce/radio_states.offline'):
+                tree = Tree()
+                tree.file(prefix+name, raw)
+                self.assertRaises(ValueError, board._check_offline_mce, tree, compact=True, factory=True)
 
     def test_only_locked_offline_gprs_defaults_can_change(self):
         with self.assertRaisesRegex(ValueError, 'offline RAM'):
@@ -837,7 +867,13 @@ class Overlay(unittest.TestCase):
         for path, data in files.items():
             policy.file(path, data, board._policy_mode(path))
         self.assertEqual(sha(json.dumps(policy.manifest(), sort_keys=True).encode()), board.DAILY_POLICY_SHA256)
+        prior = board._policy_files(retail, daily=True, split_gprs=False)
+        local = board.dbus_subtractive.SYSTEM_LOCAL
+        self.assertEqual([key for key in files if files[key] != prior[key]], [local])
+        self.assertEqual(sha(prior[local]), board.PRE_SPLIT_LOCAL_SHA256)
         previous = policy.manifest()
+        previous[local] = dict(previous[local], size=len(prior[local]), sha256=sha(prior[local]))
+        self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PRE_SPLIT_DAILY_POLICY_SHA256)
         previous.pop(board.overlay_jobs.LAUNCHER_SIGNAL)
         self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PREVIOUS_DAILY_POLICY_SHA256)
         self.assertIn(b'/bin/ln -s /usr/share/zoneinfo/Asia/Shanghai /etc/localtime', files['etc/init/timeconfig.conf'])

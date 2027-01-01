@@ -7,6 +7,22 @@
 #include <stdio.h>
 #include "../slot_plan.h"
 
+#if defined(UPGRADE_BANK) && UPGRADE_BANK >= 2
+int main(void) {
+    const unsigned expected = UPGRADE_BANK == 2 ? 256u << 20 : 896u << 20;
+    assert(SYSTEM_BASE == expected);
+    assert(valid_extent(BOOT_BYTES, 0));
+    assert(!valid_extent(BOOT_BYTES + GPT_PAGE, 0));
+    assert(!valid_extent(MAX_PAYLOAD, 0));
+    assert(valid_extent(MAX_PAYLOAD, expected));
+    assert(!valid_extent(MAX_PAYLOAD, RETAIL_OFFSET(5-UPGRADE_BANK)));
+    assert(!valid_extent(MAX_PAYLOAD, SYSTEM_BANK_BYTES));
+    assert(!valid_extent(SYSTEM_BANK_BYTES, expected));
+    assert(!valid_extent(MAX_PAYLOAD+GPT_PAGE, expected));
+    assert(!valid_extent(MAX_PAYLOAD-1, expected));
+    return 0;
+}
+#else
 int main(int argc, char **argv) {
     assert(argc == 2);
     struct stat st;
@@ -64,3 +80,4 @@ int main(int argc, char **argv) {
     assert(!fclose(file));
     return 0;
 }
+#endif

@@ -12,7 +12,9 @@ The [offline ICD2 diagnostic](services.md#offline-connectivity-service) checks t
 
 ## Resident Wi-Fi
 
-The debug and resident desktops use the same 7.3.9 settings bundle and original game. For a resident candidate, use `--resident` with the bundle under `HARMATTAN_WCN_739` or `PACKAGES/linux-739-wcn`. Use `--offline` for radio-free diagnostics. Do not reuse a profile or install evidence across different kernels or images.
+The debug and resident desktops use the same 7.3.9 settings bundle. For a resident candidate, use `--resident` with the bundle under `HARMATTAN_WCN_739` or `PACKAGES/linux-739-wcn`. Use `--offline` for radio-free diagnostics. Do not reuse a profile or install evidence across different kernels or images.
+
+With [subtractive resident upgrades](resident.md#subtractive-resident-upgrades), the original MCE plugin reads the retail configuration directly. On an empty store the expected mask is 7 (master, cellular, WLAN). Bluetooth stays off until requested. On the installed desktop the verified HAL reply starts the existing request sequence once. The board still checks the live display, power supply, quiet interval and driver handshake. The baseband may register and the original services may incur data charges. USB rehearsals observe the same MCE state with hardware grants disabled.
 
 The [MCE adapter](wcn739/radio.rs) and [board supervisor](wcn739/requests.rs) accept WLAN (4), cellular (2) or Bluetooth (8) as the first device request. Each local change needs its own physical contact within 15 seconds and a request from the verified MCE peer. Master alone (1) grants nothing. The supervisor checks the screen heartbeat, supply, driver report and quiet audio before granting power once.
 
@@ -26,7 +28,7 @@ The original Internet switch uses bit 4. The Bluetooth status menu opens the res
 
 The GPRS plugin checks the master, cellular and Internet bits together (`1 | 2 | 4`). An independent cellular hardware request alone cannot establish a data connection. The resident adapter waits for ICD2 and omits the paired CMNET connection and web probes. The original `wlancond`, `icd2`, `eapd` and `conndlgs` handle Wi-Fi selection. Settings stay in RAM. The image has no USB IAP client or embedded credentials.
 
-USB ROM rehearsals cannot grant power. Power replays use the offline profile. Only paired sessions have a RAM session deadline. Driver and request timeouts, heartbeat, battery and thermal limits remain active. On 30 December, before the SSC bus rule was added, the paired USB rehearsal reached `INIT_DONE` with MCE at 1 at both checks and no WLAN job or hardware start. The phone returned to fastboot with both slots unchanged. The unattended run recorded 3 GLES swaps, below the required 10. It does not qualify as an interactive rehearsal. The images with the SSC bus rule have only passed offline checks. The original UI actions, association, data, calls and Bluetooth still need on-device testing. Retired trials remain closed.
+USB ROM rehearsals cannot grant power. The subtractive Power replay loads the original MCE defaults with no driver permit. Earlier Power replays used the offline profile. Only paired sessions have a RAM session deadline. Driver and request timeouts, heartbeat, battery and thermal limits remain active. On 30 December, before the SSC bus rule was added, the paired USB rehearsal reached `INIT_DONE` with MCE at 1 at both checks and no WLAN job or hardware start. The phone returned to fastboot with both slots unchanged. The unattended run recorded 3 GLES swaps, below the required 10. It does not qualify as an interactive rehearsal. The images with the SSC bus rule have only passed offline checks. The original UI actions, association, data, calls and Bluetooth still need on-device testing. Retired trials remain closed.
 
 ## Daily RAM Wi-Fi
 

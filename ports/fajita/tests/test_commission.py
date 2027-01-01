@@ -78,6 +78,39 @@ class Commission(unittest.TestCase):
         with self.assertRaises(ValueError):
             commission.encode(self.base | dict(flags=127))
 
+    def test_only_bounded_retail_upgrades_can_use_the_larger_banks(self):
+        for bank, mib in ((0, 0), (1, 128), (2, 256), (3, 896)):
+            offset, capacity = rom.bank_layout(bank)
+            self.assertEqual((offset, capacity), (mib << 20, (640 if bank >= 2 else 128) << 20))
+            self.assertLessEqual(offset + capacity, rom.CAPACITY)
+        for bank in rom.OVERLAY_BANKS:
+            plan = self.base | dict(bank=bank, flags=127, length=rom.OVERLAY_SIZE)
+            self.assertEqual(commission.expected_ab(plan), rescue.RESIDENT)
+            for bad in (dict(bank=True), dict(bank=4), dict(bank=1), dict(action='accept-a'),
+                        dict(flags=63), dict(length=rom.BANK_SIZE), dict(length=rom.OVERLAY_SIZE+4096)):
+                self.assertRaises(ValueError, commission.encode, plan | bad)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rom, 'BANK_SIZE', 1 << 20), \
+                mock.patch.object(rom, 'OVERLAY_SIZE', 2 << 20):
+            path = Path(tmp)/rom.NAME
+            original = b''.join(bytes([n]) * (1 << 20) for n in range(7))
+            path.write_bytes(original)
+            data = b'Z' * ((1 << 20) + 4096)
+            for bank in rom.OVERLAY_BANKS:
+                base, _ = rom.bank_layout(bank)
+                pin = commission.hash_with_prefix(path, data, bank)
+                self.assertEqual(pin, sha(original[:base]+data+original[base+len(data):]))
+                step = self.base | dict(bank=bank, flags=127, length=len(data), action='restore-system')
+                items = list(commission.data_for(step, None, Path(tmp)))
+                self.assertEqual(items, [(original[base:base+len(data)], step['old_prefix'])])
+
+    def test_native_retail_extents(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp)/'extent'
+            for bank in rom.OVERLAY_BANKS:
+                subprocess.run([os.getenv('CC', 'cc'), '-std=c11', '-Wall', '-Wextra', '-Werror',
+                                f'-DUPGRADE_BANK={bank}', SRC/'tests/slot_plan.c', '-o', exe], check=True)
+                subprocess.run([exe], check=True)
+
     def test_upgrade_preserves_the_live_bank_and_tail(self):
         size = 1 << 20
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rom, 'BANK_SIZE', size), \

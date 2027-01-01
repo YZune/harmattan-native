@@ -146,8 +146,10 @@ class Resident(unittest.TestCase):
             with self.assertRaises(ValueError):
                 retail_ui.mode(item)
         steps = script(SRC, 'power_check.h')
-        self.assertEqual(re.findall(r'SNAP\(\d+, (\w+)\)', steps), power_replay.SHOTS)
-        self.assertEqual(re.findall(r'GLIDE, "(\w+)"', steps), ['lock', 'scroll', 'scroll_back', 'home'])
+        for arm in (1, 2):
+            selected = re.sub(r'#ifdef PR13_OVERLAY\n(.*?)#else\n(.*?)#endif', lambda m: m[arm], steps, flags=re.S)
+            self.assertEqual(re.findall(r'SNAP\(\d+, (\w+)\)', selected), power_replay.SHOTS)
+            self.assertEqual(re.findall(r'GLIDE, "(\w+)"', selected), ['lock', 'scroll', 'scroll_back', 'home'])
         for chinese in (True, False):
             entry = resident.launcher(chinese)
             self.assertIn(b'Exec=/usr/bin/fajita-power --show\n', entry)

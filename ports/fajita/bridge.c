@@ -77,7 +77,7 @@ static int stride, fb, vt, updates, real_events;
 static unsigned last_hash;
 #endif
 static long ready;
-#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP)
+#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)
 static long home_presented;
 #endif
 static int panel_started;
@@ -550,7 +550,7 @@ static void pace_ime(int may_wait) {
 
 /* A negative result defers this same dirty read until the input loop
  * runs. No X image, GPU slot or acknowledgement belongs to it yet. */
-#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP)
+#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)
 static unsigned long flight_dialog(void);
 #endif
 
@@ -809,7 +809,7 @@ static int render_frame(const char *refresh, int snapshot, int input) {
         int changed = refresh || hash != last_hash;
 #endif
         int surface = startup || win[DESKTOP];
-#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP)
+#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)
         /* PR1.3 leaves Home in -prestart until after Cell UI. Let the
          * real Cell UI window reach the existing pixel and PID checks. */
         if (!ready && !surface && distinct > 3 && changed)
@@ -866,7 +866,7 @@ static int render_frame(const char *refresh, int snapshot, int input) {
                 panel_started = 1;
                 if (!ready && !startup)
                     ready = msec();
-#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP)
+#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)
                 /* The pre-Home flight dialog starts its own input replay.
                  * Anchor the two desktop repaints to a submitted Home frame. */
                 if (!home_presented && ready && front == DESKTOP && win[DESKTOP])
@@ -1477,7 +1477,7 @@ int main(int argc, char **argv) {
         activity |= lit;
 #endif
 #endif
-#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP)
+#if defined(PR13_SETUP) && defined(UI_CHECK) && !defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)
         long first = home_presented;
 #else
         long first = ready;

@@ -94,6 +94,11 @@ static int pidfd_exit(int handle, struct mpi_exit *result) {
     struct mpi_pidfd_info info = {.mask = exit_mask};
     int known = !ioctl(handle, _IOWR(0xff, 11, struct mpi_pidfd_info), &info) &&
                 (info.mask & exit_mask);
+    /* The player belongs to Upstart. POLLIN can precede publication of
+     * PIDFD_INFO_EXIT. Keep this same pidfd until its status is available
+     * or POLLHUP confirms reaping. Never infer success from EOS. */
+    if (handle == mpi_handle && !known && !(child.revents & POLLHUP))
+        return 0;
     *result = up_mpi_exit(known ? info.exit_code : -1);
     return 1;
 }

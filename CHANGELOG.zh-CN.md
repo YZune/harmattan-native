@@ -6,6 +6,7 @@
 
 ## 2027-01-01
 
+- 新增[6T 减法版 PR1.3 常驻升级](ports/fajita/resident.zh-CN.md#减法版常驻升级)。常驻桌面沿用零售版 MCE 默认值和原版 ICD2 选网流程。[真机实测](STATUS.zh-CN.md#1-月-1-日减法常驻升级)确认蜂窝和 Wi-Fi 均能访问 HTTP 网页。
 - 在 Ubuntu 26.10 x86_64 上，`cb46421` 的仅内核构建和完整主机测试套件通过。锁定 LLVM 22.1.8 构建输出 `Verified 7.3.9 kernel in build/bundle`；套件运行 1,107 项测试，按预期跳过六项原始介质测试。主机提供了 OpenSSL 3.0.13 工具，因为 OpenSSL 4.0 会加入 ML-DSA 配置项；Linux C 测试也为 glibc 补充了 `_GNU_SOURCE`。[主机指南](docs/development.zh-CN.md#完整主机测试)现已列出 `cpio`，[常见问题](docs/faq.zh-CN.md#主机检查为什么失败)记录了 OpenSSL 要求。Linux x86_64 上的完整桌面构建仍待验证。
 - 一加 Ace 3 现报告 Android 17 构建 `PJE110_17.0.1.200(CN01)`，当前槽位为 B。传统 Fastboot 曾停止枚举，fastbootd 也拒绝 `fastboot boot`；向 B 槽刷入官方 Android 16 的 `abl` 和 `engineering_cdt` 后已恢复。离线[原厂与引导程序检查](ports/astonc/ram_report.py)接受已实测的 Android 16 和 17 状态，并分别核对其槽位、DTBO 序号与槽位标记。新的最小镜像、PR1.3 Xorg/QtGui 连续刷新镜像和 softpipe 桌面边缘回放镜像随后通过验证并返回 Fastboot，Adreno 740 与实体多指检查仍待执行。
 - Ace 3 记录补充 Linux 主机采集、范围受限的 ACM udev 规则（含 ModemManager 端口忽略标记）和同端口核对；Linux 7.3.9 指南与常见问题补充 GitLab 标签移动时按锁定提交 `3910829c` 重建内核归档，以及较新 Linux 发行版补充锁定 LLVM 兼容库的方法。

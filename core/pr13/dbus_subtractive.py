@@ -239,10 +239,21 @@ def build_system_conf(original_system_conf: bytes, *, system_info=False) -> byte
     return _serialize(root)
 
 
-def build_system_local_conf(*, offline: bool = True, daily: bool = False, battery: bool = False, bluez: bool = False) -> bytes:
+def build_system_local_conf(*, offline: bool = True, daily: bool = False, battery: bool = False, bluez: bool = False,
+                            split_gprs: bool = True) -> bytes:
     """Apply offline limits after default, group, user and retail mandatory grants."""
     require(type(daily) is bool and offline is (not daily), 'expected an offline RAM session or daily desktop')
     root = ET.Element('busconfig')
+    if daily and split_gprs:
+        # On the N9 the same bus connection owns csd and csd.GPRS. The
+        # separate RMNET provider does not inherit the csd-base grant.
+        # It also checks the live ICD2 sender for every context method.
+        user = ET.SubElement(root, 'policy', user='user')
+        for path, members in (('/com/nokia/csd/gprs', ('Get', 'GetAll')),
+                              ('/com/nokia/csd/gprs/context1', ('Set', 'GetAll'))):
+            for member in members:
+                ET.SubElement(user, 'allow', send_type='method_call', send_destination='com.nokia.csd.GPRS',
+                              send_path=path, send_interface='org.freedesktop.DBus.Properties', send_member=member)
     # system.conf already permits signals and normal bus traffic, and
     # pulseaudio-system.conf grants the server name specifically to pulse.
     safety = ET.SubElement(root, 'policy', context='mandatory')
@@ -307,7 +318,7 @@ def build_session_local_conf(*, daily=False) -> bytes:
 
 def project_dbus_tree(retail_files: dict[str, bytes], *, jobs: dict[str, bytes] | None = None,
                       offline: bool = True, daily: bool = False, system_info: bool = False,
-                      volume_keys: bool = False) -> dict[str, bytes]:
+                      volume_keys: bool = False, split_gprs: bool = True) -> dict[str, bytes]:
     """Generate only changed files. Keep all other policies and activation declarations."""
     require(type(daily) is bool and offline is (not daily), 'expected an offline RAM session or daily desktop')
     require(SYSTEM_CONF in retail_files and SESSION_CONF in retail_files,
@@ -333,7 +344,8 @@ def project_dbus_tree(retail_files: dict[str, bytes], *, jobs: dict[str, bytes] 
                 'daily RAM needs the original radio jobs and their board handoffs')
     result = {
         SYSTEM_CONF: build_system_conf(retail_files[SYSTEM_CONF], system_info=system_info),
-        SYSTEM_LOCAL: build_system_local_conf(offline=offline, daily=daily, battery=battery, bluez=bluez),
+        SYSTEM_LOCAL: build_system_local_conf(offline=offline, daily=daily, battery=battery, bluez=bluez,
+                                             split_gprs=split_gprs),
         SESSION_CONF: build_session_conf(retail_files[SESSION_CONF]),
         SESSION_LOCAL: build_session_local_conf(daily=daily),
     }

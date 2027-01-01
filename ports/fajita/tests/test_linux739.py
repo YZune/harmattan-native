@@ -858,6 +858,20 @@ class RamKernel(unittest.TestCase):
         self.assertEqual(verify.compare_ram(candidate, daily(installed, 1), ram, daily(other, 1)), len(payload))
         with self.assertRaisesRegex(ValueError, 'MCE radio defaults'):
             verify.compare_ram(candidate, daily(installed, 1), ram, daily(other, 2))
+        jobs = {'pr13-board/etc/init.conf': 3, 'pr13-board/etc/init/mce.conf': 4}
+        import pr13_layer
+        def layers(resident):
+            ov = pr13_layer.overlay_counts(daily=True, resident=resident) | dict(boot_files=1)
+            return dict(pr13_overlay=ov, pr13_layer={'sha256': 'a'*64})
+        overlay = daily(installed, 1) | layers(True) | dict(entries=jobs)
+        paired = daily(other, 1) | layers(False) | dict(entries=jobs | {'pr13-board/'+seed: 1})
+        for build in (paired, overlay):
+            del build['system_files']
+        self.assertEqual(verify.compare_ram(candidate, overlay, ram, paired), len(payload))
+        for change in (dict(pr13_layer={}), dict(pr13_overlay={}), dict(entries=jobs),
+                       dict(entries=paired['entries'] | {'pr13-board/etc/init/mce.conf': 5})):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                verify.compare_ram(candidate, overlay, ram, paired | change)
         (ram/hardware.NAME).write_bytes(payload[::-1])
         other['hardware']['sha256'] = sha(payload[::-1])
         with self.assertRaisesRegex(ValueError, 'payload bytes'):

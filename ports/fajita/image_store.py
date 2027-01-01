@@ -46,7 +46,8 @@ def digest(path, *, sealed=True):
 
 def validate(store, files):
     require(isinstance(files, dict) and set(files) in (BASIC | {'hardware.gz'}, BASIC | {'system_b.img'},
-                                                       BASIC | {'hardware.gz', 'retail.z'}),
+                                                       BASIC | {'hardware.gz', 'retail.z'},
+                                                       BASIC | {'system_b.img', 'retail.z'}),
             'unexpected image files')
     for code in files.values():
         require(isinstance(code, str) and re.fullmatch('[0-9a-f]{64}', code)

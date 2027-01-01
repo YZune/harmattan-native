@@ -306,7 +306,9 @@ static int hal_services(const char *phase) {
         QLatin1String("get_radio_states"));
     radio.setAutoStartService(false);
     QDBusReply<uint> radios = bus.call(radio, QDBus::Block, 1500);
-#if defined(WCN739_RESIDENT)
+#if defined(WCN739_RESIDENT) && defined(PR13_OVERLAY)
+    const uint expected = 7; // locked retail defaults, master, cellular and WLAN
+#elif defined(WCN739_RESIDENT)
     const uint expected = 1; // boot and USB rehearsal, before any local grant
 #elif defined(PR13_BLUETOOTH) && defined(WCN739_DAILY)
     const uint expected = 15; // master, cellular, WLAN and Bluetooth

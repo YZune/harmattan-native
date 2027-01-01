@@ -318,8 +318,11 @@ static pid_t launch(const char *name, char *const args[]) {
 #ifdef PR13_OVERLAY
         /* Join the retail filesystem as seen by PID 1, including its Pulse,
          * D-Bus and media adapter mounts. Keep the worker as direct parent. */
-        if (!strcmp(args[0], QMAFW_PROGRAM) &&
-            (!up_guest_root(AT_FDCWD, 1) || chroot("/proc/1/root") || chdir("/")))
+        if ((!strcmp(args[0], QMAFW_PROGRAM)
+#ifdef WITH_RESIDENT
+             || !strcmp(args[0], POWER_PROGRAM)
+#endif
+            ) && (!up_guest_root(AT_FDCWD, 1) || chroot("/proc/1/root") || chdir("/")))
             _exit(125);
 #endif
         if (strcmp(args[0], "/bin/xbridge")) {
@@ -2367,7 +2370,7 @@ static void send_preview(void) {
     char path[40], header[80];
 #ifdef WCN739_SETTINGS_CHECK
     snprintf(path, sizeof path, "/run/wcn-ui/screen%d", screen);
-#elif defined(WCN739_MOBILE)
+#elif defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE)
     if (screen >= 2)
         return;
     snprintf(path, sizeof path, "/run/mobile-frames/screen%d", screen);
