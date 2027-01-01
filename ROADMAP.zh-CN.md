@@ -12,11 +12,10 @@ Ubuntu arm64 和 macOS arm64 已构建出[字节一致的离线镜像](STATUS.zh
 
 ## 从小改动开始
 
-02–03 适合作为首次贡献（`good first issue`），其他任务欢迎协助（`help wanted`）。下面四项都可以在没有手机和原始介质的情况下开始。
+03 适合作为首次贡献（`good first issue`），其他任务欢迎协助（`help wanted`）。下面三项都可以在没有手机和原始介质的情况下开始。
 
 | 任务 | 从这里开始 | 首个 PR 可交付什么 |
 | --- | --- | --- |
-| 02 · 测试软件包查找顺序 · [Issue #2](https://github.com/YZune/harmattan-native/issues/2) | [收集工具测试](ports/fajita/tests/test_collect_packages.py) | 在镜像目录放一个损坏的合成 APK，在扁平缓存中放正确副本。预期摘要检查失败且不生成输出。移除损坏文件后验证能选用正确副本。 |
 | 03 · 对照镜像清单与输入锁 | [输入清单](scripts/inputs.py)与[测试](ports/fajita/tests/test_inputs_cli.py) | 编写离线示例，用合成清单覆盖完全匹配、仅有更新版本和文件缺失三种情况。列出后两项差异，保留摘要检查和原输入锁。 |
 | 05 · 定位缺失的 X11 依赖 | [Xvfb 测试程序](ports/fajita/tests/run_windows.py) | 模拟缺少一个 `pkg-config` 模块的情况，给出模块名并返回失败，输出不含异常堆栈或本地路径。补齐模块后验证原有 Xvfb 测试仍通过。 |
 | 06 · 验证图形状态 | [Rust EGL 测试](adapters/graphics/egl/tests.rs)与 [C ABI 测试](ports/fajita/tests/test_egl_objects.py) | 复现一个上下文或表面的生命周期边界情况，检查其他上下文能否继续工作，用相同输入比较 C 和 Rust。 |
@@ -31,6 +30,8 @@ Ubuntu arm64 和 macOS arm64 已构建出[字节一致的离线镜像](STATUS.zh
 | 10 · [其他 SDM845 设备](docs/porting.zh-CN.md) · [Issue #5](https://github.com/YZune/harmattan-native/issues/5) | 哪些代码可与 fajita 共用，哪些仅适用于特定主板？ | 对比已公开的内核和设备树源码，列出面板、输入和电源差异。第一步只做源码分析。 |
 
 ## 已完成的工作
+
+**02 · 测试软件包查找顺序。** [收集工具测试](ports/fajita/tests/test_collect_packages.py)现在会同时放置损坏的镜像副本和正确的扁平副本。收集会报告 `wrong SHA-256` 且不留下输出；只移除损坏文件后，它会从扁平副本成功完成收集，测试用的输入锁全程不变。此项关闭了 [Issue #2](https://github.com/YZune/harmattan-native/issues/2)。
 
 **01 · 干净主机快速入门。** `ea57bac` 的全新导出在 Ubuntu 26.10 x86_64 和 Python 3.14.8 上通过了全部四条[离线快速入门命令](README.zh-CN.md#离线检查源码)；[Linux x86_64 主机记录](STATUS.zh-CN.md#linux-x86_64-主机验证)还覆盖了仅内核构建和完整公开主机测试。快速入门示例现使用 `python3`，并说明如何选择其他 Python 3.12 或更高版本解释器。此项关闭了 [Issue #1](https://github.com/YZune/harmattan-native/issues/1)。
 
