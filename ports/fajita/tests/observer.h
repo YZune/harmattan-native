@@ -275,6 +275,49 @@ static void check_observer(void) {
     assert(!poll_redraw(-1, 1, 0) && !poll_redraw(-1, 0, 1));
     assert(poll_redraw(-1, 100, 1));
     assert(need_frame(1301, 0) && !need_frame(1302, 0));
+#ifdef FAJITA_LINUX_739
+    /* During an entry read, only the compositor's swap notifications
+     * may be removed. Root handoff, damage and unrelated messages stay
+     * in order for the ordinary damage loop. */
+    XEvent other[6] = {notice, notice, notice, notice, notice, notice};
+    other[0].xclient.window = root;
+    other[1].xclient.message_type = XA_CARDINAL;
+    other[2].xclient.format = 8;
+    other[3].type = PropertyNotify;
+    other[3].xproperty.atom = XA_CARDINAL;
+    other[4].type = UnmapNotify;
+    other[5].type = damage_type;
+    int reads = display_reads;
+    for (int i = 5; i >= 0; --i) {
+        other[i].xany.serial = i + 1;
+        XPutBackEvent(watch, &notice);
+        XPutBackEvent(watch, &other[i]);
+    }
+    scanout_root_owner(&withdrawal, root);
+    pending_swaps();
+    assert(!withdrawal.window && !withdrawal.until_ms);
+    for (int i = 0; i < 6; ++i) {
+        XEvent got;
+        assert(XPending(watch));
+        XNextEvent(watch, &got);
+        assert(got.type == other[i].type && got.xany.serial == other[i].xany.serial);
+    }
+    assert(!XPending(watch) && display_reads == reads);
+    XEvent barriers[2] = {{.xproperty = {.type = PropertyNotify, .window = swap_listener, .atom = swap_message}},
+                          {.xunmap = {.type = UnmapNotify, .event = root, .window = swap_listener}}};
+    for (int i = 0; i < 2; ++i) {
+        XPutBackEvent(watch, &notice);
+        XPutBackEvent(watch, &barriers[i]);
+        scanout_root_owner(&withdrawal, swap_listener);
+        pending_swaps();
+        assert(XPending(watch) == 2 && withdrawal.window == swap_listener);
+        XEvent marker;
+        XNextEvent(watch, &marker);
+        assert(root_handoff(watch, &marker, NULL));
+        pending_swaps();
+        assert(!XPending(watch) && !withdrawal.window && display_reads == reads);
+    }
+#endif
     int contact[2];
     char sample;
     assert(!pipe(contact) && write(contact[1], "X", 1) == 1);

@@ -2,6 +2,9 @@
  * PR1.3 MCE sees both edges and selects the action, including holds. */
 #ifndef FAJITA_SCREEN_H
 #define FAJITA_SCREEN_H
+#if defined(PR13_OVERLAY) && defined(PR13_OFFLINE_DESKTOP) && defined(UI_CHECK)
+#define SCREEN_REPLAY_DRAIN 1
+#endif
 /* Only the observer holds the write end. Its children do not inherit it. */
 #define MODE_STATUS_FD 3
 #define VOLUME_ID "/home/user/.cache/fajita-volume.id"

@@ -449,6 +449,76 @@ class Motion(unittest.TestCase):
                 motion.black_splash(frame, 273091)
             frame[y*ROW+273*3] = 0
 
+    def test_retail_motion_requires_both_original_splashes_in_new_lower_manifests(self):
+        import launcher
+        import overlay_references as refs
+
+        old = refs.pins(motion=True, desktop=False, lifecycle=False)
+        new = refs.pins(motion=True, desktop=False)
+        no_motion = refs.pins(motion=False, desktop=False)
+        names = {launcher.SPLASH+app+'-splash.jpg' for app in ('calculator', 'clock')}
+        self.assertTrue(names.isdisjoint(old) and names.isdisjoint(no_motion))
+        self.assertEqual(new, old | {name: launcher.ENTRIES[name] for name in names})
+        with self.assertRaisesRegex(ValueError, 'inventory'):
+            refs.Read(dict.fromkeys(old), new, 1 << 30)
+
+    def test_clock_tap_requires_the_same_settled_home_page_after_the_drag(self):
+        before = ('UI_TEST image=0 label=home front=home window=ab lock=0 phase=0 hash=1234abcd\n'
+                  'UI_TEST image=19 label=resumed_calc front=calc\n')
+        after = 'UI_TEST image=20 label=clock front=clock\n'
+        target = 'WM clock_target=411 y=248 page=77 stable_ms=250 wait_ms=600\n'
+        steps = [dict(kind='step', seq=seq, step=num, action=action, window=0xab, us=time)
+                 for num, (seq, action, time) in enumerate(((2, 12, 10), (3, 7, 20), (4, 3, 1000000),
+                                                           (6, 6, 2300000), (7, 0, 6300000)), 30)]
+        page = dict(kind='page', seq=5, update=77, us=2050000)
+        trace = [dict(kind='image', seq=1, index=19), *steps[:3], page, *steps[3:],
+                 dict(kind='image', seq=8, index=20)]
+        text = before + target + after
+        motion.check_clock_target(text, trace, required=True)
+        motion.check_clock_target(before + after, None, required=False)
+        with self.assertRaises(ValueError):
+            motion.check_clock_target(text, trace, required=False)
+        for wrong in (before + after, target + text, target + before + after, text.replace('411', '410'),
+                      text.replace('248', '247'), text.replace('250', '249'), text.replace('600', '901'),
+                      text.replace('600', '249'), text.replace('page=77', 'page=76')):
+            with self.assertRaises(ValueError):
+                motion.check_clock_target(wrong, trace, required=True)
+        with patch.dict(steps[2], us=1600000), self.assertRaises(ValueError):
+            motion.check_clock_target(text.replace('600', '900'), trace, required=True)
+        with self.assertRaises(ValueError):
+            motion.check_clock_target(text.replace('250', '500'), trace, required=True)
+        for item, change in ((page, dict(us=2050001)), (steps[2], dict(us=1600001)),
+                             (steps[3], dict(step=34)), (steps[3], dict(window=0xac)),
+                             (steps[3], dict(action=3)), (steps[2], dict(seq=7))):
+            with patch.dict(item, change), self.assertRaises(ValueError):
+                motion.check_clock_target(text, trace, required=True)
+        for missing in (page, steps[3], trace[0]):
+            with self.assertRaises(ValueError):
+                motion.check_clock_target(text, [e for e in trace if e != missing], required=True)
+
+    def test_retail_clock_decoder_must_be_the_live_compositor_during_launch(self):
+        program = '/usr/bin/mcompositor pid=71 QtGui=1 '
+        plugins = '/usr/lib/qt4/plugins/imageformats/'
+        def entry(role, module):
+            return (f'PROCESS {role} {program}{module} emulation=0\n'
+                    f'OWNER {role} pid=71 uid=1000 gid=1000\n')
+        base = entry('Compositor', 'libmcompositor.so.1=1')
+        before = 'UI_TEST image=19 label=resumed_calc front=calc \n'
+        after = 'UI_TEST image=20 label=clock front=clock \n'
+        am = entry('MotionAmJpeg', plugins+'libamjpegplugin.so=1')
+        qt = entry('MotionQtJpeg', plugins+'libqjpeg.so=1')
+        good = base+before+am+qt+after
+        motion.check_splash_decoder(good)
+        for bad in (good+qt, good+am, base+am+before+qt+after, base+before+qt+am+after,
+                    base+before+am+after+qt, good.replace('image=20', 'image=19'),
+                    good.replace('libqjpeg.so=1', 'libqjpeg.so=0'),
+                    good.replace('libamjpegplugin.so=1', 'libamjpegplugin.so=0'),
+                    good.replace(am, am.replace('pid=71', 'pid=72')),
+                    good.replace(qt, qt.replace('pid=71', 'pid=72')),
+                    good.replace(plugins, '/usr/lib/'), good.replace('uid=1000', 'uid=0')):
+            with self.assertRaises(ValueError):
+                motion.check_splash_decoder(bad)
+
     def test_native_splash_must_fade_into_the_application_on_active_pages(self):
         lines = []
         frames = {'zero': bytes([8])*SIZE, 'clock': bytes([227])*SIZE}
@@ -471,6 +541,17 @@ class Motion(unittest.TestCase):
         result = motion.fade_trace(log, handoffs, frames)
         self.assertEqual(result['calc']['intermediates'], 15)
         self.assertEqual(result['clock']['duration_us'], 250000)
+        retail = log.replace('tag=3411247788', 'tag=232771493')
+        for i in range(17):
+            old = 957723+(227*3996-957723)*i//16
+            new = 957618+(227*3996-957618)*i//16
+            retail = retail.replace(f'sum={old}', f'sum={new}')
+        self.assertEqual(motion.fade_trace(retail, handoffs, frames, overlay=True), result)
+        for bad, overlay in ((log, True), (retail, False),
+                             (retail.replace('sum=957618', 'sum=957619'), True),
+                             (retail.replace('tag=232771493', 'tag=232771492'), True)):
+            with self.assertRaisesRegex(ValueError, 'initial splash clock'):
+                motion.fade_trace(bad, handoffs, frames, overlay=overlay)
         for bad in (log.replace('tag=108 sum=15984', 'tag=108 sum=1018980'),
                     log.replace('tag=108 sum=15984', 'tag=108 sum=9000'),
                     log.replace('tag=3411247788', 'tag=2228549333'),
@@ -1076,6 +1157,22 @@ class Motion(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r'card at 171, pixel=\(208,178\) source=\(129,447\) '
                                                 r'channel=G expected=20 actual=21'):
             switcher.preview(page, source, 171, 36)
+
+    def test_pinch_rejects_even_a_single_card_from_the_other_font_layout(self):
+        old = ['fdbc9c10a1e9920013325df28de3df0c7dbe67507acc150a070ac75e14488976',
+               '6f827f5276f03afd209a481904982894e4495d48972aaeff54ea51291e704b14',
+               '21755168093e77e52dcf72602157c669417475a84b21955e969524d2cf527b1f']
+        new = ['941b3233965beede6f6eee72be0b85476ac8368ac96589cc11baebc950650177',
+               '6e7d889a97a3afc4ed688828746fc2235d772f489d9327f70df392bd13989c28',
+               'de8f20be564a5f714c0d6c0be8456db2cc58fb81def4d1a7391664844878221d']
+        names = ('inward', 'overview', 'outward')
+        for overlay, good, other in ((False, old, new), (True, new, old)):
+            frames = dict(zip(names, good, strict=True))
+            with patch.object(switcher, 'fixed_body', side_effect=lambda frame, *rect: frame):
+                switcher.check_pinch_pixels(frames, overlay=overlay)
+                for name, bad in zip(names, other, strict=True):
+                    with self.assertRaisesRegex(ValueError, 'wrong Home pinch frame '+name):
+                        switcher.check_pinch_pixels(frames | {name: bad}, overlay=overlay)
 
     def test_pinch_only_masks_the_clock_hands_between_runs(self):
         rgb = bytearray(self.detail)

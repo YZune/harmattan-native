@@ -100,20 +100,30 @@ def preview(page, source, x, cut):
                                      f'expected={expected} actual={actual}')
 
 
-def check(text, window, frames, grid_tag):
+def check_pinch_pixels(frames, *, overlay):
+    # Pair ten with both contacts held and the settled overview. Include
+    # every shadow, overlap and gutter in both font configurations.
+    for name, rect, selected, retail in (
+            ('inward', (298, 297, 79),
+             'fdbc9c10a1e9920013325df28de3df0c7dbe67507acc150a070ac75e14488976',
+             '941b3233965beede6f6eee72be0b85476ac8368ac96589cc11baebc950650177'),
+            ('overview', (240, 132, 56),
+             '6f827f5276f03afd209a481904982894e4495d48972aaeff54ea51291e704b14',
+             '6e7d889a97a3afc4ed688828746fc2235d772f489d9327f70df392bd13989c28'),
+            ('outward', (231, 275, 62),
+             '21755168093e77e52dcf72602157c669417475a84b21955e969524d2cf527b1f',
+             'de8f20be564a5f714c0d6c0be8456db2cc58fb81def4d1a7391664844878221d')):
+        require(fixed_body(frames[name], *rect) == (retail if overlay else selected),
+                'wrong Home pinch frame '+name)
+
+
+def check(text, window, frames, grid_tag, *, overlay=False):
     times = trace(text, window, frames)
     for name, counts in pages(text, {k: grid_tag(frames[k]) for k in times}).items():
         require(counts['span_us'] <= (times[name]['input_ms']+times[name]['capture_ms']+1)*1000,
                 'pinch flips exceed the recorded gesture '+name)
         times[name].update(counts)
-    # Original Home at the tenth pair held across nine refresh intervals
-    # and at rest. See mcompositor.md for why a read after the flip races
-    # Home. Include shadows, overlapping cards, gutters and the empty area.
-    for name, rect, digest in (
-            ('inward', (298, 297, 79), 'fdbc9c10a1e9920013325df28de3df0c7dbe67507acc150a070ac75e14488976'),
-            ('overview', (240, 132, 56), '6f827f5276f03afd209a481904982894e4495d48972aaeff54ea51291e704b14'),
-            ('outward', (231, 275, 62), '21755168093e77e52dcf72602157c669417475a84b21955e969524d2cf527b1f')):
-        require(fixed_body(frames[name], *rect) == digest, 'wrong Home pinch frame '+name)
+    check_pinch_pixels(frames, overlay=overlay)
     for app, x, cut in (('contacts', 14, 36), ('clock', 171, 36), ('resumed_calc', 328, 0)):
         preview(frames['overview'], frames[app], x, cut)
     require(fixed_body(frames['switcher'], 358, 172, 86) == fixed_body(frames['detail'], 358, 172, 86),

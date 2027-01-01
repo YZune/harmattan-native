@@ -537,7 +537,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         return meta, {name: tree.resolve('lib/'+name) for name in hot_time.LIBS}
     references = ()
     if meta.get('motion_check'):
-        references = originals.resolve(compositor.SWIPE), originals.resolve(pixels.CLOSE_ICON), pixels.menu_masks(originals)
+        references = (originals.resolve(compositor.SWIPE), originals.resolve(pixels.CLOSE_ICON),
+                      pixels.menu_masks(originals), b'WM clock_target=' in bridge)
     return meta, references
 
 
@@ -1481,7 +1482,8 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             linux739.check_boost(text, replay=(meta['mode'] == 'ui-check'),
                                  standby_only=meta.get('power_check') and meta.get('pr13_setup') == 'configured')
         if 'pr13_overlay' in meta:
-            animation = startup_audio.check_overlay_animation(text, replay=meta['mode'] == 'ui-check')
+            animation = startup_audio.check_overlay_animation(
+                text, replay=meta['mode'] == 'ui-check', panel_lifecycle=upstart.offline_panel_lifecycle(meta))
         else:
             animation = startup_audio.check_animation(
                 text, dispatched=meta.get('mpi_stop_dispatch', False), supervised=meta.get('upstart') in upstart.SHELL_MODES,
@@ -1523,8 +1525,12 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         if phone_trace is None:
             result['ui_trace'] = replay_trace.check(session, text, version=meta['trace_version'], retain=events,
                                                     restart=restart)
+        if meta.get('motion_check'):
+            motion_replay.check_clock_target(text, events, required=motion.clock_target)
         if retail_ui.configured_replay(meta):
             upstart.check_replay_start(text, events)
+            if overlay_boot.compact(meta) and retail_ui.replay_case(meta) == 'settings':
+                retail_ui.check_scroll_intervals(text, events)
         if meta.get('upstart') in ('policy', 'ohm', 'fifo', 'cell', 'hal', 'networks') and meta.get('probe') == 'history':
             upstart.check_phone_handoff(text, events)
         if meta.get('upstart') in ('fifo', 'cell', 'hal', 'networks') and meta.get('probe') == 'media':

@@ -1052,6 +1052,12 @@ static void start_view(void) {
         return;
 #endif
     screen_service = launch("/tmp/lock-peer.log", (char *[]){"/bin/screen-service", 0});
+#ifdef SCREEN_REPLAY_DRAIN
+    /* The observer must be the sole owner of its end so the bridge can
+     * see EOF when the observer consumes the final half-close and exits. */
+    close(screen_pair[0]);
+    screen_pair[0] = -1;
+#endif
     close(mode_status[1]);
     mode_status[1] = -1;
     if (screen_service <= 0)
@@ -1666,6 +1672,9 @@ static void check_view(void) {
                               "/run/ui-wallpaper",
 #else
                               "/run/ui-settings",
+#if defined(PR13_OVERLAY) && !defined(PROBE_NAME)
+                              "/run/ui-wallpaper",
+#endif
 #endif
     };
     for (size_t i = 0; i < sizeof requests / sizeof requests[0]; ++i) {
@@ -1675,6 +1684,12 @@ static void check_view(void) {
             continue;
         if (!number(applet, &owner) || owner < 2 || app_role("", owner, &dcp, 1) != 0)
             say("UI_TEST failed=applet-owner\n");
+#if defined(PR13_OVERLAY) && !defined(PROBE_NAME)
+        else if (i == 5) {
+            boosted_module(owner, dcp, "Wallpaper", "libwallpaperapplet2.so");
+            jpeg_modules(owner, "WallpaperAmJpeg", "WallpaperQtJpeg");
+        }
+#endif
         else if (i == 4) {
             /* Another launch can overlap inspection. Use the captured
              * window's owner for all three mappings. */

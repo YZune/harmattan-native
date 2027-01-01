@@ -760,6 +760,9 @@ class Overlay(unittest.TestCase):
             self.assertTrue(path.startswith('etc/') or path in (board.CSD_SCRIPT, board.time_service.PROFILE))
             policy.file(path, data, {board.CSD_SCRIPT: 0o755, board.RCS: 0o740}.get(path, 0o644))
         self.assertEqual(sha(json.dumps(policy.manifest(), sort_keys=True).encode()), board.POLICY_SHA256)
+        previous = policy.manifest()
+        previous.pop(board.overlay_jobs.LAUNCHER_SIGNAL)
+        self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PREVIOUS_POLICY_SHA256)
         self.assertIn(b'name="call-ui" service="Com.Nokia.Telephony.CallUi" priority="1"',
                       files['etc/prestart/nokia.conf'])
         self.assertNotIn(b'name="camera-ui"', files['etc/prestart/nokia.conf'])
@@ -834,6 +837,9 @@ class Overlay(unittest.TestCase):
         for path, data in files.items():
             policy.file(path, data, board._policy_mode(path))
         self.assertEqual(sha(json.dumps(policy.manifest(), sort_keys=True).encode()), board.DAILY_POLICY_SHA256)
+        previous = policy.manifest()
+        previous.pop(board.overlay_jobs.LAUNCHER_SIGNAL)
+        self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PREVIOUS_DAILY_POLICY_SHA256)
         self.assertIn(b'/bin/ln -s /usr/share/zoneinfo/Asia/Shanghai /etc/localtime', files['etc/init/timeconfig.conf'])
         self.assertIn(b'Asia/Shanghai', files[board.time_service.PROFILE])
         self.assertEqual(board.overlay_counts(daily=True)['upstart_overrides'], len(overlay_jobs.DAILY_INPUTS))
@@ -966,6 +972,21 @@ class Overlay(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     board._check_board(t, 'test')
 
+    def test_overlay_lifecycle_is_bound_to_the_worker(self):
+        from upstart import verify_overlay_lifecycle
+
+        old = dict(pr13_overlay=dict(boot_files=1))
+        current = dict(pr13_overlay=dict(boot_files=1, lifecycle=1))
+        parts = (b'/run/launcher-owner', b'LAUNCHER_SIGNAL pid=', b'UP shutdown-events=%d matched=%d order=%s bus=%s\n')
+        for mask in range(8):
+            init = b'\0'.join(p for i, p in enumerate(parts) if mask & (1 << i))
+            for image, expected in ((old, 0), (current, 7)):
+                with self.subTest(image=image, mask=mask):
+                    if mask == expected:
+                        verify_overlay_lifecycle(init, image)
+                    else:
+                        self.assertRaises(ValueError, verify_overlay_lifecycle, init, image)
+
     def test_overlay_metadata_and_receipt(self):
         import packages
         raw, wire, digest = example()
@@ -986,7 +1007,7 @@ class Overlay(unittest.TestCase):
             count = len(whiteouts)
             value['pr13_overlay'] = dict(
                 overlay_module_sha256=packages.OVERLAY_SHA256,
-                upstart_overrides=len(board.overlay_jobs.INPUTS),
+                upstart_overrides=board.overlay_counts(lifecycle=False)['upstart_overrides'],
                 whiteouts=count,
                 whiteouts_sha256=sha(('\n'.join(whiteouts)+'\n').encode('ascii')),
                 dbus_translated=board.DBUS_TRANSLATED,
@@ -1004,6 +1025,17 @@ class Overlay(unittest.TestCase):
                                   hardware=value['hardware'] | dict(seconds=150, retail_ui=True),
                                   pr13_overlay=value['pr13_overlay'] | dict(boot_files=1))
             self.assertEqual(board.receipt(text, replay), 1000)
+            current = replay['pr13_overlay'] | board.overlay_counts(lifecycle=True) | dict(lifecycle=1)
+            self.assertEqual(board.receipt(text, replay | dict(pr13_overlay=current)), 1000)
+            for x in (True, False, None, 1.0, '', '1', 0, 2, [], {}):
+                with self.subTest(lifecycle=x), self.assertRaises(ValueError):
+                    board.check_mode(replay | dict(pr13_overlay=current | dict(lifecycle=x)))
+            # The current job count cannot be downgraded by dropping the
+            # marker, or grafted onto a historical full outer filesystem.
+            for invalid in ({k: v for k, v in current.items() if k != 'lifecycle'},
+                            {k: v for k, v in current.items() if k != 'boot_files'},
+                            replay['pr13_overlay'] | dict(lifecycle=1)):
+                self.assertRaises(ValueError, board.check_mode, value | dict(pr13_overlay=invalid))
             for change in (dict(pr13_overlay=value['pr13_overlay']),
                            *(dict(pr13_overlay=value['pr13_overlay'] | dict(boot_files=x))
                              for x in (True, 1.0, 0, '1')),

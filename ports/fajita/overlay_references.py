@@ -15,7 +15,7 @@ BLOCK = 4096
 MAX_FILE = 1 << 20
 
 
-def pins(*, motion, desktop):
+def pins(*, motion, desktop, lifecycle=True):
     names = [pixels.KEYBOARD, pixels.KEY_SHADOW, pixels.EDIT_SHADOW, pixels.ELAPSED,
              pixels.MENU+'volume-background.png', *pixels.PLAYER]
     if motion:
@@ -23,6 +23,11 @@ def pins(*, motion, desktop):
     result = {name: pixels.PINS[name] for name in names}
     if motion:
         result[compositor.SWIPE] = compositor.ORIGINALS[compositor.SWIPE]
+        if lifecycle:
+            import launcher
+            for app in ('clock', 'calculator'):
+                path = launcher.SPLASH+app+'-splash.jpg'
+                result[path] = launcher.ENTRIES[path]
     if desktop:
         for name, (_, _, digest, _) in pixels.GUIDE.items():
             result['usr/share/userguide/contents/images/'+name+'-video-thumbnail.png'] = digest

@@ -22,6 +22,7 @@ _PINS = (upstart.INPUTS | upstart.SYSTEM_INPUTS | upstart.DESKTOP_INPUTS | upsta
              'etc/init/xsession/contactsd.conf': '75bdfebed9a2542722f4939acf9d416c67509cf2fdb7f217729677f7d8e00025',
              'etc/init/xsession/wappushd.conf': 'c704aec94f780bd521530e9c86574461f77870617e5f7da94f5a070e54eee1b7',
          })
+LAUNCHER_SIGNAL = upstart.PREFIX+'xsession/signal-applauncherd.conf'
 INPUTS = {path: _PINS[path] for path in exclusions.UPSTART_ADAPTATIONS}
 DAILY_INPUTS = INPUTS | {path: _PINS[path] for path in exclusions.DAILY_ADAPTATIONS
                          if path.startswith(upstart.PREFIX)}
@@ -351,6 +352,15 @@ def project(files: dict[str, bytes], *, session: str, mode: str, sensors: str, p
                                  xorg: 'exec /init /usr/bin/Xorg'}))
     join = 'start on started xomap and stopped tracker-init'
     save('xsession', _edit(job('xsession'), {join: join+' RESULT=ok and '+desktop}))
+    # Keep the original event and status guard. A forked booster may
+    # still have its parent's argv[0] during the original pgrep.
+    name = 'xsession/signal-applauncherd'
+    save(name, _edit(job(name), {
+        'status=$(initctl status xsession/applauncherd | cut -d" " -f 2)':
+            'set -- $(/sbin/initctl status xsession/applauncherd)',
+        'if [ $status = "start/running," ]; then':
+            'if [ "$#" = 4 ] && [ "$1" = xsession/applauncherd ] && [ "$2" = start/running, ] && [ "$3" = process ]; then',
+        'kill -SIGUSR1 `pgrep applauncherd.bin`': 'exec /init --signal "$4"'}))
     for name, edits in _service_edits(pulse_command).items():
         save(name, _edit(job(name), edits))
     if daily:

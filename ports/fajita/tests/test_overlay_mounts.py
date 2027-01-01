@@ -267,7 +267,7 @@ int main(int argc, char **argv) {
     def test_only_registered_board_jobs_and_retail_signal_publishers(self):
         from core.pr13 import overlay_jobs
         tree = Tree()
-        for path in overlay_jobs.INPUTS:
+        for path in overlay_jobs.INPUTS.keys()-{overlay_jobs.LAUNCHER_SIGNAL}:
             tree.file('pr13-board/'+path, b'input\n')
         publishers = []
         for signal, job in upstart.original.STARTUP_SIGNALS.items():

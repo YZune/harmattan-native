@@ -1514,6 +1514,125 @@ int main(void) {
                                 Path(board.__file__).parent/crate, '-o', binary], check=True)
                 subprocess.run([binary], check=True, capture_output=True)
 
+    @unittest.skipIf(sys.platform == 'win32', 'requires Unix descriptor APIs')
+    def test_launcher_signal_and_exit_are_bound_to_the_first_handoff(self):
+        jobs = (Path(board.__file__).parent/'desktop_jobs.h').read_text()
+        start = jobs.index('#define LAUNCHER_OWNER')
+        identity = jobs[start:jobs.index('static void jobs_launcher_loss', start)]
+        signal = jobs[jobs.index('static int jobs_signal'):jobs.index('static int jobs_exec')]
+        # Simulate pidfd opens with distinct files. Exercise the real identity,
+        # signal reservation and exit bindings without signalling any process.
+        code = r"""
+#define _GNU_SOURCE
+#include <assert.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define PR13_OVERLAY 1
+#define UP_LAUNCHER 0
+#define LAUNCHER "/usr/bin/applauncherd.bin"
+#define MPI_PROGRAM "unused"
+#define SIGUSR1 10
+enum { SYS_pidfd_open = 1, SYS_pidfd_send_signal };
+struct mpi_exit { int code, signal; };
+static int jobs_handle[1], next, reads, sends, parent = 1, caught = 512, fail;
+static const char *program = LAUNCHER;
+static int up_owned_log(const char *path, unsigned uid, struct stat *st) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    assert(!uid && fd >= 0 && !fstat(fd, st));
+    return fd;
+}
+static int pidfd_exit(int fd, struct mpi_exit *result) {
+    assert(fd == jobs_handle[0] && result);
+    return ++reads;
+}
+static int up_signal(const char *job, const char *value, int *pid) {
+    assert(job && value);
+    *pid = 41;
+    return SIGUSR1;
+}
+static int kernel(int op, int fd, int sig, ...) {
+    if (op == SYS_pidfd_open) {
+        assert(fd == 41 && sig == 0);
+        return dup(next);
+    }
+    assert(op == SYS_pidfd_send_signal && fd >= 0 && sig == SIGUSR1);
+    ++sends;
+    return fail;
+}
+static FILE *status_file(void) {
+    FILE *f = tmpfile();
+    assert(f && fprintf(f, "PPid: %d\nSigCgt: %x\n", parent, caught) > 0);
+    rewind(f);
+    return f;
+}
+#define syscall kernel
+#define readlink(path, exe, n) snprintf(exe, n, "%s", program)
+#define fopen(path, mode) status_file()
+""" + (identity+signal).replace('/run/', '') + r"""
+#undef PR13_OVERLAY
+#define jobs_signal legacy_signal
+""" + signal.replace('/run/', '') + r"""
+#undef jobs_signal
+int main(void) {
+    launcher_peer = 41;
+    jobs_handle[0] = open("pinned", O_RDWR | O_CREAT | O_EXCL, 0600);
+    next = open("reused", O_RDWR | O_CREAT | O_EXCL, 0600);
+    assert(jobs_launcher_owner(jobs_handle[0], launcher_peer, 1));
+    assert(!jobs_launcher_owner(next, 41, 1));
+    assert(!jobs_launcher_owner(jobs_handle[0], 42, 0));
+    assert(jobs_signal("job", "41") == 125);
+    struct mpi_exit result;
+    assert(!jobs_launcher_exit(42, &result) && !reads);
+    assert(jobs_launcher_exit(41, &result) == 1 && reads == 1);
+    next = jobs_handle[0];
+    parent = 3;
+    assert(jobs_signal("job", "41") == 125);
+    parent = 1;
+    caught = 0;
+    assert(jobs_signal("job", "41") == 125);
+    caught = 512;
+    program = "other";
+    assert(jobs_signal("job", "41") == 125 && !sends);
+    program = LAUNCHER;
+    assert(jobs_signal("job", "41") == 0 && sends == 1);
+    assert(jobs_signal("job", "41") == 125 && sends == 1);
+    assert(!unlink("up-signal-10"));
+    fail = -1;
+    assert(jobs_signal("job", "41") == 125 && sends == 2);
+    assert(jobs_signal("job", "41") == 125 && sends == 2);
+    struct stat st;
+    assert(!stat("up-signal-10", &st) && !st.st_size);
+    /* Historical builds sent first and only then tried the receipt. */
+    fail = 0;
+    assert(legacy_signal("job", "41") == 125 && sends == 3);
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder)/'launcher'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', exe],
+                           input=code, text=True, check=True)
+            subprocess.run([exe], cwd=folder, check=True, timeout=5)
+
+    def test_overlay_launcher_accepts_only_the_signalled_original_owner(self):
+        from audit_pr13 import _OverlayReceipt
+
+        sent = 'LAUNCHER_SIGNAL pid=19 sent=1\n'
+        before, after = '\nUP end=session\n', 'UP init=final outer=2 inner=1 parent=1\n'
+        good = before+sent+after
+        board._overlay_launcher(_OverlayReceipt(good), 19, True)
+        board._overlay_launcher(_OverlayReceipt(''), 19, False)
+        for report, current in (('', True), (good, False), (good.replace(sent, sent*2), True),
+                                ('\n'+sent+before+after, True), (before+after+sent, True),
+                                (good.replace('sent=1', 'sent=0'), True), (good.replace('19', '191'), True),
+                                (good+'EXIT applauncherd=19 status=0 signal=0\n', True),
+                                (good+'REJOIN job=xsession/applauncherd pid=55 group=apps channels=0\n', True)):
+            with self.subTest(report=report), self.assertRaises(ValueError):
+                board._overlay_launcher(_OverlayReceipt(report), 19, current)
+
     def test_ohm_is_between_mce_and_sensors(self):
         options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True)
         tree = source(**options)

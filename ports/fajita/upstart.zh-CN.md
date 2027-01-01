@@ -75,6 +75,16 @@
 - 日常版接收器曾根据是否提示触摸决定缓冲区上限。最后一个完整片段停在第 186.4 秒，共 49,100 字节，135 个累计片段的摘要均一致。手机在第 342 秒返回，两槽状态不变。接收器现与手机和校验器统一使用交互版的 128 KiB 上限。使用 76,264 字节的离线真机报告复现旧版 48 KiB 上限拒收，修复后传输测试通过。当时未重复使用计费流量。上方的后续真机记录已覆盖日常版收尾和完整联网报告。
 - 离线合成器已加载 Nokia Swipe。无人触碰时最后记录到第 3 次交换，仍按原有至少 10 次验收。本轮没有取得完整的 `RAM_VERIFIED`，未确认肉眼可见、手指触摸或 L4 全量验收。Wi-Fi 交互版仅完成构建和原版文件系统校验。
 
+### 停止 OverlayFS RAM 会话
+
+离线 OverlayFS 回放成功后，`xbridge` 写完最后的显示统计，再半关闭套接字的发送方向。它继续接收迟到的屏幕通知，直到 `screen-service` 关闭另一端，避免最后一条调暗通知引起连接重置。整个收尾过程共用 500 毫秒时限。超时、无效报文或任一进程非零退出都会使回放失败。工作进程收集两个进程的退出状态，先后不限。
+
+`pr13_overlay.lifecycle=1` 的工作进程沿用原版 `shutdown.conf` 和 `reboot.conf` 的服务停止顺序。先等待 `stop xsession` 完成，再发出一次 `core_shutdown`，最后发出 `dsme_shutdown`。板级任务用 `stopping group-x` 取代 N9 的 SGX 依赖来停止 `xomap`，让会话中的客户端在退出时仍能使用 X。三条命令均须成功。另行核对最终进程归属、全部任务的停止状态及三个总线文件的移除。工作进程不会执行 N9 的电源任务。
+
+只有 Desktop 回放会把原版 INFO 日志记在私有 RAM 中。检查从提出停止请求到核心事件返回期间追加的最多 128 KiB，并用同一单调时钟核对范围。报告确认会话先回到等待态，随后才处理核心事件，`group-x` 进入停止流程，`xomap` 停止。报告还记录核心事件发生时 `xsession/dbus` 所在的阶段，此时总线可能仍在停止。即使此后全部任务回到等待态，任一命令失败仍判失败。
+
+旧采集仍须提供原有的 `xomap` 回复。新工作进程仅在启动失败且尚未建立会话时直接停止 X 做清理。此前三次 Desktop 失败保留的事件记录不足以确定具体出错的任务。
+
 ## 从原版事件出发
 
 在仓库根目录运行以下命令。`ROOTFS` 指向已锁定的 N9 零售版 ext4，`PRIVATE` 指向本机受保护的证据目录。输出目录必须全新。脚本校验整卷摘要和[第一阶段](pr13-audit.zh-CN.md)的逐项清单，不执行原版脚本。
@@ -117,6 +127,14 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 | `XSESSION_DEFAULT_STARTING` | `xsession/group-desktop` 异步请求 `mprogressindicator` 和 `fifo-to-initctl`，随后启动 `timed`、`mthemedaemon`、`policy-cfd`、`applauncherd PAR1=--boot-mode` 和 `mcompositor`。等一秒启动 `sysuid`、`qmkeyd` 和 `devicelockd PAR1=-prestart`，再等一秒启动 `mpi-animation`、`meego-im-uiserver` 和 `mthome PAR1=-prestart`。 | 保留原版主题套接字别名和启动器脚本预留的 50 字节参数空间。开机模式推迟 booster 缓存预热，键盘启动后核对 `/tmp/boostm`。 |
 | Home 预启动三秒后 | 发出 `DESKTOP_READY`，启动 `celluid PAR1=-prestart`，等一秒。在反馈回放和在线诊断中依次启动 `immvibed`、`ngfd` 和 `mfeedbackd`，最后两次各等一秒，发出 `GROUP_DESKTOP_DONE`。 | 这两种镜像都提供 6T 振动驱动和对应的设备节点。在线诊断只检查进程归属和马达的初末状态。 |
 | `GROUP_DESKTOP_DONE` | 原版加载脚本依次启动文件索引、OHM 会话代理、contactsd、commhistoryd、剪贴板、SmartSearch 和 Tonegend。未启用 `--pr13-setup` 时还会启动离线 FeedEngine。 | 仅未开启首启实验的模式用这个事件代替 `BASE_BOOT_DONE` 触发 `signal-applauncherd`。首启实验将 FeedEngine 延后到原版网络应用组，等待原版的三个事件到齐才释放启动器。 |
+
+### OverlayFS 启动器交接
+
+一次 120 秒离线采集中，原版启动器在会话检查时已就绪。收尾检查时，`applauncherd` 与 `applifed` 均已停止，Dialogs 回退到直接启动。该次采集未保留首次退出状态。另一次采集保留了原始进程。两次记录均不足以确定首次退出原因。
+
+生命周期版本 1 保留 `BASE_BOOT_DONE` 与原版信号作业。BusyBox 按进程名匹配时可能选中刚派生、仍沿用父进程名的 booster。现在作业从 `initctl status` 读取主进程号。适配层先核对可执行文件、父进程、信号处理函数，以及首次交接验证并保存的 PID 和 pidfs 身份，再发送一次 `SIGUSR1`。板级工作进程和原版作业看到同一内部 PID。工作进程通过保留的 pidfd 读取退出状态。
+
+只有原版 Upstart 可按原有重启上限请求接替。前一个 pidfd 确认进程退出后，工作进程才接受新交接。原版脚本清空 `PAR1`，接替者启动时省去 `--boot-mode`，仍保留包装脚本的 50 个空格。首次进程身份和信号回执保持不变，发生退出或接替仍判采集失败。
 
 ### 系统总线启动信号
 

@@ -441,6 +441,34 @@ class OverlayJobReceipt(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit.overlay_job_receipt(bad)
 
+    def test_current_offline_panel_joins_both_real_display_exits(self):
+        import upstart as u
+        text, meta = self.fixture.configured()
+        pid = self.owners[u.APP_LAUNCHER][1]
+        peer, bridge = 'EXIT screen-service=0\n', 'EXIT bridge=0\n'
+        text = text.replace('xomap stop/waiting\nUP end=stop', 'xsession stop/waiting\nUP end=stop')
+        text = text.replace('UP init=final ', f'LAUNCHER_SIGNAL pid={pid} sent=1\nUP init=final ')
+        text = text.replace('launcher=-', f'launcher={pid}').replace(
+            'MODE desktop=', 'PANEL controls=ready\nMPI exit status=0 signal=0\n'
+            'EXIT startup-renderer=0\nMODE desktop=')
+        self.assertFalse(u.offline_panel_lifecycle(meta))
+        meta['pr13_overlay']['lifecycle'] = 1
+        self.assertTrue(u.offline_panel_lifecycle(meta))
+        self.assertFalse(u.offline_panel_lifecycle(meta | dict(mode='ui-check')))
+        self.assertFalse(u.offline_panel_lifecycle(meta | dict(hardware=dict(wcn739='daily'))))
+        for first, second in ((bridge, peer), (peer, bridge)):
+            early = text.replace(bridge, first)
+            late = early+second
+            for valid in (late, early.replace(first, first+second)):
+                self.assertTrue(u.receipt(valid, meta)['boot']['init_done'])
+            for bad in (early, late+second, late+first, late.replace(first, ''),
+                        late.replace(second, second.replace('=0', '=5')), late.replace(first, first.replace('=0', '=5')),
+                        early.replace('UP init=final ', second+'UP init=final '),
+                        late.replace(first, '').replace('MODE desktop=', first+'MODE desktop='),
+                        late.replace(first, '').replace('MPI exit ', first+'MPI exit '),
+                        late.replace('EXIT startup-renderer=0', 'EXIT startup-renderer=1')):
+                self.assertRaises(ValueError, u.receipt, bad, meta)
+
     def test_configured_overlay_requires_retail_invokers_subscription_and_video_consumer(self):
         import upstart as u
 
@@ -466,6 +494,45 @@ class OverlayJobReceipt(unittest.TestCase):
             with self.subTest(job=job), self.assertRaises(ValueError):
                 u.receipt(self.change_job(text, 'final', job, 'stop/waiting'), meta)
 
+    def check_session_stop(self, old, case):
+        import upstart as u
+
+        options = dict(replay=case, standby=True)
+        check = audit.overlay_job_receipt
+        stop = old.replace('xomap stop/waiting\nUP end=stop', 'xsession stop/waiting\nUP end=stop')
+        self.assertRaises(ValueError, check, old, lifecycle=True, **options)
+        self.assertRaises(ValueError, check, stop, **options)
+        self.assertRaises(ValueError, check, stop, lifecycle=True, **options)
+        pid = self.owners[u.APP_LAUNCHER][1]
+        sent = f'LAUNCHER_SIGNAL pid={pid} sent=1\n'
+        stop = stop.replace('UP init=final ', sent+'UP init=final ')
+        owner = f'launcher={pid}'
+        self.assertRaises(ValueError, check, old.replace('launcher=-', owner), **options)
+        stop = stop.replace('launcher=-', owner)
+        summary = 'UP shutdown-events=1 matched=34 order=complete bus=post-stop\n'
+        current = stop.replace('UP control=power ', summary+'UP control=power ')
+        if case != 'desktop':
+            self.assertTrue(check(stop, lifecycle=True, **options))
+            self.assertRaises(ValueError, check, current, lifecycle=True, **options)
+            return
+        for bus in ('pending', 'stopping', 'post-stop', 'waiting'):
+            self.assertTrue(check(current.replace('bus=post-stop', 'bus='+bus), lifecycle=True, **options))
+        self.assertRaises(ValueError, check, current, **options)
+        self.assertRaises(ValueError, check, current.replace(sent, ''), **options)
+        no_signal = current.replace(sent, '')
+        for bad in (stop, current.replace(summary, summary*2), current.replace(sent, sent*2),
+                    current.replace(owner, 'launcher=-'), current.replace(owner, f'launcher={pid+1}'),
+                    no_signal.replace('UP end=session', sent+'UP end=session'),
+                    no_signal.replace('UP end=final', sent+'UP end=final'),
+                    current.replace(' order=complete bus=post-stop', ''),
+                    current.replace('events=1', 'events=0'), current.replace('matched=34', 'matched=0'),
+                    current.replace('order=complete', 'order=xomap'), current.replace('bus=post-stop', 'bus=unknown'),
+                    current.replace('xsession stop/waiting\nUP end=stop', 'xomap stop/waiting\nUP end=stop'),
+                    current.replace('stop rc=0', 'stop rc=1'), current.replace('shutdown rc=0', 'shutdown rc=1'),
+                    current.replace('power rc=0', 'power rc=1'), current.replace('UP end=stopped', 'UP end=final'),
+                    stop.replace('UP control=shutdown ', summary+'UP control=shutdown ')):
+            self.assertRaises(ValueError, check, bad, lifecycle=True, **options)
+
     def test_overlay_core_replays_wait_for_observed_init_done(self):
         import launcher
         import retail_ui
@@ -483,6 +550,7 @@ class OverlayJobReceipt(unittest.TestCase):
                 'EXIT bridge=', 'PANEL controls=ready\n'+gate+'EXIT screen-service=0\nEXIT bridge=')
             with self.subTest(case=case):
                 self.assertEqual(u.receipt(replay, image)['replay_after'], 'INIT_DONE')
+                self.check_session_stop(replay, case)
                 summary = 'UP shutdown-events=1 matched=12\n'
                 annotated = replay.replace('UP control=power ', summary+'UP control=power ')
                 if case == 'desktop':
@@ -498,6 +566,7 @@ class OverlayJobReceipt(unittest.TestCase):
                 late = replay.replace('EXIT bridge=0\n', '')+'EXIT bridge=0\n'
                 self.assertEqual(u.receipt(late, image)['replay_after'], 'INIT_DONE')
                 self.assertRaises(ValueError, u.receipt, late.replace('EXIT screen-service=0', ''), image)
+                self.assertRaises(ValueError, u.receipt, late.replace('EXIT screen-service=0', 'EXIT screen-service=5'), image)
                 self.assertRaises(ValueError, u.receipt, late.replace('EXIT bridge=0', 'EXIT bridge=1'), image)
                 invalid = late.removesuffix('EXIT bridge=0\n').replace('UP init=final ', 'EXIT bridge=0\nUP init=final ')
                 self.assertRaises(ValueError, u.receipt, invalid, image)

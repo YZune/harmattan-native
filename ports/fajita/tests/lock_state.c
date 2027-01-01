@@ -1,9 +1,16 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* Exercise the real service drain and Rust state without an X server. */
+#define _GNU_SOURCE
+#define PR13_OVERLAY 1
+#define PR13_OFFLINE_DESKTOP 1
+#define UI_CHECK 1
 #include <assert.h>
 #include <errno.h>
+#include <poll.h>
 #include <stdio.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 #include "../lock_state.h"
 #include "../forward_input.h"
@@ -12,13 +19,62 @@ static long ready;
 static struct lock_state guard = {.delay = 30, .first = 1};
 #include "../lock_session.h"
 
-static int channel(void) {
+static int channel_type(int type) {
     int fds[2];
-    assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, fds));
+    assert(!socketpair(AF_UNIX, type, 0, fds));
     assert(dup2(fds[0], 0) == 0);
     if (fds[0] != 0)
         close(fds[0]);
     return fds[1];
+}
+
+static int channel(void) { return channel_type(SOCK_STREAM); }
+
+static long now(void) {
+    struct timespec ts;
+    assert(!clock_gettime(CLOCK_MONOTONIC, &ts));
+    return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static void finish(void) {
+#ifdef __linux__
+    const int type = SOCK_SEQPACKET;
+    /* The original close with an unread dim packet resets the service. */
+    int stale = channel_type(type);
+    unsigned char dim = SCREEN_LOW;
+    assert(send(stale, &dim, 1, 0) == 1);
+    close(0);
+    assert(recv(stale, &dim, 1, MSG_DONTWAIT) < 0 && errno == ECONNRESET);
+    close(stale);
+#else
+    /* Darwin local sockets have no SOCK_SEQPACKET. Use one write per case. */
+    const int type = SOCK_STREAM;
+#endif
+    const unsigned char late[] = {SCREEN_LOW, SCREEN_BRIGHT};
+    for (int kind = 0; kind < 4; ++kind) {
+        int peer = channel_type(type);
+        if (kind == 0 || kind == 2)
+            assert(send(peer, late, kind == 0 ? 1 : 2, 0) == (kind == 0 ? 1 : 2));
+        pid_t child = fork();
+        assert(child >= 0);
+        if (!child) {
+            close(0);
+            unsigned char event;
+            assert(recv(peer, &event, 1, 0) == 0);
+            if (kind == 1 || kind == 3) {
+                event = kind == 1 ? SCREEN_LOW : SCREEN_DESKTOP;
+                assert(send(peer, &event, 1, 0) == 1);
+            }
+            close(peer);
+            _exit(0);
+        }
+        close(peer);
+        assert(lock_finish(now) == (kind <= 1));
+        int code;
+        assert(waitpid(child, &code, 0) == child && WIFEXITED(code) && !WEXITSTATUS(code));
+        close(0);
+    }
+    assert(!lock_finish(now));
 }
 
 static void service(void) {
@@ -103,6 +159,7 @@ static void contacts(void) {
 
 int main(void) {
     service();
+    finish();
     contacts();
     puts("PASS lock observer, service ordering, standby reports and input isolation");
 }

@@ -592,6 +592,14 @@ static int user_service(int argc, char **argv) {
             const char *param = getenv("PAR1");
             int prestart = param && !strcmp(param, "-prestart");
             int boot_mode = param && !strcmp(param, "--boot-mode");
+#ifdef PR13_OVERLAY
+            if (i == UP_LAUNCHER) {
+                extern int up_launcher_mode(const char *, const char *);
+                boot_mode = up_launcher_mode(param, getenv("UPSTART_JOB_RESPAWNED"));
+                if (!boot_mode)
+                    return 125;
+            }
+#endif
             base_environment();
             session_environment();
             if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1) ||
@@ -1275,6 +1283,10 @@ int main(void) {
                 run("First use", (char *[]){"/bin/bus-check", "first-use", NULL}, NULL);
 #endif
             }
+#endif
+#ifdef PR13_OVERLAY
+            if (up_pid > 1)
+                jobs_launcher_report();
 #endif
             if (up_pid > 1 && !up_shutdown(recovery))
                 say("UP shutdown=failed\n");

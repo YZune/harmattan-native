@@ -83,6 +83,22 @@ class StartupAudio(unittest.TestCase):
             with self.subTest(old=old, new=new), self.assertRaises(ValueError):
                 startup.check_overlay_animation(text.replace(old, new))
 
+    def test_offline_panel_display_drain_is_bounded_by_the_real_player_and_final_checks(self):
+        text = overlay_report().replace('CELL_WAIT ', 'CELL_WAIT first_boot=1 ').replace(
+            'deadline=30000 check=30001', 'deadline=34000 check=34001')
+        peer, bridge = 'EXIT screen-service=0\n', 'EXIT bridge=0\n'
+        for first, last in ((peer, bridge), (bridge, peer)):
+            early = text.replace(bridge, first+'[OK] Offline final rc=0\n')+'VIEWER_EXIT=finished\n'
+            late = early+last
+            for valid in (early.replace(first, first+last), late):
+                self.assertEqual(startup.check_overlay_animation(valid, panel_lifecycle=True)['textures'], 6)
+            for bad in (early, late+last, late+first, late.replace(first, ''), late.replace(last, last.replace('=0', '=5')),
+                        early.replace('UP control=final ', last+'UP control=final '),
+                        late.replace(first, '').replace('MODE desktop=', first+'MODE desktop='),
+                        late.replace(first, '').replace('EXIT startup-renderer=', first+'EXIT startup-renderer=')):
+                self.assertRaises(ValueError, startup.check_overlay_animation, bad, panel_lifecycle=True)
+        self.assertRaises(ValueError, startup.check_overlay_animation, text.replace(bridge, peer)+bridge)
+
     def test_replay_controls_and_usb_drain_are_independent_of_the_player(self):
         text = overlay_report().replace('CELL_WAIT ', 'CELL_WAIT first_boot=1 ').replace(
             'deadline=30000 check=30001', 'deadline=34000 check=34001')

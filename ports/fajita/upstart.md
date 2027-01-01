@@ -75,6 +75,16 @@ Earlier candidates exposed a slow XZ decode, Home timing out while waiting for t
 - The daily receiver used the touch prompt to choose its buffer size. The last intact prefix held 49,100 bytes at 186.4 s. All 135 prefix digests match. The phone returned in 342 s with both slots unchanged. The receiver now uses the same 128 KiB interactive limit as the device and verifier. A 76,264-byte offline capture reproduced the old 48 KiB rejection and passed the corrected transport check. We did not repeat the metered run at that point. The later candidate above supplied shutdown and the complete network report.
 - The offline compositor loaded Nokia Swipe. The last recorded swap count was three during the untouched session. The original minimum of ten still applies. These results do not establish a full `RAM_VERIFIED` pass, physical visibility, touch or L4 acceptance. The interactive Wi-Fi image was built and verified against the original filesystem only.
 
+### Stopping an OverlayFS RAM session
+
+After a successful offline OverlayFS replay, `xbridge` writes its final display statistics and shuts down the sending half of its socket. It drains late screen notifications until `screen-service` closes its end. This lets a final dim notification arrive without resetting the connection. The entire drain has one 500 ms deadline. A timeout, invalid packet or nonzero exit from either process fails the replay. The worker collects both statuses in either order.
+
+For `pr13_overlay.lifecycle=1`, the worker follows the service order in the retail `shutdown.conf` and `reboot.conf`. It waits for `stop xsession`, emits `core_shutdown` once, then emits `dsme_shutdown`. The board's `stopping group-x` event releases `xomap` in place of the N9 SGX dependency. This keeps X available to session clients during teardown. All three commands must succeed. The final owners, stopped jobs and removal of all three bus files are checked separately. The worker never runs the N9 power jobs.
+
+Only the Desktop replay records the retail INFO log in private RAM. It checks up to 128 KiB appended from the stop request through the core event, using the same monotonic clock. The report confirms that the session reached waiting before the core event, then `group-x` requested a stop and `xomap` stopped. It also records the phase of `xsession/dbus` at the core event. The bus can still be stopping at that point. A failed command remains a failure even when every job later reaches waiting.
+
+Earlier captures require their original `xomap` reply. A new worker only stops X directly to clean up an unsuccessful boot without an established session. The three earlier Desktop failures did not retain enough event history to identify the failing job.
+
 ## Trace the original events
 
 Run from the repository root. Set `ROOTFS` to the locked N9 retail ext4 and `PRIVATE` to a private evidence directory. The output directory must be new. The tool checks the volume digest and [phase 1 inventory](pr13-audit.md) without executing retail scripts.
@@ -117,6 +127,14 @@ The [builder](upstart.py) checks the original jobs, launcher wrapper, init, init
 | `XSESSION_DEFAULT_STARTING` | `xsession/group-desktop` requests `mprogressindicator` and `fifo-to-initctl` without waiting, then starts `timed`, `mthemedaemon`, `policy-cfd`, `applauncherd PAR1=--boot-mode` and `mcompositor`. One second later it starts `sysuid`, `qmkeyd` and `devicelockd PAR1=-prestart`. After another second it starts `mpi-animation`, `meego-im-uiserver` and `mthome PAR1=-prestart`. | Keep the retail theme socket alias and the launcher wrapper’s 50 bytes of argument padding. Boot mode defers booster caching. Check `/tmp/boostm` after the keyboard starts. |
 | Three seconds after Home prestart | Emit `DESKTOP_READY`, start `celluid PAR1=-prestart`, wait one second, start `immvibed`, `ngfd` and `mfeedbackd` in the feedback replay and online diagnostic, wait twice for one second and emit `GROUP_DESKTOP_DONE`. | Both images provide the 6T vibration driver and device node. The online diagnostic checks ownership and the initial and final actuator states only. |
 | `GROUP_DESKTOP_DONE` | The original load script starts the file miner, OHM session agent, contactsd, commhistoryd, clipboard, SmartSearch and Tonegend in order. Without `--pr13-setup`, this also starts the offline FeedEngine. | Only profiles without setup use this event in place of `BASE_BOOT_DONE` to release `signal-applauncherd`. The setup profile defers FeedEngine to the original network application group. The original three-event join releases the launcher in setup images. |
+
+### Launcher handoff on OverlayFS
+
+In a 120-second offline capture, the original launcher was ready at the session check. At the final check both `applauncherd` and `applifed` were stopped and Dialogs had fallen back to a direct launch. The capture did not retain the first exit status. A separate run kept the original owner. Neither run establishes why the first launcher exited.
+
+Lifecycle version 1 keeps `BASE_BOOT_DONE` and the original signal job. BusyBox can match a newly forked booster by its inherited program name. The job now takes the main PID from `initctl status`. Before delivering `SIGUSR1` once, the adapter checks the executable, parent, handler and the PID and pidfs identity saved at the first authenticated handoff. The worker and the job see the same inner PID. The worker reads exit status from the retained pidfd.
+
+Only retail Upstart can request a replacement under its original restart limit. The worker accepts that handoff after the previous pidfd reports exit. The original script clears `PAR1`, so a replacement starts without `--boot-mode` and keeps the wrapper’s 50 spaces. The first owner and signal receipt stay fixed. An exit or a replacement still fails capture acceptance.
 
 ### Startup signals on the system bus
 

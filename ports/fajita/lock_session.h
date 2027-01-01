@@ -1,3 +1,23 @@
+#ifdef SCREEN_REPLAY_DRAIN
+/* Read one complete SOCK_SEQPACKET record or a confirmed peer EOF.
+ * An unread notification at close would reset the service's receive side. */
+static int lock_last_packet(int timeout) {
+    struct pollfd peer = {.fd = 0, .events = POLLIN};
+    if (poll(&peer, 1, timeout) != 1 || (peer.revents & (POLLERR | POLLNVAL)))
+        return -1;
+    unsigned char packet[2];
+    ssize_t n = recv(0, packet, sizeof packet, MSG_DONTWAIT);
+    if (!n && (peer.revents & POLLHUP))
+        return 0;
+    return n == 1 && packet[0] ? packet[0] : -1;
+}
+
+static bool lock_finish(long (*now)(void)) {
+    extern bool lock_drain(long (*)(void), int (*)(int), int (*)(int));
+    return !shutdown(0, SHUT_WR) && lock_drain(now, lock_last_packet, screen_delay);
+}
+#endif
+
 /* The boot observer sends one desktop-ready notification. For later
  * changes require both MCE's indication and the original sysuid surface. */
 static int lock_tick(long now, int *wake) {

@@ -59,6 +59,18 @@ class RetailUI(unittest.TestCase):
             chunks += [f'UI_TEST image=10 label={last} front=dcp', f'{prefix} end={start+22} swap={start+22}']
         text = '\n'.join(chunks)
         self.assertEqual(ui.check_sheets(text, tags)['done']['distinct'], 22)
+        retail = text
+        for action, (tag, total) in ui.SHEET_PRESS.items():
+            new_tag, new_total = ui.RETAIL_SHEET_PRESS[action]
+            retail = retail.replace(f'tag={tag} sum={total}', f'tag={new_tag} sum={new_total}')
+        self.assertEqual(ui.check_sheets(retail, tags, overlay=True)['cancel']['distinct'], 22)
+        for incorrect, overlay in ((retail, False), (text, True)):
+            with self.assertRaisesRegex(ValueError, 'wrong sheet press'):
+                ui.check_sheets(incorrect, tags, overlay=overlay)
+        for tag, total in ui.RETAIL_SHEET_PRESS.values():
+            for value in (tag, total):
+                with self.assertRaisesRegex(ValueError, 'wrong sheet press'):
+                    ui.check_sheets(retail.replace(str(value), str(value+1)), tags, overlay=True)
         for key, change in [('sum=400651', 'sum=0'), ('sum=400651', 'sum=1018980'),
                             ('sum=400651 ok=1', 'sum=0 ok=1'), ('ok=1', 'ok=0'), ('tag=12 ', 'tag=10 '),
                             ('page=202', 'page=201'), ('end=122', 'end=121'), ('swap=102', 'swap=103'),
@@ -116,6 +128,48 @@ class RetailUI(unittest.TestCase):
                     dispatch+stop.replace('peer=42', 'peer=3'), dispatch+stop.replace('code=0', 'code=1'),
                     dispatch+crash+dispatch.replace('pid=51', 'pid=52')):
             self.assertRaises(ValueError, launcher.check_standby_exits, bad, '42', clients, core=True)
+
+    def test_core_reports_standby_exit_before_replacement_changes_order(self):
+        from test_audit_pr13 import OverlayFixture
+        session, overlay = OverlayFixture().configured()
+        for pid in (112, 114, 309):
+            session = session.replace(f'pid={pid} QtGui=0', f'pid={pid} QtGui=1')
+        session += 'THEME pid=112 ready=1\nLAUNCHER pid=114 ready=1\n'
+
+        def dispatch(app, pid, invoker=None):
+            return f'BOOST invoker={invoker or pid+200} pid={pid}\nBOOST app={app} pid={pid}\n'
+
+        session += dispatch(35, 301, 304)+dispatch(36, 308, 307)+dispatch(37, 309, 310)
+        initial = dispatch(10, 50)+dispatch(11, 51)
+        session += initial
+        retired = 'LAUNCH signal=44 peer=114 code=15\n'
+        crash = 'LAUNCH signal=52 peer=114 code=11\n'
+        contacts = dispatch(6, 53)+'BOOST owner=1 pid=53\nBOOST tracker=1 pid=53\nBOOST tracker=2 pid=53\n'
+        queue = session+dispatch(19, 52)+retired+contacts+dispatch(4, 54)
+        tails = dict(settings=(5,), desktop=(7, 9), apps=(1, 3, 2, 12, 8), motion=(1, 3), interaction=(1, 3, 2))
+        self.assertEqual(tails.keys(), ui.CORE_REPLAYS)
+        for case, tail in tails.items():
+            meta = dict(overlay, mode='ui-check', **ui.REPLAY_739[case])
+            end = dispatch(13, 55)+''.join(dispatch(app, pid) for pid, app in enumerate(tail, 60))
+            # Fenix dies after unused boosters retire. Its replacement arrives
+            # after Organiser but before the last standby app, Grob.
+            repeat = queue+dispatch(19, 56)+end
+            failed = repeat.replace(retired, retired+crash)
+            swapped = queue.replace(initial, dispatch(11, 51)+dispatch(10, 50))
+            with self.subTest(case=case):
+                self.assertEqual(launcher.check_runtime(queue+end, meta)['requests'], 9+len(tail))
+                for bad, error in (
+                        (failed, 'unexpected standby exit usr/bin/fenix signal=11'),
+                        (failed+'LAUNCH signal=54 peer=114 code=7\n', 'usr/bin/fenix signal=11'),
+                        (failed.replace(crash, 'LAUNCH reap=52 peer=114 code=3\n'), 'usr/bin/fenix reap=3'),
+                        (repeat, 'wrong configured startup dispatch'),
+                        (swapped+end, 'wrong configured startup dispatch'),
+                        (failed.replace('app=19 pid=52', 'app=38 pid=52'), 'unverified booster peer'),
+                        (failed.replace(crash, crash.replace('peer=114', 'peer=115')), 'wrong launcher'),
+                        (failed.replace(crash, crash.replace('signal=52', 'signal=53')), 'exited before dispatch'),
+                        (failed.replace(crash, crash.replace('signal=52', 'signal=98')), 'booster signal=11')):
+                    with self.subTest(reason=error), self.assertRaisesRegex(ValueError, error):
+                        launcher.check_runtime(bad, meta)
 
     def test_stock_booster(self):
         startup = 'THEME pid=39 ready=1\nLAUNCHER pid=42 ready=1\n'
@@ -714,6 +768,67 @@ class RetailUI(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ui.check_locks(invalid)
 
+    def test_settings_full_bands_cannot_mix_selected_and_retail_fonts(self):
+        # Keep the existing About scrollbar columns black, as in the reference.
+        rgb = (bytes([255])*(471*3)+bytes(12)+bytes([255])*15)*854
+        heading = ui.sha(bytes([255])*(468*60*3))
+        for label, digest in ui.RETAIL_BANDS.items():
+            first, end, old = ui.BANDS[label]
+            self.assertNotEqual(old, digest)
+            with self.subTest(label=label), patch.dict(ui.TITLES, {label: heading}), \
+                    patch.dict(ui.RETAIL_BANDS, {label: ui.sha(rgb[first*1440:end*1440])}):
+                ui.check_render(label, rgb, overlay=True)
+                with self.assertRaises(ValueError):
+                    ui.check_render(label, rgb)
+                for pixel in (first*1440, first*1440+336*3, end*1440-1):
+                    broken = bytearray(rgb)
+                    broken[pixel] ^= 1
+                    with self.assertRaises(ValueError):
+                        ui.check_render(label, broken, overlay=True)
+        self.assertNotEqual(ui.RETAIL_TIMEOUT_DIALOG, ui.TIMEOUT_DIALOG)
+        full = ui.sha(rgb[249*1440:622*1440])
+        with patch.dict(ui.BANDS, {'timeout': (249, 306, ui.sha(rgb[249*1440:306*1440]))}), \
+                patch.object(ui, 'RETAIL_TIMEOUT_DIALOG', full):
+            ui.check_render('timeout', rgb, overlay=True)
+            with self.assertRaisesRegex(ValueError, 'timeout dialog'):
+                ui.check_render('timeout', rgb)
+            damaged = bytearray(rgb)
+            damaged[622*1440-1] ^= 1
+            with self.assertRaisesRegex(ValueError, 'timeout dialog'):
+                ui.check_render('timeout', damaged, overlay=True)
+
+    def test_settings_uses_four_bounded_stationary_list_drags(self):
+        events = ['battery', (61500, 750), (62300, 204), 'language', 'events',
+                  (100400, 124), (101400, 670), 'tones', (107900, 750), (108600, 684),
+                  'about', (111200, 124), (112000, 750), 'wallpaper']
+        lines = [f'UI_TEST image={ui.SHOTS.index(e)} label={e} front=dcp' if isinstance(e, str) else
+                 f'WM settings_target={e[0]} y={e[1]} stable_ms=250 wait_ms=900' for e in events]
+        text = '\n'.join(lines)
+        ui.check_settings_scrolls(text)
+        # The first drag was 437 ms late. Scheduling its tap from the
+        # unadjusted clock would spend that time twice.
+        trace = []
+        labels = ('battery', 'events', 'tones', 'about')
+        for i, (start, gap) in enumerate(((61937, 800), (100800, 1000), (108400, 700), (111600, 800))):
+            trace += [dict(kind='image', index=ui.SHOTS.index(labels[i])),
+                      dict(kind='step', step=2*i+1, action=3, us=start*1000),
+                      dict(kind='step', step=2*i+2, action=1, us=(start+gap+250)*1000)]
+        ui.check_scroll_intervals(text, trace)
+        for i in range(2, len(trace), 3):
+            early = trace[i] | dict(us=trace[i]['us']-437000)
+            for pair in ([], [trace[i-1]], [trace[i-1], early], [trace[i], trace[i-1]],
+                         [trace[i-1], trace[i] | dict(step=99)]):
+                with self.subTest(tap=i, pair=pair), self.assertRaisesRegex(ValueError, 'drag'):
+                    ui.check_scroll_intervals(text, trace[:i-1]+pair+trace[i+1:])
+        with self.assertRaisesRegex(ValueError, 'drag'):
+            ui.check_scroll_intervals(text, trace[3:6]+trace[:3]+trace[6:])
+        for before, after in (('stable_ms=250', 'stable_ms=249'), ('wait_ms=900', 'wait_ms=901'),
+                              ('wait_ms=900', 'wait_ms=249'), ('y=750', 'y=501'), ('y=124', 'y=750'),
+                              ('y=204', 'y=205'), ('62300', '61500'), (lines[5], ''),
+                              (lines[2], lines[2]+'\n'+lines[2]), ('label=about', 'label=other')):
+            with self.subTest(before=before, after=after), self.assertRaises(ValueError):
+                ui.check_settings_scrolls(text.replace(before, after, 1))
+
     def test_standby_requires_an_idle_lock_and_a_double_tap_before_unlock(self):
         sample = 'WM idle_ms=20431 sample_ms=27197\n'
         data = ('UI_TEST image=9 label=short_timeout front=dcp\nLOCK mode=locked delay=15\n'
@@ -838,6 +953,27 @@ class RetailUI(unittest.TestCase):
         home = ('WM applet=settings window=aaa pid=27\n'
                 'UI_TEST image=4 label=settings front=duicontrolpanel.launch window=aaa lock=0 phase=0 hash=f\n')
         report = lock + volume + policy + peer + home + control + light + adapter + battery + page + clock + about
+        plugins = '/usr/lib/qt4/plugins/imageformats/'
+        editor = (client('Wallpaper', 38, ui.DCP, 'libwallpaperapplet2.so') +
+                  client('WallpaperAmJpeg', 38, launcher.DAEMON, plugins+'libamjpegplugin.so') +
+                  client('WallpaperQtJpeg', 38, launcher.DAEMON, plugins+'libqjpeg.so').replace('so=1', 'so=0') +
+                  'WM applet=preview window=aab pid=38\n'
+                  'UI_TEST image=28 label=preview front=duicontrolpanel.launch window=aab lock=0 phase=0 hash=f\n')
+        self.assertEqual(ui.check_editor_modules(report+editor), ['Wallpaper'])
+        with self.assertRaises(ValueError):
+            ui.check_editor_modules(report)
+        for line in editor.splitlines(keepends=True):
+            for altered in ('', line*2):
+                with self.subTest(line=line, replaced=bool(altered)), self.assertRaises(ValueError):
+                    ui.check_editor_modules(report+editor.replace(line, altered))
+        for before, after in [('libqjpeg.so=0', 'libqjpeg.so=1'), ('libamjpegplugin.so=1', 'libamjpegplugin.so=0'),
+                              ('libwallpaperapplet2.so=1', 'libwallpaperapplet2.so=0'),
+                              ('OWNER WallpaperAmJpeg pid=38', 'OWNER WallpaperAmJpeg pid=27'),
+                              ('window=aab pid=38', 'window=aaa pid=38'),
+                              ('window=aab pid=38', 'window=aab pid=27'), ('uid=1000', 'uid=0'),
+                              ('/usr/lib/qt4/plugins/imageformats/', '/tmp/')]:
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                ui.check_editor_modules(report+editor.replace(before, after, 1))
         self.assertEqual(len(ui.check_clients(report)), 19)
         self.assertEqual(len(ui.check_clients(report.replace(home, ''), configured=False)), 19)
         # The X server can reuse the same ID for a later DCP process.

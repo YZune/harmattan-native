@@ -21,7 +21,7 @@ def configured_overlay(wire, *, daily=False):
     from tools.host import retail_layer
     layer = dict(retail_sha256=pr13_layer.PIN, bytes=len(wire), sha256=sha(wire), plan_sha256='a'*64,
                  raw_bytes=retail_layer.SIZE, page_bytes=retail_layer.PAGE, nonempty_page_bytes=retail_layer.PAGE)
-    policy = pr13_layer.overlay_counts(daily=daily) | dict(
+    policy = pr13_layer.overlay_counts(daily=daily, lifecycle=False) | dict(
         boot_files=1, offline=not daily, excluded_games=[], overlay_module_sha256=packages.OVERLAY_SHA256)
     return dict(kernel_release=pr13_layer.linux739.RELEASE, retail_sha256=pr13_layer.PIN,
                 upstart='networks', pr13_setup='configured', feedback=True, pr13_layer=layer, pr13_overlay=policy)

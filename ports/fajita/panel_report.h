@@ -157,6 +157,10 @@ static void monitor_panel(long start) {
                 process_report(system_ui, "LockDecoder", "libsysuid-screenlock-nokia.so");
                 jpeg_modules(system_ui, "LockAmJpeg", "LockQtJpeg");
             }
+#ifdef MOTION_CHECK
+            if (!strncmp(buf, "UI_TEST image=", 14) && strstr(buf, " label=clock front=clock "))
+                jpeg_modules(compositor_pid, "MotionAmJpeg", "MotionQtJpeg");
+#endif
 #ifdef DESKTOP_CHECK
             if (gl_log_matches(buf, "WM jpeg_window=gallery pid=#")) {
                 int gallery = boosted("/usr/bin/gallery", "GalleryDecoder", "libgallerycore.so");

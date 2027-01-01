@@ -785,6 +785,18 @@ def check_applet(text, label, roles):
     return list(roles)
 
 
+def check_editor_modules(text):
+    """Use the live sheet owner. Settings can launch another DCP process."""
+    clients = check_applet(text, 'preview', {'Wallpaper': (DCP, 'libwallpaperapplet2.so')})
+    pid = re.search(r'^OWNER Wallpaper pid=(\d+) ', text, re.M)[1]
+    for role, plugin in (('WallpaperAmJpeg', 'libamjpegplugin.so=1'), ('WallpaperQtJpeg', 'libqjpeg.so=0')):
+        require(re.findall(rf'^OWNER {role} (.*)$', text, re.M) == [f'pid={pid} uid=1000 gid=1000'] and
+                re.findall(rf'^PROCESS {role} (.*)$', text, re.M) ==
+                [f'/{launcher.DAEMON} pid={pid} QtGui=1 /usr/lib/qt4/plugins/imageformats/{plugin} emulation=0'],
+                'wrong wallpaper editor module '+role)
+    return clients
+
+
 def check_clients(text, *, configured=True):
     home = {
         'DCP': (DCP, 'libduicontrolpanel.so'),
@@ -980,6 +992,22 @@ RETAIL_LOCK = 'f065f8bff0638580b9b9842db6c4d0cc76c9c1abacbc5e62d5bbd2a0b2914d32'
 # The PR1.3 GConf default selects the second row (30 s). The title
 # alone can already match while the options are still moving.
 TIMEOUT_DIALOG = '28b44d614f11f1ac2153fec5b9dcb125a6df252dfadf7e3fb5dd4e015f7277b7'
+# Same full bands and dialog. The complete lower filesystem keeps Nokia
+# Pure's hintslight rule, including the time values in the Display applet.
+RETAIL_TIMEOUT_DIALOG = '5f568d75725948ae8cc41e1ff697cd7851f779e10191b1f6e0f360bed404c6eb'
+RETAIL_BANDS = {
+    'display': 'a6100a6dc18797640922b3de9f62ff206a8145ff8f8930fec749034a058ae369',
+    'short_timeout': '9e318495e0b1a9234782f772469fb6dc1e871a1189ae33b6c3139d5992b03a79',
+    'clock': '4e1b3481fe7e475fdcc90bf6a60f2d7e67eabe184ca1ec3c0b428d87fff76336',
+    'twelve': 'eefea6b1609e5cf14c3e5c204c346e08480737a8c68a8dc19e09bc9a6a73d53c',
+    'events': '72d75af11b05ce4ab653d01757d140b5ea90c2de4ef83e2d197ba38dbd0654e8',
+    # About includes the offline factory fallback from the retail generator.
+    'about': 'c26ed203f788bfae240f97e584a7f2631278ece2395c5159b78a13b7a2c71383',
+    # The same retail Antti_Uotila.jpg through the original AM JPEG plugin.
+    'preview': 'a6ddc77869286b12fac169bd51e376dd920f8b31cd25454cbb25307394d272b8',
+    'chosen': '50fd9324ee1d50b90461b6de48b930ce0d014a20ce2adc66a2796af3348de008',
+    'over_dcp': '2efbd3cc021728df4caa14651fbf5247e25a882032a5c00fa5d4790550f2151b',
+}
 
 
 def check_render(label, rgb, *, overlay=False):
@@ -1003,6 +1031,8 @@ def check_render(label, rgb, *, overlay=False):
         first, end, digest = BANDS[label]
         if overlay and label == 'lock':
             digest = RETAIL_LOCK
+        elif overlay:
+            digest = RETAIL_BANDS.get(label, digest)
         band = rgb[first*1440:end*1440]
         if label == 'about':
             # The same transient scroll indicator as in the heading can
@@ -1011,7 +1041,8 @@ def check_render(label, rgb, *, overlay=False):
                             for y in range(0, len(band), 1440))
         require(sha(band) == digest, 'wrong PR1.3 content '+label)
         if label == 'timeout':
-            require(sha(rgb[249*1440:622*1440]) == TIMEOUT_DIALOG, 'incomplete timeout dialog')
+            expected = RETAIL_TIMEOUT_DIALOG if overlay else TIMEOUT_DIALOG
+            require(sha(rgb[249*1440:622*1440]) == expected, 'incomplete timeout dialog')
     if label in ('home', 'settings', 'root', 'last_home'):
         require(bright_pixels(rgb, 373, 0, 107, 36) >= 40, 'missing status time '+label)
     if label in ('lock', 'cancel', 'over_dcp', 'woken', 'last_lock'):
@@ -1169,6 +1200,54 @@ def verified_frames(session, images, *, originals=None, clocks=None, doubled=(),
         yield label, window, lock, rgb
 
 
+def check_settings_scrolls(text):
+    """Each Settings list drag and its tap must start on a stationary active page."""
+    events = iter(re.findall(r'^WM settings_target=(.*)$|'
+                             r'^UI_TEST image=\d+ label=(battery|language|events|tones|about|wallpaper) ',
+                             text, re.M))
+    for expected in ('battery', (61500, 750), (62300, 204), 'language', 'events', (100400, 124),
+                     (101400, 670), 'tones', (107900, 750), (108600, 684), 'about', (111200, 124),
+                     (112000, 750), 'wallpaper'):
+        record, label = next(events, ('', ''))
+        if isinstance(expected, str):
+            require(label == expected, 'misplaced Settings scroll')
+            continue
+        match = re.fullmatch(r'(\d+) y=(\d+) stable_ms=(\d+) wait_ms=(\d+)', record)
+        require(match, 'missing Settings scroll target')
+        when, y, stable, wait = map(int, match.groups())
+        require((when, y) == expected and 250 <= stable <= wait <= 900,
+                'misplaced, late or moving Settings scroll target')
+    require(next(events, None) is None, 'unexpected Settings scroll target')
+
+
+def check_scroll_intervals(text, trace):
+    """Match the four drag-to-tap intervals against actual input steps."""
+    # check_settings_scrolls has already pinned all eight times and rows.
+    targets = [int(t) for t in re.findall(r'^WM settings_target=(\d+) ', text, re.M)]
+    first = SHOTS.index('battery')
+    last = SHOTS.index('wallpaper')
+    current = -1
+    steps = []
+    for event in trace:
+        if event['kind'] == 'image':
+            current = event['index']
+        elif event['kind'] == 'step' and first <= current < last:
+            steps.append((current, event))
+    # STROKE and TOUCH in Settings, without the Desktop volume action.
+    drags = [i for i, (_, step) in enumerate(steps) if step['action'] == 3]
+    require(len(drags) == 4 and len(targets) == 8, 'incomplete Settings drag trace')
+    previous = 0
+    for i, label, start, end in zip(drags, ('battery', 'events', 'tones', 'about'), targets[::2], targets[1::2]):
+        require(i+1 < len(steps), 'missing Settings tap after drag')
+        page, drag = steps[i]
+        after, tap = steps[i+1]
+        require(page == after == SHOTS.index(label) and tap['action'] == 1 and
+                tap['step'] == drag['step']+1 and drag['us'] > previous and
+                tap['us'] - drag['us'] >= (end-start)*1000,
+                'short or interrupted Settings drag interval')
+        previous = tap['us']
+
+
 def check_sound_steps(text):
     # Correlate the Settings image with the board service, independently
     # of what the original applet paints in its own cached state.
@@ -1203,13 +1282,15 @@ def check_idle(text):
 # 37 x 36 RGB grids matched before and after the X11 lifetime change.
 # Keeping a stale texture also avoids black pages but loses this feedback.
 SHEET_PRESS = {'cancel': (4006519871, 403572), 'done': (3688950174, 400649)}
+RETAIL_SHEET_PRESS = {'cancel': (2579834241, 403590), 'done': (2012731303, 400671)}
 
 
-def sheet_motion(action, swaps, pages):
+def sheet_motion(action, swaps, pages, *, overlay=False):
     """Follow the original 350 ms position animation through the display queue."""
     from motion_replay import steady_entry
 
-    require(swaps and swaps[0][2:] == SHEET_PRESS[action], 'wrong sheet press '+action)
+    press = RETAIL_SHEET_PRESS if overlay else SHEET_PRESS
+    require(swaps and swaps[0][2:] == press[action], 'wrong sheet press '+action)
     # Allow the same 35 ms timing tolerance as entry. The group can also
     # start with two stationary 60 Hz ticks before the first translation.
     gaps = [b[1]-a[1] for a, b in zip(swaps, swaps[1:])]
@@ -1234,7 +1315,7 @@ def sheet_motion(action, swaps, pages):
                 duration_us=swaps[-1][1]-swaps[0][1])
 
 
-def check_sheets(text, tags):
+def check_sheets(text, tags, *, overlay=False):
     """A correct gallery at both endpoints can hide a black sheet during dismissal."""
     rows = iter(line for line in text.splitlines() if line.startswith(('UI_TEST image=', 'WM sheet=')))
     last_page = last_time = last_swap = last_draw = 0
@@ -1270,14 +1351,14 @@ def check_sheets(text, tags):
             pages.append((page, read, time_us, tag, total))
         require(next(rows, '') == f'{prefix} end={last_page} swap={last_swap}' and pages and pages[-1][3] == tags[last] and
                 len({p[3] for p in pages} - {tags[first], tags[last]}) >= 2, 'incomplete sheet transition '+action)
-        results[action] = sheet_motion(action, swaps, pages)
+        results[action] = sheet_motion(action, swaps, pages, overlay=overlay)
     require(not any(line.startswith('WM sheet=') for line in rows), 'extra sheet samples')
     return results
 
 
-def check_wallpaper(text, frames, tags):
+def check_wallpaper(text, frames, tags, *, overlay=False):
     gallery = frames['wallpaper']
-    sheets = check_sheets(text, tags)
+    sheets = check_sheets(text, tags, overlay=overlay)
     require(gallery['window'] == frames['discarded']['window'] == frames['applied']['window']
             and all(frames[k]['window'] != gallery['window'] for k in ('preview', 'chosen'))
             and frames['preview']['window'] == frames['reopened']['window']
@@ -1299,6 +1380,9 @@ def check_session(session, text, *, bilinear=False, configured=True, overlay=Fal
     idle_ms = check_idle(text)
     clients = check_clients(text, configured=configured)
     images = replay_images(text)
+    if overlay:
+        clients += check_editor_modules(text)
+        check_settings_scrolls(text)
     tapped = check_sound_steps(text)
     frames = {}
     sheet_tags = {}
@@ -1320,7 +1404,7 @@ def check_session(session, text, *, bilinear=False, configured=True, overlay=Fal
             and frames['root']['body'] == frames['light']['body'] == frames['resumed']['body']
             and frames['root']['window'] == frames['over_dcp']['window'] == frames['resumed']['window']
             and 'LIGHT target=256 status=0\n' in text, 'brightness or DCP resume failed')
-    sheets = check_wallpaper(text, frames, sheet_tags)
+    sheets = check_wallpaper(text, frames, sheet_tags, overlay=overlay)
     require(all(frames[k]['window'] == frames['phone']['window'] and
                 frames[k]['lock'] == frames['standby']['lock'] for k in ('standby', 'single', 'woken')),
             'standby changed the lock or underlying application')

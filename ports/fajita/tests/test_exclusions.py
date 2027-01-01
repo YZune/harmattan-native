@@ -341,6 +341,10 @@ class OverlayJobsTest(unittest.TestCase):
                                '/usr/bin/aegis-exec -u user /usr/bin/xdg-user-dirs-update\nfi\n'
                                'if [ ! -f /var/lib/apt-desktop/init-done ]; then\n/usr/bin/apt-desktop -v update\nfi\n'
                                '# create unique boot id\nmv $UNIQ_ID_TMP $UNIQ_ID_FILE\nend script\n'),
+            'xsession/signal-applauncherd': ('start on BASE_BOOT_DONE\nstop on stopping xsession\npost-start script\n'
+                                             'status=$(initctl status xsession/applauncherd | cut -d" " -f 2)\n'
+                                             'if [ $status = "start/running," ]; then\n'
+                                             'kill -SIGUSR1 `pgrep applauncherd.bin`\nfi\nend script\n'),
             'xsession/init-done': ('start on EXT_APPS_STARTED\nstop on stopping xsession\npost-start script\n'
                                    'initctl emit --no-wait INIT_DONE\necho "`sysinfoclient -p /device/sw-release-ver`" >> /var/run/boot.log\n'
                                    '# set scaling governor back to ondemand\necho $pm_scaling > /sys/cpufreq\n'
@@ -511,7 +515,13 @@ class OverlayJobsTest(unittest.TestCase):
         jobs = self.project()
         slots = board.AUDIO_JOBS | board.FEEDBACK | board.ANIMATION | board.NETWORK_JOBS
         handoffs = set(exclusions.EXEC_HANDOFFS) | {'xomap', 'dsme'}
-        self.assertEqual(handoffs, {name for name, data in jobs.items() if 'exec /init ' in data})
+        signal = jobs['xsession/signal-applauncherd']
+        self.assertIn('start on BASE_BOOT_DONE\nstop on stopping xsession\npost-start script\n', signal)
+        self.assertIn('set -- $(/sbin/initctl status xsession/applauncherd)', signal)
+        self.assertIn('exec /init --signal "$4"', signal)
+        self.assertNotIn('pgrep', signal)
+        self.assertEqual(handoffs | {'xsession/signal-applauncherd'},
+                         {name for name, data in jobs.items() if 'exec /init ' in data})
         for name in handoffs:
             with self.subTest(job=name):
                 launches = [s for s in upstart.lines(jobs[name]) if s.startswith('exec /init ')]

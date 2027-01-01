@@ -497,6 +497,18 @@ static struct sound_probe slider;
 #define BACK(at) PRESS(at, 43, 816)
 #define PRESS(at, x, y) {at, TOUCH, NULL, x, y, 0, 0}
 #define SWIPE(at, x, y, dx, dy) {at, STROKE, NULL, x, y, dx, dy}
+/* Keep the reference frame number in the otherwise unused x delta.
+ * Start internal scrolls on Wallpaper, away from all network controls. */
+#define DCP_AFTER_SOUND 107900
+#define DCP_AFTER_ABOUT 111200
+#define DCP_ROW(at, page, x, y) {at, TOUCH, NULL, x, y, page, 0}
+#if defined(PR13_OVERLAY) && defined(SETTINGS_CHECK) && !defined(PROBE_NAME)
+#define DCP_BRIGHTNESS 407
+#define DCP_SCROLL(at, dy) {at, STROKE, "scroll", 223, 430, 0, dy},
+#else
+#define DCP_BRIGHTNESS 167
+#define DCP_SCROLL(at, dy)
+#endif
 #define SHORT_KEY(at) {at, KEY, NULL, 0, 0, 0, 0}
 static const struct test_step steps[] = {
     /* Replay real edges. PR1.3 locks into low power first, then wakes. */
@@ -515,9 +527,9 @@ static const struct test_step steps[] = {
     SWIPE(5250, 2, 390, 70, 0), SNAP(6250, cancel),
     {6650, GLIDE, "lock", 2, 390, 395, 0}, SNAP(8100, unlocked),
     SETTINGS(8650), SNAP(11300, settings), {12000, MAPS, NULL, 0, 0, 0, 0},
-    SWIPE(12500, 321, 167, -145, 0), SNAP(13900, light),
-    PRESS(14400, 167, 251), SNAP(15900, phone),
-    PRESS(16500, 168, 214), SNAP(18300, display),
+    SWIPE(12500, 321, DCP_BRIGHTNESS, -145, 0), SNAP(13900, light),
+    DCP_ROW(14400, 4, 167, 251), SNAP(15900, phone),
+    DCP_ROW(16500, 6, 168, 214), SNAP(18300, display),
     /* MDialog waits 200 ms and runs its content animation for 550 ms
      * after activation. Sample the settled sheet after a 100 ms tap. */
     PRESS(18800, 226, 146), SNAP(20300, timeout), PRESS(20700, 110, 341),
@@ -527,30 +539,33 @@ static const struct test_step steps[] = {
     SNAP(49500, standby), {50800, TOUCH, "single_tap", 206, 475, 0, 0}, SNAP(52500, single),
     {53000, TWICE, "wake", 206, 475, 0, 0}, SNAP(54600, woken),
     {55100, STROKE, "resume", 477, 450, -390, 0},
-    PRESS(57200, 166, 136), SNAP(59200, battery),
-    BACK(59900), BACK(61100), PRESS(62300, 160, 510), SNAP(64000, language),
-    PRESS(64700, 155, 136), SNAP(66700, clock),
+    DCP_ROW(57200, 6, 166, 136), SNAP(59200, battery),
+    BACK(59900), BACK(61100), DCP_SCROLL(61500, -500)
+    DCP_ROW(62300, 4, 160, 510), SNAP(64000, language),
+    DCP_ROW(64700, 14, 155, 136), SNAP(66700, clock),
     PRESS(67300, 217, 305), SNAP(68800, hour_menu), PRESS(69200, 80, 437),
-    SNAP(70600, twelve), BACK(71300), PRESS(72500, 178, 215), SNAP(74800, region),
-    BACK(75500), PRESS(76800, 172, 296), SNAP(80000, input),
-    BACK(80800), BACK(82100), PRESS(83400, 157, 592), SNAP(85500, apps),
-    PRESS(86300, 174, 136), SNAP(88400, calendar), BACK(89000), BACK(90300),
-    PRESS(91700, 168, 670), SNAP(93100, notification),
-    PRESS(93600, 168, 135), SNAP(95200, privacy), BACK(95700),
-    PRESS(96700, 168, 216), SNAP(98200, events), BACK(98700), BACK(100000),
+    SNAP(70600, twelve), BACK(71300), DCP_ROW(72500, 14, 178, 215), SNAP(74800, region),
+    BACK(75500), DCP_ROW(76800, 14, 172, 296), SNAP(80000, input),
+    BACK(80800), BACK(82100), DCP_ROW(83400, 4, 157, 592), SNAP(85500, apps),
+    DCP_ROW(86300, 20, 174, 136), SNAP(88400, calendar), BACK(89000), BACK(90300),
+    DCP_ROW(91700, 4, 168, 670), SNAP(93100, notification),
+    DCP_ROW(93600, 22, 168, 135), SNAP(95200, privacy), BACK(95700),
+    DCP_ROW(96700, 22, 168, 216), SNAP(98200, events), BACK(98700), BACK(100000),
+    DCP_SCROLL(100400, 500)
 #ifdef SETTINGS_CHECK
-    {101400, TOUCH, "open_sound", 171, 350, 0, 0},
+    {101400, TOUCH, "open_sound", 171, 350, 4, 0},
     {101600, TOUCH, "slider", 198, 216, 0, 0},
 #else
     PRESS(101400, 171, 350), PRESS(105400, 198, 216),
 #endif
     SNAP(106300, tones),
-    PRESS(106800, 110, 216), BACK(107500),
-    PRESS(108600, 149, 750), SNAP(110200, about), BACK(110800),
+    PRESS(106800, 110, 216), BACK(107500), DCP_SCROLL(DCP_AFTER_SOUND, -500)
+    DCP_ROW(108600, 4, 149, 750), SNAP(110200, about), BACK(110800),
+    DCP_SCROLL(DCP_AFTER_ABOUT, 500)
     /* Compare settled Gallery tiles on both visits. PR1.3 shows its
      * 6 px position indicator for 1500 ms after the last layout, then
      * fades it out. Only the first visit loads all the thumbnails. */
-    PRESS(112000, 223, 430), SNAP(115800, wallpaper),
+    DCP_ROW(112000, 4, 223, 430), SNAP(115800, wallpaper),
     PRESS(116300, 228, 186), SNAP(118000, preview),
     LEAVE(118600), SNAP(120000, editor_home),
     /* The original Settings entry requests the root page over D-Bus.
@@ -606,6 +621,19 @@ static int replay_time(unsigned step) {
 #endif
 #ifdef SETTINGS_CHECK
     at += slider.delay;
+#if defined(PR13_OVERLAY) && !defined(PROBE_NAME)
+    /* These two applets return through another DCP window. Give each
+     * exit another 400 ms before the bounded stationary-page check.
+     * Preserve the subsequent intervals, including the editor. */
+    if (steps[step].when >= DCP_AFTER_SOUND)
+        at += 400;
+    if (steps[step].when >= DCP_AFTER_ABOUT)
+        at += 400;
+    /* Spend 400 ms of the idle gap before LEAVE on the stock scrollbar
+     * fade. Capture the entire restored body before leaving Settings. */
+    if (steps[step].action == IMAGE && !strcmp(steps[step].label, "resumed"))
+        at += 400;
+#endif
 #endif
     return at;
 }
@@ -931,6 +959,20 @@ extern int64_t scanout_ringer_release(int64_t, int, int);
 extern int64_t scanout_ringer_wait(int64_t, int64_t, int64_t);
 #endif
 
+#if defined(PR13_OVERLAY) && (defined(MOTION_CHECK) || (defined(SETTINGS_CHECK) && !defined(PROBE_NAME)))
+static int row_ready(int y, long late, long *stable) {
+    static struct settled_row { int64_t since; int update, y; } wait;
+    extern int scanout_row_ready(struct settled_row *, int64_t, int, int);
+    int visible = !occupied_slots() && pages.fd >= 0 && front_active();
+    int ready = scanout_row_ready(&wait, late, updates, visible ? y : 0);
+    if (ready) {
+        *stable = late - (long)wait.since;
+        wait = (struct settled_row){0};
+    }
+    return ready;
+}
+#endif
+
 static void ui_check(long now) {
     static long offset;
 #if defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)
@@ -1049,6 +1091,63 @@ static void ui_check(long now) {
             return;
         }
         printf("WM tile=%s y=%d\n", name_of[op->dx], located.y);
+        op = &located;
+    }
+#endif
+#if defined(PR13_OVERLAY) && defined(MOTION_CHECK)
+    if (op->action == LAUNCH && op->dx == CLOCK_APP) {
+        extern _Bool scanout_clock_target(const unsigned char *, int, int);
+        int active = front == DESKTOP && !locking() && !guard.window && !guard.standby;
+        int match = active && scanout_clock_target(previous, op->x, op->y);
+        long late = elapsed - replay_time(step - 1), stable;
+        int ready = row_ready(match ? op->y : 0, late, &stable);
+        if (!ready) {
+            --step;
+            return;
+        }
+        if (ready < 0) {
+            printf("UI_TEST failed=clock-target\n");
+            ui_shot("clock_target");
+            step = sizeof steps / sizeof steps[0];
+            return;
+        }
+        printf("WM clock_target=%d y=%d page=%d stable_ms=%ld wait_ms=%ld\n",
+               op->x, op->y, updates, stable, late);
+        offset += late;
+    }
+#endif
+#if defined(PR13_OVERLAY) && defined(SETTINGS_CHECK) && !defined(PROBE_NAME)
+    struct test_step located;
+    int scroll = op->action == STROKE && op->label && !strcmp(op->label, "scroll");
+    if (scroll || (op->action == TOUCH && op->dx)) {
+        extern int scanout_settings_y(const unsigned char *, int, int, int);
+        located = *op;
+        int active = front == DCP_APP && !locking() && !guard.window && !guard.standby;
+        located.y = active ? scanout_settings_y(previous, scroll ? 4 : op->dx, op->y, op->dy) : 0;
+        if (scroll && (located.y + op->dy < 96 || located.y + op->dy >= HEIGHT))
+            located.y = 0;
+        if (active && (scroll || (step > 1 && op[-1].label && !strcmp(op[-1].label, "scroll")))) {
+            long late = elapsed - replay_time(step - 1), stable;
+            int ready = row_ready(located.y, late, &stable);
+            if (!ready) {
+                --step;
+                return;
+            }
+            if (ready > 0) {
+                printf("WM settings_target=%d y=%d stable_ms=%ld wait_ms=%ld\n",
+                       op->when, located.y, stable, late);
+                /* Keep the next action's interval from this actual drag
+                 * or tap, even if Back needed time to finish first. */
+                offset += late;
+            } else
+                located.y = 0;
+        }
+        if (!located.y) {
+            printf("UI_TEST failed=settings-target-%d\n", op->when);
+            ui_shot("settings_target");
+            step = sizeof steps / sizeof steps[0];
+            return;
+        }
         op = &located;
     }
 #endif
@@ -1329,6 +1428,10 @@ static void ui_check(long now) {
 #else
         if (!strcmp(op->label, "settings"))
             inspect_applet(op->label, "/run/ui-settings");
+#if defined(PR13_OVERLAY) && !defined(PROBE_NAME)
+        if (!strcmp(op->label, "preview"))
+            inspect_applet(op->label, "/run/ui-wallpaper");
+#endif
 #endif
         if (!strcmp(op->label, "battery"))
             inspect_applet(op->label, "/run/ui-battery");
@@ -1343,6 +1446,17 @@ static void ui_check(long now) {
         workload_end();
 #endif
         ui_shot(op->label);
+#if defined(PR13_OVERLAY) && defined(SETTINGS_CHECK) && !defined(PROBE_NAME)
+        if (!strcmp(op->label, "settings")) {
+            extern _Bool scanout_settings_root(const unsigned char *);
+            if (front != DCP_APP || locking() || guard.window || guard.standby || guard.switching ||
+                !scanout_settings_root(previous)) {
+                printf("UI_TEST failed=settings-layout\n");
+                step = sizeof steps / sizeof steps[0];
+                return;
+            }
+        }
+#endif
 #if defined(FAJITA_LINUX_739) && defined(DESKTOP_CHECK)
         /* Pay back only actual overlay waits. IDLE_SNAP keeps at least
          * x ms after the readback. The last wake needs its full standby

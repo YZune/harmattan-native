@@ -167,8 +167,55 @@ pub extern "C" fn up_channels(slot: i32) -> i32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn up_client(slot: i32, request: u8, pid: i32, uid: u32, gid: u32) -> i32 {
-    (up_channels(slot) > 0 && i32::from(request) == slot && pid > 1 && uid == 0 && gid == 0) as i32
+pub extern "C" fn up_client(
+    slot: i32,
+    request: u8,
+    pid: i32,
+    uid: u32,
+    gid: u32,
+    again: i32,
+) -> i32 {
+    let expected = if cfg!(pr13_overlay) && slot == LAUNCHER && again == 1 {
+        slot | 0x80
+    } else {
+        slot
+    };
+    (up_channels(slot) > 0 && i32::from(request) == expected && pid > 1 && uid == 0 && gid == 0)
+        as i32
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn up_watched(slot: i32) -> i32 {
+    i32::from(up_replaceable(slot) == 1 || (cfg!(pr13_overlay) && slot == LAUNCHER))
+}
+
+#[cfg(pr13_overlay)]
+fn launcher_mode(param: &[u8], respawn: &[u8]) -> i32 {
+    // The original shell clears the exported PAR1 only on respawn.
+    match (param, respawn) {
+        (b"--boot-mode", b"0") => 1,
+        (b"", b"1") => 2,
+        _ => 0,
+    }
+}
+
+#[cfg(pr13_overlay)]
+fn launcher_progress(
+    dead: i32,
+    pending: impl FnOnce() -> i32,
+    resume: impl FnOnce() -> i32,
+) -> bool {
+    // Never change launcher_pid or the session owner snapshot. Even a
+    // successful retail restart must fail the stable-owner acceptance.
+    match dead {
+        0 => true,
+        1 => match pending() {
+            0 => true,
+            1 => resume() == 1,
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 // The graphics worker observes the waiting helper from the outer mount
@@ -607,7 +654,7 @@ fn service_exit(raw: &[u8], stage: &core::ffi::CStr) -> Option<ServiceExit> {
     let live = stage == c"session" || stage == c"final";
     let phase = match phase {
         "main" if live || signal != 15 => c"main",
-        "pre-start" if live => c"pre-start",
+        "pre-start" if live || name == c"csd" || name == c"xsession/timed" => c"pre-start",
         "post-start" if live => c"post-start",
         "pre-stop" => c"pre-stop",
         "post-stop" => c"post-stop",
@@ -646,6 +693,65 @@ fn shutdown_window(log: &[u8], start: i64) -> (&[u8], bool, i32) {
     (&log[offset..], marker, matched)
 }
 
+// INFO messages from the retail file logger, in append order. Even a job
+// with no post-stop script goes through post-stop on the way to waiting.
+#[cfg(pr13_overlay)]
+fn shutdown_order(
+    log: &[u8],
+    extent: i64,
+    start: i64,
+) -> (&'static core::ffi::CStr, &'static core::ffi::CStr) {
+    const STEPS: [&str; 6] = [
+        "xsession goal changed from start to stop",
+        "xsession state changed from post-stop to waiting",
+        "Handling core_shutdown event",
+        "group-x goal changed from start to stop",
+        "xomap goal changed from start to stop",
+        "xomap state changed from post-stop to waiting",
+    ];
+    if extent < 0 || extent > log.len() as i64 || (!log.is_empty() && !log.ends_with(b"\n")) {
+        return (c"truncated", c"unknown");
+    }
+    let mut step = 0;
+    let mut bus = c"pending";
+    let mut previous = start;
+    for row in log.split_inclusive(|&c| c == b'\n') {
+        let Some((Some(stamp), line)) = event_text(row) else {
+            return (c"format", c"unknown");
+        };
+        if stamp < previous {
+            return (c"clock", c"unknown");
+        }
+        previous = stamp;
+        // stopped xsession and core_shutdown can both request the bus
+        // stop. Record progress at core_shutdown, never wait for it here.
+        if step < 3 {
+            bus = match line {
+                "xsession/dbus goal changed from start to stop" => c"stopping",
+                "xsession/dbus state changed from killed to post-stop" => c"post-stop",
+                "xsession/dbus state changed from post-stop to waiting" => c"waiting",
+                _ => bus,
+            };
+        }
+        if let Some(index) = STEPS.iter().position(|&s| line == s) {
+            if step != index {
+                return (if step == 0 { c"missing" } else { c"invalid" }, bus);
+            }
+            step += 1;
+        }
+    }
+    let order = [
+        c"missing",
+        c"session",
+        c"waiting",
+        c"core",
+        c"group-x",
+        c"xomap",
+        c"complete",
+    ];
+    (order[step], if step < 3 { c"unknown" } else { bus })
+}
+
 #[cfg(pr13_overlay)]
 fn complete_tail(log: &[u8], capacity: usize) -> &[u8] {
     // A full read may have started inside a line. Reserve one lookbehind
@@ -669,7 +775,10 @@ fn service_tail<'a>(
     // daemon exits. Each observation appears once, newest first per group.
     let urgent = move |e: &ServiceExit| {
         stage == c"shutdown"
-            && (e.1 == c"post-stop" || e.1 == c"respawn" || e.1.to_bytes().starts_with(b"spawn-"))
+            && (e.1 == c"post-stop"
+                || e.1 == c"pre-start"
+                || e.1 == c"respawn"
+                || e.1.to_bytes().starts_with(b"spawn-"))
     };
     events
         .clone()
@@ -1355,6 +1464,16 @@ impl Snapshot {
     }
 
     #[cfg(pr13_overlay)]
+    fn stop_target(&self) -> &'static core::ffi::CStr {
+        // up_live is populated only after the first full session sample.
+        if self.owners[HOME as usize].inner > 1 {
+            c"xsession"
+        } else {
+            c"xomap"
+        }
+    }
+
+    #[cfg(pr13_overlay)]
     fn keeps_session(&self, live: &Snapshot) -> bool {
         live.owners
             .iter()
@@ -1802,6 +1921,21 @@ mod native {
         launch_script(unsafe { CStr::from_ptr(job) }.to_bytes()).map_or(ptr::null(), CStr::as_ptr)
     }
 
+    #[cfg(pr13_overlay)]
+    #[unsafe(no_mangle)]
+    unsafe extern "C" fn up_launcher_mode(param: *const c_char, respawn: *const c_char) -> i32 {
+        if param.is_null() || respawn.is_null() {
+            return 0;
+        }
+        // SAFETY: the two getenv values remain live until base_environment.
+        unsafe {
+            launcher_mode(
+                CStr::from_ptr(param).to_bytes(),
+                CStr::from_ptr(respawn).to_bytes(),
+            )
+        }
+    }
+
     #[unsafe(no_mangle)]
     unsafe extern "C" fn up_signal(job: *const c_char, pid: *const c_char, value: &mut i32) -> i32 {
         // SAFETY: init passes the NUL-terminated job name and status field.
@@ -1825,11 +1959,21 @@ mod native {
         ) -> i32;
         fn up_give(slot: i32) -> i32;
         #[cfg(pr13_overlay)]
+        fn jobs_launcher_exit(pid: i32, result: &mut PlayerExit) -> i32;
+        #[cfg(pr13_overlay)]
+        fn up_launcher_pending() -> i32;
+        #[cfg(pr13_overlay)]
+        fn up_launcher_resume() -> i32;
+        #[cfg(pr13_overlay)]
         fn up_job_tail(path: *const c_char, uid: u32, data: *mut u8, size: usize) -> usize;
         #[cfg(pr13_overlay)]
         static up_file_log: i32;
         #[cfg(pr13_overlay)]
-        fn up_shutdown_events(marker: i32, matched: i32);
+        fn up_event_open(path: *const c_char, offset: *mut i64) -> i32;
+        #[cfg(pr13_overlay)]
+        fn up_event_read(fd: i32, offset: i64, data: *mut u8, size: usize, end: *mut i64) -> isize;
+        #[cfg(pr13_overlay)]
+        fn up_shutdown_events(marker: i32, matched: i32, order: *const c_char, bus: *const c_char);
         #[cfg(pr13_overlay)]
         fn up_mpi_session_clock() -> i64;
         #[cfg(pr13_overlay)]
@@ -2392,10 +2536,13 @@ mod native {
     }
 
     #[cfg(pr13_overlay)]
+    const EVENTS: &CStr = c"/proc/1/root/var/lib/upstart/events.log";
+
+    #[cfg(pr13_overlay)]
     fn event_tail(buf: &mut [u8]) -> &[u8] {
         // SAFETY: immutable board flag for the Desktop replay.
         let path = if unsafe { up_file_log } == 1 {
-            c"/proc/1/root/var/lib/upstart/events.log"
+            EVENTS
         } else {
             c"/proc/1/root/dev/upstart-log"
         };
@@ -2445,7 +2592,14 @@ mod native {
             _ => return,
         };
         let errors = graphics_error(tail(stderr, 0, &mut buf));
-        let (status, signal) = main_exit(event_tail(&mut buf), main, pid);
+        let mut exit = up_mpi_exit(-1);
+        // SAFETY: only the pidfd held from this handoff can supply a status.
+        let (status, signal) =
+            if slot == LAUNCHER && unsafe { jobs_launcher_exit(pid, &mut exit) } == 1 {
+                (exit.code, exit.signal)
+            } else {
+                main_exit(event_tail(&mut buf), main, pid)
+            };
         // SAFETY: only static labels and parsed exit numbers reach the paired report.
         unsafe { up_graphics_report(job.as_ptr(), errors.as_ptr(), log.as_ptr(), status, signal) }
     }
@@ -2645,6 +2799,15 @@ mod native {
 
     #[unsafe(no_mangle)]
     extern "C" fn up_monitor(live: &mut Snapshot, test: i32) -> i32 {
+        #[cfg(pr13_overlay)]
+        // SAFETY: synchronous calls on the same worker's verified job slots.
+        if !launcher_progress(
+            unsafe { up_exited(LAUNCHER, 0) },
+            || unsafe { up_launcher_pending() },
+            || unsafe { up_launcher_resume() },
+        ) {
+            return 0;
+        }
         // Service an observed compositor loss first. In the dedicated test
         // exercise an isolated keyboard failure, then the dependent pair.
         let roles = if test == 1 {
@@ -2766,25 +2929,39 @@ mod native {
 
     #[cfg(pr13_overlay)]
     fn report_job_tail(stage: &'static CStr) {
-        report_events(stage, None, false);
+        let mut buf = [0; 32769];
+        report_issues(stage, event_tail(&mut buf));
     }
 
     #[cfg(pr13_overlay)]
-    fn report_events(stage: &'static CStr, start: Option<i64>, success: bool) {
-        // Failure-only, bounded tail. A reported exit is a clue to the failed phase.
-        let mut buf = [0; 32769];
-        let log = event_tail(&mut buf);
-        let log = if let Some(start) = start {
-            let (window, marker, matched) = shutdown_window(log, start);
-            // SAFETY: aggregate counters only, independent of the control result.
-            unsafe { up_shutdown_events(marker as i32, matched) };
-            window
+    #[inline(never)]
+    fn report_shutdown(fd: i32, offset: i64, start: i64, success: bool) {
+        // Desktop only. Keep the complete stop window for the full retail
+        // job inventory, including the first request before the core event.
+        let mut buf = [0; 128 * 1024];
+        let mut end = offset;
+        let n = if fd >= 0 {
+            // SAFETY: consumes this worker's open fd and fills at most buf.len().
+            unsafe { up_event_read(fd, offset, buf.as_mut_ptr(), buf.len(), &mut end) }
         } else {
-            log
+            -1
         };
-        if success {
-            return;
+        let log = &buf[..n.max(0) as usize];
+        let (window, marker, matched) = shutdown_window(log, start);
+        let (order, bus) = if n < 0 {
+            (c"unavailable", c"unknown")
+        } else {
+            shutdown_order(log, end - offset, start)
+        };
+        // SAFETY: only counts and static labels leave the private guest.
+        unsafe { up_shutdown_events(marker as i32, matched, order.as_ptr(), bus.as_ptr()) };
+        if !success {
+            report_issues(c"shutdown", window);
         }
+    }
+
+    #[cfg(pr13_overlay)]
+    fn report_issues(stage: &'static CStr, log: &[u8]) {
         let mut issues = service_tail(log, stage).peekable();
         let report = |job: &CStr, phase: &CStr, status, signal| {
             // SAFETY: only static labels and bounded codes reach the synchronous writer.
@@ -2818,13 +2995,32 @@ mod native {
                 _ => false,
             };
         #[cfg(pr13_overlay)]
-        // SAFETY: same CLOCK_MONOTONIC clock as the retail events log.
-        let start = (unsafe { up_file_log } == 1).then(|| unsafe { up_mpi_session_clock() });
+        let log = (unsafe { up_file_log } == 1).then(|| {
+            let mut offset = 0;
+            // SAFETY: same clock as the retail logger. Pin its current
+            // file and offset before sending the first stop request.
+            let start = unsafe { up_mpi_session_clock() };
+            let fd = unsafe { up_event_open(EVENTS.as_ptr(), &mut offset) };
+            (fd, offset, start)
+        });
+        #[cfg(pr13_overlay)]
+        let stopped = {
+            // Like retail shutdown.conf and reboot.conf, wait for xsession.
+            // Only a failed boot without a session still needs direct X cleanup.
+            // SAFETY: by-value snapshot from this worker's session report.
+            let target = unsafe { up_session_previous() }.stop_target();
+            let mut buf = [0; REPLY_SIZE];
+            let response = command_output(Some(c"stop"), &[c"stop", target], &mut 0, &mut buf);
+            target == c"xsession" && response == Some(&b"xsession stop/waiting\n"[..])
+        };
+        #[cfg(not(pr13_overlay))]
         let stopped = control(c"stop", &[c"stop", c"xomap"]);
         let down = control(c"shutdown", &[c"emit", c"core_shutdown"]);
         #[cfg(pr13_overlay)]
-        if !down || start.is_some() {
-            report_events(c"shutdown", start, stopped && down);
+        if let Some((fd, offset, start)) = log {
+            report_shutdown(fd, offset, start, stopped && down);
+        } else if !stopped || !down {
+            report_job_tail(c"shutdown");
         }
         let power = control(c"power", &[c"emit", c"dsme_shutdown"]);
         (observe(c"stopped", 0, 40) && tested && stopped && down && power) as i32
@@ -2845,6 +3041,30 @@ mod tests {
     use super::*;
     const INIT_STATUS: &[u8] = b"Name:\tinit\nPPid:\t1\nNSpid:\t34\t1\n";
     const GCONF: &[u8] = b"PPid:\t34\nNSpid:\t88\t5\n";
+
+    #[cfg(pr13_overlay)]
+    #[test]
+    fn launcher_cannot_rejoin_a_live_owner_or_repeat_boot_mode() {
+        let token = LAUNCHER as u8;
+        assert_eq!(up_watched(LAUNCHER), 1);
+        assert_eq!(up_replaceable(LAUNCHER), 0);
+        assert_eq!(launcher_mode(b"--boot-mode", b"0"), 1);
+        assert_eq!(launcher_mode(b"", b"1"), 2);
+        for (arg, again) in [(b"".as_slice(), b"0"), (b"--boot-mode", b"1"), (b"", b"2")] {
+            assert_eq!(launcher_mode(arg, again), 0);
+        }
+        assert_eq!(up_client(LAUNCHER, token, 56, 0, 0, 1), 0);
+        assert_eq!(up_client(LAUNCHER, token | 128, 56, 0, 0, 0), 0);
+        assert_eq!(up_client(LAUNCHER, token | 128, 56, 0, 0, 1), 1);
+        assert_eq!(up_client(LAUNCHER, token | 128, 56, 1000, 0, 1), 0);
+        assert_eq!(up_client(KEYBOARD, KEYBOARD as u8 | 128, 56, 0, 0, 1), 0);
+        assert!(launcher_progress(0, || panic!(), || panic!()));
+        assert!(!launcher_progress(-1, || panic!(), || panic!()));
+        assert!(launcher_progress(1, || 0, || panic!()));
+        assert!(!launcher_progress(1, || -1, || panic!()));
+        assert!(!launcher_progress(1, || 1, || 0));
+        assert!(launcher_progress(1, || 1, || 1));
+    }
 
     #[test]
     fn only_the_session_daemon_may_start_a_desktop_service() {
@@ -3775,10 +3995,10 @@ mod tests {
         );
         for slot in 0..SERVICES as i32 {
             let allowed = matches!(slot, 3 | 12 | 14..=16 | 18 | 19 | 31..=34);
-            assert_eq!(up_client(slot, slot as u8, 15, 0, 0), i32::from(allowed));
-            assert_eq!(up_client(slot, slot as u8 + 1, 15, 0, 0), 0);
-            assert_eq!(up_client(slot, slot as u8, 1, 0, 0), 0);
-            assert_eq!(up_client(slot, slot as u8, 15, 1000, 1000), 0);
+            assert_eq!(up_client(slot, slot as u8, 15, 0, 0, 0), i32::from(allowed));
+            assert_eq!(up_client(slot, slot as u8 + 1, 15, 0, 0, 0), 0);
+            assert_eq!(up_client(slot, slot as u8, 1, 0, 0, 0), 0);
+            assert_eq!(up_client(slot, slot as u8, 15, 1000, 1000, 0), 0);
         }
         assert!(running(
             b"xsession/mthome",
@@ -4235,6 +4455,60 @@ mod tests {
 
     #[cfg(pr13_overlay)]
     #[test]
+    fn desktop_stop_keeps_x_until_the_retail_group_requests_it() {
+        let mut live = Snapshot::default();
+        assert_eq!(live.stop_target(), c"xomap");
+        live.owners[HOME as usize].inner = 123;
+        assert_eq!(live.stop_target(), c"xsession");
+        let rows = [
+            "xsession goal changed from start to stop",
+            "xsession state changed from post-stop to waiting",
+            "Handling core_shutdown event",
+            "group-x goal changed from start to stop",
+            "xomap goal changed from start to stop",
+            "xomap state changed from post-stop to waiting",
+        ];
+        let check = |events: &[&str]| {
+            let raw = events
+                .iter()
+                .map(|s| format!("73.123 {s}\n"))
+                .collect::<String>();
+            shutdown_order(raw.as_bytes(), raw.len() as i64, 73000)
+        };
+        let bus = [
+            "xsession/dbus goal changed from start to stop",
+            "xsession/dbus state changed from killed to post-stop",
+            "xsession/dbus state changed from post-stop to waiting",
+        ];
+        for (i, state) in [c"pending", c"stopping", c"post-stop", c"waiting"]
+            .into_iter()
+            .enumerate()
+        {
+            let events = [&rows[..2], &bus[..i], &rows[2..4], &bus[i..], &rows[4..]].concat();
+            assert_eq!(check(&events), (c"complete", state));
+        }
+        for i in 0..rows.len() {
+            let mut events = rows.to_vec();
+            events.remove(i);
+            assert_ne!(check(&events).0, c"complete");
+            let mut events = rows.to_vec();
+            events.insert(i, rows[i]);
+            assert_ne!(check(&events).0, c"complete");
+            let mut events = rows;
+            events.swap(i, (i + 1) % rows.len());
+            assert_ne!(check(&events).0, c"complete");
+        }
+        assert_eq!(check(&rows[1..]).0, c"missing");
+        assert_eq!(check(&rows[..4]).0, c"group-x");
+        assert_eq!(shutdown_order(b"1.000 item\n", 11, 1001).0, c"clock");
+        assert_eq!(shutdown_order(b"1.000 item\n", 12, 1000).0, c"truncated");
+        assert_eq!(shutdown_order(b"", -1, 1000).0, c"truncated");
+        assert_eq!(shutdown_order(b"item\n", 5, 1000).0, c"format");
+        assert_eq!(shutdown_order(b"1.000 item", 10, 1000).0, c"truncated");
+    }
+
+    #[cfg(pr13_overlay)]
+    #[test]
     fn desktop_shutdown_reads_only_complete_retail_records_in_the_stop_window() {
         let log = b"72.999999999 xsession/dbus post-stop process (9) terminated with status 1\n\
                     73.003 xsession/dbus post-stop process (10) terminated with status 126\n\
@@ -4272,14 +4546,16 @@ mod tests {
         let mut log = String::from(
             "2.003 xsession/dbus post-stop process (42) killed by PIPE signal\n\
                                    2.004 Failed to spawn csd pre-stop process: private details\n\
-                                   2.005 group-dbus respawning too fast, stopped\n",
+                                   2.005 group-dbus respawning too fast, stopped\n\
+                                   2.006 csd pre-start process (23) killed by signal 11\n",
         );
         log.push_str(&"2.006 csd main process (9) terminated with status 1\n".repeat(8));
         let issues = service_tail(log.as_bytes(), c"shutdown").collect::<Vec<_>>();
         assert_eq!(issues.len(), 6);
         assert_eq!(
-            &issues[..3],
+            &issues[..4],
             &[
+                (c"csd", c"pre-start", -1, 11),
                 (c"group-dbus", c"respawn", -1, 0),
                 (c"csd", c"spawn-pre-stop", -1, 0),
                 (c"xsession/dbus", c"post-stop", -1, 13)
@@ -4315,7 +4591,7 @@ mod tests {
             "csd main process (3) terminated with status 1",
             "csd main process (3) terminated with status 2 other\n",
             "unknown main process (23) killed by signal 11\n",
-            "csd pre-start process (23) killed by signal 11\n",
+            "xsession/applifed pre-start process (23) killed by signal 11\n",
         ] {
             assert!(shutdown_exit(row.as_bytes()).is_none());
         }

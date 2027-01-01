@@ -86,15 +86,22 @@ struct mpi_snapshot {
 };
 extern struct mpi_snapshot up_mpi_snapshot(void);
 
-static int indicator_gone(void) {
-    struct pollfd child = {.fd = mpi_handle, .events = POLLIN};
+static int pidfd_exit(int handle, struct mpi_exit *result) {
+    struct pollfd child = {.fd = handle, .events = POLLIN};
     if (poll(&child, 1, 0) != 1 || !(child.revents & POLLIN))
         return 0;
     const uint64_t exit_mask = 1u << 3; /* PIDFD_INFO_EXIT */
     struct mpi_pidfd_info info = {.mask = exit_mask};
-    int known = !ioctl(mpi_handle, _IOWR(0xff, 11, struct mpi_pidfd_info), &info) &&
+    int known = !ioctl(handle, _IOWR(0xff, 11, struct mpi_pidfd_info), &info) &&
                 (info.mask & exit_mask);
-    struct mpi_exit result = up_mpi_exit(known ? info.exit_code : -1);
+    *result = up_mpi_exit(known ? info.exit_code : -1);
+    return 1;
+}
+
+static int indicator_gone(void) {
+    struct mpi_exit result;
+    if (!pidfd_exit(mpi_handle, &result))
+        return 0;
     say("MPI exit status=%d signal=%d\n", result.code, result.signal);
     close(mpi_handle);
     mpi_handle = mpi_pid = -1;

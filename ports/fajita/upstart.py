@@ -1524,12 +1524,23 @@ def signal_inputs(tree, meta):
     return True
 
 
+def verify_overlay_lifecycle(init, meta):
+    from pr13_layer import lifecycle
+    current = lifecycle(meta)
+    require((b'/run/launcher-owner' in init) == current == (b'LAUNCHER_SIGNAL pid=' in init),
+            'wrong OverlayFS launcher handoff')
+    require((b'UP shutdown-events=%d matched=%d order=%s bus=%s\n' in init) == current,
+            'wrong OverlayFS shutdown observer')
+
+
 def verify(tree, meta):
     import retail_ui
     verify_messaging_standby(tree, meta)
     overlay = 'pr13_overlay' in meta
     verify_overlay(tree, overlay)
     compact = overlay and meta['pr13_overlay'].get('boot_files') == 1
+    if overlay:
+        verify_overlay_lifecycle(tree.resolve('init'), meta)
     if compact:
         bridge = tree.resolve('bin/xbridge')
         require((b'/proc/1/root/var/run/boot.log' in bridge) == (b'WM overlay_init_ms=' in bridge) ==
@@ -1826,7 +1837,8 @@ def check_jobs(tree, *, system=False, desktop=False, shell=False, haptics=False,
         selected = {name[len(prefix):] for name, row in tree.rows.items()
                     if (name == prefix+'etc/init.conf' or name.startswith(prefix+original.PREFIX))
                     and not stat.S_ISDIR(row.mode)}
-        require(selected == overlay_jobs.INPUTS.keys() and
+        # Only the historical, non-compact panel reaches this branch.
+        require(selected == overlay_jobs.INPUTS.keys()-{overlay_jobs.LAUNCHER_SIGNAL} and
                 all(tree.rows[prefix+path].mode == 0o100644 for path in selected),
                 'unexpected OverlayFS Upstart overrides')
         return
@@ -2669,14 +2681,19 @@ def check_replay_gate(text, *, settings):
                 'Settings replay before final standby dispatch')
 
 
-def replay_display_exit(text):
-    """Return the first reaped child. The other can exit during the USB drain."""
+def offline_panel_lifecycle(meta):
+    import pr13_layer
+    return (meta.get('mode') == 'panel' and meta['pr13_overlay'].get('offline') is True
+            and not daily_desktop(meta) and pr13_layer.lifecycle(meta))
+
+
+def overlay_display_exit(text, *, replay):
+    """Either successful display child can start shutdown. Reap both exactly once."""
     def marker(prefix, value):
         rows = list(re.finditer('^'+re.escape(prefix)+r'(.*)$', text, re.M))
         require(len(rows) == 1 and rows[0][1] == value, 'invalid replay '+prefix)
         return rows[0].start()
 
-    marker('UI_CHECK ', 'isolated=1')
     controls = marker('PANEL controls=', 'ready')
     bridge = marker('EXIT bridge=', '0')
     screen = marker('EXIT screen-service=', '0')
@@ -2686,9 +2703,15 @@ def replay_display_exit(text):
     # screen-service reports controls after its first successful settings
     # exchange, independently of Home. Both processes must still be live.
     # No waitpid polling runs between the final HAL read and VIEWER_EXIT.
-    require(0 <= text.find('UI_TEST image=0 ') < first < final < finished and
-            0 <= text.find('UI_CHECK isolated=1') < controls < first and
-            (second < final or finished < second), 'wrong replay display exit order')
+    if replay:
+        require(marker('UI_CHECK ', 'isolated=1') < controls and
+                0 <= text.find('UI_TEST image=0 ') < first, 'wrong replay display exit order')
+    else:
+        require(not re.search(r'^(?:UI_CHECK |UI_TEST )', text, re.M) and
+                marker('MPI exit ', 'status=0 signal=0') < marker('EXIT startup-renderer=', '0') < first and
+                marker('MODE desktop=', 'ready') < first, 'wrong panel display exit order')
+    require(controls < first < final < finished and (second < final or finished < second),
+            'wrong overlay display exit order')
     return 'EXIT bridge=0' if first == bridge else 'EXIT screen-service=0'
 
 
@@ -2742,9 +2765,20 @@ def service_process(once, role, path, uid, module=r'[^ ]+'):
     return pid
 
 
+def _overlay_launcher(report, pid, current):
+    evidence = [line for line in report.lines if line.startswith('LAUNCHER_SIGNAL')]
+    expected = [f'LAUNCHER_SIGNAL pid={pid} sent=1'] if current else []
+    require(pid > 1 and evidence == expected and
+            not re.search(r'^(?:EXIT applauncherd=|REJOIN job=xsession/applauncherd\b)', report.text, re.M),
+            'missing, replaced or misdirected original launcher')
+    if current:
+        report.order('UP end=session', 'LAUNCHER_SIGNAL ', 'UP init=final ')
+
+
 def _overlay_receipt(text, meta):
     """The retail group owns its events. No synthetic launch files exist."""
     import audit_pr13
+    import pr13_layer
     import retail_ui
 
     replay = retail_ui.replay_case(meta) if retail_ui.configured_replay(meta) else None
@@ -2754,7 +2788,8 @@ def _overlay_receipt(text, meta):
     require(not re.search(r'^(?:SETUP (?!memory=|marker=|boot-complete=|boot |bus=)|'
                           r'DESK (?:ready |normal |stopped )|\[OK\] Desktop Home launch )', text, re.M),
             'unexpected synthetic overlay startup evidence')
-    owners, final, details = audit_pr13.overlay_session(text, replay=replay, standby=standby, daily=daily)
+    owners, final, details = audit_pr13.overlay_session(text, replay=replay, standby=standby, daily=daily,
+                                                       lifecycle=pr13_layer.lifecycle(meta))
     # Tie both launch jobs and the video consumer to the same completed
     # session as bootcount. The two bus replies were matched to the
     # supervised celluid and devicelockd processes by overlay_job_receipt.

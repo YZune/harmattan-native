@@ -446,7 +446,7 @@ class Phone(unittest.TestCase):
                 overlay_module_sha256=packages.OVERLAY_SHA256, excluded_games=[], offline=True,
                 whiteouts=len(whiteouts), whiteouts_sha256=sha(pr13_layer._whiteouts()),
                 dbus_translated=pr13_layer.DBUS_TRANSLATED, dbus_overrides=pr13_layer.DBUS_TRANSLATED+4,
-                upstart_overrides=len(pr13_layer.overlay_jobs.INPUTS), boot_files=1))
+                upstart_overrides=len(pr13_layer.overlay_jobs.INPUTS), boot_files=1, lifecycle=1))
         (self.image/'retail.z').write_bytes(b'layer')
         (self.image/'boot.img').write_bytes(b'image')
         (self.image/'hardware.gz').write_bytes(b'pack')

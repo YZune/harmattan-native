@@ -58,11 +58,14 @@ int main(void) {
         assert(!strcmp(output, code ? "EXIT screen-service=0\nEXIT bridge=11\n" :
                                       "EXIT screen-service=0\nEXIT bridge=0\n"));
     }
-    output[0] = 0;
-    int draw = start(&bridge, 0), peer = start(&screen_service, 0);
-    release(draw, &bridge);
-    release(peer, &screen_service);
-    poll_display_exit();
-    assert(!strcmp(output, "EXIT bridge=0\nEXIT screen-service=0\n"));
+    for (int code = 0; code <= 1; ++code) {
+        output[0] = 0;
+        int draw = start(&bridge, 0), peer = start(&screen_service, code * 5);
+        release(draw, &bridge);
+        release(peer, &screen_service);
+        poll_display_exit();
+        assert(!strcmp(output, code ? "EXIT bridge=0\nEXIT screen-service=5\n" :
+                                      "EXIT bridge=0\nEXIT screen-service=0\n"));
+    }
     return 0;
 }

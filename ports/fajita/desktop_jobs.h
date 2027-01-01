@@ -2,7 +2,8 @@
 /* Upstart replaces the old fork/exec parent. Pass the same per-client
  * descriptors once per verified process over a root-only socket in /run. */
 extern int up_channels(int);
-extern int up_client(int, unsigned char, int, unsigned, unsigned);
+extern int up_client(int, unsigned char, int, unsigned, unsigned, int);
+extern int up_watched(int);
 extern int up_graphics_init(const char *);
 /* A listener per role allows the original --no-wait player and the theme
  * process to connect in either order without exchanging descriptors. */
@@ -62,8 +63,29 @@ const int up_file_log = 1;
 #else
 const int up_file_log = 0;
 #endif
-void up_shutdown_events(int marker, int matched) {
-    say("UP shutdown-events=%d matched=%d\n", marker, matched);
+/* Hold the checked inode across both initctl commands. The caller supplies
+ * the read bound and verifies both the file extent and the timestamps. */
+int up_event_open(const char *path, int64_t *offset) {
+    struct stat st;
+    int fd = up_owned_log(path, 0, &st);
+    if (fd >= 0)
+        *offset = st.st_size;
+    return fd;
+}
+
+ssize_t up_event_read(int fd, int64_t offset, unsigned char *data, size_t size, int64_t *end) {
+    struct stat st;
+    ssize_t n = -1;
+    if (fstat(fd, &st) == 0) {
+        *end = st.st_size;
+        n = pread(fd, data, size, offset);
+    }
+    close(fd);
+    return n;
+}
+
+void up_shutdown_events(int marker, int matched, const char *order, const char *bus) {
+    say("UP shutdown-events=%d matched=%d order=%s bus=%s\n", marker, matched, order, bus);
 }
 #endif
 
@@ -96,14 +118,58 @@ static int jobs_packet(int socket_fd, unsigned char slot, int *fds, int sending)
     return 1;
 }
 
+#ifdef PR13_OVERLAY
+/* The worker and the signal job see the same inner PID. A pidfs inode
+ * on the pinned 64-bit kernel belongs to the process, even across opens.
+ * Publish only the first peer before releasing it from jobs_packet. */
+#define LAUNCHER_OWNER "/run/launcher-owner"
+static int launcher_peer;
+static int jobs_launcher_owner(int handle, int pid, int publish) {
+    struct stat st;
+    if (pid <= 1 || fstat(handle, &st) || !st.st_ino)
+        return 0;
+    const uint64_t id[] = {(uint64_t)pid, st.st_dev, st.st_ino};
+    int fd = publish ? open(LAUNCHER_OWNER, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600)
+                     : up_owned_log(LAUNCHER_OWNER, 0, &st);
+    if (fd < 0)
+        return 0;
+    uint64_t saved[3];
+    int ok = publish ? write(fd, id, sizeof id) == sizeof id :
+                       st.st_size == sizeof saved && (st.st_mode & 0777) == 0600 &&
+                       read(fd, saved, sizeof saved) == sizeof saved && !memcmp(saved, id, sizeof id);
+    return !close(fd) && ok;
+}
+
+int jobs_launcher_exit(int pid, struct mpi_exit *result) {
+    return pid > 1 && pid == launcher_peer && jobs_handle[UP_LAUNCHER] >= 0 &&
+           pidfd_exit(jobs_handle[UP_LAUNCHER], result);
+}
+
+static void jobs_launcher_loss(void) {
+    struct mpi_exit result;
+    if (jobs_launcher_exit(launcher_peer, &result))
+        say("EXIT applauncherd=%d status=%d signal=%d\n", launcher_peer, result.code, result.signal);
+}
+
+static void jobs_launcher_report(void) {
+    char value[32];
+    int target;
+    jobs_launcher_loss();
+    int sent = !get("/run/up-signal-10", value, sizeof value) && number(value, &target) &&
+               target > 1 && target == launcher_pid;
+    say("LAUNCHER_SIGNAL pid=%d sent=%d\n", launcher_pid, sent);
+}
+#endif
+
 static int jobs_attach(int client, int slot, int *fds) {
     struct ucred peer;
     socklen_t len = sizeof peer;
     unsigned char request;
+    int again = jobs_handle[slot] >= 0;
     char path[64], exe[64] = {0};
     if (getsockopt(client, SOL_SOCKET, SO_PEERCRED, &peer, &len) || len != sizeof peer ||
         !jobs_poll(client) || recv(client, &request, 1, MSG_TRUNC) != 1 ||
-        !up_client(slot, request, peer.pid, peer.uid, peer.gid))
+        !up_client(slot, request, peer.pid, peer.uid, peer.gid, again))
         return 0;
     snprintf(path, sizeof path, "/proc/%d/exe", peer.pid);
     ssize_t length = readlink(path, exe, sizeof exe-1);
@@ -132,14 +198,32 @@ static int jobs_attach(int client, int slot, int *fds) {
         if (wrote < 1)
             return 0;
     }
-    int watched = up_replaceable(slot);
-    int handle = watched ? syscall(SYS_pidfd_open, peer.pid, 0) : -1;
-    if ((watched && handle < 0) || !jobs_packet(client, slot, fds, 1)) {
+    int watched = up_watched(slot);
+    int handle = -1;
+#ifdef PR13_OVERLAY
+    if (slot == UP_LAUNCHER) {
+        /* SO_PEERPIDFD on the locked kernel, before musl exposed its name.
+         * This refers to the connecting process even if its PID was reused. */
+        len = sizeof handle;
+        if (getsockopt(client, SOL_SOCKET, 77, &handle, &len) || len != sizeof handle)
+            return 0;
+    } else
+#endif
+    if (watched)
+        handle = syscall(SYS_pidfd_open, peer.pid, 0);
+    if ((watched && handle < 0) ||
+#ifdef PR13_OVERLAY
+        (slot == UP_LAUNCHER && !again && !jobs_launcher_owner(handle, peer.pid, 1)) ||
+#endif
+        !jobs_packet(client, slot, fds, 1)) {
         if (handle >= 0)
             close(handle);
         return 0;
     }
-    int again = jobs_handle[slot] >= 0;
+#ifdef PR13_OVERLAY
+    if (slot == UP_LAUNCHER)
+        launcher_peer = peer.pid;
+#endif
     if (again)
         close(jobs_handle[slot]);
     jobs_handle[slot] = handle;
@@ -195,7 +279,7 @@ int up_give(int slot) {
     if (fds[0] >= 0)
         close(fds[0]);
     close(client);
-    if (pid > 1 && up_replaceable(slot))
+    if (pid > 1 && up_watched(slot))
         return pid;
     close(jobs_socket[slot]);
     jobs_socket[slot] = -1;
@@ -235,12 +319,22 @@ static int jobs_signal(const char *job, const char *value) {
         sscanf(line, "PPid: %d", &parent);
     }
     fclose(file);
-    if (parent != 1 || !(caught & (1UL << (sig-1))) ||
-        syscall(SYS_pidfd_send_signal, handle, sig, NULL, 0))
+    if (parent != 1 || !(caught & (1UL << (sig-1))))
+        return 125;
+    snprintf(path, sizeof path, "/run/up-signal-%d", sig);
+    const int flags = O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW;
+    int fd = -1;
+#ifdef PR13_OVERLAY
+    /* Only the original launcher reserves its one delivery before signalling.
+     * A failed send leaves an empty, unacknowledged receipt. */
+    if (sig == SIGUSR1 && (!jobs_launcher_owner(handle, pid, 0) || (fd = open(path, flags, 0600)) < 0))
+        return 125;
+#endif
+    if (syscall(SYS_pidfd_send_signal, handle, sig, NULL, 0))
         return 125;
     close(handle);
-    snprintf(path, sizeof path, "/run/up-signal-%d", sig);
-    int fd = open(path, O_WRONLY | O_CLOEXEC | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (fd < 0)
+        fd = open(path, flags, 0600);
     return fd >= 0 && dprintf(fd, "%d\n", pid) > 0 && !close(fd) ? 0 : 125;
 }
 
@@ -249,6 +343,10 @@ static int jobs_exec(int slot, const char *path, int prestart, int boot_mode) {
     int sock = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
     int fds[4] = {-1, -1, -1, -1};
     unsigned char request = slot;
+#ifdef PR13_OVERLAY
+    if (slot == UP_LAUNCHER && boot_mode == 2)
+        request |= 0x80;
+#endif
     if (sock < 0 || connect(sock, (const struct sockaddr *)&address, sizeof address) ||
         send(sock, &request, 1, MSG_NOSIGNAL) != 1 || !jobs_packet(sock, slot, fds, 0) ||
         dup2(fds[0], 1) < 0 || dup2(fds[0], 2) < 0)
@@ -273,7 +371,10 @@ static int jobs_exec(int slot, const char *path, int prestart, int boot_mode) {
         if (!boot_mode || setenv("QT_IM_MODULE", "MInputContext", 1) ||
             setenv("LD_PRELOAD", "/usr/lib/libfajita-session.so /usr/lib/libfajita-dcp.so" RASTER_EXTRA, 1))
             return 125;
-        execl(path, path, "--boot-mode", "                                                  ", (char *)NULL);
+        if (boot_mode == 2)
+            execl(path, path, "                                                  ", (char *)NULL);
+        else
+            execl(path, path, "--boot-mode", "                                                  ", (char *)NULL);
         break;
 #ifdef WITH_FEEDBACK
     case UP_IMM:

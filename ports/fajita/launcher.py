@@ -347,6 +347,10 @@ def check_runtime(text, meta):
                         'wrong waiting invoker or booster '+role)
     configured = tuple('usr/bin/'+app for app in configured_start(meta))
     launches = tuple(apps.values())
+    # A standby crash can make applifed dispatch a replacement before the
+    # rest of its queue. Report the original wait status before comparing order.
+    if meta.get('pr13_overlay', {}).get('boot_files') == 1 and retail_ui.replay_case(meta) in retail_ui.CORE_REPLAYS:
+        check_standby_exits(text, started[0], apps, core=True)
     if retail_ui.configured_replay(meta):
         require(launches[:len(configured)] == configured, 'wrong configured startup dispatch')
     if standby_call(meta):
@@ -357,8 +361,6 @@ def check_runtime(text, meta):
                 'wrong original CallUi dispatch or owner')
     if meta.get('probe') == 'local_actions':
         check_standby_exits(text, started[0], apps)
-    elif meta.get('pr13_overlay', {}).get('boot_files') == 1 and retail_ui.replay_case(meta) in retail_ui.CORE_REPLAYS:
-        check_standby_exits(text, started[0], apps, core=True)
     if meta.get('motion_check'):
         # On the configured desktop Contacts already has its one booster.
         # Require the same PID on screen and only Calculator and Clock cold.

@@ -577,6 +577,12 @@ static int render_frame(const char *refresh, int snapshot, int input) {
      * touch must never wait for a client repaint. */
     pace_ime(!refresh && !snapshot && finger.state == IDLE && panel.primary < 0);
 #endif
+#if defined(FAJITA_LINUX_739) && defined(MOTION_CHECK)
+    /* Match the pending entry screenshot to the latest swap after
+     * waiting for its regular FIFO slot. Keep the original tag check. */
+    if (!refresh && !snapshot && motion_label && motion_role != DESKTOP)
+        pending_swaps();
+#endif
 #ifdef TRACE_SCANOUT
     if (motion.name)
         trace_x_begin = frame_us();
@@ -1669,5 +1675,11 @@ int main(int argc, char **argv) {
     close(fb);
     close(input);
     close(vt);
+#ifdef SCREEN_REPLAY_DRAIN
+    /* Publish the complete display report before the peer can exit.
+     * PID 1 collects both statuses independently during the USB drain. */
+    if (!status && !lock_finish(msec))
+        return 14;
+#endif
     return status;
 }

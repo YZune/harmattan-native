@@ -54,8 +54,10 @@ BOARD_EVENTS = dict(session='fajita-session-requested', mode='fajita-mode-ready'
 # A paired check may only have the private image. Pin paths, modes and
 # contents of the deterministic output, including unchanged parent directories.
 LEGACY_POLICY_SHA256 = '8df72bebf6efc5223f13455b1a23e3b0426773a875ff6136c863010a76bfc408'
-POLICY_SHA256 = '88ea71dfb70aa86eb391095356b4f1e761d849eb6120ee7172fc17bcff350aeb'
-DAILY_POLICY_SHA256 = 'c94dd60b11b318594514dae521c846194eeace0392dcde0c0d155358a908e071'
+PREVIOUS_POLICY_SHA256 = '88ea71dfb70aa86eb391095356b4f1e761d849eb6120ee7172fc17bcff350aeb'
+PREVIOUS_DAILY_POLICY_SHA256 = 'c94dd60b11b318594514dae521c846194eeace0392dcde0c0d155358a908e071'
+POLICY_SHA256 = 'e4c711bb6c07c71d43ad219e47e52c6f93f280e03d09fa6b20e30e61d63e2651'
+DAILY_POLICY_SHA256 = '4ab2c8d59f78e0dace0de997cea0d86ec0aea8045a1345283e39ad46ce4ee1b9'
 DBUS_TRANSLATED = 43
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
@@ -324,11 +326,11 @@ def _whiteouts():
     return ('\n'.join(exclusions.whiteout_paths())+'\n').encode('ascii')
 
 
-def overlay_counts(*, daily=False):
+def overlay_counts(*, daily=False, lifecycle=True):
     """The manifest cannot select its own policy inventory."""
     return dict(whiteouts=len(exclusions.whiteout_paths()), whiteouts_sha256=sha(_whiteouts()),
                 dbus_translated=DBUS_TRANSLATED, dbus_overrides=DBUS_TRANSLATED + 4,
-                upstart_overrides=len(overlay_jobs.DAILY_INPUTS if daily else overlay_jobs.INPUTS))
+                upstart_overrides=len(overlay_jobs.DAILY_INPUTS if daily else overlay_jobs.INPUTS)-int(not lifecycle))
 
 
 def verify_original(rootfs, meta):
@@ -339,6 +341,8 @@ def verify_original(rootfs, meta):
     daily = upstart.daily_desktop(meta)
     upstart.check_overlay_targets(retail, daily=daily, slide=meta.get('keyboard_slide', False))
     files = _policy_files(retail, daily=daily, standby=meta['pr13_overlay'].get('boot_files') == 1)
+    if not lifecycle(meta):
+        files = {path: data for path, data in files.items() if path != overlay_jobs.LAUNCHER_SIGNAL}
     entries = meta['entries']
     for path, data in files.items():
         require(entries.get(f'{BOARD_DIR}/{path}') ==
@@ -360,7 +364,7 @@ def _credential_links(tree):
         tree.link(BOARD_DIR+path, '/'+BOARD_DIR+'/usr/bin/aegis-exec', relative=True)
 
 
-def _check_board(tree, run_id, *, standby=True, daily=False, compact=False):
+def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, current=True):
     """Reject extra overrides, links, devices and unexpected directory modes."""
     import desktop
     import pulse_service
@@ -380,7 +384,10 @@ def _check_board(tree, run_id, *, standby=True, daily=False, compact=False):
             require(entry.mode == 0o100000 | mode, 'invalid PR1.3 board policy type '+name)
             policy.file(name[len(prefix):], entry.data, mode)
             expected.file(name, entry.data, mode)
-    pin = DAILY_POLICY_SHA256 if daily else POLICY_SHA256 if standby else LEGACY_POLICY_SHA256
+    if current:
+        pin = DAILY_POLICY_SHA256 if daily else POLICY_SHA256
+    else:
+        pin = PREVIOUS_DAILY_POLICY_SHA256 if daily else PREVIOUS_POLICY_SHA256 if standby else LEGACY_POLICY_SHA256
     require(sha(json.dumps(policy.manifest(), sort_keys=True).encode()) == pin,
             'wrong PR1.3 board policy files')
     for path in MOUNTPOINTS:
@@ -569,6 +576,7 @@ def stage_overlay(source, folder, tree, retail, *, overlay_module: Path, offline
 
     overlay_meta = {
         'boot_files': 1,
+        'lifecycle': 1,
         'overlay_module_sha256': sha(ko_bytes),
         'whiteouts': whiteouts.count(b'\n'),
         'whiteouts_sha256': sha(whiteouts),
@@ -591,6 +599,17 @@ def bindings(tree, retail, probe):
     tree.directory('usr/share/file')
     tree.directory('usr/share/misc')
     return list(paths)
+
+
+def lifecycle(meta):
+    """The projected launcher and synchronous session stop were introduced together."""
+    overlay = meta['pr13_overlay']
+    if 'lifecycle' not in overlay:
+        return False
+    require(type(overlay['lifecycle']) is int and overlay['lifecycle'] == 1 and
+            type(overlay.get('boot_files')) is int and overlay['boot_files'] == 1,
+            'invalid PR1.3 OverlayFS lifecycle')
+    return True
 
 
 def _validated_layer(meta):
@@ -634,12 +653,12 @@ def _validated_layer(meta):
                 'unexpected PR1.3 full layer metadata')
     if overlay is not None:
         import packages
-        counts = overlay_counts(daily=daily)
+        counts = overlay_counts(daily=daily, lifecycle=lifecycle(meta))
         slim = 'boot_files' in overlay
         # Earlier overlay images paired only a radio-free panel. The five UI
         # scripts and the daily panel require the current outer file layout.
         require(set(overlay) <= set(counts) | {'overlay_module_sha256', 'offline', 'excluded_games'} |
-                ({'boot_files', 'references', 'board_inputs'} if slim else set()) and
+                ({'boot_files', 'references', 'board_inputs', 'lifecycle'} if slim else set()) and
                 (slim or (not daily and meta['mode'] == 'panel')) and
                 (not slim or (type(overlay['boot_files']) is int and overlay['boot_files'] == 1 and
                               not {'angry_birds', 'meego_terminal'}.intersection(meta))) and
@@ -670,7 +689,8 @@ def verify(folder, tree, meta):
         layer, lock = _validated_layer(meta)
         if overlay and meta['pr13_overlay'].get('boot_files') == 1:
             import overlay_references as refs
-            expected = refs.pins(motion=meta.get('motion_check'), desktop=meta.get('desktop_check'))
+            expected = refs.pins(motion=meta.get('motion_check'), desktop=meta.get('desktop_check'),
+                                 lifecycle=lifecycle(meta))
             reader = refs.Read(meta['pr13_overlay'].get('references'), expected, layer['raw_bytes'])
             plan, info = _inspect_layer(folder/NAME, lock=lock, observe=reader.page)
         else:
@@ -697,7 +717,7 @@ def verify(folder, tree, meta):
                 b'PR13 overlay=1 ' in tree.resolve('bin/load-pack'),
                 'PR1.3 OverlayFS files or loader mismatch')
         _check_board(tree, meta['run_id'], standby=ov.get('boot_files') == 1, daily=not ov['offline'],
-                     compact=ov.get('boot_files') == 1)
+                     compact=ov.get('boot_files') == 1, current=lifecycle(meta))
 
         if reader:
             return reader.finish()
