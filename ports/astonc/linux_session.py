@@ -634,8 +634,24 @@ def bootloader_value(serial, name, timeout=15):
     return fastboot_getvar(text, name)
 
 
-def bootloader_values(serial, deadline=None):
+def bootloader_values(serial, deadline=None, *, session=None, stock_slot=None,
+                      before=None):
     conflict = None
+
+    def lock(candidate):
+        nonlocal conflict
+        if candidate is None or conflict is not None:
+            return
+        conflict = candidate
+        if session is not None:
+            session.note_fastboot_conflict(candidate)
+
+    def before_changed(name, value):
+        if (not isinstance(before, dict) or name == 'battery-voltage'
+                or name not in before or value == before[name]):
+            return None
+        reason = 'slot_conflict' if name in SLOT_FIELDS else 'unconfirmed'
+        return FastbootConflict(reason, 'bootloader observations changed')
 
     def read(name):
         timeout = remaining_timeout(deadline, 15)
@@ -651,16 +667,28 @@ def bootloader_values(serial, deadline=None):
     try:
         for name in BOOTLOADER_FIELDS:
             values[name] = read(name)
-            if name == 'is-userspace':
-                conflict = fastboot_mode_conflict(values[name])
+            value = values[name]
+            if name == 'product':
+                if value != FASTBOOT_PRODUCT:
+                    lock(FastbootConflict('other_device',
+                                          'unexpected bootloader field product'))
+            elif name == 'is-userspace':
+                lock(fastboot_mode_conflict(value))
+            elif name == 'current-slot':
+                if (isinstance(stock_slot, str) and stock_slot in ('_a', '_b')
+                        and value != stock_slot[1:]):
+                    lock(FastbootConflict('slot_conflict',
+                                          'Android and Fastboot slots differ'))
+            lock(before_changed(name, value))
         # Query slot state again after the other fields. Reading every value at
         # once would accept a slot change during the remaining partition queries.
         for name in SLOT_FIELDS:
             value = read(name)
             confirmed[name] = value
-            if value != values[name] and conflict is None:
-                conflict = FastbootConflict('slot_conflict',
-                                            'inconsistent A/B observations')
+            if value != values[name]:
+                lock(FastbootConflict('slot_conflict',
+                                      'inconsistent A/B observations'))
+            lock(before_changed(name, value))
     except ValueError:
         if conflict is not None:
             raise conflict from None
@@ -1315,7 +1343,8 @@ class Session:
         return observation
 
     def note_fastboot_conflict(self, conflict):
-        self.stop_reason = conflict.reason
+        if self.stop_reason is None:
+            self.stop_reason = conflict.reason
         if conflict.state is not None:
             usb = self.last_fastboot.usb if self.last_fastboot is not None else None
             self.last_fastboot = FastbootObservation(
@@ -1591,7 +1620,9 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
         boot_usb = wait_classic_fastboot(android_serial, android_path,
                                          session.transition_deadline, session=session)
         session.confirm_bootloader()
-        before = bootloader_values(android_serial)
+        before = bootloader_values(
+            android_serial, session=session,
+            stock_slot=stock.get('slot') if isinstance(stock, dict) else None)
         record_bootloader(obs, 'bootloader', before, boot_size, session, stock=stock)
         require(file_sha(image/'boot.img') == boot_sha,
                 'boot image changed after verification')
@@ -1636,7 +1667,8 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
                 android_serial, android_path, session.fastboot_return_deadline,
                 session=session)
             after = bootloader_values(android_serial,
-                                      deadline=session.fastboot_return_deadline)
+                                      deadline=session.fastboot_return_deadline,
+                                      session=session, before=before['values'])
             record_bootloader(obs, 'return-bootloader', after, boot_size, session,
                               before=before['values'])
             result = session.send_return_reboot(session.fastboot_return_deadline)
