@@ -32,7 +32,7 @@ The 6T builders reserve estimated output and cache space together on each filesy
 
 ## Build with one entry point
 
-Use [fajita.py](../scripts/fajita.py) from a fresh checkout or source archive. The commands below build an offline desktop on macOS arm64 or Linux arm64. A Linux x86_64 LLVM archive is also pinned. The paired USB receiver still requires macOS. The helper verifies the complete LLVM archive and unpacks just the build tools and supporting files. Keep all outputs private.
+Use [fajita.py](../scripts/fajita.py) from a fresh checkout or source archive. The commands below build an offline desktop on macOS arm64 or Linux arm64. A Linux x86_64 LLVM archive is also pinned; the kernel-only path is [verified](../STATUS.md#linux-x86_64-host-verification) on Ubuntu 26.10, while the full desktop has not been compared. The paired USB receiver still requires macOS. The helper verifies the complete LLVM archive and unpacks just the build tools and supporting files. Keep all outputs private.
 
 For a kernel alone, use `kernel` in all `prepare` commands, omit `--shaders` from `tools` and stop after the `kernel` command. The kernel path needs Git, Python 3.12+, a host C/C++ toolchain, Make, Flex, Bison, OpenSSL development files, pkg-config, tar, bc and xz. It skips the virtual environment, Rust, Mesa and guest media. The local bootstrap builds GNU Make 4.4.1 with your system Make.
 
@@ -115,7 +115,7 @@ Set the variables below to absolute local paths. Keep the paths, original media,
 | `LLVM` | Extract the [upstream LLVM 22.1.8 release](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8) for your host. Point this at the directory containing `bin/clang` and `bin/ld.lld`. |
 | macOS only | Put [musl-1.2.5.tar.gz](https://musl.libc.org/releases/musl-1.2.5.tar.gz) in `LINUX_INPUTS`. Kbuild's host tools use only its verified `elf.h`. |
 
-The GitLab tag for the SDM845 source is mutable. If the archive digest no longer matches, rebuild it from the pinned commit as described in the [Linux 7.3.9 guide](../ports/fajita/linux739.md#reproduce-offline). On Linux x86_64, the pinned LLVM release also expects `libxml2.so.2` and ICU 74, which Ubuntu 24.04 provides; see the [troubleshooting guide](faq.md) for newer distributions.
+The GitLab tag for the SDM845 source is mutable. If the archive digest no longer matches, rebuild it from the pinned commit as described in the [Linux 7.3.9 guide](../ports/fajita/linux739.md#reproduce-offline). On Linux x86_64, the pinned LLVM release also expects `libxml2.so.2` and ICU 74, which Ubuntu 24.04 provides; the pinned kernel configuration expects OpenSSL 3.0 host tools, while newer releases add an ML-DSA option. See the [troubleshooting guide](faq.md) for newer distributions.
 
 Install Flex and Bison. On macOS use Apple Clang 21 and OpenSSL 3. Set `OPENSSL_PREFIX` if needed. On Linux use the host C and C++ compilers, system ELF headers and the OpenSSL development package.
 

@@ -6,13 +6,14 @@
 
 ## 完整主机测试
 
-为覆盖全部测试，请使用支持 `compression.zstd` 和 SQLite 序列化的 Python 3.14。Python 3.12 和 3.13 也能运行测试，但会跳过 Zstandard 用例。参考环境为 macOS arm64。在 Linux 主机遇到兼容性问题时，请一并报告编译器和发行版版本。
+为覆盖全部测试，请使用支持 `compression.zstd` 和 SQLite 序列化的 Python 3.14。Python 3.12 和 3.13 也能运行测试，但会跳过 Zstandard 用例。参考环境为 macOS arm64。在 Linux 主机遇到兼容性问题时，请一并报告编译器和发行版版本。Linux x86_64 上的[验证记录](../STATUS.zh-CN.md#linux-x86_64-主机验证)收录了 Ubuntu 26.10 上的运行结果。
 
 | 依赖 | 用途 |
 | --- | --- |
 | 主机 C 和 C++ 编译器（`cc`、`c++`）、支持 2024 edition 的 Rust 及其主机标准库 | 本机辅助程序、图形模型与 C ABI 测试。参考版本为 Rust 1.100.1。可用 `FAJITA_RUSTC` 指定已有编译器。 |
 | `clang`、`ld.lld`、`xz`、主机 zlib 和 liblzma | 构建缓存、并行压缩和常驻版 XZ 解码测试。 |
 | `pkg-config`、GLib 开发文件、libcurl ≥ 7.85 | 触摸、助手和 WLAN 套接字回调测试。 |
+| `cpio` | 主机测试中的 initramfs 核验。 |
 | Git | 临时索引测试和暂存文件检查。 |
 
 ```sh

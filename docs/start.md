@@ -5,7 +5,7 @@
 ## Get the phone and computer ready
 
 - **To run on a phone**, use an Apple Silicon Mac, Apple Clang 21 command line tools, a USB data cable and an unlocked OnePlus 6T (fajita) test phone you can recover. Back up your data, charge the phone and check the model. Even a temporary boot can affect boot metadata. Connect only this phone. Never have an agent unlock, flash or switch slots for a trial.
-- **For a build only**, Linux arm64 also works. Linux x86_64 has a pinned LLVM archive. The USB receiver requires macOS. Allow about 20 GiB for a first build, plus the original media, Python packages and Rust. See [space planning](build-from-scratch.md#plan-space-and-memory).
+- **For a build only**, Linux arm64 also works. Linux x86_64 has a pinned LLVM archive; its [kernel-only build and host suite](../STATUS.md#linux-x86_64-host-verification) are verified, while the full desktop has not been compared. The USB receiver requires macOS. Allow about 20 GiB for a first build, plus the original media, Python packages and Rust. See [space planning](build-from-scratch.md#plan-space-and-memory).
 - Run at the repository root. To install missing system packages, use [Homebrew](https://brew.sh/) on macOS or apt on Ubuntu 24.04. Handle any system authorization locally. Existing environments can use Python 3.12 or newer.
 - Use [originals](guest-inputs.md) you have permission to use. Place both files under their original names in `downloads/guest-media/` or set `GUEST_INPUTS`. To explicitly authorize downloading them, append `--fetch-media` to a build or run command. The script downloads only missing files, checks their size and SHA-256 against [the media lock](guest-media.json) and saves them locally. It never executes the SDK installer.
 

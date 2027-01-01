@@ -29,7 +29,6 @@ We might one day start a separate project to develop a new mobile operating syst
 ## Help wanted
 
 - **New here?** Run the [offline checks](#check-the-source-offline) with Git and Python, then [test how the package collector chooses a file](ROADMAP.md#start-with-a-small-change).
-- **Use Linux?** Help [reproduce the build on x86_64](ROADMAP.md#linux-hosts). The guided phone session still requires an Apple Silicon Mac.
 - **Work on hardware?** [Trace wakeups or audio routing](ROADMAP.md#research-before-changing-drivers), or [compare a second Snapdragon 845 board with the 6T](docs/porting.md).
 
 Pick a [roadmap task](ROADMAP.md) and share your first step in English or Chinese. The [contribution guide](CONTRIBUTING.md) explains how maintainers help with device checks.
@@ -97,7 +96,7 @@ python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packag
 python3.12 -B scripts/check-public-tree.py
 ```
 
-In a Git checkout the checker reads **staged files** and reports [abandoned debug work](docs/development.md#clean-up-after-debugging) without deleting anything. In an exported tree it checks files on disk. For the full host suite, prerequisites and expected skips, see [Development](docs/development.md). We welcome small fixes in English or Chinese, including improvements to the host tools and tests.
+In a Git checkout the checker reads **staged files** and reports [abandoned debug work](docs/development.md#clean-up-after-debugging) without deleting anything. In an exported tree it checks files on disk. For the full host suite, prerequisites and expected skips, see [Development](docs/development.md). The [Linux x86_64 kernel-only build and host suite](STATUS.md#linux-x86_64-host-verification) are also recorded. We welcome small fixes in English or Chinese, including improvements to the host tools and tests.
 
 ## Before using a phone
 

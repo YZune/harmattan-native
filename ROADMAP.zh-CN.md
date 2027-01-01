@@ -4,15 +4,11 @@
 
 认领任务时，请点击任务旁的 Issue 链接，留言说明准备从哪一步开始。中英文共用同一组任务编号，GitHub 的 Issue 单独编号。若任务没有 Issue 链接，请先按任务编号搜索[已有 Issue](https://github.com/YZune/harmattan-native/issues)。尚无相关讨论时，可用[提案表单](https://github.com/YZune/harmattan-native/issues/new?template=proposal.yml)说明主机环境、第一步改动和能执行的检查。在 PR 中附上讨论链接。
 
-想补一个 Python 测试可以从 **02** 开始，熟悉 Linux 可以选 **04**，研究硬件服务可以选 **07** 或 **08**，希望[适配其他设备](docs/porting.zh-CN.md)可以选 **10**。研究类任务可以先交一份简短的源码分析。涉及私有输入或配对真机的检查由维护者协调。
+想补一个 Python 测试可以从 **02** 开始，研究硬件服务可以选 **07** 或 **08**，希望[适配其他设备](docs/porting.zh-CN.md)可以选 **10**。研究类任务可以先交一份简短的源码分析。涉及私有输入或配对真机的检查由维护者协调。
 
 ## Linux 主机
 
-Ubuntu arm64 和 macOS arm64 已构建出[字节一致的离线镜像](STATUS.zh-CN.md#如何理解验证结果)。Linux x86_64 已锁定 LLVM 工具链，仍需实测构建。
-
-| 任务 | 从这里开始 | 首个 PR 可交付什么 |
-| --- | --- | --- |
-| 04 · 在 Linux x86_64 上复现构建 · [Issue #3](https://github.com/YZune/harmattan-native/issues/3) | [主机套件](docs/development.zh-CN.md#完整主机测试)和[内核构建](docs/build-from-scratch.zh-CN.md#2-构建离线-linux-739-内核包) | 记录发行版、架构、工具版本和跳过项。单独复现第一个平台相关失败，或报告内核包核验结果。桌面镜像构建结果另列。 |
+Ubuntu arm64 和 macOS arm64 已构建出[字节一致的离线镜像](STATUS.zh-CN.md#如何理解验证结果)。[Ubuntu 26.10 x86_64](STATUS.zh-CN.md#linux-x86_64-主机验证)通过了仅内核构建和主机测试套件；完整离线桌面构建尚无匹配记录。
 
 ## 从小改动开始
 
@@ -36,6 +32,8 @@ Ubuntu arm64 和 macOS arm64 已构建出[字节一致的离线镜像](STATUS.zh
 | 10 · [其他 SDM845 设备](docs/porting.zh-CN.md) · [Issue #5](https://github.com/YZune/harmattan-native/issues/5) | 哪些代码可与 fajita 共用，哪些仅适用于特定主板？ | 对比已公开的内核和设备树源码，列出面板、输入和电源差异。第一步只做源码分析。 |
 
 ## 已完成的工作
+
+**04 · Linux x86_64 内核构建。** 在 Ubuntu 26.10 x86_64 上，`cb46421` 的仅内核构建和完整主机测试套件均通过，并关闭了 [Issue #3](https://github.com/YZune/harmattan-native/issues/3)。构建输出 `Verified 7.3.9 kernel in build/bundle`；套件运行 1,107 项测试，按预期跳过六项原始介质测试。Linux x86_64 上的完整离线桌面构建另列。
 
 **11 · Linux USB 串口选择。** [PR #20](https://github.com/YZune/harmattan-native/pull/20) 已关闭 [Issue #4](https://github.com/YZune/harmattan-native/issues/4)。[离线样例](docs/development.zh-CN.md#linux-usb-串口选择样例)可选出唯一匹配的串口，拒绝父设备不符、缺少串口子设备和多个匹配的情况。这组 L1 测试仅使用合成数据。USB 接收器和配对弹窗仍依赖 macOS，引导真机启动仍需 Apple Silicon Mac。
 

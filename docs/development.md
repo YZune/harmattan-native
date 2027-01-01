@@ -6,13 +6,14 @@ Run commands from the repository root. The [first two tests](../README.md#check-
 
 ## Full host suite
 
-Use Python 3.14 with `compression.zstd` and SQLite serialization for full coverage. Python 3.12 and 3.13 can run the suite with the Zstandard case skipped. The reference host is macOS arm64. For a Linux host, report compiler and distribution versions with any portability issue.
+Use Python 3.14 with `compression.zstd` and SQLite serialization for full coverage. Python 3.12 and 3.13 can run the suite with the Zstandard case skipped. The reference host is macOS arm64. For a Linux host, report compiler and distribution versions with any portability issue. The [Linux x86_64 result](../STATUS.md#linux-x86_64-host-verification) records the Ubuntu 26.10 run.
 
 | Dependency | Used by |
 | --- | --- |
 | Host C and C++ compilers (`cc`, `c++`), Rust with edition 2024 and its host standard library | Native helpers, graphics models and C ABI tests. The reference Rust version is 1.100.1. Set `FAJITA_RUSTC` to an existing compiler if needed. |
 | `clang`, `ld.lld`, `xz`, host zlib and liblzma | Build cache, parallel compression and the resident XZ decoder test. |
 | `pkg-config`, GLib development files, libcurl ≥ 7.85 | Touch and companion tests, WLAN socket callbacks. |
+| `cpio` | Initramfs verification in the host tests. |
 | Git | Temporary index tests and checks of staged files. |
 
 ```sh

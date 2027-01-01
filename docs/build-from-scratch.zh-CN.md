@@ -32,7 +32,7 @@ du -sh extracted artifacts local downloads 2>/dev/null || true
 
 ## 使用统一入口构建
 
-在新检出的仓库或源码归档根目录运行 [fajita.py](../scripts/fajita.py)。以下步骤适用于 macOS arm64 和 Linux arm64 的离线桌面。另已锁定 Linux x86_64 的 LLVM 归档。配对 USB 接收器仍需 macOS。工具会校验完整的 LLVM 归档，只解压构建需要的命令和配套文件。所有产物仅保存在本地。
+在新检出的仓库或源码归档根目录运行 [fajita.py](../scripts/fajita.py)。以下步骤适用于 macOS arm64 和 Linux arm64 的离线桌面。另已锁定 Linux x86_64 的 LLVM 归档；仅内核路径已在 Ubuntu 26.10 上[验证](../STATUS.zh-CN.md#linux-x86_64-主机验证)，完整桌面尚未对比。配对 USB 接收器仍需 macOS。工具会校验完整的 LLVM 归档，只解压构建需要的命令和配套文件。所有产物仅保存在本地。
 
 只构建内核时，将所有 `prepare` 命令的模式改为 `kernel`，在 `tools` 中省略 `--shaders`，执行完 `kernel` 命令即止。内核路径需要 Git、Python 3.12 或更高版本、主机 C/C++ 工具链、Make、Flex、Bison、OpenSSL 开发文件、pkg-config、tar、bc 和 xz。可跳过虚拟环境、Rust、Mesa 和原机介质。准备工具链时会用系统 Make 在本地构建 GNU Make 4.4.1。
 
@@ -115,7 +115,7 @@ python3.12 -B scripts/fajita.py verify "$D/next" --tools "$D/tools" --reuse-from
 | `LLVM` | 解压与主机匹配的 [LLVM 22.1.8 官方发行包](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8)，指向包含 `bin/clang` 和 `bin/ld.lld` 的目录。 |
 | 仅 macOS | 将 [musl-1.2.5.tar.gz](https://musl.libc.org/releases/musl-1.2.5.tar.gz) 放入 `LINUX_INPUTS`。Kbuild 主机工具仅读取其中经过校验的 `elf.h`。 |
 
-SDM845 源码的 GitLab 标签可以移动。若归档摘要不再一致，按 [Linux 7.3.9 指南](../ports/fajita/linux739.zh-CN.md#离线复现)从锁定提交重建归档。Linux x86_64 上的锁定 LLVM 发行包还需要 `libxml2.so.2` 和 ICU 74，Ubuntu 24.04 自带这些库；较新的发行版请查看[常见问题](faq.zh-CN.md)。
+SDM845 源码的 GitLab 标签可以移动。若归档摘要不再一致，按 [Linux 7.3.9 指南](../ports/fajita/linux739.zh-CN.md#离线复现)从锁定提交重建归档。Linux x86_64 上的锁定 LLVM 发行包还需要 `libxml2.so.2` 和 ICU 74，Ubuntu 24.04 自带这些库；锁定内核配置期望 OpenSSL 3.0 主机工具，较新的发行版会加入 ML-DSA 选项。较新的发行版请查看[常见问题](faq.zh-CN.md)。
 
 安装 Flex 和 Bison。macOS 使用 Apple Clang 21 和 OpenSSL 3，必要时设置 `OPENSSL_PREFIX`。Linux 使用主机 C 和 C++ 编译器、系统 ELF 头文件和 OpenSSL 开发包。
 

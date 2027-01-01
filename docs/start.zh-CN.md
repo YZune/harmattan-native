@@ -5,7 +5,7 @@
 ## 先准备好手机和电脑
 
 - **真机运行**需要 Apple Silicon Mac、Apple Clang 21 命令行工具、可传数据的 USB 线和已解锁、有恢复手段的一加 6T（fajita）测试机。先备份，充足电，核实机型。临时启动也可能影响引导元数据。只连接这一台手机。不要为试用而让 Agent 解锁、刷机或切槽。
-- **仅构建**也支持 Linux arm64。Linux x86_64 有锁定的 LLVM 工具包。USB 接收器依赖 macOS。首次构建建议预留约 20 GiB，另计原始介质、Python 包和 Rust。详见[空间规划](build-from-scratch.zh-CN.md#估算磁盘与内存用量)。
+- **仅构建**也支持 Linux arm64。Linux x86_64 有锁定的 LLVM 工具包；[仅内核构建和主机测试](../STATUS.zh-CN.md#linux-x86_64-主机验证)已验证，完整桌面尚未对比。USB 接收器依赖 macOS。首次构建建议预留约 20 GiB，另计原始介质、Python 包和 Rust。详见[空间规划](build-from-scratch.zh-CN.md#估算磁盘与内存用量)。
 - 在仓库根目录运行。macOS 缺少系统依赖时需有 [Homebrew](https://brew.sh/zh-cn/)。Ubuntu 24.04 使用 apt。系统要求授权时，只在本机完成。已有环境可用 Python 3.12 或更高版本。
 - 使用你有权使用的[原始介质](guest-inputs.zh-CN.md)。将两份文件按原名放入 `downloads/guest-media/`，或设置 `GUEST_INPUTS`。若你明确允许下载，可在构建或运行命令末尾追加 `--fetch-media`。脚本只下载缺失文件，按[介质锁](guest-media.json)核对大小和 SHA-256 后保存到本机。不会执行 SDK 安装程序。
 
