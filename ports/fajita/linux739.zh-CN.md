@@ -19,6 +19,18 @@
 - [linux-sdm845-7.3.7-r0.tar.gz](https://gitlab.com/sdm845-mainline/linux/-/archive/sdm845-7.3.7-r0/linux-sdm845-7.3.7-r0.tar.gz)，对应提交 `3910829c2102a2067abc65767164961aeed2d016`
 - kernel.org 的 [patch-7.3.7-8.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.7-8.xz) 和 [patch-7.3.8-9.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.8-9.xz)
 
+GitLab 标签 `sdm845-7.3.7-r0` 可以移动。若其归档不再符合[输入锁](inputs.json)，按记录的提交重建锁定归档，不要修改锁：
+
+```sh
+git init linux-7.3.7
+cd linux-7.3.7
+git fetch --depth 1 https://gitlab.com/sdm845-mainline/linux.git 3910829c2102a2067abc65767164961aeed2d016
+git archive --format=tar --prefix=linux-sdm845-7.3.7-r0/ 3910829c2102a2067abc65767164961aeed2d016 | gzip -n -6 > linux-sdm845-7.3.7-r0.tar.gz
+sha256sum linux-sdm845-7.3.7-r0.tar.gz
+```
+
+预期 SHA-256 为 `f56d88a70e69e07b64b4adeceb1f70c9c5be944031f930558e2cfd084c76a04b`。顶层目录前缀和 `gzip -n -6` 都是锁定文件的一部分；GitLab 按提交生成的网页归档使用不同的顶层目录，摘要不符。macOS 可使用 `shasum -a 256` 代替 `sha256sum`。将通过校验的归档放入 `LINUX_INPUTS` 或 `downloads/public/`。
+
 已验收的 7.3.9 配置和板级源码位于 `ports/fajita/kernel739/`。[配置](kernel739/fajita.config)按 [`llvm739.OFFLINE['config']`](llvm739.py) 校验后作为 `olddefconfig` 种子。输出的配置再按同一摘要锁校验。`fajita_vibra.c` 与 `include/dt-bindings/input/qcom,spmi-haptics.h` 来自锁定的 6.16.7 板级内核中的上游 `qcom-spmi-haptics` 驱动和头文件。`tfa98xx/` 下的 36 个 `.c`/`.h` 文件来自该内核的 `tfa98xx-downstream` 编解码器。这 38 项均为独立 GPL 板级源码，由 `linux739.board_sources` 按相对 `ports/fajita/kernel739/` 的正斜杠路径和 SHA-256 摘要锁定。请保留原有版权和许可声明，见[项目声明](../../NOTICE)。不需要 6.16.7 内核 APK、源码树、历史构建或归档。
 
 使用上游 [LLVM 22.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8)（含 LLD）、GNU Make 4.4.1、Flex、Bison 和 OpenSSL 开发文件。macOS arm64 使用 Apple Clang 21 编译主机程序，并将 [musl-1.2.5.tar.gz](https://musl.libc.org/releases/musl-1.2.5.tar.gz) 放入 `LINUX_INPUTS` 以提供 `elf.h`。Linux arm64 和 x86_64 使用系统 ELF 头文件和主机的 `cc`、`c++`。

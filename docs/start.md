@@ -49,7 +49,7 @@ In mainland China use `sh start run --setup --china --fetch-media`. Omit `--fetc
 | --- | --- |
 | [N9 PR1.3 firmware](https://archive.org/details/RM696) and [Qt SDK 1.1.2](https://archive.org/details/nokia-qt-sdk-1.1.2) on the Internet Archive, about 3.16 GB combined | Prepare these first. No mainland mirror is configured. Put authorized copies in `downloads/guest-media/`. |
 | LLVM 22.1.8 (about 1.48 GB on Mac) | With `--china`, [Lanzhou University](https://mirror.lzu.edu.cn/hpc/llvm-project/llvmorg-22.1.8/) comes first for Mac ARM64, Linux ARM64 and Linux x64. GitHub remains available upstream. |
-| [glslang 11.0.0](https://github.com/KhronosGroup/glslang/tree/11.0.0) on GitHub and the [SDM845 kernel baseline](https://gitlab.com/sdm845-mainline/linux/-/tree/sdm845-7.3.7-r0) on GitLab | Connections can drop. Place the archives in `downloads/public/` ahead of time. |
+| [glslang 11.0.0](https://github.com/KhronosGroup/glslang/tree/11.0.0) on GitHub and the [SDM845 kernel baseline](https://gitlab.com/sdm845-mainline/linux/-/tree/3910829c2102a2067abc65767164961aeed2d016) on GitLab | Connections can drop. The `sdm845-7.3.7-r0` tag can move; the [Linux 7.3.9 guide](../ports/fajita/linux739.md#reproduce-offline) gives the pinned archive recipe. Place the archives in `downloads/public/` ahead of time. |
 | musl from Buildroot, two decoder packages from the Debian archive, Mesa and two X.Org sources | These still come from upstream. If unavailable, put the files in `downloads/public/` too. |
 | Google's [Android SDK Platform Tools](https://developer.android.com/tools/releases/platform-tools) for Macs missing fastboot | The Homebrew mirror does not cover this installer. Use an existing installation or point `FASTBOOT` to a trusted executable. |
 

@@ -49,7 +49,7 @@ sh start sources
 | --- | --- |
 | Internet Archive 上的 [N9 PR1.3 固件](https://archive.org/details/RM696)和 [Qt SDK 1.1.2](https://archive.org/details/nokia-qt-sdk-1.1.2)，共约 3.16 GB | 优先准备。没有配置国内镜像。将获准使用的两份原件放入 `downloads/guest-media/`。 |
 | LLVM 22.1.8（Mac 约 1.48 GB） | `--china` 优先从[兰州大学](https://mirror.lzu.edu.cn/hpc/llvm-project/llvmorg-22.1.8/)下载 Mac ARM64、Linux ARM64 或 Linux x64 包，保留 GitHub 原站。 |
-| GitHub 上的 [glslang 11.0.0](https://github.com/KhronosGroup/glslang/tree/11.0.0) 和 GitLab 上的 [SDM845 内核基线](https://gitlab.com/sdm845-mainline/linux/-/tree/sdm845-7.3.7-r0) | 连接可能中断。可提前把原包放入 `downloads/public/`。 |
+| GitHub 上的 [glslang 11.0.0](https://github.com/KhronosGroup/glslang/tree/11.0.0) 和 GitLab 上的 [SDM845 内核基线](https://gitlab.com/sdm845-mainline/linux/-/tree/3910829c2102a2067abc65767164961aeed2d016) | 连接可能中断。`sdm845-7.3.7-r0` 标签可以移动，[Linux 7.3.9 指南](../ports/fajita/linux739.zh-CN.md#离线复现)给出按锁定提交重建归档的方法。可提前把原包放入 `downloads/public/`。 |
 | Buildroot 的 musl、Debian 归档的两个解码包、Mesa 和两个 X.Org 源码包 | 仍从各自原站下载。若原站不可用，也可放入 `downloads/public/`。 |
 | Mac 缺少 fastboot 时需要 Google 的 [Android SDK 平台工具](https://developer.android.google.cn/tools/releases/platform-tools?hl=zh-cn) | Homebrew 镜像未覆盖该安装包。可使用已有的安装版本，或将 `FASTBOOT` 指向可信的可执行文件。 |
 

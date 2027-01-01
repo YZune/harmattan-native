@@ -454,6 +454,15 @@ class Evidence(unittest.TestCase):
         self.assertIsNone(frames.feed(b'partial\n'+wire+wire[:17]))
         paired = frames.feed(wire[17:])
         self.assertEqual(ram_report.receipt(paired, product, tag, tree), checked)
+        resynced = ram_report.Frames(tag, tree, resync=True)
+        clipped = b'ASTONC-STATUS '+tag.encode()+b'ASTONC2 clipped\nstray\n'
+        self.assertIsNone(resynced.feed(clipped+wire))
+        self.assertEqual(ram_report.receipt(resynced.feed(wire), product, tag, tree), checked)
+        resynced_first = ram_report.Frames(tag, tree, resync=True)
+        wrong_wire = wire.replace(tag.encode(), b'fedcba9876543210')
+        self.assertIsNone(resynced_first.feed(wire))
+        with self.assertRaises(ValueError):
+            resynced_first.feed(wrong_wire + wire)
         # The complete GUI readback is a separate gate from the CRTC.
         pix = ' G10 Yd2711b15f6fe1ed1'
         gui_line = newer.replace('ASTONC5', 'ASTONC6').replace(' END', pix+' END')
@@ -622,26 +631,43 @@ class Evidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ram_report.power(good | change)
 
+    def test_session_identity(self):
+        ram_report.session_identity({'mode': 'android', 'same_usb': True})
+        ram_report.session_identity({'mode': 'bootloader', 'same_usb': True})
+        for bad in ({}, {'mode': 'android', 'same_usb': False},
+                    {'mode': 'android', 'same_usb': 1}, {'mode': 'other', 'same_usb': True}, None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                ram_report.session_identity(bad)
+
     def test_stock_geometry_and_build(self):
         memory = pair(0x80000000, 4096)
         tree = SimpleNamespace(node=lambda _: SimpleNamespace(props={'reg': memory}))
-        fields = dict(android='16', project='23801', build='PJE110_16.0.5.1301(CN01)',
-                      kernel='5.15.197', slot='_a', flash_locked='0', vbmeta_state='unlocked',
-                      dtb_index='1', dtbo_indices='5', page_bytes='4096', online_cpus='0-7',
-                      aarch32_el0='0-2,5-6', arm32_linker_help='verified', arm64_linker_help='verified',
-                      physical_size='1264x2780', dsi_driver='msm-dsi-display', iris_driver='pxlw-iris',
-                      iris_support='71', memory=dict(start_pfn=524288, blocks=[16], present=1, spanned=1),
-                      touch_axes=dict(POSITION_X=[0, 20224], POSITION_Y=[0, 44480], SLOT=[0, 9]),
-                      kernel_options=dict(COMPAT='y', COMPAT_BINFMT_ELF='y', KUSER_HELPERS='y',
-                                          SYSVIPC='n', DEVTMPFS='n', RD_XZ='n'),
-                      battery_percent='55')
-        ram_report.stock(fields, tree)
-        for key in fields:
-            with self.subTest(key=key), self.assertRaises(ValueError):
-                ram_report.stock(fields | {key: None}, tree)
-        for low in ('49', '101', 'a', '055'):
-            with self.assertRaises(ValueError):
-                ram_report.stock(fields | dict(battery_percent=low), tree)
+        profiles = (
+            ('16', 'PJE110_16.0.5.1301(CN01)', '_a', '5'),
+            ('17', 'PJE110_17.0.1.200(CN01)', '_b', '8'),
+        )
+        for android, build, slot, dtbo in profiles:
+            fields = dict(android=android, project='23801', build=build,
+                          kernel='5.15.197', slot=slot, flash_locked='0', vbmeta_state='unlocked',
+                          dtb_index='1', dtbo_indices=dtbo, page_bytes='4096', online_cpus='0-7',
+                          aarch32_el0='0-2,5-6', arm32_linker_help='verified', arm64_linker_help='verified',
+                          physical_size='1264x2780', dsi_driver='msm-dsi-display', iris_driver='pxlw-iris',
+                          iris_support='71', memory=dict(start_pfn=524288, blocks=[16], present=1, spanned=1),
+                          touch_axes=dict(POSITION_X=[0, 20224], POSITION_Y=[0, 44480], SLOT=[0, 9]),
+                          kernel_options=dict(COMPAT='y', COMPAT_BINFMT_ELF='y', KUSER_HELPERS='y',
+                                              SYSVIPC='n', DEVTMPFS='n', RD_XZ='n'),
+                          battery_percent='55')
+            ram_report.stock(fields, tree)
+            for key in fields:
+                with self.subTest(build=build, key=key), self.assertRaises(ValueError):
+                    ram_report.stock(fields | {key: None}, tree)
+            for low in ('49', '101', 'a', '055'):
+                with self.subTest(build=build, battery=low), self.assertRaises(ValueError):
+                    ram_report.stock(fields | dict(battery_percent=low), tree)
+            for change in ({'android': '18'}, {'slot': '_b' if slot == '_a' else '_a'},
+                           {'dtbo_indices': '9'}, {'build': 'PJE110_17.0.1.201(CN01)'}):
+                with self.subTest(build=build, change=change), self.assertRaises(ValueError):
+                    ram_report.stock(fields | change, tree)
 
     def test_both_slots(self):
         data = {'product': 'kalama', 'is-userspace': 'no', 'unlocked': 'yes',
@@ -658,6 +684,10 @@ class Evidence(unittest.TestCase):
         ram_report.bootloader(data, 1024)
         slots = {k: v for k, v in data.items() if k == 'current-slot' or k.startswith('slot-')}
         before = ram_report.boot_observation(dict(values=data, confirmed_ab=slots), 1024)
+        loader = dict(values=data, confirmed_ab=slots)
+        ram_report.boot_observation(loader, 1024, stock={'slot': '_a'})
+        with self.assertRaisesRegex(ValueError, 'slots differ'):
+            ram_report.boot_observation(loader, 1024, stock={'slot': '_b'})
         after = dict(values=data | {'battery-voltage': '8200'}, confirmed_ab=slots)
         ram_report.boot_observation(after, 1024, before=before)
         for invalid in (after | dict(confirmed_ab={}),
@@ -670,6 +700,47 @@ class Evidence(unittest.TestCase):
         for k in data:
             with self.subTest(field=k), self.assertRaises(ValueError):
                 ram_report.bootloader(data | {k: None}, 1024)
+        for bad in (0, ram_image.LIMIT+1):
+            with self.assertRaises(ValueError):
+                ram_report.bootloader(data, bad)
+
+    def test_android17_slot_b_bootloader(self):
+        data = {'product': 'kalama', 'is-userspace': 'no', 'unlocked': 'yes',
+                'snapshot-update-status': 'none', 'battery-soc-ok': 'yes',
+                'slot-count': '2', 'current-slot': 'b', 'max-download-size': '805306368',
+                'battery-voltage': '8478',
+                'slot-successful:a': 'yes', 'slot-successful:b': 'yes',
+                'slot-unbootable:a': 'yes', 'slot-unbootable:b': 'no',
+                'slot-retry-count:a': '7', 'slot-retry-count:b': '6'}
+        sizes = dict(boot='C000000', init_boot='800000', vendor_boot='C000000',
+                     dtbo='1800000', recovery='6400000', vbmeta='10000')
+        for slot in ('a', 'b'):
+            for key, value in sizes.items():
+                data[f'partition-size:{key}_{slot}'] = '0x'+value
+        ram_report.bootloader(data, 1024)
+        ram_report.bootloader(data | {'slot-retry-count:b': '7'}, 1024)
+        slots = {k: v for k, v in data.items() if k == 'current-slot' or k.startswith('slot-')}
+        before = ram_report.boot_observation(dict(values=data, confirmed_ab=slots), 1024)
+        loader = dict(values=data, confirmed_ab=slots)
+        ram_report.boot_observation(loader, 1024, stock={'slot': '_b'})
+        with self.assertRaisesRegex(ValueError, 'slots differ'):
+            ram_report.boot_observation(loader, 1024, stock={'slot': '_a'})
+        after = dict(values=data | {'battery-voltage': '8380'}, confirmed_ab=slots)
+        ram_report.boot_observation(after, 1024, before=before)
+        for change in ({'current-slot': 'a'}, {'product': 'ossi'}, {'is-userspace': 'yes'},
+                       {'unlocked': 'no'}, {'max-download-size': '268435456'},
+                       {'slot-successful:a': 'no'}, {'slot-unbootable:a': 'no'},
+                       {'slot-unbootable:b': 'yes'}, {'slot-retry-count:a': '6'},
+                       {'slot-retry-count:b': '5'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                ram_report.bootloader(data | change, 1024)
+        with self.assertRaises(ValueError):
+            ram_report.boot_observation(dict(values=data | {'slot-retry-count:b': '7'},
+                                             confirmed_ab=slots | {'slot-retry-count:b': '7'}),
+                                        1024, before=before)
+        for key in data:
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                ram_report.bootloader(data | {key: None}, 1024)
         for bad in (0, ram_image.LIMIT+1):
             with self.assertRaises(ValueError):
                 ram_report.bootloader(data, bad)

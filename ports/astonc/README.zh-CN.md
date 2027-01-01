@@ -4,6 +4,8 @@
 
 **一台国行 12 GB PJE110 已从内存临时启动 Linux 7.3.9 并进入原版 PR1.3 桌面。** Xorg 和 QtGui 已在 AA551 上显示画面。机主从计算器边缘滑回了桌面，S3910、原版 mtev、mcompositor 和 Nokia Swipe 均参与了这次操作。这次 softpipe 实测能看到明显跳帧。随后两次 Adreno 740 真机回放均通过原版桌面和边缘返回检查。各轮桌面测试都直接回到引导程序 Fastboot，两槽状态不变。
 
+**当前启动路径 · 2027-01-01。** 同一台 PJE110 现运行 Android 17 构建 `PJE110_17.0.1.200(CN01)`，当前槽位为 B。向 B 槽刷入官方 Android 16 的 `abl` 和 `engineering_cdt` 后，传统 Fastboot 已恢复枚举，并已运行三个新的 Linux 7.3.9 内存镜像，三轮均返回 Fastboot。A 槽仍标记为不可引导。
+
 当前支持的机型仍只有一加 6T。两台手机的镜像、配对记录和启动流程互相独立。`sh start` 和 `scripts/fajita.py` 均不适用于 Ace 3。
 
 ## 真机临时启动 · 2026-12-27
@@ -172,7 +174,7 @@ python3.12 -B scripts/scratch.py check
 
 上述命令不接触手机。真机流程针对已核对身份的设备单独发出一次性启动请求。请勿在 Ace 3 上运行 6T 工具，不要假定 B 槽能够恢复系统，勿将这些镜像写入分区。
 
-已有对应私有记录时，可在校验命令后追加 `--run <记录目录>`。返回 Android 时，该目录中应有启动前后的 `android.json` 和 `return.json`、供电状态 `power.json`、引导程序应答 `ack.json`、两次槽位查询 `bootloader.json`、一次性镜像记录 `used.json`、USB 标识摘要和产品名 `descriptor.json` 和两条报告的核对结果 `report.json`。校验器从已解析的数值重建报文并比对现场摘要，同时对照两份公开示例的保留区摘要。计算方式为将每个地址和长度编码为大端 64 位整数，后接一字节 `no-map` 标志，按记录排序并串接后计算 SHA-256。离线复核只检查保存的证据是否一致。
+已有对应私有记录时，可在校验命令后追加 `--run <记录目录>`。返回 Android 时，该目录中应有启动前后的 `android.json` 和 `return.json`、供电状态 `power.json`、引导程序应答 `ack.json`、两次槽位查询 `bootloader.json`、一次性镜像记录 `used.json`、USB 标识摘要和产品名 `descriptor.json`、两条报告的核对结果 `report.json`，以及会话入口和同端口检查 `start.json`。若从 Fastboot 开始，目录中还需有 `previous-bootloader.json`；两种返回目标都会核对这份记录及其槽位。校验器从已解析的数值重建报文并比对现场摘要，同时对照两份公开示例的保留区摘要。计算方式为将每个地址和长度编码为大端 64 位整数，后接一字节 `no-map` 标志，按记录排序并串接后计算 SHA-256。离线复核只检查保存的证据是否一致。
 
 ## 原版 Xorg 和 QtGui
 
@@ -226,13 +228,60 @@ python3.12 -B scripts/scratch.py check
 
 ## 固定 USB 标识和返回目标
 
-[usb_identity.py](usb_identity.py) 在 Mac 的 `artifacts/astonc-local/usb-id` 创建随机标识。目录权限为 `0700`，文件为 `0600`。同一台手机的不同构建沿用这个文件，产品名固定为 `Harmattan Ace 3 RAM`。另一台手机请指定独立的 `--usb-dir`。保留这份本地文件，不要提交或分发。它不含 Android 的真实序列号。每份镜像都有独立标记，`ASTONC-STATUS` 和详细报告都携带该标记。Mac 还会核对设备路径和清单中的标识摘要。首次使用、丢失标识文件或 Mac 的[配件策略](https://support.apple.com/zh-cn/102282)都可能带来授权提示。
+[usb_identity.py](usb_identity.py) 在主机的 `artifacts/astonc-local/usb-id` 创建随机标识。目录权限为 `0700`，文件为 `0600`。同一台手机的不同构建沿用这个文件，产品名固定为 `Harmattan Ace 3 RAM`。另一台手机请指定独立的 `--usb-dir`。保留这份本地文件，不要提交或分发。它不含 Android 的真实序列号。每份镜像都有独立标记，`ASTONC-STATUS` 和详细报告都携带该标记。主机还会核对设备路径和清单中的标识摘要。首次使用、丢失标识文件或 Mac 的[配件策略](https://support.apple.com/zh-cn/102282)都可能带来授权提示。
 
 默认正常重启回原厂 Android。[adb_return.py](adb_return.py) 只在前台跟踪原接口上的已授权手机，区分没有 USB 设备、等待 ADB、正在启动和启动完成。仅在同一个有线 ADB 连接持续离线时请求一次定向重连。Mac 未枚举到手机时无法用 ADB 恢复连接。实测回到 Android 后曾需要重新插线。首次允许固定标识后，在随后九轮成功枚举的测试中，从检测到该 USB 设备到挂上串口的间隔均在 0.33 秒以内。
 
 连续调试时给构建命令加 `--return-fastboot`。PID 1 用 `RESTART2` 请求 `bootloader`。7.3.9 的 PMK8550 设备树和[一加重启驱动](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8550/blob/15a0e25e0dda3be945dce068b8f9457b812fb267/drivers/power/reset/qcom-reboot-reason.c)对这个模式的编码一致。唯一的重启目标是 PMIC 重启原因字节中的第 1 至 7 位。没有块设备或分区写入路径。按请求返回引导程序 Fastboot 后停止，不切槽、不标记启动成功，也不自动发出下一轮请求。内屏测试时，内核在探测显示设备前预设并读回这个一次性重启原因。一次正常退出约 87 秒回到 Fastboot。显示初始化过程中提前复位的几次也在约 17 至 20 秒内回到 Fastboot。若在设置重启原因前复位，仍可能回到原厂系统。
 
-复核 Fastboot 返回时，`android.json` 和 `power.json` 保留本轮调试开始时的原厂读数。`start.json` 区分本次从 Android 还是引导程序进入。`return-bootloader.json` 替代 `return.json`，若从 Fastboot 开始还要核对 `previous-bootloader.json`。每轮前后重新检查 Fastboot 类型、机型、电压、电量状态、分区大小、两槽标记和重试次数。原厂温度读数只代表首次进入前的状态。
+复核 Fastboot 返回时，`android.json` 和 `power.json` 保留本轮调试开始时的原厂读数。`start.json` 区分本次从 Android 还是引导程序进入。`return-bootloader.json` 替代 `return.json`，若从 Fastboot 开始，无论返回哪个目标都要核对 `previous-bootloader.json`。每轮前后重新检查 Fastboot 类型、机型、电压、电量状态、分区大小、两槽标记和重试次数。原厂温度读数只代表首次进入前的状态。
+
+### Linux 主机采集
+
+2027-01-01 的离线构建和三轮恢复后的内存启动都在 Linux x86_64 上完成。`verify.py --run` 的记录与平台无关；[adb_return.py](adb_return.py)及其配件授权提示仍只适用于 macOS。
+
+在 Linux 上，RAM 配件以 `idVendor 1d6b`、`idProduct 0104`、[usb_identity.py](usb_identity.py) 的产品名和一个 `/dev/ttyACM*` 节点枚举。节点默认只允许 `dialout` 组访问。已授权该诊断配件的机主可以添加仅针对这组 ID 的规则（按主机调整所属组）。端口标记用于阻止 ModemManager 探测该串口节点：
+
+```sh
+sudo tee /etc/udev/rules.d/99-astonc-ram.rules >/dev/null <<'EOF'
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", ENV{ID_MM_PORT_IGNORE}="1", GROUP="plugdev", MODE="0660", TAG+="uaccess"
+EOF
+sudo udevadm control --reload-rules
+```
+
+在原厂 Android 中，使用一台已授权手机并在 `PATH` 中准备好 `adb` 和 `fastboot`，运行 [linux_session.py](linux_session.py)：
+
+```sh
+python3.12 -B ports/astonc/linux_session.py <IMAGE> <OBSERVATIONS> \
+  [--rootfs <RETAIL_ROOTFS>] [--timeout 140]
+```
+
+工具先校验镜像，再访问 USB；要求 Android、传统 Fastboot 和 RAM 配件阶段始终只有一台设备且 USB 路径一致，[采集](survey.py)原厂系统状态，保留原始串口数据流，仅在收到完全一致的 `ASTONC-PACK` 请求后发送一次 `desktop.z`，并写入上文所述观测文件。它支持两种返回目标：`return_to: bootloader` 时核对返回后的槽位标记与重试次数再回到 Android，否则等待原厂 Android 返回并写入 `return.json`；两种返回路径都会在回到 Android 后核对原 USB 路径。串口采集时限不会缩短正常返回的等待：传统 Fastboot 至少等待到启动尝试结束后 110 秒。Android 重启及设备发现后的每条 Fastboot 命令都针对已确认的序列号，两次进入 Fastboot 都会重新核对序列号和 USB 路径。即使 Android 处于非就绪状态，也会先核对列表中已提供的序列号、USB 路径和产品字段。返回 Android 时，如果序列号和 USB 路径匹配但 ADB 身份字段尚未齐全，工具会继续等待；已知字段冲突则立即停止。直接返回 Android 时，工具会在等待前记录确认截止时间，恢复流程沿用该期限，因此等待期间的中断不会缩短确认窗口。返回非零退出码或包含 `FAILED` 的 Fastboot 查询输出，以及非零退出的设备枚举结果，均不会被采信。更改设备状态前，工具要求 `PATH` 中同时存在 `adb` 和 `fastboot`，验证已有的登记目录及其写入、遍历权限并创建删除私有探测文件以发现只读挂载，还会在 `artifacts/astonc-local/session.lock` 持有独占会话锁直至正常返回或恢复结束；另一并发会话会在预检阶段退出，无论使用哪个镜像标签都不会发送设备命令。会话开始时固定解析后的镜像目录，并在加载前重新核对启动镜像摘要。发出启动请求前，工具会把镜像标签原子地登记到相对于仓库根目录、而非当前工作目录的 `artifacts/astonc-local/used/`（目录 `0700`、文件 `0600`），因此不能通过更换观测目录或工作目录再次请求同一镜像；登记目录必须是当前用户拥有的真实目录，符号链接会被拒绝且不会修改其目标权限。该登记目录应私下保留。启动前会二次读取槽位字段，并要求 Fastboot 当前槽位与 Android 调查记录一致。引导程序切换后发生失败时，工具会等待 75 秒用户空间观察窗口（自启动尝试结束起 110 秒），仅将确认属于原序列号和 USB 路径、且 `is-userspace` 读回为 `no` 的传统 Fastboot 设备恢复为原厂 Android，并把结果写入 `recovery.json`；无法确认的恢复命令记为 unknown，且不会覆盖原始故障。若恢复流程在发出引导程序切换请求后、尚未观察到首次传统 Fastboot 时开始，仍在线的 Android 不会被立即视为已恢复：工具会等待它离线，或等待引导程序切换期限结束后再确认 Android 的实际状态。Android 查询失败或身份字段未齐会被视为未知而非已确认离线，并在期限内重试。正常返回的重启与恢复流程共享同一次尝试状态：超时、中断或非零结果都不会再次发送 `fastboot reboot`；结果未知时只等待并记录设备实际状态。设备状态改变后收到 SIGHUP 或 SIGTERM 会进入同一受限恢复流程，并以 128 加信号编号退出；在状态切换前收到时不会发送任何设备命令。设备状态已改变后首次收到 Ctrl+C 或其他中断时，工具会进入同一受限恢复流程；恢复期间的首次中断会延后处理，保留当前进度且不重复发送重启请求，也不会提前结束 Android 返回确认窗口，而是等到设备返回或截止时间后记录并输出结果，再携带原始故障向上传递中断。恢复提示使用无缓冲写入，因此终端写入失败或解释器退出刷新失败不会掩盖原始错误或信号退出码。串口重试会绑定已核验配件的路径、产品名和序列号摘要。预检失败不会发送任何 Fastboot 命令。随后执行与 `verify.py --run` 相同的离线记录检查。打开 ACM 端口可能截断一条报告；工具仅在找到首份完整报告前跳过残帧并重新对齐，之后严格校验第二份报告（包括其标签）。它不刷写分区、不切槽、不重试内存启动，也不接受多台设备。`--rootfs` 会增加原版 PR1.3 文件系统检查；若跳过该检查，可用 `verify.py --rootfs ... --run ...` 单独复验。观测目录必须是全新的，且不能位于临时存储中。命令结束时即使原始镜像链接已变化或消失，也使用本次会话已验证的清单输出原版文件系统提示。
+
+### 会话状态与恢复
+
+会话控制层用同一套显式状态机处理正常执行、失败恢复和取消。设备查询返回明确观测结果（Android 为 `unknown`、`conflict`、`reconnecting`、`identifying`、`offline`、`booting`、`ready`；传统 Fastboot 为 `ready`、`absent`、`pending`、`expired`、`wrong`、`unknown`），由会话判断阶段能否推进。正在重连或身份字段未齐不等于确认离线；只有成功的空 ADB 列表或已确认的原机传统 Fastboot 才能证明旧 Android 已离开。Android 正在重连或不在列表中时仍可查询 Fastboot，但该查询本身不构成上述证明。
+
+每个阶段在进入时保存一个绝对截止时间。正常等待、取消和恢复都基于该值计算剩余时长，其他路径不能重新开始或缩短它。引导程序切换预算在记录切换请求时确定，ADB 命令耗时计入其中；经 Fastboot 返回的阶段在进入时保存 `max(进入时间 + BOOTLOADER_TIMEOUT, 启动结束时间 + RAM_RETURN_TIMEOUT)`。`wait_classic_fastboot` 与恢复都读取 `observe_fastboot`：`absent`、`pending` 继续等待，`wrong`、`unknown` 结束，`ready` 推进。
+
+阶段字段及其期限或进入标志会先全部准备好，最后才更新当前阶段，因此切换边界上的中断会保留上一个完整阶段。恢复入口还会在阶段缺少期限时补充一个有上限的备用期限。每次阻塞的 Fastboot 查询都按剩余阶段时间限时，查询返回后会重新读取时钟；超过期限才返回的 `ready` 或 `pending` 不会推进阶段，也不会发送启动或重启命令。已确认的身份冲突会在会话中保存为终止原因 `other_device`，非超时的 Fastboot `unknown` 会保存为 `unconfirmed`；配件产品、序列号摘要或 USB 端口冲突也使用同一 `other_device` 终止路径。后续观测不能重新授权设备操作。经 Fastboot 返回时的槽位复核会把剩余时间传给每次查询，只有期限仍有效时才发送返回重启。已开始的 Android 确认窗口会按剩余时间为每次 ADB 设备枚举和 `getprop` 查询限时，并在查询前后重新核对期限；首次切换时检查旧 Android 是否仍在线的逻辑保持独立。
+
+| 阶段 | 进入依据 | 允许执行的命令 | 期限与退出条件 | 失败或取消后 |
+| --- | --- | --- | --- | --- |
+| 预检 | 全新观测目录、已校验镜像与工具、未登记的镜像标签、一台就绪的原厂 Android、无 Fastboot 或 RAM 配件 | 只读 ADB 调查；不改变设备状态 | 无 | 不执行恢复命令；释放会话锁并向上传递 |
+| 请求进入 Fastboot | 原厂调查已记录 | 先记录尝试，再发送一次 `adb -s <serial> reboot bootloader` | 进入时固定 `BOOTLOADER_TIMEOUT`，ADB 命令耗时计入 | 恢复与正常等待使用同一绝对期限；始终未离开但仍就绪的 Android 记为 `already_android`；不会重发切换命令 |
+| 确认目标引导程序 | 已请求切换 | 只读 `observe_fastboot`：`fastboot devices`、USB 路径和 `is-userspace` 查询 | 同一固定切换期限；查询按剩余时间限时，返回后重新核对期限 | `absent`、`pending` 继续等待；身份冲突保存为终止原因 `other_device`；非超时的未知查询保存为终止原因 `unconfirmed`；确认的原机传统 Fastboot 可接收一次返回重启 |
+| 确认原厂槽位 | 已确认传统 Fastboot | 只读二次读取槽位字段并复核启动镜像摘要；在发出 RAM 请求前原子登记镜像标签 | 仅在寻找设备时使用切换期限 | 同“确认目标引导程序” |
+| 请求 RAM 启动 | 原厂检查通过且标签已登记 | 先记录尝试，再发送一次 `fastboot -s <serial> boot <boot.img>`；结束时记录 RAM 返回期限 | 自尝试结束起 `RAM_RETURN_TIMEOUT` | 超时、中断或应答不合格时阶段保留在请求 RAM、采集为 `not_started`；恢复在访客返回窗口内等待，且不会重发启动请求 |
+| 采集 | RAM 启动应答通过且配件已确认（否则阶段保留在请求 RAM） | 一次限定时间的串口采集和一批经过校验的桌面补充包上传 | 采集超时，加上 RAM 返回期限 | 单独记录采集或解析状态；恢复可确认 Android 返回，或在确认传统 Fastboot 后发送一次返回重启 |
+| 经 Fastboot 返回 | 镜像目标为 `bootloader`，采集与报告已完成 | 按剩余时间只读核对返回后的槽位，最后复核期限再发送一次已记录的返回重启 | 在阶段进入时固定一个绝对期限：`max(进入时间 + BOOTLOADER_TIMEOUT, 启动结束时间 + RAM_RETURN_TIMEOUT)`；正常等待、取消和恢复使用相同剩余时间 | 已记录的尝试不会重发；查询跨过期限即停止且不发送重启；结果未知时只观察并记录；命令后只建立一个 Android 确认窗口 |
+| 直接返回 Android | 镜像目标为 `android` | 只读等待 Android；ADB 设备枚举和 `getprop` 按剩余时间限时 | 进入阶段时记录一个 Android 确认窗口，查询前后都核对期限 | 恢复沿用该窗口；过期后才返回的 `ready` 不会被接受；轮询不会续期 |
+| 确认 Android 就绪 | 已确认原 Android 就绪，或正在等待返回 | 只读采集原厂状态并写入 `return.json` 或 `start.json` | 同一 Android 确认窗口 | 此阶段失败会记录 `android_returned`，不再发送设备命令 |
+| 结束 | 证据完整且 Android 已确认 | 离线执行 `verify.py` 记录检查 | 无 | 不发送设备命令；保留原始错误 |
+
+引导程序切换后的失败会同时写入 `recovery.json` 和 `failure.json`。`failure.json` 记录失败阶段、原始错误或信号、任何终止原因 `stop_reason`、采集状态（`not_started`、`started`、`captured`、`parsed`）、最终 Android 与 Fastboot 观测结果，以及已记录的命令尝试。已确认的配件或端口身份冲突会把 `stop_reason` 记录为 `other_device`。RAM 启动请求超时、被中断或应答不合格时，失败阶段记录为 `request_ram`、采集状态记录为 `not_started`。恢复成功不会把采集失败改成通过，原始故障仍会向上传递。
+
+2027-01-01 的早期记录由本机私有脚本采集；仓库工具随后在同一台 Android 17 / B 槽手机上完成了新的最小探针会话，并复现了已验证的报告。其测试无需手机，可通过 `python3.12 -B -m unittest discover -s ports/astonc/tests` 运行。
 
 ### 加入原版文件和可选的内屏测试
 
@@ -270,7 +319,7 @@ python3.12 -B scripts/scratch.py check
 | 23861 | 16、17 | `-T0` | 未指定 |
 | 23861 | 24、32、40 | 无后缀 | 未指定 |
 
-## Android 只读实测 · 2026-12-27
+## Android 只读实测 · 2026-12-27、2027-01-01
 
 一台国行 PJE110 报告项目号 23801，运行 Android 16 `PJE110_16.0.5.1301(CN01)` 和 Linux 5.15.197，页大小 4 KiB，引导程序已解锁，当前槽位为 A。系统报告 `dtb_idx=1`、`dtbo_idx=5`。这些序号和设备名称不足以单独确定使用了哪份公开叠加树。
 
@@ -279,9 +328,35 @@ python3.12 -B scripts/scratch.py check
 - **显示与触控。** Android 报告物理分辨率 1264 × 2780，当前覆盖值 1080 × 2376。唯一的直触多点设备报告 X 轴 0–20224、Y 轴 0–44480、触点槽 0–9，均包含端点。S3910 和 Synaptics TCM2 模块已加载。这些信息来自 Android，不能证明新内核已驱动面板和触控。
 - **内存。** 实机可见的 34 个带地址后缀的保留区名称，在公开的两份 23801 示例（无后缀和 `-v2`）中均存在。Android 未开放实际区间的读取权限。厂商基带节点名的地址与其 `reg` 起点也有差异。将下划线统一为连字符后，两份厂商树分别和社区 `_12G` 树有 20 个同名保留区，`reg` 和 `no-map` 均一致。本次诊断另外按实际地址和大小对比，不依赖节点名称。
 
+### Android 17 与 B 槽 · 2027-01-01
+
+沿用同一条 USB 连接重新只读采集，系统报告 Android 17 构建 `PJE110_17.0.1.200(CN01)`，当前槽位为 B。项目号仍为 23801，系统报告 `dtb_idx=1`、`dtbo_idx=8`。内核仍为 5.15.197，页大小 4 KiB。CPU 0–7、`aarch32_el0=0-2,5-6`、ARM32 与 AArch64 两个加载器、1264 × 2780 面板、1080 × 2376 覆盖值、触控轴范围、95 个内存块和同样的六项内核选项均与上次采集一致。采集时电量为 86%。离线[原厂状态检查](ram_report.py)只接受上述两种已实测构建各自对应的槽位与 DTBO 序号。
+
+执行 `adb reboot bootloader` 后，手机在 USB 上消失，约 22 秒后回到 Android。公开的 [ColorOS 17 记录](https://xdaforums.com/t/guide-fix-lost-fastboot-mode-on-ace-3-pje110-coloros-17-by-flashing-older-abl.4813538/)描述了这一构建上的相同行为，并将其归因于 abl。fastbootd（`adb reboot fastboot`）可以正常枚举。其只读字段为 `product: ossi`、`is-userspace: yes`、当前槽位 b、两槽均有启动成功标记、`slot-unbootable:a: yes`、`slot-unbootable:b: no`、`max-download-size: 0x10000000`、`battery-voltage: 4210`，分区容量与之前一致。它不提供剩余尝试次数。因此这台手机上的 A 槽已不再是可以回退启动的槽位。在 fastbootd 中试发的 `fastboot boot` 完成了文件传输后以 `Unrecognized command boot` 失败，说明 fastbootd 无法启动内存镜像。检查期间未刷写、擦除分区，也未改动启动成功标记，活动槽位仍为 B。
+
+上述公开记录通过更换 abl 恢复传统 Fastboot。后续在明确授权下完成了该恢复，过程如下。Android 17 尚无新的真机内存启动结果。
+
+### 恢复传统 Fastboot · 2027-01-01
+
+经明确授权，使用最后一个 Android 16 构建 `PJE110_16.0.5.1301(CN01)`（OTA `PJE110_11.F.32_2320_202610191534`）提供替换分区。其负载提取出的 `abl`（270,336 字节，SHA-256 `0f1bf2e97c9ca3b5b392191587ddfae035f50f3f131fea51829db06257c2e342`）和 `engineering_cdt`（1,048,576 字节，SHA-256 `4ace3ed5592a3c4eb159c941d15529c6179f889668e1791ae1cdf6ff6e90bb71`）均与原负载清单一致。同时从 `PJE110_17.0.1.200(CN01)`（OTA `PJE110_11.H.21_3210_202611231131`）提取了同名的 Android 17 分区，保留在本地用于回退：`abl` `71fd540b68ebcefb6642e33333f3daa5b5ab4efb00980bc9e2f2d668f9c53946`，`engineering_cdt` `2e5c3aadde3c8fd7f5f6e870db8e0769504dc2169e57dfc8b3a0a07b5c6e3da7`。两个构建的防回滚索引均为 0，OEM 版本均为 2.0。
+
+在 Android 17 的 fastbootd 中，只向当前 B 槽执行 `fastboot flash abl_b` 和 `fastboot flash engineering_cdt_b`，两次写入均成功。没有改动其他分区、槽位表或启动成功标记。Android 17 随后从 B 槽正常启动。执行 `adb reboot bootloader` 后，设备约 7 秒后以传统 Fastboot（`18d1:d00d`）枚举，并报告 `product: kalama`、`is-userspace: no`、`unlocked: yes`、`snapshot-update-status: none`、`battery-soc-ok: yes`、`battery-voltage: 8478`、`current-slot: b`、两槽均有启动成功标记、`slot-unbootable:a: yes`、`slot-unbootable:b: no`、剩余尝试次数 A 槽 7 次和 B 槽 6 次、`max-download-size: 805306368`，分区容量不变。离线[检查器](ram_report.py)同时接受这一 B 槽状态和之前的 A 槽状态。
+
+### 恢复后的内存启动 · 2027-01-01
+
+由源码树 `06609a1` 构建的三个新镜像通过恢复后的传统 Fastboot 启动，并在返回时保持相同的槽位标记和剩余尝试次数。Android 引导程序与 RAM USB 配件在各阶段都位于同一端口。三轮的私有验证记录包含原厂调查、供电、启动确认、引导程序读数、USB 标识和串口报告。
+
+- 最小诊断镜像收到两份一致的 `Ace3 RAM 7.3.9 OK F43 N19 H0 DSI-AA551 Iris-AA551 Link1 Mode1` 报告。它核对了 A/B、ARM32、SysV、12 GB 内存布局和 AA551/Iris 选择，随后返回 Fastboot。
+- PR1.3 Xorg/QtGui 镜像收到两份一致的报告：`P5 T120 X0`、`G10 Yd2711b15f6fe1ed1` 和 `V20.0 R437.437.0 J34930.89`。它核对了原版加载器、glibc 2.10.1 和 QtCore 4.7.4、Xorg 1.9.5 和 QtGui 4.7.4、全部 854 × 480 根窗口像素、34.930 秒内连续 437 次 KMS 翻页且最长间隔 89 毫秒，以及 AA551 1264 × 2780 60 Hz 模式。该轮返回 Fastboot 时槽位状态不变。
+- softpipe 桌面边缘回放收到两份一致的报告并返回 Fastboot。它核对了加载 Nokia Swipe 的原版 `mcompositor`、Home 和计算器、完整的 Home RGB 读回、820.8 毫秒内的 28 个活动页面与 9 个不同中间位置（间隔中位数 105.8 毫秒，最长 123.9 毫秒），以及准确返回 Home。这是不含实体触控的 700 毫秒回放，不能证明实体触控或 Adreno 740 速度。
+
+离线[校验器](verify.py)复核了全部三个镜像及其私有记录；后两张镜像同时使用了原版 PR1.3 文件系统。实屏可见性、触控和人工操作仍需单独确认。Adreno 740 桌面和实体多指检查仍待完成。
+
 ## 引导程序、内存与面板依据
 
 **返回 Android。** 引导程序报告产品为 `kalama`，已解锁，处于引导程序 Fastboot 模式，没有进行中的快照更新。当前 A 槽可引导且已有启动成功标记。B 槽未标记为不可引导，但没有启动成功标记。两个槽位的剩余尝试次数均为 7。保持 B 槽不动。从引导程序正常重启后，已确认回到 A 槽相同版本的 Android。机主可能需要解锁后重新插接 USB 才能恢复 ADB。
+
+**Android 17 槽位状态。** 恢复前，fastbootd 报告当前槽位为 B、两槽均有启动成功标记、A 槽不可引导、B 槽可引导。恢复后，传统 Fastboot 报告相同标记，剩余尝试次数为 A 槽 7 次、B 槽 6 次。恢复后的三轮内存启动返回时这些计数均未改变。
 
 | 两个槽位的分区 | 每槽报告的容量 |
 | --- | ---: |
@@ -307,6 +382,6 @@ python3.12 -B scripts/scratch.py check
 ## 复查实机与后续验证
 
 1. 机主明确要求只读检查后，让手机正常进入原厂 Android，只保留这一台已授权的 USB 设备，再执行 `python3.12 -B ports/astonc/survey.py --read-android`。[采集脚本](survey.py)核对设备列表，并在[限定 USB 的 ADB shell](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md) 里再次确认机型和平台。它对系统自带的两个加载器执行 `--help`，读取触控能力，不记录触控事件。ADB 可能启动本地服务。授权提示由机主私下处理。缺失字段记为 `null`，无法确认的内核选项省略。机型不符、设备不止一台或身份存疑时停止。该步骤不读取分区、不重启、不提权、不建配对档案、不上传文件、不向手机写入数据。
-2. 每次真机工作都要核对目标设备、原厂构建、电量、两个槽位和返回路径。[社区实测](https://github.com/Quiet-of-far/archlinux-aston/blob/c6f871b693eae70292b8d477f24bc97188e9a99b/VALIDATION.md)所用手机改过分区。其[内核配置](https://github.com/Quiet-of-far/aston-mainline/blob/7bea433ed7afb882038233bc6bc161357e9fabf8/arch/arm64/configs/sm8550.config)强制使用磁盘根分区，依赖当前 7.3.9 基线没有的追加 DTB 支持。本诊断采用独立的内存交接和限时重启流程。保持存储、无线和 USB 网络关闭。
+2. 每次真机工作都要核对目标设备、原厂构建、电量、两个槽位和返回路径，并确认传统 Fastboot 能枚举且接受启动请求，因为 fastbootd 本身无法启动内存镜像。[社区实测](https://github.com/Quiet-of-far/archlinux-aston/blob/c6f871b693eae70292b8d477f24bc97188e9a99b/VALIDATION.md)所用手机改过分区。其[内核配置](https://github.com/Quiet-of-far/aston-mainline/blob/7bea433ed7afb882038233bc6bc161357e9fabf8/arch/arm64/configs/sm8550.config)强制使用磁盘根分区，依赖当前 7.3.9 基线没有的追加 DTB 支持。本诊断采用独立的内存交接和限时重启流程。保持存储、无线和 USB 网络关闭。
 3. 后续镜像应复核[非对称 AArch32 支持](https://docs.kernel.org/arch/arm64/asymmetric-32bit.html)、`allow_mismatched_32bit_el0`、CPU 集合及两个 ELF 的实际执行结果。保留原版加载器、libc、[QtCore](../fajita/qt-smoke.c)、Xorg、QtGui 和 mtev 检查，复测跨进程共享内存与画面连续更新。
 4. 测量实际刷新率，在真机验证黑边附近的触点进出和多指操作。每轮确认原版 `mcompositor` 加载 Nokia Swipe，核对[动画过程与时序](../fajita/mcompositor.zh-CN.md#通过条件)。保持[原有服务分工](../fajita/services.zh-CN.md)、手势阈值和素材不变。电源、充电、音频、传感器和连接功能各自留证。
