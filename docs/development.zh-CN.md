@@ -30,6 +30,12 @@ python3.14 -B scripts/check-host.py
 python3.14 -B scripts/check-public-tree.py
 ```
 
+测试会在 `TMPDIR` 下生成镜像夹具。空间检查会保留 8 GiB，夹具本身还需要额外空间，因此请在该卷上至少预留 10 GiB 可用空间。如果 `/tmp` 是较小的 tmpfs，请通过受管临时目录运行：
+
+```sh
+python3.14 -B scripts/scratch.py run -- python3.14 -B scripts/check-host.py
+```
+
 [公开测试脚本](../scripts/check-host.py)在查找用例前清除本进程的 `HARMATTAN_TEST_ROOTFS` 和 `HARMATTAN_DEBUGFS`。以下 13 项测试必须各按指定原因跳过一次。任何其他跳过、测试失败或报错都会使检查失败。
 
 - [游戏](../ports/fajita/tests/test_angrybirds.py)的 `test_real_ext4_selection_install_and_verify`。
