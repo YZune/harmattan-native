@@ -117,6 +117,8 @@ Set the variables below to absolute local paths. Keep the paths, original media,
 | `LLVM` | Extract the [upstream LLVM 22.1.8 release](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8) for your host. Point this at the directory containing `bin/clang` and `bin/ld.lld`. |
 | macOS only | Put [musl-1.2.5.tar.gz](https://musl.libc.org/releases/musl-1.2.5.tar.gz) in `LINUX_INPUTS`. Kbuild's host tools use only its verified `elf.h`. |
 
+The GitLab tag for the SDM845 source is mutable. If the archive digest no longer matches, rebuild it from the pinned commit as described in the [Linux 7.3.9 guide](../ports/fajita/linux739.md#reproduce-offline). On Linux x86_64, the pinned LLVM release also expects `libxml2.so.2` and ICU 74, which Ubuntu 24.04 provides; see the [troubleshooting guide](faq.md) for newer distributions.
+
 Install Flex and Bison. On macOS use Apple Clang 21 and OpenSSL 3. Set `OPENSSL_PREFIX` if needed. On Linux use the host C and C++ compilers, system ELF headers and the OpenSSL development package.
 
 ```sh

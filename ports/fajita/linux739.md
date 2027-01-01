@@ -19,6 +19,18 @@ Put these three kernel sources in `LINUX_INPUTS` under the original filenames. T
 - [linux-sdm845-7.3.7-r0.tar.gz](https://gitlab.com/sdm845-mainline/linux/-/archive/sdm845-7.3.7-r0/linux-sdm845-7.3.7-r0.tar.gz) at commit `3910829c2102a2067abc65767164961aeed2d016`
 - [patch-7.3.7-8.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.7-8.xz) and [patch-7.3.8-9.xz](https://cdn.kernel.org/pub/linux/kernel/v7.x/incr/patch-7.3.8-9.xz) from kernel.org
 
+The GitLab tag `sdm845-7.3.7-r0` is mutable. If its archive no longer matches the [input lock](inputs.json), reconstruct the pinned archive from the recorded commit without changing the lock:
+
+```sh
+git init linux-7.3.7
+cd linux-7.3.7
+git fetch --depth 1 https://gitlab.com/sdm845-mainline/linux.git 3910829c2102a2067abc65767164961aeed2d016
+git archive --format=tar --prefix=linux-sdm845-7.3.7-r0/ 3910829c2102a2067abc65767164961aeed2d016 | gzip -n -6 > linux-sdm845-7.3.7-r0.tar.gz
+sha256sum linux-sdm845-7.3.7-r0.tar.gz
+```
+
+The expected SHA-256 is `f56d88a70e69e07b64b4adeceb1f70c9c5be944031f930558e2cfd084c76a04b`. Both the top-level prefix and `gzip -n -6` are part of the locked file; a GitLab web archive generated for a commit uses a different top-level directory and does not match. Use `shasum -a 256` instead of `sha256sum` on macOS. Copy the verified archive to `LINUX_INPUTS` or `downloads/public/`.
+
 The accepted 7.3.9 configuration and board sources live in `ports/fajita/kernel739/`. The [configuration](kernel739/fajita.config) is checked against [`llvm739.OFFLINE['config']`](llvm739.py) and used as the `olddefconfig` seed. Its output is checked against the same locked digest. `fajita_vibra.c` and `include/dt-bindings/input/qcom,spmi-haptics.h` derive from the upstream `qcom-spmi-haptics` driver and header in the locked 6.16.7 board kernel. The 36 `.c`/`.h` files under `tfa98xx/` derive from its `tfa98xx-downstream` codec. All 38 are independent GPL board sources locked by `linux739.board_sources` through a forward-slash path relative to `ports/fajita/kernel739/` and a SHA-256 digest. Keep the original copyright and license notices. See [NOTICE](../../NOTICE). No 6.16.7 kernel APK, source tree, historical build or archive is needed.
 
 Use upstream [LLVM 22.1.8](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8) including LLD, GNU Make 4.4.1, Flex, Bison and OpenSSL development files. On macOS arm64 use Apple Clang 21 for host programs and add [musl-1.2.5.tar.gz](https://musl.libc.org/releases/musl-1.2.5.tar.gz) to `LINUX_INPUTS` for `elf.h`. Linux arm64 and x86_64 use system ELF headers and host `cc` and `c++`.

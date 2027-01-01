@@ -42,16 +42,15 @@ def check_run(folder, image, manifest):
     ram_report.power(observation('power'))
     stock = observation('android')
     ram_report.stock(stock, tree)
-    values = ram_report.boot_observation(observation('bootloader'), size)
+    values = ram_report.boot_observation(observation('bootloader'), size, stock=stock)
     fastboot = manifest.get('return_to') == 'bootloader'
+    source = observation('start')
+    ram_report.session_identity(source)
     if fastboot:
         ram_report.boot_observation(observation('return-bootloader'), size, before=values)
         require(not (folder/'return.json').exists(), 'unexpected Android return')
-        source = observation('start')
-        require(source.get('mode') in ('android', 'bootloader') and source.get('same_usb') is True,
-                'missing session identity check')
-        if source['mode'] == 'bootloader':
-            ram_report.boot_observation(observation('previous-bootloader'), size, before=values)
+    if source['mode'] == 'bootloader':
+        ram_report.boot_observation(observation('previous-bootloader'), size, before=values)
     device = read(folder, 'descriptor')
     name = device.get('product')
     if 'usb_sha256' in manifest:

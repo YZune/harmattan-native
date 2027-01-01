@@ -117,6 +117,8 @@ python3.12 -B scripts/fajita.py verify "$D/next" --tools "$D/tools" --reuse-from
 | `LLVM` | 解压与主机匹配的 [LLVM 22.1.8 官方发行包](https://github.com/llvm/llvm-project/releases/tag/llvmorg-22.1.8)，指向包含 `bin/clang` 和 `bin/ld.lld` 的目录。 |
 | 仅 macOS | 将 [musl-1.2.5.tar.gz](https://musl.libc.org/releases/musl-1.2.5.tar.gz) 放入 `LINUX_INPUTS`。Kbuild 主机工具仅读取其中经过校验的 `elf.h`。 |
 
+SDM845 源码的 GitLab 标签可以移动。若归档摘要不再一致，按 [Linux 7.3.9 指南](../ports/fajita/linux739.zh-CN.md#离线复现)从锁定提交重建归档。Linux x86_64 上的锁定 LLVM 发行包还需要 `libxml2.so.2` 和 ICU 74，Ubuntu 24.04 自带这些库；较新的发行版请查看[常见问题](faq.zh-CN.md)。
+
 安装 Flex 和 Bison。macOS 使用 Apple Clang 21 和 OpenSSL 3，必要时设置 `OPENSSL_PREFIX`。Linux 使用主机 C 和 C++ 编译器、系统 ELF 头文件和 OpenSSL 开发包。
 
 ```sh

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 PORT = Path(__file__).resolve().parents[1]
@@ -274,3 +275,9 @@ mock_linker64() { mock_linker "$@"; return 1; }
             with self.assertRaises(ValueError) as error:
                 survey.main(['--read-android'])
         self.assertNotIn('private-id', str(error.exception))
+
+    def test_adb_timeout_is_forwarded(self):
+        result = SimpleNamespace(stdout='List of devices attached\n')
+        with patch.object(subprocess, 'run', return_value=result) as run:
+            self.assertEqual(survey.adb('devices', '-l', timeout=2), result.stdout)
+        self.assertEqual(run.call_args.kwargs['timeout'], 2)

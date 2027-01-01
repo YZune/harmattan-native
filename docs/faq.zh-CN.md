@@ -14,6 +14,7 @@
 | 意外跳过或缺少预期跳过项 | 对照[三个介质用例](development.zh-CN.md#完整主机测试)的名称和原因。用 Python 3.14 运行 `scripts/doctor.py host` 并补足依赖。公开测试脚本会清除本进程的私有介质变量。 |
 | Rust 目标找不到 `std` | 用 Python 3.14 运行 `scripts/doctor.py graphics`。检查 `FAJITA_RUSTC` 选中的编译器，给该编译器安装对应目标库。 |
 | 缺少 `ld.lld` 或 `pkg-config` 模块 | 在当前 shell 核对 `PATH` 和 `PKG_CONFIG_PATH`。X11 环境可运行 `python3.12 -B scripts/doctor.py x11` 检查。窗口测试会自行启动 Xvfb。 |
+| 锁定 LLVM 工具缺少 `libxml2.so.2` 或 `libicuuc.so.74` | 对失败的工具运行 `ldd`，用兼容的本地软件包提供缺少的 soname（Ubuntu 24.04 自带这些库）。不要替换锁定的 LLVM 归档。部分构建会清理 `LD_LIBRARY_PATH`，必要时为 `ld.lld` 提供本地包装脚本。 |
 | Mesa 无法解析 `%code requires` | 在构建终端运行 `bison --version`。macOS 自带的 Bison 2.3 无法通过这项检查。激活带 Bison 3.8.2 的[构建环境](build-from-scratch.zh-CN.md#使用统一入口构建)，重新执行桌面构建前检查。 |
 | Xorg 需要 `pciaccess.h` 或 `pixman.h` | 运行 `prepare offline`。它会核对本地头文件，或从锁定的 libpciaccess 和 Pixman 归档中提取。Mesa 输入也应使用同一模式。 |
 | 源码检查读到旧内容 | 在 Git 仓库中，检查器读取索引。先看 `git diff` 和 `git diff --cached`，再暂存预期文件。若用源码归档，改在没有生成物的全新导出目录中复验。 |
@@ -22,6 +23,8 @@
 ## 找不到旧包或摘要不一致怎么办？
 
 运行 `python3.12 -B scripts/fajita.py prepare offline`，列出[当前模式的 Linux 包](guest-inputs.zh-CN.md#按构建模式准备输入)、SHA-256 和上游链接。默认离线，只有指定 `--fetch` 才会联网。本地镜像优先于按摘要保存的缓存。即使缓存中有正确副本，本地文件摘要不符时也会停止。
+
+`sdm845-mainline` 的 GitLab 标签可以移动。若内核归档摘要不符，按 [Linux 7.3.9 指南](../ports/fajita/linux739.zh-CN.md#离线复现)从提交 `3910829c2102a2067abc65767164961aeed2d016` 重建 `linux-sdm845-7.3.7-r0.tar.gz`，保留原锁。
 
 核对[本地搜索顺序](guest-inputs.zh-CN.md#核对本地输入)。即使目录索引已更新，也可按准确文件名核对原镜像站。保留原锁，找不到匹配版本就停止构建。只报告公开包名和预期版本，切勿附带私有介质或二进制缓存。
 

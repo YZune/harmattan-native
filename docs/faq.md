@@ -14,6 +14,7 @@ Yes. Run the [quick start](../README.md#check-the-source-offline) or choose a [h
 | Unexpected skip or missing expected skip | Compare the names and reasons with the [three media cases](development.md#full-host-suite). Run `scripts/doctor.py host` with Python 3.14 and fix the missing dependency. The public runner clears private media variables. |
 | A Rust target cannot find `std` | Use `scripts/doctor.py graphics` with Python 3.14. Check which compiler `FAJITA_RUSTC` selects and install the target for that compiler. |
 | Missing `ld.lld` or `pkg-config` modules | Check `PATH` and `PKG_CONFIG_PATH` in the current shell. For X11, run `python3.12 -B scripts/doctor.py x11`. The window test starts its own Xvfb. |
+| Pinned LLVM tools fail with `libxml2.so.2` or `libicuuc.so.74` missing | Run `ldd` on the failing tool and supply the missing sonames from compatible local packages (Ubuntu 24.04 provides them). Keep the pinned LLVM archive unchanged. Some builders sanitize `LD_LIBRARY_PATH`, so a local `ld.lld` wrapper may be needed. |
 | Mesa rejects `%code requires` | Run `bison --version` in the build shell. On macOS the system Bison 2.3 fails this check. Activate the [build environment](build-from-scratch.md#build-with-one-entry-point) with Bison 3.8.2 and rerun the desktop preflight. |
 | Xorg needs `pciaccess.h` or `pixman.h` | Use `prepare offline`. It checks the local headers or extracts them from the locked libpciaccess and Pixman archives. Keep the Mesa inputs in the same profile. |
 | A source check sees an older edit | In a checkout the checker reads the index. Review `git diff` and `git diff --cached` before staging the intended files. In a source archive, check a fresh export without generated files. |
@@ -22,6 +23,8 @@ Yes. Run the [quick start](../README.md#check-the-source-offline) or choose a [h
 ## What if a package disappeared or a hash differs?
 
 Run `python3.12 -B scripts/fajita.py prepare offline` to list the [selected Linux packages](guest-inputs.md#prepare-inputs-by-profile), SHA-256 values and upstream URLs. Omit `--fetch` to stay offline. A local mirror takes precedence over the digest cache. A wrong file stops the command even if the cache has a good copy.
+
+The `sdm845-mainline` GitLab tag is mutable. If the kernel archive digest no longer matches, rebuild `linux-sdm845-7.3.7-r0.tar.gz` from commit `3910829c2102a2067abc65767164961aeed2d016` with the [Linux 7.3.9 guide](../ports/fajita/linux739.md#reproduce-offline). Keep the original lock.
 
 Check the [local search order](guest-inputs.md#check-local-inputs) and look up the exact filename on the original mirror even if the directory lists a newer revision. Preserve the lock and fail the build if a match is unavailable. Report only the public package name and expected revision. Never attach private media or a binary cache.
 
