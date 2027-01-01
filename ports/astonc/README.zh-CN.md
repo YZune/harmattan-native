@@ -260,22 +260,24 @@ python3.12 -B ports/astonc/linux_session.py <IMAGE> <OBSERVATIONS> \
 
 ### 会话状态与恢复
 
-会话控制层用同一套显式状态机处理正常执行、失败恢复和取消。设备查询返回明确观测结果（Android 为 `unknown`、`conflict`、`reconnecting`、`identifying`、`offline`、`booting`、`ready`；传统 Fastboot 为 `ready`、`absent`、`wrong`、`unknown`），由会话判断阶段能否推进。正在重连或身份字段未齐不等于确认离线；只有成功的空 ADB 列表或已确认的原机传统 Fastboot 才能证明旧 Android 已离开。Android 正在重连或不在列表中时仍可查询 Fastboot，但该查询本身不构成上述证明。
+会话控制层用同一套显式状态机处理正常执行、失败恢复和取消。设备查询返回明确观测结果（Android 为 `unknown`、`conflict`、`reconnecting`、`identifying`、`offline`、`booting`、`ready`；传统 Fastboot 为 `ready`、`absent`、`pending`、`wrong`、`unknown`），由会话判断阶段能否推进。正在重连或身份字段未齐不等于确认离线；只有成功的空 ADB 列表或已确认的原机传统 Fastboot 才能证明旧 Android 已离开。Android 正在重连或不在列表中时仍可查询 Fastboot，但该查询本身不构成上述证明。
+
+每个阶段在进入时保存一个绝对截止时间。正常等待、取消和恢复都基于该值计算剩余时长，其他路径不能重新开始或缩短它。引导程序切换预算在记录切换请求时确定，ADB 命令耗时计入其中；经 Fastboot 返回的阶段在进入时保存 `max(进入时间 + BOOTLOADER_TIMEOUT, 启动结束时间 + RAM_RETURN_TIMEOUT)`。`wait_classic_fastboot` 与恢复都读取 `observe_fastboot`：`absent`、`pending` 继续等待，`wrong`、`unknown` 结束，`ready` 推进。
 
 | 阶段 | 进入依据 | 允许执行的命令 | 期限与退出条件 | 失败或取消后 |
 | --- | --- | --- | --- | --- |
 | 预检 | 全新观测目录、已校验镜像与工具、未登记的镜像标签、一台就绪的原厂 Android、无 Fastboot 或 RAM 配件 | 只读 ADB 调查；不改变设备状态 | 无 | 不执行恢复命令；释放会话锁并向上传递 |
-| 请求进入 Fastboot | 原厂调查已记录 | 先记录尝试，再发送一次 `adb -s <serial> reboot bootloader` | 自分阶段起 `BOOTLOADER_TIMEOUT` | 恢复等待确认离开或确认传统 Fastboot；始终未离开但仍就绪的 Android 记为 `already_android`；不会重发切换命令 |
-| 确认目标引导程序 | 已请求切换 | 只读查询 `fastboot devices`、USB 路径和 `is-userspace` | 同一切换期限 | 确认的原机传统 Fastboot 可接收一次返回重启；身份冲突以 `other_device` 停止；查询未知以 `unconfirmed` 停止 |
+| 请求进入 Fastboot | 原厂调查已记录 | 先记录尝试，再发送一次 `adb -s <serial> reboot bootloader` | 进入时固定 `BOOTLOADER_TIMEOUT`，ADB 命令耗时计入 | 恢复与正常等待使用同一绝对期限；始终未离开但仍就绪的 Android 记为 `already_android`；不会重发切换命令 |
+| 确认目标引导程序 | 已请求切换 | 只读 `observe_fastboot`：`fastboot devices`、USB 路径和 `is-userspace` 查询 | 同一固定切换期限 | `absent`、`pending` 继续等待；身份冲突以 `other_device` 停止；查询未知以 `unconfirmed` 停止；确认的原机传统 Fastboot 可接收一次返回重启 |
 | 确认原厂槽位 | 已确认传统 Fastboot | 只读二次读取槽位字段并复核启动镜像摘要；在发出 RAM 请求前原子登记镜像标签 | 仅在寻找设备时使用切换期限 | 同“确认目标引导程序” |
-| 请求 RAM 启动 | 原厂检查通过且标签已登记 | 先记录尝试，再发送一次 `fastboot -s <serial> boot <boot.img>` | 自尝试结束起 `RAM_RETURN_TIMEOUT` | 恢复在访客返回窗口内等待原 Android 或传统 Fastboot；不会重发启动请求 |
-| 采集 | RAM 启动应答通过且配件已确认 | 一次限定时间的串口采集和一批经过校验的桌面补充包上传 | 采集超时，加上 RAM 返回期限 | 单独记录采集或解析状态；恢复可确认 Android 返回，或在确认传统 Fastboot 后发送一次返回重启 |
-| 经 Fastboot 返回 | 镜像目标为 `bootloader` | 只读核对返回后的槽位，再发送一次已记录的返回重启 | 等待到访客返回窗口结束；命令后只建立一个 Android 确认窗口 | 已记录的尝试不会重发；结果未知时只观察并记录 |
+| 请求 RAM 启动 | 原厂检查通过且标签已登记 | 先记录尝试，再发送一次 `fastboot -s <serial> boot <boot.img>`；结束时记录 RAM 返回期限 | 自尝试结束起 `RAM_RETURN_TIMEOUT` | 超时、中断或应答不合格时阶段保留在请求 RAM、采集为 `not_started`；恢复在访客返回窗口内等待，且不会重发启动请求 |
+| 采集 | RAM 启动应答通过且配件已确认（否则阶段保留在请求 RAM） | 一次限定时间的串口采集和一批经过校验的桌面补充包上传 | 采集超时，加上 RAM 返回期限 | 单独记录采集或解析状态；恢复可确认 Android 返回，或在确认传统 Fastboot 后发送一次返回重启 |
+| 经 Fastboot 返回 | 镜像目标为 `bootloader`，采集与报告已完成 | 只读核对返回后的槽位，再发送一次已记录的返回重启 | 在阶段进入时固定一个绝对期限：`max(进入时间 + BOOTLOADER_TIMEOUT, 启动结束时间 + RAM_RETURN_TIMEOUT)`；正常等待、取消和恢复使用相同剩余时间 | 已记录的尝试不会重发；结果未知时只观察并记录；命令后只建立一个 Android 确认窗口 |
 | 直接返回 Android | 镜像目标为 `android` | 只读等待 Android | 进入阶段时记录一个 Android 确认窗口 | 恢复沿用该窗口，轮询不会续期 |
 | 确认 Android 就绪 | 已确认原 Android 就绪，或正在等待返回 | 只读采集原厂状态并写入 `return.json` 或 `start.json` | 同一 Android 确认窗口 | 此阶段失败会记录 `android_returned`，不再发送设备命令 |
 | 结束 | 证据完整且 Android 已确认 | 离线执行 `verify.py` 记录检查 | 无 | 不发送设备命令；保留原始错误 |
 
-引导程序切换后的失败会同时写入 `recovery.json` 和 `failure.json`。`failure.json` 记录失败阶段、原始错误或信号、采集状态（`not_started`、`started`、`captured`、`parsed`）、最终 Android 与 Fastboot 观测结果，以及已记录的命令尝试。恢复成功不会把采集失败改成通过，原始故障仍会向上传递。
+引导程序切换后的失败会同时写入 `recovery.json` 和 `failure.json`。`failure.json` 记录失败阶段、原始错误或信号、采集状态（`not_started`、`started`、`captured`、`parsed`）、最终 Android 与 Fastboot 观测结果，以及已记录的命令尝试。RAM 启动请求超时、被中断或应答不合格时，失败阶段记录为 `request_ram`、采集状态记录为 `not_started`。恢复成功不会把采集失败改成通过，原始故障仍会向上传递。
 
 2027-01-01 的早期记录由本机私有脚本采集；仓库工具随后在同一台 Android 17 / B 槽手机上完成了新的最小探针会话，并复现了已验证的报告。其测试无需手机，可通过 `python3.12 -B -m unittest discover -s ports/astonc/tests` 运行。
 

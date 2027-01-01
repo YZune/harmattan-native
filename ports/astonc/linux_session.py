@@ -87,6 +87,7 @@ class AndroidState(Enum):
 class FastbootState(Enum):
     READY = 'ready'
     ABSENT = 'absent'
+    PENDING = 'pending'
     WRONG = 'wrong'
     UNKNOWN = 'unknown'
 
@@ -115,6 +116,7 @@ class AndroidObservation:
 @dataclass(frozen=True)
 class FastbootObservation:
     state: FastbootState
+    usb: 'UsbDevice | None' = None
     detail: str | None = None
 
 
@@ -366,19 +368,16 @@ def fastboot_devices():
     return classic_fastboot_serial((result.stdout or '')+(result.stderr or ''))
 
 
-def wait_classic_fastboot(serial, usb_path, timeout):
-    deadline = time.monotonic()+timeout
+def wait_classic_fastboot(serial, usb_path, deadline):
+    """Wait for the confirmed original device before an absolute deadline."""
     while time.monotonic() < deadline:
-        found = fastboot_devices()
-        if found is not None:
-            require(found == serial, 'different Fastboot device')
-            usb = find_usb(FASTBOOT_IDS)
-            if usb is None:
-                time.sleep(0.25)
-                continue
-            require(usb.name == usb_path, 'USB path changed before Fastboot')
-            return usb
-        time.sleep(0.25)
+        observation = observe_fastboot(serial, usb_path)
+        if observation.state is FastbootState.READY:
+            return observation.usb
+        if observation.state in (FastbootState.ABSENT, FastbootState.PENDING):
+            time.sleep(0.25)
+            continue
+        raise ValueError(observation.detail or 'Fastboot observation failed')
     raise ValueError('classic Fastboot did not appear')
 
 
@@ -396,7 +395,10 @@ def observe_fastboot(serial, usb_path):
         usb = find_usb(FASTBOOT_IDS)
     except (OSError, ValueError) as exc:
         return FastbootObservation(FastbootState.UNKNOWN, detail=str(exc))
-    if usb is None or usb.name != usb_path:
+    if usb is None:
+        return FastbootObservation(FastbootState.PENDING,
+                                   detail='Fastboot USB path is not available yet')
+    if usb.name != usb_path:
         return FastbootObservation(FastbootState.WRONG,
                                    detail='USB path changed before Fastboot')
     try:
@@ -405,7 +407,7 @@ def observe_fastboot(serial, usb_path):
         return FastbootObservation(FastbootState.UNKNOWN, detail=str(exc))
     if userspace != 'no':
         return FastbootObservation(FastbootState.UNKNOWN, detail='classic Fastboot required')
-    return FastbootObservation(FastbootState.READY)
+    return FastbootObservation(FastbootState.READY, usb=usb)
 
 
 def require_tools():
@@ -544,8 +546,9 @@ def boot_image(serial, path):
     return acknowledgement(result.returncode, (result.stdout or '')+(result.stderr or ''))
 
 
-def wait_android_path(timeout=ANDROID_TIMEOUT, serial=None, usb_path=None):
-    deadline = time.monotonic()+timeout
+def wait_android_path(timeout=ANDROID_TIMEOUT, serial=None, usb_path=None, deadline=None):
+    if deadline is None:
+        deadline = time.monotonic()+timeout
     while time.monotonic() < deadline:
         observation = observe_android(serial, usb_path)
         if observation.state is AndroidState.READY:
@@ -791,12 +794,6 @@ RECOVERY_MESSAGES = {
 }
 
 
-def recovery_deadline(booted, boot_started, transitioned_at):
-    if booted:
-        return boot_started + RAM_RETURN_TIMEOUT
-    return transitioned_at + BOOTLOADER_TIMEOUT
-
-
 def ram_return_timeout(boot_started):
     """Wait for the normal return no earlier than the guest return window."""
     return max(BOOTLOADER_TIMEOUT, boot_started + RAM_RETURN_TIMEOUT - time.monotonic())
@@ -824,22 +821,26 @@ class Session:
       PREFLIGHT          read image/tools/registry, survey stock Android, no
                          state-changing command
       REQUEST_BOOTLOADER record the attempt, then one adb reboot bootloader;
-                         BOOTLOADER_TIMEOUT bounds the transition
-      CONFIRM_BOOTLOADER read-only Fastboot observation of the target
+                         BOOTLOADER_TIMEOUT is fixed before the command
+      CONFIRM_BOOTLOADER shared Fastboot observation until that deadline
       CONFIRM_STOCK      read-only slot/digest checks and one-use reservation
       REQUEST_RAM        record the attempt, then one fastboot boot;
                          RAM_RETURN_TIMEOUT starts when the attempt ends
-      CAPTURE            serial capture with its own timeout and one optional
-                         desktop upload
+      CAPTURE            entered only after acknowledged boot and confirmed
+                         accessory; serial capture and optional desktop upload
       RETURN_FASTBOOT    wait for the returned bootloader, then at most one
-                         fastboot reboot and one Android window
+                         fastboot reboot and one Android window; its deadline
+                         is fixed at entry as max(entry+BOOTLOADER_TIMEOUT,
+                         boot end + RAM_RETURN_TIMEOUT)
       RETURN_ANDROID     wait for Android in one window recorded at entry
       ANDROID_CONFIRM    read-only stock survey and return record
       FINISH             offline evidence check
 
-    Recovery may only observe and send the single return reboot. It never
-    repeats the bootloader switch or RAM boot request, and polling never
-    extends an already recorded Android confirmation window.
+    Each stage records one absolute deadline at entry; normal waits,
+    cancellation and recovery compute remaining time from it. Recovery may
+    only observe and send the single return reboot. It never repeats the
+    bootloader switch or RAM boot request, and polling never extends an
+    already recorded Android confirmation window.
     """
     def __init__(self):
         self.stage = Stage.PREFLIGHT
@@ -848,11 +849,13 @@ class Session:
         self.transitioned_at = None
         self.transition_deadline = None
         self.boot_started = None
-        self.booted = False
         self.ram_deadline = None
+        self.fastboot_return_deadline = None
         self.android_deadline = None
         self.bootloader_request_attempted = False
         self.ram_boot_attempted = False
+        self.ram_acknowledged = False
+        self.accessory_confirmed = False
         self.fastboot_seen = False
         self.left_android = False
         self.android_confirmed = False
@@ -865,25 +868,80 @@ class Session:
         self.android_serial, self.android_path = serial, usb_path
 
     def begin_bootloader_request(self):
+        require(self.stage is Stage.PREFLIGHT, 'bootloader switch requires preflight')
         self.stage = Stage.REQUEST_BOOTLOADER
         self.transitioned_at = time.monotonic()
         self.transition_deadline = self.transitioned_at + BOOTLOADER_TIMEOUT
         self.bootloader_request_attempted = True
 
+    def begin_bootloader_confirm(self):
+        require(self.stage is Stage.REQUEST_BOOTLOADER,
+                'Fastboot confirmation requires a switch request')
+        self.stage = Stage.CONFIRM_BOOTLOADER
+
     def confirm_bootloader(self):
+        require(self.awaiting_bootloader(),
+                'bootloader confirmation requires a pending switch')
         self.stage = Stage.CONFIRM_STOCK
         self.fastboot_seen = True
         self.left_android = True
 
     def begin_ram_request(self):
+        require(self.stage is Stage.CONFIRM_STOCK, 'RAM boot requires stock confirmation')
         self.stage = Stage.REQUEST_RAM
         self.ram_boot_attempted = True
 
     def finish_ram_request(self):
+        require(self.stage is Stage.REQUEST_RAM and self.ram_boot_attempted,
+                'RAM boot end requires a boot attempt')
         self.boot_started = time.monotonic()
         self.ram_deadline = self.boot_started + RAM_RETURN_TIMEOUT
-        self.booted = True
+
+    def acknowledge_ram(self):
+        require(self.stage is Stage.REQUEST_RAM and self.ram_boot_attempted,
+                'RAM acknowledgement requires a boot attempt')
+        self.ram_acknowledged = True
+
+    def confirm_accessory(self):
+        require(self.stage is Stage.REQUEST_RAM and self.ram_acknowledged,
+                'accessory confirmation requires an acknowledged boot')
+        self.accessory_confirmed = True
+
+    def begin_capture(self):
+        require(self.stage is Stage.REQUEST_RAM and self.ram_acknowledged
+                and self.accessory_confirmed,
+                'capture requires an acknowledged boot and confirmed accessory')
         self.stage = Stage.CAPTURE
+
+    def begin_return_fastboot(self):
+        require(self.stage is Stage.CAPTURE, 'return phase requires completed capture')
+        self.stage = Stage.RETURN_FASTBOOT
+        self.fastboot_return_deadline = time.monotonic() + ram_return_timeout(
+            self.boot_started)
+
+    def confirm_returned_fastboot(self):
+        require(self.stage in (Stage.REQUEST_RAM, Stage.CAPTURE, Stage.RETURN_FASTBOOT),
+                'returned Fastboot requires a RAM boot or return wait')
+        self.left_android = True
+        self.fastboot_seen = True
+        self.stage = Stage.RETURN_FASTBOOT
+
+    def begin_return_android(self):
+        require(self.stage is Stage.CAPTURE, 'return phase requires completed capture')
+        self.stage = Stage.RETURN_ANDROID
+        self.open_android_window()
+
+    def confirm_android(self):
+        require(self.stage in (Stage.RETURN_FASTBOOT, Stage.RETURN_ANDROID)
+                and self.android_deadline is not None,
+                'Android confirmation requires a return wait')
+        self.android_confirmed = True
+        self.stage = Stage.ANDROID_CONFIRM
+
+    def finish(self):
+        require(self.stage is Stage.ANDROID_CONFIRM and self.android_confirmed,
+                'finish requires confirmed Android')
+        self.stage = Stage.FINISH
 
     def open_android_window(self, now=None, reset=False):
         if self.android_deadline is None or reset:
@@ -908,10 +966,19 @@ class Session:
             self.open_android_window(reset=True)
         return result
 
-    def recovery_deadline(self):
-        if self.booted:
-            return self.boot_started + RAM_RETURN_TIMEOUT
-        return self.transitioned_at + BOOTLOADER_TIMEOUT
+    def stage_deadline(self):
+        """The one absolute deadline for the current stage."""
+        if self.stage in (Stage.REQUEST_RAM, Stage.CAPTURE):
+            return self.ram_deadline
+        if self.stage is Stage.RETURN_FASTBOOT:
+            return self.fastboot_return_deadline
+        if self.stage in (Stage.RETURN_ANDROID, Stage.ANDROID_CONFIRM):
+            return self.android_deadline
+        if self.stage is Stage.PREFLIGHT:
+            return None
+        if self.stage is Stage.FINISH:
+            return self.android_deadline or self.transition_deadline
+        return self.transition_deadline
 
     def final_device(self):
         android = (self.last_android.state.value if self.last_android is not None else
@@ -977,7 +1044,8 @@ class Session:
 
     def recovery_ready(self, now):
         if self.awaiting_bootloader():
-            if self.transition_deadline is not None and now < self.transition_deadline:
+            deadline = self.stage_deadline()
+            if deadline is not None and now < deadline:
                 return None
             return 'android_returned' if self.left_android else 'already_android'
         if self.left_android or self.reboot.attempted:
@@ -985,6 +1053,7 @@ class Session:
         return 'already_android'
 
     def recovery_transition(self, android, now):
+        deadline = self.stage_deadline()
         if android.state in (AndroidState.RECONNECTING, AndroidState.IDENTIFYING,
                              AndroidState.OFFLINE, AndroidState.UNKNOWN):
             fastboot = observe_fastboot(self.android_serial, self.android_path)
@@ -994,15 +1063,12 @@ class Session:
             if fastboot.state is FastbootState.UNKNOWN:
                 return 'unconfirmed'
             if fastboot.state is FastbootState.READY:
-                self.left_android = True
-                self.fastboot_seen = True
-                self.stage = Stage.CONFIRM_STOCK
+                self.confirm_bootloader()
                 try:
                     self.send_return_reboot()
                 except (OSError, ValueError):
                     pass
                 return None
-        deadline = self.transition_deadline
         if deadline is not None and now >= deadline:
             if android.state is AndroidState.OFFLINE:
                 return 'not_found'
@@ -1010,6 +1076,7 @@ class Session:
         return None
 
     def recovery_from_fastboot(self, android, now):
+        deadline = self.stage_deadline()
         fastboot = observe_fastboot(self.android_serial, self.android_path)
         self.last_fastboot = fastboot
         if fastboot.state is FastbootState.WRONG:
@@ -1024,12 +1091,12 @@ class Session:
             except (OSError, ValueError):
                 pass
             return None
-        deadline = self.transition_deadline
         if deadline is not None and now >= deadline:
             return 'not_found' if self.left_android else 'unconfirmed'
         return None
 
     def recovery_ram_return(self, android, now):
+        deadline = self.stage_deadline()
         if android.state in (AndroidState.RECONNECTING, AndroidState.IDENTIFYING,
                              AndroidState.OFFLINE, AndroidState.UNKNOWN):
             fastboot = observe_fastboot(self.android_serial, self.android_path)
@@ -1039,15 +1106,12 @@ class Session:
             if fastboot.state is FastbootState.UNKNOWN:
                 return 'unconfirmed'
             if fastboot.state is FastbootState.READY:
-                self.left_android = True
-                self.fastboot_seen = True
-                self.stage = Stage.RETURN_FASTBOOT
+                self.confirm_returned_fastboot()
                 try:
                     self.send_return_reboot()
                 except (OSError, ValueError):
                     pass
                 return None
-        deadline = self.ram_deadline
         if deadline is not None and now >= deadline:
             if android.state is AndroidState.OFFLINE:
                 return 'not_found'
@@ -1121,8 +1185,9 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
             survey.adb('-s', android_serial, 'reboot', 'bootloader')
         except ValueError:
             pass
-        session.stage = Stage.CONFIRM_BOOTLOADER
-        boot_usb = wait_classic_fastboot(android_serial, android_path, BOOTLOADER_TIMEOUT)
+        session.begin_bootloader_confirm()
+        boot_usb = wait_classic_fastboot(android_serial, android_path,
+                                         session.transition_deadline)
         session.confirm_bootloader()
         before = bootloader_values(android_serial)
         write_observation(obs, 'bootloader', before)
@@ -1141,8 +1206,11 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
         require(not ack['fail'] and ack['ok_count'] == 2
                 and ack['sending'] and ack['booting'],
                 'Fastboot boot was not acknowledged')
+        session.acknowledge_ram()
         gadget = wait_gadget(manifest)
         require(gadget.name == android_path, 'USB path changed for RAM accessory')
+        session.confirm_accessory()
+        session.begin_capture()
         descriptor = dict(product=gadget.product,
                           usb_sha256=sha(gadget.serial.encode('ascii')))
         write_json(obs/'descriptor.json', descriptor)
@@ -1161,29 +1229,30 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
         if desktop:
             desktop_from_serial(obs/'serial.bin', image, manifest, obs, tag)
         if manifest.get('return_to') == 'bootloader':
-            session.stage = Stage.RETURN_FASTBOOT
+            session.begin_return_fastboot()
             after_usb = wait_classic_fastboot(
-                android_serial, android_path, ram_return_timeout(session.boot_started))
+                android_serial, android_path, session.fastboot_return_deadline)
             after = bootloader_values(android_serial)
             write_observation(obs, 'return-bootloader', after)
             ram_report.boot_observation(after, boot_size, before=before['values'])
             result = session.send_return_reboot()
             require(result.returncode == 0, 'could not leave Fastboot')
-            returned_path = wait_android_path(serial=android_serial, usb_path=android_path)
+            returned_path = wait_android_path(
+                serial=android_serial, usb_path=android_path,
+                deadline=session.android_deadline)
             require(returned_path == android_path, 'USB path changed after returning to Android')
-            session.android_confirmed = True
-            session.stage = Stage.ANDROID_CONFIRM
+            session.confirm_android()
             write_observation(obs, 'start',
                               dict(mode='android',
                                    same_usb=android_path == boot_usb.name == gadget.name
                                    == after_usb.name == returned_path))
         else:
-            session.stage = Stage.RETURN_ANDROID
-            session.open_android_window()
-            after_path = wait_android_path(serial=android_serial, usb_path=android_path)
+            session.begin_return_android()
+            after_path = wait_android_path(
+                serial=android_serial, usb_path=android_path,
+                deadline=session.android_deadline)
             require(after_path == android_path, 'USB path changed after returning to Android')
-            session.android_confirmed = True
-            session.stage = Stage.ANDROID_CONFIRM
+            session.confirm_android()
             after_stock = survey.summary(
                 survey.adb('-s', android_serial, 'shell', '-T', survey.query()))
             write_observation(obs, 'return', after_stock)
@@ -1191,7 +1260,7 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
                               dict(mode='android',
                                    same_usb=android_path == boot_usb.name == gadget.name
                                    == after_path))
-        session.stage = Stage.FINISH
+        session.finish()
         verify.check_run(obs, image, manifest)
         return obs, manifest
     except BaseException as error:
@@ -1202,7 +1271,7 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
             try:
                 status = safe_android_return(
                     session.android_serial, session.android_path,
-                    session.recovery_deadline(), deferred, session.reboot,
+                    session.stage_deadline(), deferred, session.reboot,
                     awaiting_transition=not session.fastboot_seen, session=session)
             except (KeyboardInterrupt, SystemExit) as signal_error:
                 status = 'unknown'
