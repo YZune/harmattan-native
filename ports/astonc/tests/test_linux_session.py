@@ -397,6 +397,7 @@ class Evidence(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)/'used'
             directory.mkdir()
+            os.chmod(directory, 0o700)
             with patch.object(linux_session.os, 'open',
                               side_effect=OSError(errno.EROFS, 'Read-only file system')):
                 with self.assertRaisesRegex(ValueError, 'registry directory is not writable'):
