@@ -113,6 +113,27 @@ class CollectPackages(unittest.TestCase):
         self.collect_ok(script, source, root/'hw-cache', HARDWARE, '--hardware')
         self.assertEqual(lock.read_bytes(), raw)
 
+    def test_corrupt_mirror_copy_blocks_valid_flat_copy(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        script, raw = self.stage(root/'case', self.table(NORMAL), self.table(HARDWARE))
+        lock = script.with_name('inputs.json')
+        origin, data = NORMAL['musl.apk']
+        source, out = root/'source', root/'out'
+        self.write_source(source, NORMAL, corrupt=('musl.apk',))
+        flat = source/Path(origin).name
+        flat.write_bytes(data)
+
+        result = run_cli(script, '--source', source, '--out', out)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('wrong SHA-256', result.stderr)
+        self.assertFalse(out.exists())
+        self.assertEqual(lock.read_bytes(), raw)
+
+        (source/origin).unlink()
+        self.collect_ok(script, source, out, NORMAL)
+        self.assertEqual((out/'musl.apk').read_bytes(), data)
+        self.assertEqual(lock.read_bytes(), raw)
+
 
 if __name__ == '__main__':
     unittest.main()
