@@ -4,6 +4,8 @@
 
 **The original PR1.3 desktop ran on one Chinese 12 GB PJE110 from RAM on Linux 7.3.9.** Xorg and QtGui drove the AA551. The owner swiped from Calculator to Home using the S3910, original mtev, mcompositor and Nokia Swipe. That softpipe run showed visible steps. Two later Adreno 740 replays passed the original desktop and edge-return checks. Every desktop test returned directly to bootloader Fastboot with both slots unchanged.
 
+**Current boot path · 2027-01-01.** The same PJE110 runs Android 17 build `PJE110_17.0.1.200(CN01)` in slot B. Classic Fastboot was restored by flashing the official Android 16 `abl` and `engineering_cdt` to slot B. It enumerates again and has run three fresh Linux 7.3.9 RAM images that all returned to Fastboot. Slot A remains marked unbootable.
+
 Only the 6T is supported. Keep its images, pairing records and boot procedures separate. Neither `sh start` nor `scripts/fajita.py` targets the Ace 3.
 
 ## On-device RAM boot · 2026-12-27
@@ -226,13 +228,37 @@ python3.12 -B scripts/scratch.py check
 
 ## Stable USB identity and return target
 
-[usb_identity.py](usb_identity.py) generates a random identifier on the Mac in `artifacts/astonc-local/usb-id`. The directory uses mode `0700` and the file uses `0600`. Reuse it across builds for one phone. The product stays `Harmattan Ace 3 RAM`. Select a separate `--usb-dir` for each additional handset. Keep the file private and local. It contains no Android serial number. Each image carries a fresh tag in both `ASTONC-STATUS` and the detailed record. The Mac checks the path and the identity digest in the manifest. A first connection, a lost profile or [Mac accessory settings](https://support.apple.com/en-us/102282) can still cause a prompt.
+[usb_identity.py](usb_identity.py) generates a random identifier on the host in `artifacts/astonc-local/usb-id`. The directory uses mode `0700` and the file uses `0600`. Reuse it across builds for one phone. The product stays `Harmattan Ace 3 RAM`. Select a separate `--usb-dir` for each additional handset. Keep the file private and local. It contains no Android serial number. Each image carries a fresh tag in both `ASTONC-STATUS` and the detailed record. The host checks the path and the identity digest in the manifest. A first connection, a lost profile or [Mac accessory settings](https://support.apple.com/en-us/102282) can still cause a prompt.
 
 The default normal exit returns to stock Android. [adb_return.py](adb_return.py) follows the authorized phone on the original USB path in the foreground. It distinguishes missing USB, waiting for ADB, booting and boot completion. Only a continuously offline USB transport is eligible for a single targeted reconnect. ADB cannot reconnect to an absent USB device. This phone sometimes needed a cable reconnect on its return to Android. In nine subsequent runs with the same approved accessory, ACM appeared within 0.33 s of USB detection.
 
 For successive diagnostics add `--return-fastboot` to the build. PID 1 requests `bootloader` through `RESTART2`. The PMK8550 device tree in 7.3.9 and the [OnePlus reboot driver](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8550/blob/15a0e25e0dda3be945dce068b8f9457b812fb267/drivers/power/reset/qcom-reboot-reason.c) agree on the mode. Only bits 1–7 of the PMIC reboot reason byte carry this request. No block device or partition write path is present. Stop at bootloader Fastboot. No slot switching, marking successful or automatic next boot. For the display test, the kernel sets and reads back this one-boot reason before probing the display. One normal exit took about 87 seconds to reach Fastboot. Early resets during display initialization also reached Fastboot in about 17–20 seconds. A reset before the request can still return to stock.
 
 For a Fastboot return, `android.json` and `power.json` preserve the original stock survey from the start of the session. `start.json` distinguishes Android and bootloader entry. Use `return-bootloader.json` in place of `return.json`. A run starting in Fastboot also checks `previous-bootloader.json`. Recheck the bootloader type, model, voltage, battery status, partition sizes, both slots and retry counts before and after every run. The Android temperature reading applies only to the beginning of the session.
+
+### Linux host capture
+
+The 2027-01-01 offline builds and three post-restore RAM sessions ran on Linux x86_64. The `verify.py --run` records are platform-independent; `adb_return.py` and its accessory prompts remain macOS-only.
+
+On Linux the RAM accessory enumerates with `idVendor 1d6b`, `idProduct 0104`, the product from [usb_identity.py](usb_identity.py) and one `/dev/ttyACM*` node. The default node permissions allow only `dialout`. An owner who authorizes the accessory can add a rule scoped to these IDs (adjust the group for the host). The port tag keeps ModemManager from probing the serial node:
+
+```sh
+sudo tee /etc/udev/rules.d/99-astonc-ram.rules >/dev/null <<'EOF'
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1d6b", ATTRS{idProduct}=="0104", ENV{ID_MM_PORT_IGNORE}="1", GROUP="plugdev", MODE="0660", TAG+="uaccess"
+EOF
+sudo udevadm control --reload-rules
+```
+
+Use [linux_session.py](linux_session.py) in stock Android with one authorized phone and `adb` and `fastboot` on `PATH`:
+
+```sh
+python3.12 -B ports/astonc/linux_session.py <IMAGE> <OBSERVATIONS> \
+  [--rootfs <RETAIL_ROOTFS>] [--timeout 140]
+```
+
+The tool verifies the image before touching USB, requires one authorized device on the same USB path in Android, classic Fastboot and the RAM accessory, [surveys](survey.py) the stock system, captures the raw serial stream, sends `desktop.z` once only after the exact `ASTONC-PACK` request, and writes the observation files described above. It supports both targets: `return_to: bootloader` checks the returned slot flags and retry counts and then returns to Android, otherwise it waits for stock Android and writes `return.json`. It then runs the same offline record check as `verify.py --run`. Opening the ACM port can clip a report line; the tool resynchronizes on later lines and still requires two complete matching reports. It does not flash, switch slots, retry a RAM boot or accept multiple devices. `--rootfs` adds the original PR1.3 filesystem check; with either mode, rerun `verify.py --rootfs ... --run ...` if that check was skipped. The observation directory must be fresh and outside scratch storage.
+
+The earlier 2027-01-01 records were captured with a private driver. The repository tool has since completed new minimal-probe sessions on the same Android 17 slot-B phone and reproduced the verified report. Its tests need no device and run with `python3.12 -B -m unittest discover -s ports/astonc/tests`.
 
 ### Add original files and the optional internal display test
 
@@ -270,7 +296,7 @@ Six vendor board overlays compiled and merged individually with a Kalama base, G
 | 23861 | 16, 17 | `-T0` | absent |
 | 23861 | 24, 32, 40 | plain | absent |
 
-## Read-only Android results · 2026-12-27
+## Read-only Android results · 2026-12-27 and 2027-01-01
 
 One PJE110 reported project 23801, Android 16 build `PJE110_16.0.5.1301(CN01)`, Linux 5.15.197, 4 KiB pages, an unlocked bootloader and active slot A. Android reported `dtb_idx=1` and `dtbo_idx=5`. Neither these indices nor the device name uniquely identify a public overlay.
 
@@ -279,9 +305,35 @@ One PJE110 reported project 23801, Android 16 build `PJE110_16.0.5.1301(CN01)`, 
 - **Display and touch.** Android reports 1264 × 2780 physical pixels and a 1080 × 2376 override. The single direct multitouch device reports inclusive X 0–20224, Y 0–44480 and slots 0–9. S3910 and Synaptics TCM2 modules were loaded. These are stock observations. They do not establish display or touch operation on 7.3.9.
 - **Memory.** All 34 observed reserved-memory names with unit addresses occur in both public 23801 examples (plain and `-v2`). Android denied access to the actual ranges. The vendor modem node's name even differs from its `reg` start. Comparing the two vendor trees with the community `_12G` tree gives identical `reg` and `no-map` for the 20 shared region names after normalizing underscores to hyphens. The RAM diagnostic compares the actual address and length pairs independently of node names.
 
+### Android 17 on slot B · 2027-01-01
+
+A new read-only survey through the same USB connection reports Android 17 build `PJE110_17.0.1.200(CN01)` in active slot B. It still reports project 23801, `dtb_idx=1` and `dtbo_idx=8`. The kernel is still 5.15.197 with 4 KiB pages. CPUs 0–7, `aarch32_el0=0-2,5-6`, both ARM32 and AArch64 linkers, the 1264 × 2780 panel, the 1080 × 2376 override, touch axes, the 95 memory blocks and the same six kernel options match the earlier survey. The battery was 86%. The offline [stock check](ram_report.py) accepts either surveyed build only with its matching slot and DTBO index.
+
+`adb reboot bootloader` left the phone absent from USB and returned to Android after about 22 seconds. A [public ColorOS 17 report](https://xdaforums.com/t/guide-fix-lost-fastboot-mode-on-ace-3-pje110-coloros-17-by-flashing-older-abl.4813538/) describes the same behaviour on this build and attributes it to abl. Fastbootd (`adb reboot fastboot`) enumerated normally. Its read-only fields were `product: ossi`, `is-userspace: yes`, current slot b, both slots successful, `slot-unbootable:a: yes`, `slot-unbootable:b: no`, `max-download-size: 0x10000000`, `battery-voltage: 4210` and the same partition sizes. It did not expose retry counts. Slot A is therefore no longer a bootable fallback on this phone. A test `fastboot boot` in fastbootd transferred its file and failed with `Unrecognized command boot`, so fastbootd cannot start a RAM image. No partition was flashed, erased or marked successful, and the active slot stayed B.
+
+The public report restores classic Fastboot by changing abl. That recovery was later performed with explicit authorization and is recorded below. No new on-device RAM result is claimed for Android 17.
+
+### Restore classic Fastboot · 2027-01-01
+
+With explicit authorization, the last Android 16 build `PJE110_16.0.5.1301(CN01)`, OTA `PJE110_11.F.32_2320_202610191534`, supplied the replacement partitions. Its payload yielded `abl` (270,336 bytes, SHA-256 `0f1bf2e97c9ca3b5b392191587ddfae035f50f3f131fea51829db06257c2e342`) and `engineering_cdt` (1,048,576 bytes, SHA-256 `4ace3ed5592a3c4eb159c941d15529c6179f889668e1791ae1cdf6ff6e90bb71`); both matched the payload manifest. The matching Android 17 partitions from `PJE110_17.0.1.200(CN01)`, OTA `PJE110_11.H.21_3210_202611231131`, were retained privately for rollback: `abl` `71fd540b68ebcefb6642e33333f3daa5b5ab4efb00980bc9e2f2d668f9c53946` and `engineering_cdt` `2e5c3aadde3c8fd7f5f6e870db8e0769504dc2169e57dfc8b3a0a07b5c6e3da7`. Both builds report anti-rollback index 0 and OEM version 2.0.
+
+In Android 17 fastbootd, only the active B slot was written with `fastboot flash abl_b` and `fastboot flash engineering_cdt_b`. Both writes succeeded. No other partition, slot table or success flag was changed. Android 17 booted from slot B. `adb reboot bootloader` then enumerated as classic Fastboot (`18d1:d00d`) after about 7 seconds. It reported `product: kalama`, `is-userspace: no`, `unlocked: yes`, `snapshot-update-status: none`, `battery-soc-ok: yes`, `battery-voltage: 8478`, `current-slot: b`, both slots successful, `slot-unbootable:a: yes`, `slot-unbootable:b: no`, retry counts A 7 and B 6, `max-download-size: 805306368` and unchanged partition sizes. The [offline check](ram_report.py) accepts this B-slot state together with the earlier A-slot state.
+
+### Post-restore RAM runs · 2027-01-01
+
+Three fresh images built from source tree `06609a1` booted through the restored classic Fastboot and returned to it with identical slot flags and retry counts. The Android bootloader and the RAM USB accessory stayed on the same port for every phase. Their private verifier records contain the stock survey, battery, boot acknowledgement, bootloader reads, USB identity and serial report.
+
+- The minimal diagnostic produced two matching `Ace3 RAM 7.3.9 OK F43 N19 H0 DSI-AA551 Iris-AA551 Link1 Mode1` reports. It verified A/B, ARM32, SysV, the 12 GB memory layout and AA551/Iris selection before returning to Fastboot.
+- The PR1.3 Xorg/QtGui image produced two matching reports with `P5 T120 X0`, `G10 Yd2711b15f6fe1ed1` and `V20.0 R437.437.0 J34930.89`. It verified the original loader, glibc 2.10.1 and QtCore 4.7.4, Xorg 1.9.5 and QtGui 4.7.4, all 854 × 480 root pixels, 437 consecutive KMS flips in 34.930 s with a longest 89 ms interval, and the AA551 1264 × 2780 60 Hz mode. The same run returned to Fastboot with unchanged slot state.
+- The softpipe desktop edge replay produced two matching reports and returned via Fastboot. It verified the original `mcompositor` with Nokia Swipe, Home and Calculator, the complete Home RGB readback, 28 active pages with 9 distinct intermediate positions over 820.8 ms (median gap 105.8 ms, longest 123.9 ms), and the exact return to Home. This was the sensor-free 700 ms replay, so it does not establish physical touch or Adreno 740 speed.
+
+The offline [verifier](verify.py) rechecked all three images and their private evidence; the latter two also used the original PR1.3 filesystem. Physical visibility, touch and human motion remain separate. The Adreno 740 desktop and physical multitouch checks are still pending.
+
 ## Bootloader, memory and panel evidence
 
 **Returning to Android.** The bootloader reported `kalama`, unlocked, outside userspace fastboot, with no snapshot update in progress. Slot A was active, bootable and successful. Slot B had neither the unbootable flag nor a successful boot recorded. Both reported seven retries remaining. Leave B untouched. Normal reboot from the bootloader returned to the same Android build on A. Android may need an owner unlock and a USB reconnect before ADB becomes available.
+
+**Android 17 slot state.** Before the restore, fastbootd reported current slot B, both slots successful, slot A unbootable and slot B bootable. After the restore, classic Fastboot reported the same flags with retry counts A 7 and B 6. All three post-restore RAM runs returned with those counts unchanged.
 
 | Both slots | Reported size per slot |
 | --- | ---: |
@@ -307,6 +359,6 @@ These are bootloader size queries. They reveal neither the bytes of the installe
 ## Repeat the survey and continue validation
 
 1. Once the owner requests a read-only check, use a single authorized USB connection in normal stock Android. Only then run `python3.12 -B ports/astonc/survey.py --read-android`. The [survey](survey.py) checks the listing and repeats identity checks inside the [USB-only ADB shell](https://android.googlesource.com/platform/packages/modules/adb/+/refs/heads/main/docs/user/adb.1.md). It runs both built-in linkers with `--help` and reads touch capabilities without recording events. ADB may start its local server. The owner handles authorization privately. Missing fields are `null` and unknown kernel options are omitted. Stop on mismatches, multiple devices or uncertain identity. The survey does not read partitions, reboot, request root, pair, upload files or write to the phone.
-2. Recheck the target, stock build, battery, both slots and return path before each hardware session. The [community report](https://github.com/Quiet-of-far/archlinux-aston/blob/c6f871b693eae70292b8d477f24bc97188e9a99b/VALIDATION.md) used a modified phone. Its [kernel setup](https://github.com/Quiet-of-far/aston-mainline/blob/7bea433ed7afb882038233bc6bc161357e9fabf8/arch/arm64/configs/sm8550.config) forces a disk root and depends on appended-DTB support absent from this 7.3.9 base. The diagnostic supplies its own in-memory handoff and bounded restart. Keep storage, radios and USB networking off.
+2. Recheck the target, stock build, battery, both slots and return path before each hardware session. Also confirm that classic Fastboot enumerates and accepts the build request, since fastbootd alone cannot boot a RAM image. The [community report](https://github.com/Quiet-of-far/archlinux-aston/blob/c6f871b693eae70292b8d477f24bc97188e9a99b/VALIDATION.md) used a modified phone. Its [kernel setup](https://github.com/Quiet-of-far/aston-mainline/blob/7bea433ed7afb882038233bc6bc161357e9fabf8/arch/arm64/configs/sm8550.config) forces a disk root and depends on appended-DTB support absent from this 7.3.9 base. The diagnostic supplies its own in-memory handoff and bounded restart. Keep storage, radios and USB networking off.
 3. Recheck [asymmetric AArch32 support](https://docs.kernel.org/arch/arm64/asymmetric-32bit.html), `allow_mismatched_32bit_el0`, the eligible CPUs and both ELF probes on subsequent images. Keep the original loader, libc, [QtCore](../fajita/qt-smoke.c), Xorg, QtGui and mtev checks. Repeat the interprocess shared memory and continuous refresh checks.
 4. Measure physical refresh and test multiple contacts and edge transitions at the margins. Check original `mcompositor` and Nokia Swipe on each run and compare [motion and timing](../fajita/mcompositor.md#what-qualifies-as-a-pass). Keep [service ownership](../fajita/services.md), gesture thresholds and assets intact. Power, charging, audio, sensors and connectivity each need their own evidence.

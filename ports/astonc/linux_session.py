@@ -1,0 +1,593 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Collect and verify one authorized Ace 3 Linux RAM session from stock Android."""
+import argparse
+import importlib.util
+import json
+import os
+import re
+import select
+import subprocess
+import sys
+import termios
+import time
+import tty
+from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(ROOT / 'ports/astonc'), str(ROOT)]
+
+import desktop_report
+import edge_report
+import ram
+import ram_report
+import survey
+import usb_identity
+from tools.host import fdt, host_work
+from tools.host.checks import file_sha, require, sha
+
+
+def load_verifier():
+    # Importing ram also imports the Ace 3 checker, which puts ports/fajita
+    # ahead on sys.path. There is a second verify.py there, so select ours.
+    path = ROOT/'ports/astonc/verify.py'
+    spec = importlib.util.spec_from_file_location('astonc_verify', path)
+    if spec is None or spec.loader is None:
+        raise ValueError('missing Ace 3 verifier')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+verify = load_verifier()
+
+FASTBOOT_IDS = ('18d1', 'd00d')
+GADGET_IDS = ('1d6b', '0104')
+SERIAL_TIMEOUT = 140
+ANDROID_TIMEOUT = 180
+BOOTLOADER_TIMEOUT = 40
+GADGET_TIMEOUT = 35
+SERIAL_BASE_LIMIT = 64 * 1024**2
+SERIAL_EXTRA = 16 * 1024**2
+BOOTLOADER_FIELDS = (
+    'product', 'is-userspace', 'unlocked', 'snapshot-update-status', 'battery-soc-ok',
+    'battery-voltage', 'slot-count', 'current-slot', 'max-download-size',
+    'slot-successful:a', 'slot-successful:b', 'slot-unbootable:a', 'slot-unbootable:b',
+    'slot-retry-count:a', 'slot-retry-count:b',
+    *[f'partition-size:{name}_{slot}'
+      for name in ('boot', 'init_boot', 'vendor_boot', 'dtbo', 'recovery', 'vbmeta')
+      for slot in ('a', 'b')],
+)
+
+
+@dataclass(frozen=True)
+class UsbDevice:
+    name: str
+    vendor: str
+    product_id: str
+    product: str | None
+    serial: str | None
+
+
+def usb_text(path):
+    try:
+        return (path/'idVendor').read_text().strip().lower()
+    except OSError:
+        return None
+
+
+def usb_product(path):
+    try:
+        return (path/'idProduct').read_text().strip().lower()
+    except OSError:
+        return None
+
+
+def read_optional(path):
+    try:
+        return path.read_text().strip()
+    except OSError:
+        return None
+
+
+def usb_devices(root=Path('/sys/bus/usb/devices')):
+    result = []
+    try:
+        entries = sorted(Path(root).iterdir())
+    except OSError:
+        return result
+    for path in entries:
+        vendor, product = usb_text(path), usb_product(path)
+        if vendor is None or product is None:
+            continue
+        result.append(UsbDevice(path.name, vendor, product,
+                                read_optional(path/'product'), read_optional(path/'serial')))
+    return result
+
+
+def find_usb(ids, root=Path('/sys/bus/usb/devices')):
+    matches = [device for device in usb_devices(root)
+               if (device.vendor, device.product_id) == tuple(ids)]
+    require(len(matches) <= 1, 'multiple USB devices match')
+    return matches[0] if matches else None
+
+
+def gadget_tty(gadget, sys_root=Path('/sys'), dev_root=Path('/dev')):
+    matches = []
+    for entry in sorted((Path(sys_root)/'class/tty').glob('ttyACM*')):
+        for parent in (entry.resolve(), *entry.resolve().parents):
+            vendor, product = usb_text(parent), usb_product(parent)
+            if vendor is None or product is None:
+                continue
+            if parent.name == gadget.name and (vendor, product) == GADGET_IDS:
+                matches.append(Path(dev_root)/entry.name)
+            break
+    require(len(matches) <= 1, 'ambiguous RAM serial port')
+    return matches[0] if matches else None
+
+
+def android_ready_path(listing):
+    lines = [line for line in listing.splitlines() if line.strip()]
+    require(lines and lines[0] == 'List of devices attached', 'unexpected ADB listing')
+    rows = [line.split() for line in lines[1:]]
+    if not rows:
+        return None
+    require(len(rows) == 1 and len(rows[0]) >= 2, 'expected one Android device')
+    state = rows[0][1]
+    if state in ('offline', 'unauthorized', 'authorizing', 'connecting'):
+        return None
+    require(state == 'device', 'unexpected Android state')
+    survey.check_listing(listing)
+    usb = [field[4:] for field in rows[0] if field.startswith('usb:')]
+    require(len(usb) == 1 and re.fullmatch(r'[0-9]+-[0-9]+(?:\.[0-9]+)*', usb[0]),
+            'missing Android USB path')
+    return usb[0]
+
+
+def power_summary(text):
+    values = {}
+    for line in text.splitlines():
+        match = re.fullmatch(r'\s*(status|health|level|scale|temperature):\s*([0-9]+)\s*', line)
+        if match:
+            require(match[1] not in values, 'duplicate battery field')
+            values[match[1]] = int(match[2])
+    require(all(key in values for key in ('status', 'health', 'level', 'temperature')),
+            'missing battery field')
+    return {key: values[key] for key in ('status', 'health', 'level', 'temperature')}
+
+
+def classic_fastboot_ready(text):
+    rows = [line for line in text.splitlines() if line.strip()]
+    if not rows:
+        return False
+    require(not any('no permissions' in row for row in rows), 'Fastboot USB access denied')
+    require(len(rows) == 1, 'expected one classic Fastboot device')
+    fields = rows[0].split()
+    require(len(fields) == 2, 'unexpected Fastboot device listing')
+    require(fields[1] == 'fastboot', 'classic Fastboot required')
+    return True
+
+
+def clean_environment():
+    env = os.environ.copy()
+    for key in ('ANDROID_SERIAL', 'ADB_TRACE', 'ADB_SERVER_SOCKET',
+                'ANDROID_ADB_SERVER_ADDRESS', 'ANDROID_ADB_SERVER_PORT'):
+        env.pop(key, None)
+    return env
+
+
+def run_fastboot(args, timeout=30):
+    try:
+        return subprocess.run(['fastboot', *args], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, env=clean_environment(), timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError('Fastboot command could not run') from None
+
+
+def fastboot_getvar(text, name):
+    matches = re.findall(rf'^\s*(?:\(bootloader\)\s*)?{re.escape(name)}:\s*(.*?)\s*$',
+                         text, re.M)
+    require(len(matches) == 1 and matches[0], 'missing Fastboot field '+name)
+    return matches[0]
+
+
+def wait_classic_fastboot(timeout):
+    deadline = time.monotonic()+timeout
+    while time.monotonic() < deadline:
+        result = run_fastboot(['devices'], timeout=10)
+        if classic_fastboot_ready((result.stdout or '')+(result.stderr or '')):
+            return
+        time.sleep(0.25)
+    raise ValueError('classic Fastboot did not appear')
+
+
+def bootloader_values():
+    values = {}
+    for name in BOOTLOADER_FIELDS:
+        result = run_fastboot(['getvar', name], timeout=15)
+        values[name] = fastboot_getvar((result.stdout or '')+(result.stderr or ''), name)
+    slots = {key: value for key, value in values.items()
+             if key == 'current-slot' or key.startswith('slot-')}
+    return dict(values=values, confirmed_ab=slots)
+
+
+def acknowledgement(returncode, text):
+    return dict(status=returncode,
+                ok_count=text.count('OKAY'),
+                fail=('FAILED' in text) or returncode != 0,
+                sending=("Sending '" in text),
+                booting=('Booting' in text))
+
+
+def boot_image(path):
+    result = run_fastboot(['boot', str(path)], timeout=120)
+    return acknowledgement(result.returncode, (result.stdout or '')+(result.stderr or ''))
+
+
+def wait_android_path(timeout=ANDROID_TIMEOUT):
+    deadline = time.monotonic()+timeout
+    while time.monotonic() < deadline:
+        try:
+            listing = survey.adb('devices', '-l')
+        except ValueError:
+            time.sleep(0.5)
+            continue
+        path = android_ready_path(listing)
+        if path is not None:
+            try:
+                boot = survey.adb('-d', 'shell', '-T', 'getprop sys.boot_completed').strip()
+            except ValueError:
+                boot = ''
+            if boot == '1':
+                return path
+        time.sleep(0.5)
+    raise ValueError('stock Android did not return')
+
+
+def write_private(path, data):
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(path, flags, 0o600)
+    with os.fdopen(fd, 'wb') as out:
+        os.fchmod(out.fileno(), 0o600)
+        out.write(data)
+
+
+def write_json(path, value):
+    write_private(path, (json.dumps(value, indent=2, sort_keys=True)+'\n').encode('utf-8'))
+
+
+def write_observation(path, name, result):
+    write_json(path/(name+'.json'), {'result': result})
+
+
+def create_observations(path):
+    path = path.resolve()
+    host_work.durable(path)
+    require(not path.exists() and not path.is_symlink(), 'choose a fresh observation directory')
+    path.mkdir(mode=0o700, parents=True)
+    os.chmod(path, 0o700)
+    host_work.private(path, directory=True)
+    return path
+
+
+def load_image(image, rootfs=None):
+    image = Path(image).resolve()
+    require(image.is_dir() and not image.is_symlink(), 'missing image directory')
+    host_work.durable(image)
+    if rootfs is not None:
+        rootfs = Path(rootfs).resolve()
+        require(rootfs.is_file() and not rootfs.is_symlink(), 'missing original filesystem')
+        host_work.durable(rootfs)
+    manifest = ram.verify(image, rootfs)
+    tree = fdt.parse((image/'astonc.dtb').read_bytes())
+    require(isinstance(manifest.get('tag'), str)
+            and re.fullmatch('[0-9a-f]{16}', manifest['tag']), 'invalid image tag')
+    require(isinstance(manifest.get('usb_sha256'), str)
+            and re.fullmatch('[0-9a-f]{64}', manifest['usb_sha256']), 'missing RAM accessory identity')
+    return manifest, tree
+
+
+def serial_limit(manifest):
+    if 'desktop' in manifest and 'edge_replay' in manifest:
+        limit = edge_report.LIMIT if manifest.get('renderer') == 'FD740' else edge_report.CPU_LIMIT
+        return limit*(256+((edge_report.MAX_PACKED+edge_report.BLOCK-1)//edge_report.BLOCK)*4096) \
+            + SERIAL_EXTRA
+    return SERIAL_BASE_LIMIT
+
+
+class LineUploader:
+    """Watch serial lines and send one exact desktop supplement request."""
+    def __init__(self, request, wire, send):
+        self.request = request
+        self.wire = wire
+        self.send = send
+        self.buffer = bytearray()
+        self.sent = False
+
+    def feed(self, data):
+        self.buffer.extend(data)
+        while b'\n' in self.buffer:
+            line, _, rest = self.buffer.partition(b'\n')
+            self.buffer = bytearray(rest)
+            line = line.rstrip(b'\r')
+            if line.startswith(b'ASTONC-PACK '):
+                require(self.request is not None and line == self.request,
+                        'unexpected desktop transfer request')
+                if not self.sent:
+                    self.send(self.wire)
+                    self.sent = True
+        require(len(self.buffer) <= 8192, 'oversized serial line')
+
+
+def write_all(fd, data, deadline):
+    offset = 0
+    while offset < len(data):
+        if time.monotonic() >= deadline:
+            return False
+        try:
+            written = os.write(fd, data[offset:offset+65536])
+        except (BlockingIOError, InterruptedError):
+            written = 0
+        if written:
+            offset += written
+        else:
+            select.select([], [fd], [], 0.25)
+    return True
+
+
+def wait_gadget(manifest):
+    deadline = time.monotonic()+GADGET_TIMEOUT
+    while time.monotonic() < deadline:
+        gadget = find_usb(GADGET_IDS)
+        if gadget and gadget.product and gadget.serial:
+            require(gadget.product == usb_identity.PRODUCT, 'unexpected RAM accessory')
+            require(sha(gadget.serial.encode('ascii')) == manifest['usb_sha256'],
+                    'different RAM accessory')
+            return gadget
+        time.sleep(0.25)
+    raise ValueError('RAM USB accessory did not appear')
+
+
+def open_raw_tty(path):
+    """Open the ACM node raw and discard input queued under default modes."""
+    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        tty.setraw(fd, termios.TCSAFLUSH)
+    except OSError:
+        os.close(fd)
+        raise
+    return fd
+
+
+def capture_serial(obs, manifest, request, wire, timeout=SERIAL_TIMEOUT):
+    serial_path = obs/'serial.bin'
+    deadline = time.monotonic()+timeout
+    fd = open_error = permission_since = None
+    uploader = LineUploader(request, wire,
+                            lambda data: require(write_all(fd, data, time.monotonic()+28),
+                                                 'desktop supplement upload failed'))
+    limit = serial_limit(manifest)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    raw_fd = os.open(serial_path, flags, 0o600)
+    os.fchmod(raw_fd, 0o600)
+    total = 0
+    with os.fdopen(raw_fd, 'wb') as raw:
+        try:
+            while time.monotonic() < deadline:
+                gadget = find_usb(GADGET_IDS)
+                if gadget is None:
+                    break
+                if fd is None:
+                    if not (entry := gadget_tty(gadget)):
+                        time.sleep(0.1)
+                        continue
+                    try:
+                        fd = open_raw_tty(entry)
+                        open_error = None
+                    except PermissionError:
+                        open_error = 'RAM serial node is not accessible; check the udev rule'
+                        permission_since = permission_since or time.monotonic()
+                        if time.monotonic()-permission_since > 10:
+                            raise ValueError(open_error) from None
+                        time.sleep(0.2)
+                        continue
+                    except OSError:
+                        open_error = 'could not open the RAM serial node'
+                        time.sleep(0.2)
+                        continue
+                ready, _, _ = select.select([fd], [], [], 0.25)
+                if not ready:
+                    continue
+                try:
+                    data = os.read(fd, 8192)
+                except (BlockingIOError, InterruptedError):
+                    continue
+                except OSError:
+                    break
+                if not data:
+                    break
+                raw.write(data)
+                raw.flush()
+                total += len(data)
+                require(total <= limit, 'serial capture exceeded its bound')
+                uploader.feed(data)
+        finally:
+            if fd is not None:
+                os.close(fd)
+    if total == 0 and open_error:
+        raise ValueError(open_error)
+    return uploader.sent
+
+
+def report_from_serial(path, tag, tree):
+    frames = ram_report.Frames(tag, tree, resync=True)
+    with path.open('rb') as stream:
+        while block := stream.read(1024*1024):
+            receipt = frames.feed(block)
+            if receipt is not None:
+                return receipt
+    raise ValueError('serial stream did not contain two matching reports')
+
+
+def desktop_from_serial(path, image, manifest, obs, tag):
+    require('desktop' in manifest, 'not a desktop image')
+    wire = (image/ram.desktop_pack.PACK).read_bytes()
+    transfer = desktop_report.Transfer(tag, wire)
+    replay = 'edge_replay' in manifest
+    edge = None
+    lines = 0
+    if replay:
+        edge = os.fdopen(os.open(obs/'edge.acm', os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                                 | getattr(os, 'O_NOFOLLOW', 0), 0o600), 'wb')
+        os.fchmod(edge.fileno(), 0o600)
+    try:
+        with path.open('rb') as stream:
+            for raw_line in stream:
+                row = raw_line.rstrip(b'\r\n')
+                transfer.line(row)
+                if replay and row.startswith((b'ASTONC-PAGE ', b'ASTONC-X ')):
+                    edge.write(row+b'\n')
+                    lines += 1
+    finally:
+        if edge is not None:
+            edge.close()
+    require(transfer.sent and len(transfer.rgb) == 480*854*3,
+            'incomplete display readback')
+    require(not replay or lines, 'edge replay pages were not captured')
+    write_private(obs/'home.rgb', bytes(transfer.rgb))
+
+
+def safe_android_return(wait=0):
+    try:
+        deadline = time.monotonic()+wait
+        while True:
+            result = run_fastboot(['devices'], timeout=10)
+            if classic_fastboot_ready((result.stdout or '')+(result.stderr or '')):
+                result = run_fastboot(['reboot'], timeout=20)
+                return result.returncode == 0
+            if time.monotonic() >= deadline:
+                return False
+            try:
+                if android_ready_path(survey.adb('devices', '-l')) is not None:
+                    return False
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.25)
+    except (OSError, ValueError):
+        return False
+
+
+def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
+    image, observations = Path(image), Path(observations)
+    manifest, tree = load_image(Path(image), rootfs)
+    obs = create_observations(Path(observations))
+    tag = manifest['tag']
+    boot_size = (image/'boot.img').stat().st_size
+    boot_sha = file_sha(image/'boot.img')
+    booted = False
+    try:
+        listing = survey.adb('devices', '-l')
+        android_path = android_ready_path(listing)
+        require(android_path is not None, 'start from stock Android with one authorized device')
+        require(find_usb(FASTBOOT_IDS) is None and find_usb(GADGET_IDS) is None,
+                'unexpected USB device before session')
+        stock = survey.summary(survey.adb('-d', 'shell', '-T', survey.query()))
+        power = power_summary(survey.adb('-d', 'shell', '-T', 'dumpsys battery'))
+        write_observation(obs, 'android', stock)
+        write_observation(obs, 'power', power)
+        ram_report.stock(stock, tree)
+        ram_report.power(power)
+        try:
+            survey.adb('-d', 'reboot', 'bootloader')
+        except ValueError:
+            pass
+        wait_classic_fastboot(BOOTLOADER_TIMEOUT)
+        boot_usb = find_usb(FASTBOOT_IDS)
+        require(boot_usb is not None, 'Fastboot USB device missing')
+        require(boot_usb.name == android_path, 'USB path changed before Fastboot')
+        before = bootloader_values()
+        write_observation(obs, 'bootloader', before)
+        ram_report.boot_observation(before, boot_size)
+        write_observation(obs, 'used', dict(method='fastboot boot', bytes=boot_size,
+                                            sha256=boot_sha))
+        booted = True
+        ack = boot_image(image/'boot.img')
+        write_observation(obs, 'ack', ack)
+        require(not ack['fail'] and ack['ok_count'] == 2
+                and ack['sending'] and ack['booting'],
+                'Fastboot boot was not acknowledged')
+        gadget = wait_gadget(manifest)
+        require(gadget.name == android_path, 'USB path changed for RAM accessory')
+        descriptor = dict(product=gadget.product,
+                          usb_sha256=sha(gadget.serial.encode('ascii')))
+        write_json(obs/'descriptor.json', descriptor)
+        desktop = 'desktop' in manifest
+        wire = (image/ram.desktop_pack.PACK).read_bytes() if desktop else None
+        request = desktop_report.request(tag, wire) if desktop else None
+        sent = capture_serial(obs, manifest, request, wire, timeout=timeout)
+        require(not desktop or sent, 'desktop supplement was not requested')
+        if desktop:
+            write_observation(obs, 'upload', dict(bytes=len(wire), sha256=sha(wire)))
+        receipt = report_from_serial(obs/'serial.bin', tag, tree)
+        write_observation(obs, 'report', receipt)
+        if desktop:
+            desktop_from_serial(obs/'serial.bin', image, manifest, obs, tag)
+        if manifest.get('return_to') == 'bootloader':
+            wait_classic_fastboot(BOOTLOADER_TIMEOUT)
+            after_usb = find_usb(FASTBOOT_IDS)
+            require(after_usb is not None, 'Fastboot USB device missing after return')
+            require(after_usb.name == android_path, 'USB path changed after return')
+            after = bootloader_values()
+            write_observation(obs, 'return-bootloader', after)
+            ram_report.boot_observation(after, boot_size, before=before['values'])
+            write_observation(obs, 'start',
+                              dict(mode='android',
+                                   same_usb=android_path == boot_usb.name == gadget.name
+                                   == after_usb.name))
+            result = run_fastboot(['reboot'], timeout=20)
+            require(result.returncode == 0, 'could not leave Fastboot')
+            wait_android_path()
+        else:
+            after_path = wait_android_path()
+            after_stock = survey.summary(survey.adb('-d', 'shell', '-T', survey.query()))
+            write_observation(obs, 'return', after_stock)
+            write_observation(obs, 'start',
+                              dict(mode='android',
+                                   same_usb=android_path == boot_usb.name == gadget.name
+                                   == after_path))
+        verify.check_run(obs, image, manifest)
+        return obs
+    except Exception:
+        # A failed RAM run can enter classic Fastboot a moment after the gadget
+        # disappears. Wait for that transition and return to stock Android once.
+        safe_android_return(wait=BOOTLOADER_TIMEOUT if booted else 0)
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('image', type=Path)
+    parser.add_argument('observations', type=Path)
+    parser.add_argument('--rootfs', type=Path, help='original PR1.3 filesystem for the image check')
+    parser.add_argument('--timeout', type=int, default=SERIAL_TIMEOUT,
+                        help='seconds to wait for the RAM serial session')
+    args = parser.parse_args()
+    if sys.platform != 'linux':
+        parser.error('requires a Linux host with USB sysfs and /dev/ttyACM')
+    if not 1 <= args.timeout <= 300:
+        parser.error('timeout must be between 1 and 300 seconds')
+    os.umask(0o077)
+    try:
+        obs = run_session(args.image, args.observations, args.rootfs, args.timeout)
+        print('Ace 3 Linux session captured and verified.')
+        manifest = json.loads((args.image/'manifest.json').read_text())
+        if 'retail_rootfs' in manifest and args.rootfs is None:
+            print('Original PR1.3 filesystem not checked; rerun verify.py with --rootfs.')
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise SystemExit(f'astonc: {exc}') from None
+
+
+if __name__ == '__main__':
+    main()

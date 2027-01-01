@@ -20,6 +20,15 @@ BLOCK = 128 * 1024**2  # Candidate block size, checked against every Android mem
 # 23801 overlays at OnePlusOSS 3825cc10, independently checked on this phone.
 FIXED_23801 = 'd73a017c6c24b389704fb3048e0bc22d922066fe222b0e350130e1c57c8874e0'
 PANEL = ('unknown', 'AA551', 'VTDR6130')
+# Each surveyed Android build is paired with the slot and DTBO index from that session.
+STOCK = {
+    'PJE110_16.0.5.1301(CN01)': dict(android='16', slot='_a', dtbo_indices='5'),
+    'PJE110_17.0.1.200(CN01)': dict(android='17', slot='_b', dtbo_indices='8'),
+}
+SLOTS = (
+    dict(current='a', successful=('yes', 'no'), unbootable=('no', 'no'), retry=('7', '7')),
+    dict(current='b', successful=('yes', 'yes'), unbootable=('yes', 'no'), retry=('7', ('6', '7'))),
+)
 
 
 def pairs(data):
@@ -57,9 +66,13 @@ def geometry(reg):
 
 
 def stock(summary, tree):
-    expected = dict(android='16', project='23801', build='PJE110_16.0.5.1301(CN01)', kernel='5.15.197',
-                    slot='_a', flash_locked='0', vbmeta_state='unlocked', dtb_index='1',
-                    dtbo_indices='5', page_bytes='4096', online_cpus='0-7',
+    require(isinstance(summary, dict), 'missing Android observations')
+    build = summary.get('build')
+    profile = STOCK.get(build) if isinstance(build, str) else None
+    require(profile is not None, 'unexpected or missing Android field build')
+    expected = dict(android=profile['android'], project='23801', build=build, kernel='5.15.197',
+                    slot=profile['slot'], flash_locked='0', vbmeta_state='unlocked', dtb_index='1',
+                    dtbo_indices=profile['dtbo_indices'], page_bytes='4096', online_cpus='0-7',
                     aarch32_el0='0-2,5-6', arm32_linker_help='verified', arm64_linker_help='verified',
                     physical_size='1264x2780', dsi_driver='msm-dsi-display', iris_driver='pxlw-iris',
                     iris_support='71', memory=geometry(tree.node('/memory').props['reg']),
@@ -80,20 +93,30 @@ def power(info):
 
 
 def bootloader(values, image_bytes):
-    """This one device has a successful slot A. B is unverified and must remain untouched."""
+    """Validate the two recorded stock Fastboot states, including the restored Android 17 one."""
     expected = {'product': 'kalama', 'is-userspace': 'no', 'unlocked': 'yes',
                 'snapshot-update-status': 'none', 'battery-soc-ok': 'yes',
-                'slot-count': '2', 'current-slot': 'a', 'max-download-size': '805306368'}
+                'slot-count': '2', 'max-download-size': '805306368'}
     kib = dict(boot=192*1024, init_boot=8*1024, vendor_boot=192*1024,
                dtbo=24*1024, recovery=100*1024, vbmeta=64)
     for slot in ('a', 'b'):
-        expected['slot-successful:'+slot] = 'yes' if slot == 'a' else 'no'
-        expected['slot-unbootable:'+slot] = 'no'
-        expected['slot-retry-count:'+slot] = '7'
         for name, count in kib.items():
             expected['partition-size:'+name+'_'+slot] = '0x%X' % (count * 1024)
     for key, value in expected.items():
         require(values.get(key) == value, 'unexpected bootloader field '+key)
+    def slot_state(state):
+        allowed = {
+            'current-slot': state['current'],
+            'slot-successful:a': state['successful'][0],
+            'slot-successful:b': state['successful'][1],
+            'slot-unbootable:a': state['unbootable'][0],
+            'slot-unbootable:b': state['unbootable'][1],
+            'slot-retry-count:a': state['retry'][0],
+            'slot-retry-count:b': state['retry'][1],
+        }
+        return all(values.get(k) in ((v,) if isinstance(v, str) else v)
+                   for k, v in allowed.items())
+    require(any(slot_state(state) for state in SLOTS), 'unexpected bootloader slot state')
     voltage = values.get('battery-voltage')
     require(isinstance(voltage, str) and re.fullmatch('[0-9]{4}', voltage)
             and 7000 <= int(voltage) <= 9000, 'check dual-cell battery')
@@ -426,8 +449,9 @@ def frame(status, line, tag, tree):
 
 class Frames:
     """The serial stream can start mid-line. Require two complete matching pairs."""
-    def __init__(self, tag, tree):
+    def __init__(self, tag, tree, resync=False):
         self.tag, self.tree = tag, tree
+        self.resync = resync
         self.pending = b''
         self.status = self.first = None
 
@@ -439,11 +463,29 @@ class Frames:
             require(len(row) <= 6144, 'oversized USB line')
             if self.status is None:
                 if row.startswith(b'ASTONC-STATUS '):
-                    self.status = row.decode('ascii')
-                elif row and self.first is not None:
+                    try:
+                        self.status = row.decode('ascii')
+                    except UnicodeDecodeError:
+                        if not self.resync:
+                            raise ValueError('invalid RAM status') from None
+                elif row and self.first is not None and not self.resync:
                     raise ValueError('missing RAM status')
                 continue
-            current = frame(self.status, row.decode('ascii'), self.tag, self.tree)
+            if self.resync and row.startswith(b'ASTONC-STATUS '):
+                # Opening the tty can clip an in-flight report. Start over
+                # instead of binding the next report to the broken line.
+                try:
+                    self.status = row.decode('ascii')
+                except UnicodeDecodeError:
+                    self.status = None
+                continue
+            try:
+                current = frame(self.status, row.decode('ascii'), self.tag, self.tree)
+            except (UnicodeDecodeError, ValueError):
+                if not self.resync:
+                    raise
+                self.status = None
+                continue
             self.status = None
             if self.first is not None:
                 require(self.first == current, 'conflicting USB reports')

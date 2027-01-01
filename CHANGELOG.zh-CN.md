@@ -4,6 +4,12 @@
 
 **开发者预览。** 这里选录重要的源码改动。具体测试配置请查阅[验证记录](STATUS.zh-CN.md#如何理解验证结果)。
 
+## 2027-01-01
+
+- 一加 Ace 3 现报告 Android 17 构建 `PJE110_17.0.1.200(CN01)`，当前槽位为 B。传统 Fastboot 曾停止枚举，fastbootd 也拒绝 `fastboot boot`；向 B 槽刷入官方 Android 16 的 `abl` 和 `engineering_cdt` 后已恢复。离线[原厂与引导程序检查](ports/astonc/ram_report.py)接受已实测的 Android 16 和 17 状态，并分别核对其槽位、DTBO 序号与槽位标记。新的最小镜像、PR1.3 Xorg/QtGui 连续刷新镜像和 softpipe 桌面边缘回放镜像随后通过验证并返回 Fastboot，Adreno 740 与实体多指检查仍待执行。
+- Ace 3 记录补充 Linux 主机采集、范围受限的 ACM udev 规则（含 ModemManager 端口忽略标记）和同端口核对；Linux 7.3.9 指南与常见问题补充 GitLab 标签移动时按锁定提交 `3910829c` 重建内核归档，以及较新 Linux 发行版补充锁定 LLVM 兼容库的方法。
+- 新增经过测试的一加 Ace 3 [Linux 主机会话工具](ports/astonc/linux_session.py)。它在访问 USB 前校验镜像，只接受一台已授权设备，支持 Fastboot 和 Android 两种返回目标，仅在请求完全一致时发送一次桌面补充包，遇到被截断的串口行时重新对齐，校验已保存记录，并包含合成测试。新的最小探针会话已在 Android 17 / B 槽手机上通过验证并返回 Android。
+
 ## 2026-12-31
 
 - 6T 冻结源码 `b63354528ad0` 通过[完整 L4 验收](ports/fajita/gles.zh-CN.md#2026-年-12-月-31-日完整-l4-验收)，含 22 轮离线 RAM 和独立 Power 演练。八轮核心回放均等到原版 PR1.3 Upstart 发出 `INIT_DONE` 后再开始。
