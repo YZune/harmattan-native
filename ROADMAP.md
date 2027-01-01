@@ -4,15 +4,11 @@
 
 To claim a task, follow its issue link and comment with your first step. Both languages use the same task IDs. GitHub numbers issues separately. If a task has no issue link, search [existing issues](https://github.com/YZune/harmattan-native/issues) for its ID before opening a [proposal](https://github.com/YZune/harmattan-native/issues/new?template=proposal.yml). Include your host environment, first step and the checks you can run. Link the discussion from your PR.
 
-Start with **02** for a small Python test, **04** for Linux, **07** or **08** for hardware services, or **10** for [another device](docs/porting.md). A short source analysis is a useful first contribution for a research task. Maintainers coordinate checks that need private inputs or the paired phone.
+Start with **02** for a small Python test, **07** or **08** for hardware services, or **10** for [another device](docs/porting.md). A short source analysis is a useful first contribution for a research task. Maintainers coordinate checks that need private inputs or the paired phone.
 
 ## Linux hosts
 
-Ubuntu arm64 and macOS arm64 have produced [matching offline images](STATUS.md#reading-the-evidence). Linux x86_64 has a pinned LLVM toolchain but still needs a recorded build.
-
-| Task | Starting point | A useful first PR |
-| --- | --- | --- |
-| 04 · Reproduce the Linux x86_64 build · [Issue #3](https://github.com/YZune/harmattan-native/issues/3) | [Host suite](docs/development.md#full-host-suite) and [kernel build](docs/build-from-scratch.md#2-build-the-offline-linux-739-bundle) | Record the distribution, architecture, tool versions and skips. Isolate the first platform-specific failure or report verification of the kernel bundle. Report a full desktop build separately. |
+Ubuntu arm64 and macOS arm64 have produced [matching offline images](STATUS.md#reading-the-evidence). [Ubuntu 26.10 x86_64](STATUS.md#linux-x86_64-host-verification) passed the kernel-only build and host suite; a matching full offline desktop build has not been recorded.
 
 ## Start with a small change
 
@@ -36,6 +32,8 @@ Tasks 01–03 suit a first contribution (`good first issue`). All other tasks we
 | 10 · [Another SDM845 board](docs/porting.md) · [Issue #5](https://github.com/YZune/harmattan-native/issues/5) | What is shared with fajita and what is board-specific? | Compare published kernel and device-tree sources. List differences in panel, input and power. Begin with a source-only proposal. |
 
 ## Completed work
+
+**04 · Linux x86_64 kernel build.** The kernel-only build at `cb46421` and the full host suite passed on Ubuntu 26.10 x86_64 and closed [Issue #3](https://github.com/YZune/harmattan-native/issues/3). The build printed `Verified 7.3.9 kernel in build/bundle`; the suite ran 1,107 tests with six expected original-media skips. A full offline desktop build on x86_64 remains separate.
 
 **11 · Linux USB port selection.** [PR #20](https://github.com/YZune/harmattan-native/pull/20) closed [Issue #4](https://github.com/YZune/harmattan-native/issues/4). The [offline fixture](docs/development.md#linux-usb-selection-fixture) selects one matching serial port and rejects a wrong parent, a missing serial child or multiple matches. These L1 tests use synthetic data only. The USB receiver and pairing dialog still require macOS. The guided session needs an Apple Silicon Mac.
 

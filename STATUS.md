@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.zh-CN.md) · [Overview](README.md) · [Development history](CHANGELOG.md) · [Validation levels](ports/fajita/README.md#validation-levels-and-evidence-reuse)
 
-**Developer preview · Results through 31 December 2026 · fajita · Linux 7.3.9.** The [latest daily RAM boot](#daily-ram-boot-on-30-december) reached the original PR1.3 `INIT_DONE` event on one paired 6T. **The [full offline L4 batch](#configured-replays-on-31-december) passed all 22 RAM runs and the separate Power rehearsal.** The table includes earlier targeted tests on that phone. The [installed desktop](#choosing-a-build) has a separate test record. Keep another phone for important calls and messages, and back up your data.
+**Developer preview · Results through 1 January 2027 · fajita · Linux 7.3.9.** The [latest daily RAM boot](#daily-ram-boot-on-30-december) reached the original PR1.3 `INIT_DONE` event on one paired 6T. **The [full offline L4 batch](#configured-replays-on-31-december) passed all 22 RAM runs and the separate Power rehearsal.** The table includes earlier targeted tests on that phone. The [installed desktop](#choosing-a-build) has a separate test record. Keep another phone for important calls and messages, and back up your data.
 
 ## What works and what remains
 
@@ -42,6 +42,10 @@ USB ROM and Power rehearsals cannot start the radio. The [retired trials](ports/
 RAM boots can affect boot metadata. Resident installation overwrites parts of the existing OS. Read the [phone precautions](ports/fajita/README.md#physical-device-precautions) and [recovery requirements](ports/fajita/resident.md#evidence-before-installation) first.
 
 ## Reading the evidence
+
+### Linux x86_64 host verification
+
+On 1 January 2027, a fresh kernel-only build at `cb46421` and the full public host suite passed on **Ubuntu 26.10 x86_64** (`Linux 7.3.0-9-generic`). The build used the [pinned LLVM/LLD 22.1.8 and GNU Make 4.4.1](docs/build-from-scratch.md#build-with-one-entry-point), Flex 2.6.4 and Bison 3.8.2, and printed `Verified 7.3.9 kernel in build/bundle`. The host suite used Python 3.14.8, Clang 22.1.8, Rust 1.100.1, GLib 2.90.0 and libcurl 8.20.0; all 1,107 tests passed and only the six expected original-media cases were skipped. The host supplied OpenSSL 3.0.13 tools because OpenSSL 4.0 adds `CONFIG_OPENSSL_SUPPORTS_ML_DSA` to the pinned kernel configuration. The pinned LLVM needed the documented `libxml2.so.2`/ICU 74 compatibility libraries and a local `ld.lld` wrapper. The host suite needed `cpio`, and the Linux C tests now define `_GNU_SOURCE`. No phone, N9 firmware or Qt SDK was used; a full x86_64 desktop build remains untested.
 
 ### Configured replays on 31 December
 
@@ -150,7 +154,7 @@ The [offline RAM run](ports/fajita/linux739.md#device-status) at `c56ea8a` passe
 
 **This revision did not pass L4.** At 0 lux the original Qt light sensor returned no timestamp. All 24 cases below failed `sensor-check`. The client stopped before the final sensor summary and any requested lock observations. The later run under steady light used the same sensor criteria.
 
-- **Host builds.** The [offline build](docs/build-from-scratch.md#compare-two-builds) with LLVM 22.1.8 produced identical kernel bundles on macOS arm64 and Ubuntu 24.04 arm64. With the same test IDs, `boot.img`, `hardware.gz` and `manifest.json` matched byte for byte. Both builds verified 54 modules, 2,575 SDK headers and 9,554 original PR1.3 files. Linux x86_64 has a pinned archive but no build result here.
+- **Host builds.** The [offline build](docs/build-from-scratch.md#compare-two-builds) with LLVM 22.1.8 produced identical kernel bundles on macOS arm64 and Ubuntu 24.04 arm64. With the same test IDs, `boot.img`, `hardware.gz` and `manifest.json` matched byte for byte. Both builds verified 54 modules, 2,575 SDK headers and 9,554 original PR1.3 files. Linux x86_64 had a pinned archive but no build result at that revision; see the [later host verification](#linux-x86_64-host-verification).
 - **Host tests.** All 753 tests passed with private media on macOS. The public export skipped the three media tests as expected. Ubuntu with Python 3.12 skipped only `compression.zstd` with media present. X11 keyboard, lock and handoff stress tests passed with sanitizers. Daily and resident Wi-Fi images received offline verification only.
 - **Archived evidence.** The current verifier accepted the previous 22 replays, separate Power rehearsal and game capture with their original images. These results apply only to those builds.
 - **Paired 6T.** The [22 offline RAM replays](ports/fajita/gles.md#grouped-739-diagnostics), separate USB Power preview and game run returned 536 frames and 647 readbacks. A separate offline review of the captures passed the remaining checks, including four consecutive Desktop runs and the original `mcompositor` loading Nokia Swipe. No hands-on checks or resident installation were performed.

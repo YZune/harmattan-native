@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 /* Exercise the production C binding as well as the governor. Only the
  * file descriptors are simulated. No host cgroup is opened. */
+#define _GNU_SOURCE
 #include <assert.h>
 #include <fcntl.h>
 #include <string.h>

@@ -29,7 +29,6 @@ Harmattan Native 是一个开源移植项目，让原版 MeeGo 1.2 Harmattan 桌
 ## 一起参与
 
 - **第一次贡献？** 用 Git 和 Python 完成[离线检查](#离线检查源码)，再试着[为软件包查找顺序补一个测试](ROADMAP.zh-CN.md#从小改动开始)。
-- **使用 Linux？** 欢迎[在 x86_64 上复现构建](ROADMAP.zh-CN.md#linux-主机)。目前引导真机启动仍需 Apple Silicon Mac。
 - **熟悉硬件？** 可以[追踪待机唤醒或音频路由](ROADMAP.zh-CN.md#修改驱动前的研究)，也可以[对比另一款骁龙 845 设备与一加 6T 的主板差异](docs/porting.zh-CN.md)。
 
 从[路线图](ROADMAP.zh-CN.md)选一个任务，用中文或英文说明准备从哪一步开始。[贡献指南](CONTRIBUTING.zh-CN.md)介绍了维护者如何协助完成真机检查。
@@ -95,7 +94,7 @@ python3.12 -B -m unittest discover -s ports/fajita/tests -p 'test_collect_packag
 python3.12 -B scripts/check-public-tree.py
 ```
 
-在 Git 仓库中，检查器读取**暂存区**并报告[调试遗留文件](docs/development.zh-CN.md#调试结束后清理)，不会删除文件。在导出包中，检查器直接读取文件。完整主机测试、依赖和预期跳过项见[开发指南](docs/development.zh-CN.md)。欢迎用中文或英文提交小范围改进，包括主机工具和测试。
+在 Git 仓库中，检查器读取**暂存区**并报告[调试遗留文件](docs/development.zh-CN.md#调试结束后清理)，不会删除文件。在导出包中，检查器直接读取文件。完整主机测试、依赖和预期跳过项见[开发指南](docs/development.zh-CN.md)。Linux x86_64 上的[仅内核构建和主机测试](STATUS.zh-CN.md#linux-x86_64-主机验证)也已有记录。欢迎用中文或英文提交小范围改进，包括主机工具和测试。
 
 ## 使用真机前
 

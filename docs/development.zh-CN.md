@@ -6,7 +6,7 @@
 
 ## 完整主机测试
 
-为覆盖全部测试，请使用支持 `compression.zstd` 和 SQLite 序列化的 Python 3.14。使用 Python 3.12 或 3.13 直接运行 `unittest` 会跳过 Zstandard 用例，这会导致公开检查失败。参考环境为 macOS arm64。在 Linux 主机遇到兼容性问题时，请一并报告编译器和发行版版本。
+为覆盖全部测试，请使用支持 `compression.zstd` 和 SQLite 序列化的 Python 3.14。使用 Python 3.12 或 3.13 直接运行 `unittest` 会跳过 Zstandard 用例，这会导致公开检查失败。参考环境为 macOS arm64。在 Linux 主机遇到兼容性问题时，请一并报告编译器和发行版版本。Linux x86_64 上的[验证记录](../STATUS.zh-CN.md#linux-x86_64-主机验证)收录了 Ubuntu 26.10 上的运行结果。
 
 | 依赖 | 用途 |
 | --- | --- |
@@ -14,6 +14,7 @@
 | `clang`、`ld.lld`、`xz`、主机 zlib 和 liblzma | 构建缓存、并行压缩和常驻版 XZ 解码测试。 |
 | `pkg-config`、GLib 开发文件、libcurl ≥ 7.85 | 触摸、助手和 WLAN 套接字回调测试。 |
 | `e2fsprogs`（`mke2fs`、`debugfs`、`e2fsck`、`resize2fs`、`e2image`、`dumpe2fs`） | 六项测试使用合成 ext4 镜像核验精简过程和 inode 时间戳。公开 CI 必须运行这六项测试。 |
+| `cpio` | 主机测试中的 initramfs 核验。 |
 | Git | 临时索引测试和暂存文件检查。 |
 
 确保能从 `PATH` 找到 `ld.lld` 和 e2fsprogs 工具。在使用 Homebrew 的 macOS 上，按 CI 的搜索顺序配置路径，避免优先用到其他版本的 `mke2fs`。

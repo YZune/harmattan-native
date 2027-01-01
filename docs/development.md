@@ -6,7 +6,7 @@ Run commands from the repository root. The [first two tests](../README.md#check-
 
 ## Full host suite
 
-Use Python 3.14 with `compression.zstd` and SQLite serialization for full coverage. Running `unittest` directly on Python 3.12 or 3.13 skips the Zstandard case, which fails the public check. The reference host is macOS arm64. For a Linux host, report compiler and distribution versions with any portability issue.
+Use Python 3.14 with `compression.zstd` and SQLite serialization for full coverage. Running `unittest` directly on Python 3.12 or 3.13 skips the Zstandard case, which fails the public check. The reference host is macOS arm64. For a Linux host, report compiler and distribution versions with any portability issue. The [Linux x86_64 result](../STATUS.md#linux-x86_64-host-verification) records the Ubuntu 26.10 run.
 
 | Dependency | Used by |
 | --- | --- |
@@ -14,6 +14,7 @@ Use Python 3.14 with `compression.zstd` and SQLite serialization for full covera
 | `clang`, `ld.lld`, `xz`, host zlib and liblzma | Build cache, parallel compression and the resident XZ decoder test. |
 | `pkg-config`, GLib development files, libcurl ≥ 7.85 | Touch and companion tests, WLAN socket callbacks. |
 | `e2fsprogs` (`mke2fs`, `debugfs`, `e2fsck`, `resize2fs`, `e2image`, `dumpe2fs`) | Six tests build synthetic ext4 images to check trimming and inode timestamps. They must run in public CI. |
+| `cpio` | Initramfs verification in the host tests. |
 | Git | Temporary index tests and checks of staged files. |
 
 Make sure `ld.lld` and the e2fsprogs tools are on `PATH`. On macOS with Homebrew, use the same search order as CI so another `mke2fs` cannot take precedence.
