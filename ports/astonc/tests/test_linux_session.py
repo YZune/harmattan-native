@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 import stat
 import sys
 import tempfile
@@ -365,6 +366,19 @@ class Evidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 linux_session.reserve_image('bad', 'a'*64, directory)
 
+    def test_registry_symlink_is_rejected_without_chmod(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root/'target'
+            target.mkdir()
+            os.chmod(target, 0o755)
+            link = root/'used'
+            link.symlink_to(target, target_is_directory=True)
+            with self.assertRaises(ValueError):
+                linux_session.reserve_image(TAG, 'a'*64, link)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
+            self.assertFalse((target/TAG).exists())
+
     def test_private_json_and_fresh_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             obs = linux_session.create_observations(Path(tmp)/'run')
@@ -506,14 +520,15 @@ class Flow(unittest.TestCase):
             patch.object(linux_session.survey, 'query', return_value='QUERY'),
             patch.object(linux_session.verify, 'check_run'),
             patch.object(linux_session, 'require_tools'),
-            patch.object(linux_session, 'USED_DIR', root/'used'),
+            patch.object(linux_session, 'ROOT', root),
         ]
         stack = self.enterContext(contextlib.ExitStack())
         for item in patches:
             stack.enter_context(item)
         obs = root/'obs'
-        result = linux_session.run_session(image, obs)
+        result, checked = linux_session.run_session(image, obs)
         self.assertEqual(result, obs.resolve())
+        self.assertEqual(checked, manifest)
         files = {path.name for path in obs.iterdir()}
         expected = {'android.json', 'power.json', 'bootloader.json', 'used.json', 'ack.json',
                     'descriptor.json', 'report.json', 'start.json', 'serial.bin'}
@@ -647,14 +662,15 @@ class Guards(unittest.TestCase):
                 side_effect=lambda _: now.__setitem__(0, now[0]+sleep_step)))
         if not real_require_tools:
             patches.append(patch.object(linux_session, 'require_tools'))
-        patches.append(patch.object(linux_session, 'USED_DIR', root/'used'))
+        patches.append(patch.object(linux_session, 'ROOT', root))
         stack = self.enterContext(contextlib.ExitStack())
         for item in patches:
             stack.enter_context(item)
         return SimpleNamespace(root=root, image=image, obs=root/obs_name, boot_image=boot_image,
                                safe_return=safe_return, run_fastboot=run_fastboot,
                                fastboot_calls=fastboot_calls, adb=adb_mock,
-                               wait_classic=wait_classic, used_dir=root/'used',
+                               wait_classic=wait_classic,
+                               used_dir=root/'artifacts'/'astonc-local'/'used',
                                boot_sha=boot_sha)
 
     def test_preflight_failure_does_not_touch_fastboot(self):
@@ -711,7 +727,8 @@ class Guards(unittest.TestCase):
 
         controls.wait_classic.side_effect = switch
         obs = controls.root/'obs'
-        self.assertEqual(linux_session.run_session(link, obs), obs.resolve())
+        result, _ = linux_session.run_session(link, obs)
+        self.assertEqual(result, obs.resolve())
         controls.boot_image.assert_called_once_with(
             PRIVATE, controls.image.resolve()/'boot.img')
         used = json.loads((obs/'used.json').read_text())['result']
@@ -742,13 +759,38 @@ class Guards(unittest.TestCase):
             linux_session.run_session(first.image, first.obs)
         first.boot_image.assert_called_once()
         self.assertTrue((first.used_dir/TAG).is_file())
-        second = self.prepare(dict(values=data, confirmed_ab=slots),
-                              work_root=root, obs_name='second')
-        with contextlib.redirect_stderr(io.StringIO()), \
-             self.assertRaisesRegex(ValueError, 'already been requested'):
-            linux_session.run_session(second.image, second.obs)
+        subdir = root/'subdir'
+        subdir.mkdir()
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(subdir)
+            second = self.prepare(dict(values=data, confirmed_ab=slots),
+                                  work_root=root, obs_name='second')
+            with contextlib.redirect_stderr(io.StringIO()), \
+                 self.assertRaisesRegex(ValueError, 'already been requested'):
+                linux_session.run_session(second.image, second.obs)
+        finally:
+            os.chdir(old_cwd)
         second.adb.assert_not_called()
         second.boot_image.assert_not_called()
+
+    def test_registry_symlink_stops_before_device_commands(self):
+        data, slots = bootloader_data('b')
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        target = root/'target'
+        target.mkdir()
+        os.chmod(target, 0o755)
+        local = root/'artifacts'/'astonc-local'
+        local.mkdir(parents=True)
+        (local/'used').symlink_to(target, target_is_directory=True)
+        controls = self.prepare(dict(values=data, confirmed_ab=slots), work_root=root)
+        with contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaises(ValueError):
+            linux_session.run_session(controls.image, controls.obs)
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
+        controls.adb.assert_not_called()
+        controls.run_fastboot.assert_not_called()
+        controls.safe_return.assert_not_called()
 
     def test_failed_getvar_reading_aborts_before_boot(self):
         data, _ = bootloader_data('b')
@@ -1337,6 +1379,62 @@ class VerifyRun(unittest.TestCase):
             result, _, _ = self.check(return_to, mode='bootloader', previous=loader_b,
                                       bootloader=loader_b, real_boot_observation=True)
             self.assertIsNone(result)
+
+
+class CommandLine(unittest.TestCase):
+    def run_main(self, change, manifest):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        original = root/'image'
+        original.mkdir()
+        link = root/'latest'
+        link.symlink_to(original, target_is_directory=True)
+        out = io.StringIO()
+
+        def session(image, observations, rootfs, timeout):
+            self.assertEqual(image, link)
+            change(link, root)
+            return root/'observation', manifest
+
+        with patch.object(linux_session, 'run_session', side_effect=session), \
+             patch.object(linux_session.sys, 'platform', 'linux'), \
+             patch.object(linux_session.sys, 'argv',
+                          ['linux_session.py', str(link), str(root/'observation')]), \
+             patch.object(linux_session.os, 'umask'), \
+             contextlib.redirect_stdout(out):
+            linux_session.main()
+        return out.getvalue()
+
+    def test_link_changes_do_not_affect_reported_manifest(self):
+        def retarget(link, root):
+            other = root/'other'
+            other.mkdir()
+            (other/'manifest.json').write_text(json.dumps({'tag': TAG}))
+            link.unlink()
+            link.symlink_to(other, target_is_directory=True)
+
+        manifest = {'tag': TAG, 'retail_rootfs': 'filesystem',
+                    'sha256': {}, 'usb_sha256': 'a'*64}
+        for name, change in (('removed', lambda link, root: link.unlink()),
+                             ('retargeted', retarget)):
+            with self.subTest(name=name):
+                output = self.run_main(change, manifest)
+                self.assertIn('Ace 3 Linux session captured and verified.', output)
+                self.assertIn('Original PR1.3 filesystem not checked; '
+                              'rerun verify.py with --rootfs.', output)
+
+    def test_minimal_manifest_does_not_print_rootfs_reminder(self):
+        def retarget(link, root):
+            other = root/'other'
+            other.mkdir()
+            (other/'manifest.json').write_text(
+                json.dumps({'tag': TAG, 'retail_rootfs': 'filesystem'}))
+            link.unlink()
+            link.symlink_to(other, target_is_directory=True)
+
+        manifest = {'tag': TAG, 'sha256': {}, 'usb_sha256': 'a'*64}
+        output = self.run_main(retarget, manifest)
+        self.assertIn('Ace 3 Linux session captured and verified.', output)
+        self.assertNotIn('Original PR1.3 filesystem not checked', output)
 
 
 class Serial(unittest.TestCase):

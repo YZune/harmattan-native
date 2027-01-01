@@ -66,7 +66,6 @@ BOOTLOADER_FIELDS = (
 )
 SLOT_FIELDS = tuple(name for name in BOOTLOADER_FIELDS
                     if name == 'current-slot' or name.startswith('slot-'))
-USED_DIR = usb_identity.DEFAULT/'used'
 
 
 @dataclass(frozen=True)
@@ -262,9 +261,17 @@ def require_tools():
         require(shutil.which(name) is not None, name + ' is not available on PATH')
 
 
+def used_directory():
+    return ROOT / usb_identity.DEFAULT / 'used'
+
+
 def used_marker(tag, directory=None):
     require(isinstance(tag, str) and re.fullmatch('[0-9a-f]{16}', tag), 'invalid image tag')
-    marker = Path(USED_DIR if directory is None else directory)/tag
+    directory = used_directory() if directory is None else Path(directory)
+    host_work.durable(directory)
+    if directory.exists() or directory.is_symlink():
+        host_work.private(directory, directory=True)
+    marker = directory/tag
     host_work.durable(marker)
     return marker
 
@@ -272,8 +279,11 @@ def used_marker(tag, directory=None):
 def reserve_image(tag, boot_sha, directory=None):
     """Atomically claim this image tag before the first boot request."""
     marker = used_marker(tag, directory)
-    marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.chmod(marker.parent, 0o700)
+    if not marker.parent.exists() and not marker.parent.is_symlink():
+        try:
+            marker.parent.mkdir(mode=0o700, parents=True)
+        except FileExistsError:
+            pass
     host_work.private(marker.parent, directory=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
     try:
@@ -745,7 +755,7 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
                                    same_usb=android_path == boot_usb.name == gadget.name
                                    == after_path))
         verify.check_run(obs, image, manifest)
-        return obs
+        return obs, manifest
     except Exception:
         if transitioned and android_serial is not None and android_path is not None:
             deadline = recovery_deadline(booted, boot_started, transitioned_at)
@@ -776,9 +786,8 @@ def main():
         parser.error('timeout must be between 1 and 300 seconds')
     os.umask(0o077)
     try:
-        obs = run_session(args.image, args.observations, args.rootfs, args.timeout)
+        obs, manifest = run_session(args.image, args.observations, args.rootfs, args.timeout)
         print('Ace 3 Linux session captured and verified.')
-        manifest = json.loads((args.image/'manifest.json').read_text())
         if 'retail_rootfs' in manifest and args.rootfs is None:
             print('Original PR1.3 filesystem not checked; rerun verify.py with --rootfs.')
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
