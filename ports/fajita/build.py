@@ -462,7 +462,11 @@ def assemble(args, stack):
         flags.append('-DMOTION_CHECK=1')
     rom_source = 'partition' if standalone else 'usb' if args.rehearse_rom else None
     bank = getattr(args, 'system_bank', 0)
-    if bank:
+    if overlay and standalone:
+        bank = bank or rom.OVERLAY_BANKS[0]
+        require(resident_mode and bank in rom.OVERLAY_BANKS, 'expected a resident retail bank')
+        flags.append(f'-DRETAIL_BANK={bank}')
+    elif bank:
         require(standalone and resident_mode and bank == 1, 'second system bank requires a resident A candidate')
         flags.append('-DSECOND_SYSTEM_BANK=1')
     if rom_source:
@@ -811,6 +815,9 @@ def assemble(args, stack):
         build_tools(tree, scratch, flags, args.power_context, args.touch_context,
                     cache=cache, init_flags=init_flags, overlay_inputs=overlay_inputs)
         if overlay:
+            if resident_mode:
+                # Both the supervised client and Home's --show invocation use this exact executable.
+                resident.install_overlay(tree, args.chinese)
             upstart.verify_replay_keys(tree.resolve('init'), tree.resolve('bin/xbridge'),
                                        compact=True, keys=desktop_check or apps_check)
             linux739.check_gallery_fixture(tree.resolve('init'), tree.resolve(xsession.CHECK) if desktop_check else b'',
@@ -851,7 +858,8 @@ def assemble(args, stack):
                                   nl80211=probe == 'wlancond',
                                   mcompositor=bool(gles), cache=cache, resources=resources,
                                   upstart_feedback=defer_photo, live_icd=wireless, setup=setup, bt_stack=bool(bt_modules), bluetooth=bluetooth,
-                                  write_product=write_product, overlay=overlay)
+                                  write_product=write_product, overlay=overlay,
+                                  resident_layer=(out/pr13_layer.NAME).read_bytes() if resident_mode and overlay else None)
             if interactive:
                 extra['wcn_settings'] = True
                 if settings_check:
@@ -1036,7 +1044,7 @@ def main(argv=None):
                         help='reuse a verified PR1.3 image (default HARMATTAN_PR13_LAYER, PACKAGES/retail.z '
                              'or a private trim of --rootfs cached beside the build)')
     parser.add_argument('--pr13-overlay', action='store_true',
-                        help='boot configured PR1.3 Upstart on OverlayFS (automatic for RAM desktops and core replays)')
+                        help='boot configured PR1.3 Upstart on OverlayFS (explicit for daily resident upgrades)')
     parser.add_argument('--overlay-module', type=Path, metavar='KO',
                         help='pinned overlay.ko (default HARMATTAN_OVERLAY_739 or beside kernel bundle)')
     parser.add_argument('--camera', type=Path, metavar='DIR', help='pinned IMX519 modules for offline RAM')
@@ -1100,8 +1108,8 @@ def main(argv=None):
                         help='paired organiser and Events replay with fixed touches and private screenshots')
     parser.add_argument('--crash-review', type=Path, metavar='REQUEST',
                         help=argparse.SUPPRESS)
-    parser.add_argument('--system-bank', type=int, choices=(0, 1), default=0,
-                        help='select the fixed system_b location for a standalone A image')
+    parser.add_argument('--system-bank', type=int, choices=(0, 1, *rom.OVERLAY_BANKS), default=0,
+                        help='fixed system_b bank for a standalone A image (0/1 desktop pack, 2/3 OverlayFS)')
     parser.add_argument('--daily-board', action='store_true',
                         help='match the daily UART6 device tree for offline storage checks without radio payloads')
     parser.add_argument('--storage-survey', action='store_true',
@@ -1164,7 +1172,8 @@ def main(argv=None):
         parser.error(str(error))
     if args.resident and args.wcn_739 == 'daily':
         print('Daily ROM rehearsal with radio power disabled.' if args.rehearse_rom else
-              'Daily system with local radio authorization and no USB session timer.', flush=True)
+              'Daily OverlayFS with retail MCE defaults. Cellular registration and metered data are possible.'
+              if args.pr13_overlay else 'Daily system with local radio authorization and no USB session timer.', flush=True)
     elif args.wcn_739 == 'daily':
         print('Daily RAM with Bluetooth and Wi-Fi. A ready China Mobile USIM enables metered data and VoLTE. '
               'Carrier charges may apply.', flush=True)

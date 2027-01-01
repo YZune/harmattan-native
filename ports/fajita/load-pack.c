@@ -210,7 +210,8 @@ int main(void) {
         return 9;
 #ifdef PR13_LAYER_SECONDS
     free(raw);
-    int layer = load_layer();
+    int layer = load_layer(source);
+    close(source);
     if (layer)
         dprintf(1, "PR13 failure=%d errno=%d\n", layer, errno);
     return layer;

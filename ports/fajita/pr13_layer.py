@@ -57,7 +57,8 @@ LEGACY_POLICY_SHA256 = '8df72bebf6efc5223f13455b1a23e3b0426773a875ff6136c863010a
 PREVIOUS_POLICY_SHA256 = '88ea71dfb70aa86eb391095356b4f1e761d849eb6120ee7172fc17bcff350aeb'
 PREVIOUS_DAILY_POLICY_SHA256 = 'c94dd60b11b318594514dae521c846194eeace0392dcde0c0d155358a908e071'
 POLICY_SHA256 = 'e4c711bb6c07c71d43ad219e47e52c6f93f280e03d09fa6b20e30e61d63e2651'
-DAILY_POLICY_SHA256 = '4ab2c8d59f78e0dace0de997cea0d86ec0aea8045a1345283e39ad46ce4ee1b9'
+PRE_SPLIT_DAILY_POLICY_SHA256 = '4ab2c8d59f78e0dace0de997cea0d86ec0aea8045a1345283e39ad46ce4ee1b9'
+DAILY_POLICY_SHA256 = '4b2ff36eb022f030a2275fc3463a5be2320ed1b4036eab84b28c86e67d5b170b'
 DBUS_TRANSLATED = 43
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
@@ -130,7 +131,7 @@ def _csd_switch(retail, path):
     return data.replace(b'\nENABLE=1\n', b'\nENABLE=0\n', 1)
 
 
-def _offline_mce(retail):
+def _offline_mce(retail, *, factory=False):
     import wcn_station
     config = wcn_station.RADIOS
     store = 'var/lib/mce'
@@ -140,12 +141,20 @@ def _offline_mce(retail):
             original and original[1] == 0o100644 and directory and directory[1] == 0o40755 and
             not retail.listing('/'+store),
             'unexpected retail MCE defaults or state directory')
-    return {config: wcn_station.ram_radios(retail.read(f'cat "/{config}"').encode())}
+    original = retail.read(f'cat "/{config}"').encode()
+    if factory:
+        require(sha(original) == wcn_station.PINS[config][1], 'changed retail MCE defaults')
+        return {}
+    return {config: wcn_station.ram_radios(original)}
 
 
-def _check_offline_mce(tree, *, compact=False):
+def _check_offline_mce(tree, *, compact=False, factory=False):
     import wcn_station
-    if compact:
+    if factory:
+        require(compact and all(prefix+path not in tree.rows for prefix in ('', BOARD_DIR+'/')
+                                for path in (wcn_station.RADIOS, wcn_station.ORIGINAL)),
+                'resident must read retail MCE defaults from the lower filesystem')
+    elif compact:
         require(wcn_station.ORIGINAL not in tree.rows and wcn_station.RADIOS not in tree.rows,
                 'unexpected outer MCE defaults')
         # The board policy digest authenticates the guest's exact defaults.
@@ -154,7 +163,7 @@ def _check_offline_mce(tree, *, compact=False):
         expected = wcn_station.ram_radios(tree.resolve(wcn_station.ORIGINAL))
     for prefix in ('', BOARD_DIR+'/'):
         name = prefix+wcn_station.RADIOS
-        if prefix or not compact:
+        if not factory and (prefix or not compact):
             require(name in tree.rows and tree.rows[name].mode == 0o100644 and tree.rows[name].data == expected,
                     'wrong offline MCE defaults in '+name)
         store = prefix+'var/lib/mce'
@@ -280,11 +289,11 @@ def _standby_policy(retail, *, daily):
     return {path: entries}
 
 
-def _policy_files(retail, *, standby=True, daily=False):
+def _policy_files(retail, *, standby=True, daily=False, factory=False, split_gprs=True):
     """Project the registered 6T overrides onto the retail layer."""
     _check_job_guards(retail, daily=daily)
     _session_inputs(retail)
-    for path in exclusions.whiteout_paths():
+    for path in exclusions.whiteout_paths(resident=factory):
         parent, name = path.rsplit('/', 1)
         require(name in retail.listing('/'+parent), 'missing retail exclusion '+path)
     import upstart
@@ -299,7 +308,8 @@ def _policy_files(retail, *, standby=True, daily=False):
     _system_info_inputs(retail)
     _touchsense_input(retail)
     bus = dbus_subtractive.project_dbus_tree(_read_dbus_tree(retail), jobs=jobs, offline=not daily,
-                                             daily=daily, system_info=True, volume_keys=standby)
+                                             daily=daily, system_info=True, volume_keys=standby,
+                                             split_gprs=split_gprs)
     require(dbus_subtractive.NETWORK_MANAGER_POLICY in bus and
             dbus_subtractive.NETWORK_MANAGER_POLICY in exclusions.DBUS_ADAPTATIONS,
             'missing offline ICD2 NetworkManager owner handoff')
@@ -319,18 +329,26 @@ def _policy_files(retail, *, standby=True, daily=False):
         require(path in exclusions.DAILY_ADAPTATIONS, 'unregistered Mission Control handoff')
         scripts[path] = upstart.mission_activation(retail.read(f'cat "/{path}"').encode())
     standby_files = _standby_policy(retail, daily=daily) if standby else {}
-    return jobs | accounts | bus | scripts | _offline_mce(retail) | standby_files
+    return jobs | accounts | bus | scripts | _offline_mce(retail, factory=factory) | standby_files
 
 
-def _whiteouts():
-    return ('\n'.join(exclusions.whiteout_paths())+'\n').encode('ascii')
+def _whiteouts(*, resident=False):
+    return ('\n'.join(exclusions.whiteout_paths(resident=resident))+'\n').encode('ascii')
 
 
-def overlay_counts(*, daily=False, lifecycle=True):
+def mask_counts(*, resident):
+    masks = _whiteouts(resident=resident)
+    return dict(whiteouts=masks.count(b'\n'), whiteouts_sha256=sha(masks))
+
+
+def overlay_counts(*, daily=False, lifecycle=True, resident=False):
     """The manifest cannot select its own policy inventory."""
-    return dict(whiteouts=len(exclusions.whiteout_paths()), whiteouts_sha256=sha(_whiteouts()),
+    return dict(**mask_counts(resident=resident),
                 dbus_translated=DBUS_TRANSLATED, dbus_overrides=DBUS_TRANSLATED + 4,
                 upstart_overrides=len(overlay_jobs.DAILY_INPUTS if daily else overlay_jobs.INPUTS)-int(not lifecycle))
+
+
+PRE_SPLIT_LOCAL_SHA256 = '4470703d38ab44389a3d3c86c3ba2a16e38850251d309b822e15b5df5dbed8b9'
 
 
 def verify_original(rootfs, meta):
@@ -340,7 +358,10 @@ def verify_original(rootfs, meta):
     retail = Retail(rootfs, PIN)
     daily = upstart.daily_desktop(meta)
     upstart.check_overlay_targets(retail, daily=daily, slide=meta.get('keyboard_slide', False))
-    files = _policy_files(retail, daily=daily, standby=meta['pr13_overlay'].get('boot_files') == 1)
+    local = meta['entries'].get(BOARD_DIR+'/'+dbus_subtractive.SYSTEM_LOCAL, {})
+    files = _policy_files(retail, daily=daily, split_gprs=local.get('sha256') != PRE_SPLIT_LOCAL_SHA256,
+                          factory=(meta.get('hardware') or {}).get('resident', False),
+                          standby=meta['pr13_overlay'].get('boot_files') == 1)
     if not lifecycle(meta):
         files = {path: data for path, data in files.items() if path != overlay_jobs.LAUNCHER_SIGNAL}
     entries = meta['entries']
@@ -364,14 +385,18 @@ def _credential_links(tree):
         tree.link(BOARD_DIR+path, '/'+BOARD_DIR+'/usr/bin/aegis-exec', relative=True)
 
 
-def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, current=True):
+PRE_SPLIT_RESIDENT_POLICY_SHA256 = 'dd13649e713985db2297efcd4470ad593616c11aa08a8ec22455794315f3cecb'
+RESIDENT_POLICY_SHA256 = '9248ba69c740994f58f1152b888f4e2811255e41ffa9c4c1b7276a44642e3407'
+
+
+def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, current=True, power=None):
     """Reject extra overrides, links, devices and unexpected directory modes."""
     import desktop
     import pulse_service
     import upstart
     _check_job_guards(daily=daily)
     require(ACTD_MARKER not in tree.rows and AEGIS_STATE not in tree.rows, 'preloaded PR1.3 session state')
-    _check_offline_mce(tree, compact=compact)
+    _check_offline_mce(tree, compact=compact, factory=power is not None)
     policy = Tree()
     expected = Tree()
     prefix = BOARD_DIR+'/'
@@ -384,8 +409,15 @@ def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, curr
             require(entry.mode == 0o100000 | mode, 'invalid PR1.3 board policy type '+name)
             policy.file(name[len(prefix):], entry.data, mode)
             expected.file(name, entry.data, mode)
-    if current:
-        pin = DAILY_POLICY_SHA256 if daily else POLICY_SHA256
+    live = daily and current and b'/usr/share/dbus-1/system-services/com.nokia.eap.service' in tree.resolve(
+        prefix+'usr/bin/aegis-exec')
+    if power is not None:
+        import resident
+        require(current and daily and compact, 'invalid resident policy')
+        resident.install_overlay(expected, power, program=tree.resolve(resident.PROGRAM))
+        pin = RESIDENT_POLICY_SHA256 if live else PRE_SPLIT_RESIDENT_POLICY_SHA256
+    elif current:
+        pin = DAILY_POLICY_SHA256 if live else PRE_SPLIT_DAILY_POLICY_SHA256 if daily else POLICY_SHA256
     else:
         pin = PREVIOUS_DAILY_POLICY_SHA256 if daily else PREVIOUS_POLICY_SHA256 if standby else LEGACY_POLICY_SHA256
     require(sha(json.dumps(policy.manifest(), sort_keys=True).encode()) == pin,
@@ -553,14 +585,16 @@ def stage_overlay(source, folder, tree, retail, *, overlay_module: Path, offline
     tree.file(OVERLAY_MODULE, ko_bytes, 0o644)
 
     layer_info = stage(source, folder, tree, observe=observe)
-    whiteouts = _whiteouts()
+    import resident
+    factory = resident.PROGRAM in tree.rows
+    whiteouts = _whiteouts(resident=factory)
     tree.file(WHITEOUTS, whiteouts, 0o400)
-
-    overrides = _policy_files(retail, daily=not offline)
+    require(not factory or not offline, 'resident overlay requires the daily adapters')
+    overrides = _policy_files(retail, daily=not offline, factory=factory)
     tree.directory(BOARD_DIR, 0o755)
     for rel, content in sorted(overrides.items()):
         tree.file(f'{BOARD_DIR}/{rel}', content, _policy_mode(rel))
-    _check_offline_mce(tree, compact=True)
+    _check_offline_mce(tree, compact=True, factory=factory)
     _pulse_files(tree, retail.read(f'cat "/{pulse_service.REFERENCE}"').encode())
     _credential_links(tree)
     tree.file(f'{BOARD_DIR}/{MACHINE_ID}', tree.resolve(MACHINE_ID))
@@ -651,9 +685,18 @@ def _validated_layer(meta):
         require(layer['raw_bytes'] == retail_layer.SIZE and
                 not {'page_count', 'excluded_games', 'excluded_files', 'excluded_bytes'}.intersection(layer),
                 'unexpected PR1.3 full layer metadata')
+    desc = hw.get('rom', {})
+    if hw.get('resident'):
+        import rom
+        require(daily and overlay is not None and lifecycle(meta) and lock == TRIMMED and
+                layer['bytes'] <= rom.OVERLAY_SIZE - rom.BANK_SIZE and
+                (layer['bytes'], layer['sha256']) == (desc.get('layer_bytes'), desc.get('layer_sha256')),
+                'resident ROM requires a matching trimmed retail layer')
+    else:
+        require('layer_bytes' not in desc and 'layer_sha256' not in desc, 'unexpected ROM lower')
     if overlay is not None:
         import packages
-        counts = overlay_counts(daily=daily, lifecycle=lifecycle(meta))
+        counts = overlay_counts(daily=daily, lifecycle=lifecycle(meta), resident=hw.get('resident', False))
         slim = 'boot_files' in overlay
         # Earlier overlay images paired only a radio-free panel. The five UI
         # scripts and the daily panel require the current outer file layout.
@@ -712,12 +755,14 @@ def verify(folder, tree, meta):
     if overlay:
         ov = meta['pr13_overlay']
         require(sha(tree.resolve(OVERLAY_MODULE)) == ov['overlay_module_sha256'] and
-                tree.rows[WHITEOUTS].mode == 0o100400 and tree.resolve(WHITEOUTS) == _whiteouts() and
+                tree.rows[WHITEOUTS].mode == 0o100400 and
+                tree.resolve(WHITEOUTS) == _whiteouts(resident=meta['hardware'].get('resident', False)) and
                 b'/usr/lib/csd/csd.sh\0' in tree.resolve('init') and
                 b'PR13 overlay=1 ' in tree.resolve('bin/load-pack'),
                 'PR1.3 OverlayFS files or loader mismatch')
         _check_board(tree, meta['run_id'], standby=ov.get('boot_files') == 1, daily=not ov['offline'],
-                     compact=ov.get('boot_files') == 1, current=lifecycle(meta))
+                     compact=ov.get('boot_files') == 1, current=lifecycle(meta),
+                     power=meta['chinese'] if meta['hardware'].get('resident') else None)
 
         if reader:
             return reader.finish()

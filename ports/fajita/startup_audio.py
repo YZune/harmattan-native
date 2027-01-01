@@ -230,7 +230,7 @@ def check_animation(text, *, dispatched=False, supervised=False, first_boot=Fals
 _HOME_TIMEOUT_MS = 20_000
 
 
-def check_overlay_animation(text, *, replay=False, panel_lifecycle=False):
+def check_overlay_animation(text, *, replay=False, panel_lifecycle=False, preview=False):
     """Validate the original job-owned lifecycle, including the PIDFD exit.
 
     start-celluid waits for VIDEO_END. Only DESKTOP_VISIBLE stops the
@@ -240,7 +240,7 @@ def check_overlay_animation(text, *, replay=False, panel_lifecycle=False):
     from upstart import CELL_WAIT_MS
 
     require(bool(re.search(r'^UI_CHECK ', text, re.M)) == replay, 'wrong retail player mode')
-    evidence = inspect_overlay_animation(text, panel_lifecycle=panel_lifecycle)
+    evidence = inspect_overlay_animation(text, panel_lifecycle=panel_lifecycle, preview=preview)
     for field in ('owners', 'fifo', 'pidfd', 'pipeline', 'scanout', 'window', 'desktop', 'audio'):
         require(evidence[field], 'invalid retail startup '+field)
     facts = evidence['facts']
@@ -254,7 +254,7 @@ def check_overlay_animation(text, *, replay=False, panel_lifecycle=False):
     return dict(**facts, signal_sender='unverified')
 
 
-def inspect_overlay_animation(text, *, panel_lifecycle=False):
+def inspect_overlay_animation(text, *, panel_lifecycle=False, preview=False):
     """Report separate retail observations. No receipt identifies the signal
     sender or the original welcome delay, so this cannot certify check_animation.
     Only fixed labels and aggregate timing or frame counts leave this function.
@@ -416,7 +416,7 @@ def inspect_overlay_animation(text, *, panel_lifecycle=False):
         if replay or panel_lifecycle:
             import upstart
             require(not (replay and panel_lifecycle), 'unexpected panel replay')
-            first = upstart.overlay_display_exit(text, replay=bool(replay))
+            first = upstart.overlay_display_exit(text, replay=bool(replay), preview=preview)
         else:
             first = 'EXIT bridge='
         gate = 'WM overlay_init_ms=' if replay else first
@@ -430,7 +430,7 @@ def inspect_overlay_animation(text, *, panel_lifecycle=False):
         else:
             ordered('PANEL controls=', 'CELL_WAIT ', gate, 'UP control=final ')
         if replay or panel_lifecycle:
-            ordered(first, '[OK] Offline final ', 'UP control=final ', 'VIEWER_EXIT=finished')
+            ordered(first, '[OK] Modem final ' if preview else '[OK] Offline final ', 'UP control=final ', 'VIEWER_EXIT=finished')
 
     def audio():
         # Check the same first drain as check_playback, even if a later

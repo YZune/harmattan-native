@@ -113,6 +113,43 @@ mod board {
         }
     }
 
+    impl Requests {
+        // Called once after the retail HAL session confirms the exact
+        // master + cellular + WLAN defaults. The usual power, heartbeat
+        // and driver handshake still gate both individual consumers.
+        fn boot(&mut self, mark: impl FnMut(&CStr, bool) -> bool) -> bool {
+            self.wanted == 0 && self.issued == 0
+                && self.poll(command(CELLULAR.into(), CELLULAR.into()), false, false, mark)
+                && self.change(command(WLAN.into(), WLAN.into()).unwrap())
+        }
+    }
+
+    /// # Safety
+    /// PID 1 supplies its exclusive pair and synchronous marker operation.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn up_radio_boot(
+        requests: *mut Requests, marker: extern "C" fn(*const c_char, i32) -> i32,
+    ) -> i32 {
+        // SAFETY: Same exclusive supervisor state as up_radio_poll.
+        let requests = unsafe { &mut *requests };
+        i32::from(requests.boot(|path, create| marker(path.as_ptr(), i32::from(create)) == 1))
+    }
+
+    #[test]
+    fn retail_boot_does_not_grant_or_start_bluetooth() {
+        let mut r = Requests::default();
+        assert!(r.boot(|p, create| p == c"/run/wcn-request" && create));
+        assert_eq!((r.wanted, r.issued), (CELLULAR | WLAN, 0));
+        assert!(!r.boot(|_, _| panic!()));
+        assert!(r.poll(None, true, false, |_, _| panic!()));
+        assert!(r.poll(None, true, true, |p, create| {
+            create && (p == c"/run/cellular-request" || p == c"/run/wlan-request")
+        }));
+        assert_eq!(r.issued, CELLULAR | WLAN);
+        assert!(r.poll(None, true, true, |_, _| panic!()));
+        assert!(!Requests::default().boot(|_, _| false));
+    }
+
     /// # Safety
     /// PID 1 passes its exclusive, zero-initialized pair of bytes and a
     /// synchronous file operation. Zero means no new message this poll.

@@ -100,6 +100,22 @@ def check_scrolled(rgb, text, home, *, game=True, terminal=False):
             'wrong newly exposed launcher strip')
 
 
+# Previously verified nine-row retail Home at the bottom clamp, without
+# the Power cell. The visible cell itself must match the resident replay.
+RETAIL_STRIP = 'ab646f9e50c23b04426700b614c6ef971974ce61991ca8853e0dbec6f714339c'
+
+
+def check_retail_scroll(rgb, home):
+    scroll = launcher_grid.BOTTOM_SCROLL
+    x, y, width, _ = POWER_CELL
+    top = y - SCROLL_OFFSET
+    require(sha(shell.crop(rgb, x, top, x+width, 854)) == POWER_TILE,
+            'wrong resident Power cell at retail bottom clamp')
+    actual = ui.home_clean(mask_power(rgb, top, 854-top, POWER_CELL), scroll=scroll)
+    ui.check_scroll_overlap(actual, ui.home_clean(home), scroll)
+    require(sha(actual[(854-scroll)*1440:]) == RETAIL_STRIP, 'wrong retail launcher rows')
+
+
 def check_power_timing(text):
     elapsed = device_mode.check_keys(text, ('short',)*4 + ('locked', 'short', 'shutdown'))
     # Serial delivery of a completed PNG can trail DSME's announcement.
@@ -126,7 +142,7 @@ def check_power_timing(text):
     return elapsed
 
 
-def check_session(session, text, *, game=True, terminal=False, bilinear=False):
+def check_session(session, text, *, game=True, terminal=False, bilinear=False, overlay=False):
     locks = shell.check_desktop(text, power=True)
     elapsed = check_power_timing(text)
     clients = ui.client_owners(text, ui.SYSTEM_CLIENTS | {'PowerMenu': ('usr/bin/fajita-power', 'libQtGui.so')})
@@ -135,6 +151,9 @@ def check_session(session, text, *, game=True, terminal=False, bilinear=False):
             'locked hold replaced the original sysuid window')
     require(re.findall(r'^POWER_MENU (.*)$', text, re.M) ==
             ['preview=1', 'preview=2', 'preview=3'], 'missing, extra or real power action')
+    if overlay:
+        require(re.findall(r'^WM tile=(.*)$', text, re.M) == ['fajita-power y=776'] * 2,
+                'missing retail Power launch targets')
     windows, bodies, homes = {}, {}, {}
     for label, window, lock, rgb in ui.verified_frames(session, images, bilinear=bilinear):
         role = ROLES[label]
@@ -145,13 +164,19 @@ def check_session(session, text, *, game=True, terminal=False, bilinear=False):
         elif label == 'standby':
             ui.check_render(label, rgb)
         elif label in LOCKED:
-            shell.check_render('lock', rgb)
+            shell.check_render('lock', rgb, overlay=overlay)
+        elif overlay and label in (SCROLLED, 'power_home'):
+            check_retail_scroll(rgb, homes['home'])
         elif label == SCROLLED:
             check_scrolled(rgb, text, homes['home'], game=game, terminal=terminal)
         elif label in HOME and not int(lock, 16):
             if label == 'home':
                 homes['home'] = rgb
-            check_launcher(rgb, text, first=label == 'home', game=game, terminal=terminal)
+            if overlay:
+                ui.check_calendar(rgb, text, first=label == 'home')
+                shell.check_render('home', rgb, overlay=True)
+            else:
+                check_launcher(rgb, text, first=label == 'home', game=game, terminal=terminal)
         elif label not in HOME:
             require(ui.bright_pixels(rgb, 20, 35, 330, 127) > 250, 'missing power title '+label)
             bodies[label] = sha(shell.crop(rgb, 0, 220, 480, 618))

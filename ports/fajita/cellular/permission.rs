@@ -9,6 +9,9 @@ use core::ffi::{CStr, c_char, c_void};
 use core::ptr::null_mut;
 type Ptr = *mut c_void;
 type Str = *const c_char;
+#[cfg(early_account)]
+#[path = "../uim/timing.rs"]
+mod timing;
 #[cfg(acl_peer)]
 #[repr(C)]
 #[derive(Default)]
@@ -31,6 +34,20 @@ static INIT: extern "C" fn() = local;
 extern "C" fn local() {
     unsafe {
         unsetenv(c"LD_PRELOAD".as_ptr());
+    }
+    #[cfg(early_account)]
+    {
+        unsafe extern "C" {
+            fn access(path: Str, mode: i32) -> i32;
+            fn poll(fds: Ptr, count: usize, timeout: i32) -> i32;
+        }
+        // The board atomically renames the completed CSD snapshot. Check
+        // only its existence. A missing sample cannot disable non-SIM accounts.
+        // SAFETY: fixed NUL-terminated path and zero poll descriptors.
+        timing::before_accounts(
+            || unsafe { access(c"/run/csd-uim".as_ptr(), 0) == 0 },
+            |ms| unsafe { poll(core::ptr::null_mut(), 0, ms as i32) == 0 },
+        );
     }
 }
 fn next(name: &CStr) -> Ptr {

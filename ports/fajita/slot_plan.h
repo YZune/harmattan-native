@@ -13,7 +13,12 @@
 #define RESTORE_BOOT 5
 #define RESTORE_SYSTEM 6
 
-enum { BOOT_BYTES = 67108864, MAX_PAYLOAD = SYSTEM_BANK_BYTES };
+enum { BOOT_BYTES = 67108864 };
+#if defined(UPGRADE_BANK) && UPGRADE_BANK >= 2
+enum { MAX_PAYLOAD = RETAIL_BANK_BYTES, SYSTEM_BASE = RETAIL_OFFSET(UPGRADE_BANK) };
+#else
+enum { MAX_PAYLOAD = SYSTEM_BANK_BYTES };
+#endif
 #define SYSTEM_BYTES 2998927360ULL
 struct install_plan {
     uint32_t length;
@@ -58,10 +63,21 @@ static inline int accept_a(struct boot_gpt *g, int retries) {
     return paired_slots(g, retries, 1);
 }
 
+/* The enlarged ceiling applies only at the compiled retail offset.
+ * The only other extent in the same operation is the complete A boot. */
+static inline int valid_extent(unsigned size, unsigned base) {
+#if defined(UPGRADE_BANK) && UPGRADE_BANK >= 2
+    return (!base && size == BOOT_BYTES) ||
+           (base == SYSTEM_BASE && size > SYSTEM_BANK_BYTES && size <= MAX_PAYLOAD && !(size % GPT_PAGE));
+#else
+    return (!base || base == SYSTEM_BANK_BYTES) && size >= GPT_PAGE && size <= MAX_PAYLOAD && !(size % GPT_PAGE);
+#endif
+}
+
 /* A rehearsal passes only descriptors for anonymous in-memory files.
  * The header is the final page. On failure the caller must stop. */
 static inline int write_extent(int fd, const unsigned char *data, unsigned size, unsigned base) {
-    if ((base && base != SYSTEM_BANK_BYTES) || !data || size < GPT_PAGE || size > MAX_PAYLOAD || size % GPT_PAGE)
+    if (!data || !valid_extent(size, base))
         return 0;
     for (unsigned offset = GPT_PAGE; offset < size;) {
         size_t n = size-offset > 1048576 ? 1048576 : size-offset;
@@ -73,7 +89,7 @@ static inline int write_extent(int fd, const unsigned char *data, unsigned size,
 }
 
 static inline int equal_extent(int fd, const unsigned char *data, unsigned size, unsigned base) {
-    if ((base && base != SYSTEM_BANK_BYTES) || !data || size < GPT_PAGE || size > MAX_PAYLOAD || size % GPT_PAGE)
+    if (!data || !valid_extent(size, base))
         return 0;
     unsigned char readback[65536];
     for (unsigned offset = 0; offset < size;) {

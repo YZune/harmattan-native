@@ -374,6 +374,16 @@ class Sender:
                     and expected_utc is not None and
                     len(wire) == desc['bytes'] and sha(wire) == desc['sha256'],
                     'unexpected transfer')
+            if 'layer_bytes' in desc:
+                # Authenticate the complete ROM first. Send its two streams at
+                # the same loader boundaries as the normal paired RAM session.
+                import rom
+                layer = manifest['pr13_layer']
+                split = rom.envelope_bytes(extra['bytes'])
+                require(layer['bytes'] == desc['layer_bytes'] and layer['sha256'] == desc['layer_sha256'] and
+                        sha(memoryview(wire)[split:split+layer['bytes']]) == layer['sha256'],
+                        'unexpected USB ROM layer')
+                self.wire = wire[:split]
 
     def pending(self, record):
         return (self.wire is not None and self.sent < len(self.wire) and
@@ -530,6 +540,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
     device = manifest['usb_id']
     require(re.fullmatch('HT6[0-9A-F]{10}', device) and device != manifest['run_id'], 'USB ID')
     sender = Sender(manifest, wire, expected_utc, host_mode=host_mode)
+    wire = sender.wire  # The verified lower has its own request and sender.
     require((trials is not None) == ('hot_time' in manifest), 'missing or unexpected RAM clock trials')
     if trials is not None:
         import hot_time

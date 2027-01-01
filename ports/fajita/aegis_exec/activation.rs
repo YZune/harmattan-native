@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //! PR1.3's dbus.postinst deliberately relies on Aegis instead of setuid.
-//! Forward one public, read-only service to the existing user session.
+//! Forward SystemInfo and, on live overlays, EAP to the user session.
+//! A long-lived association must not block another SystemInfo request.
 //! The system bus still resolves names and owns activation and delivery.
 use super::{USER_GID, USER_UID};
 use core::ffi::CStr;
@@ -8,8 +9,21 @@ use core::ffi::CStr;
 const BUS: (u32, u32) = (30007, 30015);
 const USER: (u32, u32) = (USER_UID, USER_GID);
 const INFO: &[u8] = b"com.nokia.SystemInfo";
+const EAP: &[u8] = b"com.nokia.eap";
+const EAP_SCRIPT: &[u8] = b"#!/bin/sh\nif [ -f /tmp/session_bus_address.user ]; then\n    source /tmp/session_bus_address.user\nfi\neapd.real\n";
+const EAP_FILE: &[u8] = b"# WLAN security application D-Bus activation file\n[D-BUS Service]\nName=com.nokia.eap\nExec=/usr/bin/eapd\nUser=root\n";
 const EXEC: &CStr = c"/usr/bin/sysinfo_service";
 const SESSION: &[u8] = b"exec dbus-daemon --session --nofork --print-address=5 --print-pid=6";
+
+// Do not give a shell or a sourced file any network privileges. Accept
+// only the retail wrapper and reproduce its single environment export.
+fn eap_env<'a>(script: &[u8], export: &'a [u8], pid: &[u8]) -> Option<&'a [u8]> {
+    if !cfg!(daily) || script != EAP_SCRIPT {
+        return None;
+    }
+    crate::publication(export, pid)?;
+    export.strip_prefix(b"export ")?.strip_suffix(b"\n")
+}
 
 pub(super) fn session_command(job: Option<&[u8]>, args: &[&[u8]]) -> bool {
     job == Some(b"xsession/dbus")
@@ -43,7 +57,7 @@ fn route(args: &[&[u8]], ids: (u32, u32)) -> Route {
     {
         return Route::Reject;
     }
-    if *name == INFO {
+    if *name == INFO || (cfg!(daily) && *name == EAP) {
         Route::Session
     } else {
         Route::Retail
@@ -52,7 +66,10 @@ fn route(args: &[&[u8]], ids: (u32, u32)) -> Route {
 
 // Recheck the locked, root-owned declaration at use time. Commands with
 // arguments, quoting, alternate users or trailing keys are not this grant.
-fn program(declaration: &[u8]) -> Option<&'static CStr> {
+fn program(name: &[u8], declaration: &[u8]) -> Option<&'static CStr> {
+    if name != INFO {
+        return (cfg!(daily) && name == EAP && declaration == EAP_FILE).then_some(c"/usr/bin/eapd");
+    }
     let exec = declaration
         .strip_prefix(b"[D-BUS Service]\nName=")?
         .strip_prefix(INFO)?
@@ -71,8 +88,11 @@ impl Peer {
     fn listener(self, published: i32) -> bool {
         self.pid > 1 && self.pid == published && self.ids == USER
     }
-    fn requester(self, packet: &[u8]) -> bool {
-        self.pid > 1 && self.ids == BUS && packet == INFO
+    fn requester(self, packet: &[u8], name: &[u8]) -> bool {
+        self.pid > 1
+            && self.ids == BUS
+            && packet == name
+            && (name == INFO || cfg!(daily) && name == EAP)
     }
 }
 
@@ -84,6 +104,9 @@ mod ffi {
     use core::ptr::{null, null_mut};
 
     unsafe extern "C" {
+        fn aegis_keep(enable: i32) -> i32;
+        fn aegis_limit(mask: u32) -> i32;
+        fn aegis_raise(bit: u32) -> i32;
         fn getuid() -> u32;
         fn getgid() -> u32;
         fn geteuid() -> u32;
@@ -100,7 +123,7 @@ mod ffi {
             args: *const *const c_char,
             env: *const *const c_char,
         ) -> i32;
-        fn aegis_socket(pid: i32, server: i32) -> i32;
+        fn aegis_socket(pid: i32, server: i32, eap: i32) -> i32;
         fn aegis_peer(fd: i32, uid: &mut u32, gid: &mut u32) -> i32;
         fn aegis_receive(fd: i32, buf: *mut u8, size: usize, timeout: i32) -> i32;
         fn aegis_send(fd: i32, buf: *const u8, size: usize) -> i32;
@@ -125,8 +148,8 @@ mod ffi {
         }
     }
     impl Socket {
-        fn open(owner: i32, server: bool) -> Option<Self> {
-            let fd = unsafe { aegis_socket(owner, i32::from(server)) };
+        fn open(owner: i32, server: bool, name: &[u8]) -> Option<Self> {
+            let fd = unsafe { aegis_socket(owner, i32::from(server), i32::from(name == EAP)) };
             (fd >= 0).then(|| Self(fd))
         }
 
@@ -150,11 +173,24 @@ mod ffi {
     }
 
     const FAILED: i32 = 126;
-    fn submit() -> Option<i32> {
+    // EAPOL uses AF_PACKET. The retail key installation uses nl80211.
+    const NETWORK: [u32; 2] = [12, 13]; // CAP_NET_ADMIN, CAP_NET_RAW
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn aegis_prepare_relay() -> i32 {
+        if !cfg!(daily) {
+            return 0;
+        }
+        if identity() != Some((0, 0)) || unsafe { getppid() != 1 } {
+            return FAILED;
+        }
+        unsafe { aegis_keep(1) }
+    }
+    fn submit(name: &[u8]) -> Option<i32> {
         let mut number = [0; 16];
         let pid = crate::session_pid(read(c"/tmp/dbus-info-pid", &mut number)?)?;
-        let socket = Socket::open(pid, false)?;
-        if !socket.peer().listener(pid) || !socket.send(INFO) {
+        let socket = Socket::open(pid, false, name)?;
+        if !socket.peer().listener(pid) || !socket.send(name) {
             return None;
         }
         // Like an exec'd retail helper, this one D-Bus child lives for
@@ -183,7 +219,7 @@ mod ffi {
                 unsafe { execv(original, args.as_ptr()) };
                 FAILED
             }
-            Route::Session => submit().unwrap_or(FAILED),
+            Route::Session => submit(name).unwrap_or(FAILED),
         }
     }
 
@@ -194,29 +230,55 @@ mod ffi {
         }
     }
 
-    fn run(client: &Socket) -> Option<u8> {
+    fn run(client: &Socket, name: &[u8]) -> Option<u8> {
         let peer = client.peer();
-        if !peer.requester(client.recv(&mut [0u8; INFO.len()], 1000)?) {
+        if !peer.requester(
+            client.recv(&mut [0u8; INFO.len()][..name.len()], 1000)?,
+            name,
+        ) {
             return None;
         }
         let mut file = [0; 128];
-        let path = c"/usr/share/dbus-1/system-services/com.nokia.SystemInfo.service";
-        let exe = program(read(path, &mut file)?)?.as_ptr();
+        let path = if cfg!(daily) && name == EAP {
+            c"/usr/share/dbus-1/system-services/com.nokia.eap.service"
+        } else {
+            c"/usr/share/dbus-1/system-services/com.nokia.SystemInfo.service"
+        };
+        let mut exe = program(name, read(path, &mut file)?)?;
+        let mut address = [0u8; 160];
+        let mut session = null();
+        if name == EAP {
+            let mut script = [0; 128];
+            let mut export = [0; 160];
+            let mut pid = [0; 16];
+            let value = eap_env(
+                read(exe, &mut script)?,
+                read(c"/tmp/session_bus_address.user", &mut export)?,
+                read(c"/tmp/dbus-info-pid", &mut pid)?,
+            )?;
+            address.get_mut(..value.len())?.copy_from_slice(value);
+            session = address.as_ptr().cast();
+            exe = c"/usr/bin/eapd.real";
+        }
         let owner = unsafe { getpid() };
         match unsafe { fork() } {
             0 => {
                 confine(owner, -1);
-                let args = [exe, null()];
+                if name == EAP && NETWORK.iter().any(|&bit| unsafe { aegis_raise(bit) != 0 }) {
+                    unsafe { _exit(FAILED) }
+                }
+                let args = [exe.as_ptr(), null()];
                 let env = [
                     c"DBUS_STARTER_BUS_TYPE=system".as_ptr(),
                     c"DBUS_STARTER_ADDRESS=unix:path=/var/run/dbus/system_bus_socket".as_ptr(),
                     c"DBUS_SYSTEM_BUS_ADDRESS=unix:path=/var/run/dbus/system_bus_socket".as_ptr(),
                     c"HOME=/home/user".as_ptr(),
                     c"PATH=/usr/bin:/bin".as_ptr(),
+                    session,
                     null(),
                 ];
                 unsafe {
-                    execve(exe, args.as_ptr(), env.as_ptr());
+                    execve(exe.as_ptr(), args.as_ptr(), env.as_ptr());
                     _exit(FAILED)
                 }
             }
@@ -232,8 +294,24 @@ mod ffi {
         if identity() != Some(USER) || unsafe { getppid() != 1 || getgroups(0, null_mut()) != 0 } {
             return FAILED;
         }
+        if cfg!(daily) {
+            let mask = NETWORK.iter().fold(0, |mask, bit| mask | (1 << bit));
+            // Narrow immediately after setuid. The session daemon and
+            // SystemInfo inherit no permitted or inheritable capabilities.
+            if unsafe { aegis_limit(mask) != 0 || aegis_keep(0) != 0 } {
+                return FAILED;
+            }
+            let result = listen(EAP);
+            if unsafe { aegis_limit(0) } != 0 || result != 0 {
+                return FAILED;
+            }
+        }
+        listen(INFO)
+    }
+
+    fn listen(name: &'static [u8]) -> i32 {
         let owner = unsafe { getpid() };
-        let Some(listener) = Socket::open(owner, true) else {
+        let Some(listener) = Socket::open(owner, true, name) else {
             return FAILED;
         };
         match unsafe { fork() } {
@@ -246,7 +324,7 @@ mod ffi {
                         unsafe { _exit(FAILED) }
                     }
                     let client = Socket(fd);
-                    if let Some(code) = run(&client) {
+                    if let Some(code) = run(&client, name) {
                         client.send(&[code]);
                     }
                 }
@@ -286,7 +364,49 @@ mod tests {
     }
 
     #[test]
-    fn only_the_bus_can_request_the_one_session_exception() {
+    fn only_live_overlays_dispatch_the_original_eap_wrapper() {
+        let export = b"export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\n";
+        let pid = b"35\n";
+        assert_eq!(
+            eap_env(EAP_SCRIPT, export, pid),
+            cfg!(daily).then_some(b"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus".as_slice())
+        );
+        assert!(eap_env(&EAP_SCRIPT[1..], export, pid).is_none());
+        assert!(eap_env(EAP_SCRIPT, export, b"0\n").is_none());
+        assert!(
+            eap_env(
+                EAP_SCRIPT,
+                b"export DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus\nextra\n",
+                pid
+            )
+            .is_none()
+        );
+        let helper = b"/usr/bin/aegis-dbus-launch";
+        let bus = Peer { pid: 19, ids: BUS };
+        assert_eq!(
+            route(&[helper, EAP], BUS),
+            if cfg!(daily) {
+                Route::Session
+            } else {
+                Route::Retail
+            }
+        );
+        assert_eq!(
+            program(EAP, EAP_FILE),
+            cfg!(daily).then_some(c"/usr/bin/eapd")
+        );
+        assert_eq!(bus.requester(EAP, EAP), cfg!(daily));
+        assert!(!bus.requester(EAP, INFO));
+        assert!(!bus.requester(INFO, EAP));
+        assert!(!Peer { pid: 19, ids: USER }.requester(EAP, EAP));
+        assert_eq!(route(&[helper, EAP], USER), Route::Reject);
+        assert!(program(INFO, EAP_FILE).is_none());
+        assert!(program(EAP, &EAP_FILE[1..]).is_none());
+        assert!(program(b"com.nokia.eap2", EAP_FILE).is_none());
+    }
+
+    #[test]
+    fn only_the_bus_can_request_session_activation() {
         let helper = b"/usr/bin/aegis-dbus-launch";
         assert_eq!(route(&[helper, INFO], BUS), Route::Session);
         for name in [
@@ -298,7 +418,7 @@ mod tests {
         }
         for ids in [USER, (0, 0), (BUS.0, USER.1), (BUS.1, BUS.0)] {
             assert_eq!(route(&[helper, INFO], ids), Route::Reject);
-            assert!(!Peer { pid: 9, ids }.requester(INFO));
+            assert!(!Peer { pid: 9, ids }.requester(INFO, INFO));
         }
         for bad in [
             &[helper.as_slice()][..],
@@ -310,10 +430,10 @@ mod tests {
             assert_eq!(route(bad, BUS), Route::Reject);
         }
         let bus = Peer { pid: 9, ids: BUS };
-        assert!(bus.requester(INFO));
-        assert!(!bus.requester(b"com.nokia.SystemInfo\0"));
-        assert!(!bus.requester(b"com.nokia.SystemInfo2"));
-        assert!(!Peer { pid: 0, ids: BUS }.requester(INFO));
+        assert!(bus.requester(INFO, INFO));
+        assert!(!bus.requester(b"com.nokia.SystemInfo\0", INFO));
+        assert!(!bus.requester(b"com.nokia.SystemInfo2", INFO));
+        assert!(!Peer { pid: 0, ids: BUS }.requester(INFO, INFO));
         assert!(!bus.listener(9));
         let user = Peer { pid: 9, ids: USER };
         assert!(user.listener(9));
@@ -324,7 +444,7 @@ mod tests {
     #[test]
     fn declaration_cannot_supply_another_user_command_or_arguments() {
         let original = "[D-BUS Service]\nName=com.nokia.SystemInfo\nExec=/usr/bin/sysinfo_service\nUser=root\n";
-        assert_eq!(program(original.as_bytes()), Some(EXEC));
+        assert_eq!(program(INFO, original.as_bytes()), Some(EXEC));
         for bad in [
             original.replace("root", "user"),
             original.replace("Exec=", "Exec=/bin/sh "),
@@ -334,7 +454,7 @@ mod tests {
             format!("{original}User=user\n"),
             original.replace("service\n", "service\0\n"),
         ] {
-            assert_eq!(program(bad.as_bytes()), None);
+            assert_eq!(program(INFO, bad.as_bytes()), None);
         }
     }
 }

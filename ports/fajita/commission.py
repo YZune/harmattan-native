@@ -29,11 +29,14 @@ def encode(plan):
     upgrade = 'bank' in plan
     if upgrade:
         fields.add('bank')
-        require(type(plan['bank']) is int and plan['bank'] in (0, 1) and
+        require(type(plan['bank']) is int and plan['bank'] in (0, 1, *rom.OVERLAY_BANKS) and
                 plan['flags'] == 127 and plan['action'] != 'accept-a', 'unexpected upgrade state')
     require(set(plan) == fields and plan['action'] in ACTIONS,
             'unexpected maintenance operation')
-    require(type(plan['length']) is int and 4096 <= plan['length'] <= rom.BANK_SIZE and
+    bank = plan.get('bank', 0)
+    _, capacity = rom.bank_layout(bank)
+    minimum = rom.BANK_SIZE + 4096 if bank in rom.OVERLAY_BANKS else 4096
+    require(type(plan['length']) is int and minimum <= plan['length'] <= capacity and
             not plan['length'] % 4096, 'unexpected system payload length')
     flags = plan['flags']
     require(type(flags) is int and 0 <= flags <= 127 and flags & 7 == 7 and flags & 56 and
@@ -97,10 +100,11 @@ def expected_ab(plan, *, after=False):
 
 def hash_with_prefix(path, prefix, bank=0):
     """Hash the complete partition with one fixed bank's new prefix."""
-    require(type(bank) is int and bank in (0, 1) and 0 < len(prefix) <= rom.BANK_SIZE, 'wrong system bank')
+    offset, capacity = rom.bank_layout(bank)
+    require(0 < len(prefix) <= capacity, 'wrong system bank')
     digest = hashlib.sha256()
     with path.open('rb') as f:
-        for _ in range(bank * rom.BANK_SIZE // (1 << 20)):
+        for _ in range(offset // (1 << 20)):
             chunk = f.read(1 << 20)
             require(len(chunk) == 1 << 20, 'short system backup')
             digest.update(chunk)
@@ -129,18 +133,35 @@ def verify_installed(backup, previous, verified):
     loader = tree.resolve('bin/load-pack')
     bank = previous.get('bank', 0)
     require(b'HARMATTAN-6T/1' in loader and b'androidboot.slot_suffix=' in loader and
-            (b'ROM bank=1' in loader) == bool(bank) and b'CLOCK source=seed' in tree.resolve('init'),
+            all((f'ROM bank={i}'.encode() in loader) == (bank == i) for i in (1, *rom.OVERLAY_BANKS)) and
+            b'CLOCK source=seed' in tree.resolve('init'),
             'installed loader differs from the previous plan')
     digest, size, _ = tree.resolve('etc/hardware.list').splitlines()[0].split()
     length = int(size)
-    require(0 < length <= rom.MAX_WIRE and previous['length'] == PAGE + length + (-length % PAGE),
+    split = rom.envelope_bytes(length)
+    require(0 < length <= rom.MAX_WIRE and
+            (previous['length'] > split if bank in rom.OVERLAY_BANKS else previous['length'] == split),
             'wrong installed system length')
     with (backup/'system_b.img').open('rb') as f:
-        f.seek(bank * rom.BANK_SIZE)
+        f.seek(rom.bank_layout(bank)[0])
         old = f.read(previous['length'])
-    require(sha(old) == previous['new_prefix'] and
-            rom.wrap(old[PAGE:PAGE+length], dict(bytes=length, sha256=digest.decode('ascii'))) == old,
+    require(len(old) == previous['length'] and sha(old) == previous['new_prefix'] and
+            rom.wrap(old[PAGE:PAGE+length], dict(bytes=length, sha256=digest.decode('ascii'))) == old[:split],
             'installed system does not match its boot image')
+    if bank in rom.OVERLAY_BANKS:
+        from tools.host import retail_layer
+        import pr13_layer
+        import io
+        table = tree.resolve(pr13_layer.PLAN)
+        require(len(table) == pr13_layer.TRIMMED['raw_bytes'] // retail_layer.PAGE * retail_layer.RECORD.size,
+                'invalid installed page table')
+        n = sum(4 + size for size, _, _ in retail_layer.RECORD.iter_unpack(table))
+        require(rom.BANK_SIZE < n <= rom.OVERLAY_SIZE - rom.BANK_SIZE and
+                old[split+n:] == bytes(-n % PAGE), 'invalid installed lower bounds or padding')
+        plan, _ = retail_layer.inspect(io.BytesIO(old[split:split+n]), pr13_layer.PIN,
+                                       size=pr13_layer.TRIMMED['raw_bytes'],
+                                       expected_raw_sha256=pr13_layer.TRIMMED['trimmed_sha256'])
+        require(table == plan, 'installed layer differs from its boot page table')
 
 
 def derive(candidate, backup, verified, *, action, flags, previous=None, bank=0):
@@ -150,7 +171,8 @@ def derive(candidate, backup, verified, *, action, flags, previous=None, bank=0)
     require(0 < len(boot) <= rom.LIMIT and len(boot) % 4096 == 0 and boot.startswith(b'ANDROID!')
             and system.startswith(b'HARMATTAN-6T/1 system_b 2998927360 '), 'unexpected payloads')
     boot = boot.ljust(rom.BOOT_CAPACITY, b'\0')
-    require(type(bank) is int and bank in (0, 1), 'wrong system bank')
+    offset, capacity = rom.bank_layout(bank)
+    require(len(system) <= capacity, 'system payload exceeds selected bank')
     # The unmodified RAM trial uses this field to distinguish its loader
     # from the one on disk. A reused tag would expose MyDocs too early.
     if any(boot[48:64]):
@@ -159,13 +181,18 @@ def derive(candidate, backup, verified, *, action, flags, previous=None, bank=0)
         require(previous is not None and len(installed) == 64 and installed[48:64] != boot[48:64],
                 'MyDocs requires an upgrade with a fresh boot tag')
     if previous is not None:
-        require(flags == 127 and action != 'accept-a' and bank == 1 - previous.get('bank', 0),
+        old_bank = previous.get('bank', 0)
+        if old_bank in rom.OVERLAY_BANKS:
+            choices = {sum(rom.OVERLAY_BANKS) - old_bank}
+        else:
+            choices = {1 - old_bank, rom.OVERLAY_BANKS[0]}
+        require(flags == 127 and action != 'accept-a' and bank in choices,
                 'upgrade requires the installed pair and the opposite system bank')
         verify_installed(backup, previous, verified)
     else:
         require(bank == 0, 'first install requires bank zero')
     with (backup/'system_b.img').open('rb') as f:
-        f.seek(bank * rom.BANK_SIZE)
+        f.seek(offset)
         old = f.read(len(system))
     require(len(old) == len(system) and (previous is not None or old[1080:1082] == b'\x53\xef'),
             'incorrect system_b backup')
@@ -188,7 +215,7 @@ def data_for(plan, candidate, backup):
         yield (candidate/rom.NAME).read_bytes(), plan['new_prefix']
     if action in ('rehearse', 'restore-system'):
         with (backup/'system_b.img').open('rb') as f:
-            f.seek(plan.get('bank', 0) * rom.BANK_SIZE)
+            f.seek(rom.bank_layout(plan.get('bank', 0))[0])
             yield f.read(plan['length']), plan['old_prefix']
     if action in ('rehearse', 'boot'):
         yield (candidate/'boot.img').read_bytes().ljust(rom.BOOT_CAPACITY, b'\0'), plan['new_boot']
@@ -239,6 +266,8 @@ def checked_context(path, action, flags):
     menu = verify.check_build(paths.menu, check_shader=True)
     require(linux739.same_kernel(menu, candidate), 'menu kernel differs from candidate')
     require(menu.get('power_check') and menu['hardware']['rom']['sha256'] == candidate['hardware']['rom']['sha256']
+            and menu.get('pr13_overlay') == candidate.get('pr13_overlay')
+            and menu.get('pr13_layer') == candidate.get('pr13_layer')
             and menu['entries']['usr/bin/fajita-power'] == candidate['entries']['usr/bin/fajita-power'],
             'power rehearsal did not exercise the candidate client')
     report = verify.check_panel(menu, paths.menu_capture)

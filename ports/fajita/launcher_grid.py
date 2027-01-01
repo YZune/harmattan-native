@@ -100,7 +100,7 @@ def header():
         '#define FAJITA_REPLAY_GRID_H',
         'enum {',
         '#ifdef PR13_OVERLAY',
-        *_enum(RETAIL_TILES),
+        *_enum((*RETAIL_TILES, 'POWER_APP')),
         f'    HOME_SCROLL = {BOTTOM_SCROLL}',
         '#else',
         *_enum(TILES),

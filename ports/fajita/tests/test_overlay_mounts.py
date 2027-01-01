@@ -37,15 +37,16 @@ def fixture():
 
 class OverlayMounts(unittest.TestCase):
     @unittest.skipIf(sys.platform == 'win32', 'requires a Unix C compiler')
-    def test_only_the_renderer_enters_the_verified_guest_before_dropping_privileges(self):
+    def test_renderer_and_resident_power_enter_the_verified_guest_before_dropping_privileges(self):
         source = (Path(upstart.__file__).parent/'session.h').read_text()
-        begin = source.index('        if (!strcmp(args[0], QMAFW_PROGRAM) &&')
-        branch = source[begin:source.index('#endif', begin)]
+        begin = source.index('        if ((!strcmp(args[0], QMAFW_PROGRAM)')
+        branch = source[begin:source.index('#endif', source.index('chroot("/proc/1/root")', begin))]
         self.assertLess(begin, source.index('            as_user();', source.index('static pid_t launch(')))
         code = r'''
 #include <assert.h>
 #include <string.h>
 #define QMAFW_PROGRAM "/usr/bin/qmafw-dbus-wrapper"
+#define POWER_PROGRAM "/usr/bin/fajita-power"
 #define AT_FDCWD (-1)
 static int failed, step;
 #define up_guest_root(base, pid) ((base)==AT_FDCWD && (pid)==1 && ++step!=failed)
@@ -58,17 +59,28 @@ static int launch(const char *const args[]) {
 }
 int main(void) {
     assert(launch((const char *[]){"/bin/xbridge"})==0 && step==0);
+    assert(launch((const char *[]){POWER_PROGRAM "-other"})==0 && step==0);
+#ifndef WITH_RESIDENT
+    assert(launch((const char *[]){POWER_PROGRAM})==0 && step==0);
+#endif
     for (failed=0; failed<=3; failed++) {
         step=0;
         assert(launch((const char *[]){QMAFW_PROGRAM})==(failed ? 125 : 0));
         assert(step==(failed ? failed : 3));
+#ifdef WITH_RESIDENT
+        step=0;
+        assert(launch((const char *[]){POWER_PROGRAM})==(failed ? 125 : 0));
+        assert(step==(failed ? failed : 3));
+#endif
     }
 }
 '''
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder)/'renderer'
-            subprocess.run(['cc', '-Wall', '-Werror', '-x', 'c', '-', '-o', binary], input=code.encode(), check=True)
-            subprocess.run([binary], check=True)
+            for flags in ([], ['-DWITH_RESIDENT=1']):
+                subprocess.run(['cc', '-Wall', '-Werror', *flags, '-x', 'c', '-', '-o', binary],
+                               input=code.encode(), check=True)
+                subprocess.run([binary], check=True)
 
     @unittest.skipIf(sys.platform == 'win32', 'requires Unix process APIs')
     def test_setup_scan_requires_guest_root_and_running_inode_before_pinning(self):
@@ -350,6 +362,38 @@ int main(int argc, char **argv) {
             tree.file('init', data.replace(name, b'') if name in data else data+name, 0o755)
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'mount table'):
                 upstart.verify_overlay_bindings(tree)
+
+    def test_live_network_files_require_both_sides_of_the_mount(self):
+        import wcn_station
+        tree = fixture()
+        targets = set(upstart.DAILY_RUNTIME) | {'sys/class/net'}
+        radio = upstart.radio_overrides()
+        pairs = (*upstart.overlay_bindings(daily=True), *((s, d) for d, (s, _) in radio.items()))
+        for source, target in pairs:
+            if source in tree.rows:
+                continue
+            targets.add(target)
+            if source == wcn_station.MCE_ORIGINAL:
+                tree.file('bin/load-pack', f'/run/pr13/lower/{wcn_station.MCE_SUBSCRIBER}\0/{source}\0'.encode())
+            else:
+                tree.file(source, b'\x7fELF'+bytes([2 if source == wcn_station.HOOK else 1]), 0o755)
+        targets.update(radio)
+        attrs = ('wlan0/carrier', 'rmnet0/statistics/rx_bytes', 'rmnet0/statistics/tx_bytes')
+        paths = [f'/run/pr13/merged/{t}' for t in sorted(targets)] + ['/run/pr13/net']
+        paths.extend('/run/pr13/net/'+p for p in ('wlan0', 'rmnet0', 'rmnet0/statistics', *attrs))
+        init = tree.rows.pop('init').data + ('\0'.join(paths)+'\0').encode()
+        service = b''.join(f'/proc/1/root/sys/class/net/{p}\0'.encode() for p in attrs)
+        tree.file('init', init, 0o755)
+        tree.file('bin/hardware', service)
+        upstart.verify_overlay_bindings(tree, daily=True)
+        for path, data in [('init', init+b'/run/pr13/net/wlan0/address\0'),
+                           ('init', init.replace(b'wlan0/carrier', b'wlan0/flags')),
+                           ('bin/hardware', service.replace(b'tx_bytes', b'rx_bytes'))]:
+            with self.subTest(path=path), patch.dict(tree.rows):
+                tree.rows.pop(path)
+                tree.file(path, data, 0o755)
+                with self.assertRaisesRegex(ValueError, 'live network attributes'):
+                    upstart.verify_overlay_bindings(tree, daily=True)
 
     def test_plan_is_canonical_unique_and_cannot_hide_retail_files(self):
         for path in ('/init', 'init', 'a/../init', 'a//b', 'x"', 'var/run/dbus'):

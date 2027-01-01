@@ -2,7 +2,7 @@
 
 [English](STATUS.md) · [项目首页](README.zh-CN.md) · [开发记录](CHANGELOG.zh-CN.md) · [分级验证](ports/fajita/README.zh-CN.md#分级验证与证据复用)
 
-**开发者预览 · 实测截至 2027 年 1 月 1 日 · fajita · Linux 7.3.9。** [最新日常 RAM 镜像](#12-月-30-日统一日常版)已在一部配对 6T 上跑到 PR1.3 原版 `INIT_DONE` 事件。**[完整离线 L4 验收](#12-月-31-日已配置回放)已通过全部 22 轮 RAM 和独立 Power 演练。** 下表还收录了同一部手机此前的专项结果。[常驻桌面](#如何选择构建方式)单独记录。重要通话和短信请使用其他手机，数据请另行备份。
+**开发者预览 · 实测截至 2027 年 1 月 1 日 · fajita · Linux 7.3.9。** [12 月 30 日日常 RAM 镜像](#12-月-30-日统一日常版)已在一部配对 6T 上跑到 PR1.3 原版 `INIT_DONE` 事件。**[完整离线 L4 验收](#12-月-31-日已配置回放)已通过全部 22 轮 RAM 和独立 Power 演练。** 下表还收录了同一部手机此前的专项结果。[1 月 1 日减法常驻升级](#1-月-1-日减法常驻升级)的专项结果单独记录。重要通话和短信请使用其他手机，数据请另行备份。
 
 ## 已有能力与待验证项
 
@@ -15,11 +15,11 @@
 | [Nokia Terminal](ports/fajita/services.zh-CN.md#nokia-terminal) | 配对 RAM 回放共 15 帧，核对了软键盘输入、普通用户执行 `id`（UID 1000）、任务切换、退出和重开。 | 尚未手动触控验收。回放时照度为 0 lux，Qt 光照检查未通过。 |
 | [后置主摄实验](ports/fajita/desktop.zh-CN.md#后置主摄实验) | 暗场回放中，原版 `camera-ui` 和 `libqcamera` 收到了 IMX519 的取景画面，关闭和开启闪光灯各拍出一张 4656×3496 的 JPEG 照片。界面沿用 N9 的 **7M** 预设标签。 | 仅限静态照片。常规镜像仍提示缺少相机设备。本次实验不含前摄、副摄、录像、点按对焦和地理标记。照片重启后丢失。 |
 | [蓝牙](ports/fajita/upstart.zh-CN.md#2026-年-12-月-30-日统一日常版) | 网络组启动时和关机前，BlueZ 均报告一个已上电的 UART 控制器。 | 尚未验证扫描、外设配对和音频。 |
-| [日常 Wi-Fi](ports/fajita/hardware.zh-CN.md#日常-ram-联网) | 统一镜像已加载 WLAN 驱动和 ICD2 插件。此前 `16cbf55` 和 `9c82122` 的 RAM 检查覆盖联网、原版设置和状态菜单。 | 本次未连接热点。单独的网站探针不能证明浏览器普遍兼容。 |
-| [中国移动数据](ports/fajita/hardware.zh-CN.md#wi-fi中国移动蜂窝数据和-volte) | 旧版已验证中国移动 LTE、IMS、CMNET 和 Wi-Fi 切换。当时的客户端在 Wi-Fi 断开后主动请求一次重连。 | 当前日常适配层将网络选择交给 ICD2，不发起测试请求。使用蜂窝数据仍可能产生费用。新的切换路径待真机复测。 |
+| [日常 Wi-Fi](ports/fajita/hardware.zh-CN.md#日常-ram-联网) | 配对 RAM 会话中，使用者在原版「互联网连接」中选择 Wi-Fi。设备确认无线链路、租约、默认路由和 DNS 切换。 | 原版浏览器显示了 HTTP 网页正文。HTTPS 兼容性与长期稳定性待验证。 |
+| [中国移动数据](ports/fajita/hardware.zh-CN.md#wi-fi中国移动蜂窝数据和-volte) | ICD2 请求建立 CMNET 连接。使用者切换到 Wi-Fi 前，设备记录到 IPv4、DNS 和双向流量。 | 适配层将网络选择交给 ICD2。使用蜂窝数据可能产生费用。 |
 | [VoLTE 通话](ports/fajita/hardware.zh-CN.md#ram-中的-pr13-原版电话) | 在日常 RAM 版上，体验者用原版 CallUi 接听来电，确认双向语音并挂断。独立的 `phone` 诊断通过原版 Phone 和 Ring 验证了外呼接通与挂断。 | 外呼测试调用了电话接口，尚未确认手动点按拨号盘和外呼语音。静音图标不能保证麦克风已静音。 |
 | [日常 RAM 实验性短信](ports/fajita/services.zh-CN.md#日常-ram-桌面短信) | 原版「信息」接口发出运营商查询。适配器将两段回复合为一条，Ring 确认接收，Tracker 查到同一会话中的收发记录。 | 请等蜂窝账户上线后再打开「信息」，否则短信处理程序可能注册失败。最后一次检查时回复仍为未读，屏幕显示和手动已读待确认。 |
-| [常驻桌面](ports/fajita/resident.zh-CN.md) | 12 月 22 日安装的离线版已人工确认显示、触摸、锁屏唤醒、振动和扬声器。 | `e0302f3` 的联网候选仅完成构建和离线核验，尚未验证安装、关联热点、DHCP 和公网访问。 |
+| [常驻桌面](ports/fajita/resident.zh-CN.md) | 1 月 1 日减法常驻版从存储启动，使用者确认亮屏、触摸及蜂窝和 Wi-Fi 两种连接下的 HTTP 网页访问。 | 设置和网络配置保存在 RAM 中。详见[待验项](#1-月-1-日减法常驻升级)。 |
 | [存储与 Mac 助手](ports/fajita/mac/README.zh-CN.md) | 配对版支持 USB 媒体导入和投屏操控。常驻版可单独配置 [MyDocs 持久化](ports/fajita/resident.zh-CN.md#mydocs-持久化)。 | 临时 MyDocs、设置、应用数据和网络选择重启后丢失。请保留备份。 |
 | [电源与硬件](ports/fajita/hardware.zh-CN.md) | 锁屏唤醒、亮度、传感器与扬声器输出有专项记录。 | 系统休眠、闹钟唤醒和完整音频路由仍待完善。锁屏不提供身份验证。 |
 
@@ -35,13 +35,19 @@
 | [日常 RAM 版](ports/fajita/hardware.zh-CN.md#wi-fi中国移动蜂窝数据和-volte) | `bundle-daily` 加 RMNET 和蓝牙模块 | 单一配对镜像包含蓝牙和 Wi-Fi，无卡启动由软件测试覆盖。卡槽 1 有就绪的中国移动 USIM 时可用 CMNET、VoLTE 来电和实验性短信。短信可能产生费用，历史记录仅存于 RAM。 |
 | [独立电话诊断](ports/fajita/hardware.zh-CN.md#配对的-739-无线诊断) | `bundle-diagnostic` 加锁定的 `rmnet.ko` | 外呼（`phone`）和来电（`incoming`）分别使用独立的配对 RAM 会话。每次实网测试都需要明确授权。 |
 | 常驻加 `--offline` | `bundle-offline` | 12 月 22 日安装的桌面已有人工实测。 |
-| [常驻联网](ports/fajita/hardware.zh-CN.md#常驻版联网) | `bundle-daily` | 新 `--resident` 桌面开机时 Wi-Fi、蜂窝和蓝牙均关闭。已通过离线校验，尚待交互和安装后验证。 |
+| [常驻联网](ports/fajita/hardware.zh-CN.md#常驻版联网) | `bundle-daily` | 采用 `--resident --pr13-overlay` 的常驻版按原版 MCE 默认值开启蜂窝和 Wi-Fi，蓝牙等待请求。旧布局开机时三者均关闭。 |
 
 USB ROM 和电源演练不能启动无线设备。[旧无线试验](ports/fajita/hardware.zh-CN.md#被动扫描测试失败)继续停用。
 
 RAM 临时启动可能影响引导元数据。常驻安装会覆盖现有系统的部分内容。请先读[真机边界](ports/fajita/README.zh-CN.md#真机边界)和[恢复要求](ports/fajita/resident.zh-CN.md#安装前的证据)。
 
 ## 如何理解验证结果
+
+### 1 月 1 日减法常驻升级
+
+在一部配对 6T 上，两种 USB 常驻演练均未给无线硬件上电。安装工具完整读回并校验了 `system_b` 和 `boot_a`。从存储正常开机后，使用者确认桌面、触摸和两种连接下的 HTTP 网页访问，随后通过电源菜单返回 fastboot。两个槽位状态均未改变。最后一次开机后连续观察 215 秒，手机未退回 fastboot。
+
+本次只做了专项验证。12 月的 L4 结果仅适用于此前的离线版。最后一轮联网 RAM 测试通过网络专项检查，但合成器对已取消映射的窗口报告 `EGL invalid=204`，图形检查未通过。另一次 USB 演练等待传感器首样超时。后续演练在原时限内通过，使用者确认计算器、锁屏和唤醒正常。超时原因仍待排查。
 
 ### Linux x86_64 主机验证
 

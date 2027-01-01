@@ -10,7 +10,7 @@
 #if !defined(FAJITA_LINUX_739) || defined(WITH_WIFI)
 #error Upstart requires the 7.3.9 desktop
 #elif defined(PR13_LIVE_ICD)
-#if !defined(WITH_RADIO_GUARD) || defined(UI_CHECK) || \
+#if !defined(WITH_RADIO_GUARD) || (defined(UI_CHECK) && !defined(RETAIL_POWER_PREVIEW)) || \
     !(defined(WCN739_INTERACTIVE) || defined(WCN739_DAILY))
 #error Live ICD requires a paired network desktop
 #endif
@@ -43,8 +43,8 @@ static int up_bind(const char *src, const char *dst) {
            !mount(NULL, dst, NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL);
 }
 
-/* One-way propagation for the accelerometer interval. Only the separate
- * retail layer experiment also propagates read-only media mounts. */
+/* One-way propagation for the accelerometer interval and, on a live
+ * overlay, the three network attributes. Media uses its own shares. */
 static int up_share_tree(const char *dir) {
     return !mount(dir, dir, NULL, MS_BIND, NULL) && !mount(NULL, dir, NULL, MS_SHARED, NULL);
 }
@@ -207,6 +207,12 @@ static int up_overlay_chroot(void) {
         mkdir("/run/pr13/merged/sys/class", 0755) ||
         mkdir("/run/pr13/merged/sys/class/backlight", 0755) ||
         symlink("/run/up-input", "/run/pr13/merged/sys/class/input") ||
+#ifdef WCN739_DAILY
+        mkdir("/run/pr13/merged/sys/class/net", 0755) ||
+        mount("/run/pr13/net", "/run/pr13/merged/sys/class/net", NULL, MS_BIND, NULL) ||
+        mount(NULL, "/run/pr13/merged/sys/class/net", NULL,
+              MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, NULL) ||
+#endif
         mount(NULL, "/run/pr13/merged/sys", NULL,
               MS_REMOUNT | MS_NOSUID | MS_NODEV | MS_NOEXEC | MS_RDONLY, NULL))
         return 0;
@@ -234,7 +240,10 @@ static int up_overlay_chroot(void) {
 #ifdef WCN739_DAILY
     /* The host pinned the original regular file. Replace it only in the unshared RAM upper. */
     if (unlink("/etc/resolv.conf") || symlink("/run/fajita-resolv", "/etc/resolv.conf") ||
-        !mode_daily_radios() || !prepare_pid("/var/run/wlancond.pid") || !prepare_pid("/var/run/eap.pid") ||
+#ifndef WCN739_RESIDENT
+        !mode_daily_radios() ||
+#endif
+        !prepare_pid("/var/run/wlancond.pid") || !prepare_pid("/var/run/eap.pid") ||
         chmod("/var/lib/bluetooth", 0700) || chown("/var/lib/bluetooth", 1000, 1000))
         return 0;
 #endif
@@ -1118,6 +1127,17 @@ static int up_spawn(void) {
         (mkdir("/dev/shm", 01777) && errno != EEXIST) || chmod("/dev/shm", 01777))
         return 0;
 #ifdef PR13_OVERLAY
+#ifdef WCN739_DAILY
+    /* Neither interface exists yet. Only the board owns these mountpoints.
+     * The guest sees the slave under /sys, never the parent /run/pr13. */
+    if (mkdir("/run/pr13/net", 0755) || mkdir("/run/pr13/net/wlan0", 0755) ||
+        mkdir("/run/pr13/net/rmnet0", 0755) || mkdir("/run/pr13/net/rmnet0/statistics", 0755) ||
+        mknod("/run/pr13/net/wlan0/carrier", S_IFREG, 0) ||
+        mknod("/run/pr13/net/rmnet0/statistics/rx_bytes", S_IFREG, 0) ||
+        mknod("/run/pr13/net/rmnet0/statistics/tx_bytes", S_IFREG, 0) ||
+        !up_share_tree("/run/pr13/net"))
+        return 0;
+#endif
     /* The board mixer and the guest PulseAudio daemon use this one directory. */
     if (mkdir("/var/run/pulse", 0755) || chown("/var/run/pulse", 1002, 1002))
         return 0;

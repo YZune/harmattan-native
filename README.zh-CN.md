@@ -16,7 +16,7 @@ Harmattan Native 是一个开源移植项目，让原版 MeeGo 1.2 Harmattan 桌
 - **通话与短信。** 此前的 RAM 测试验证了从 Wi-Fi 切回中国移动 LTE、接听 VoLTE 来电并双向通话。通过原版「信息」接口发出运营商查询后，收到了分两段传回的回复。外呼仅在[独立电话诊断](ports/fajita/hardware.zh-CN.md#ram-中的-pr13-原版电话)中验证。
 - **后置主摄实验。** 在单独的 [`--camera` 离线 RAM 测试](ports/fajita/desktop.zh-CN.md#后置主摄实验)中，原版相机拍出了 4656×3496 的 JPEG 照片。常规镜像不启用相机硬件。
 
-同一部配对 6T 已通过[完整离线 L4 验收](STATUS.zh-CN.md#12-月-31-日已配置回放)，包括 22 轮 RAM 和独立 USB Power 演练。日常联网镜像仍待人工交互验证。[支持情况](STATUS.zh-CN.md)分别列出 RAM 会话与常驻系统的实测范围，历次改动见[开发记录](CHANGELOG.zh-CN.md)。
+同一部配对 6T 已通过[完整离线 L4 验收](STATUS.zh-CN.md#12-月-31-日已配置回放)，包括 22 轮 RAM 和独立 USB Power 演练。1 月 1 日实测，配对 RAM 版与[减法常驻版](STATUS.zh-CN.md#1-月-1-日减法常驻升级)的原版浏览器均能通过蜂窝和 Wi-Fi 加载 HTTP 网页。[支持情况](STATUS.zh-CN.md)分别列出 RAM 会话与常驻系统的实测范围，历次改动见[开发记录](CHANGELOG.zh-CN.md)。
 
 这里公开移植源码、构建工具和测试。请自备[获准使用的 N9 固件和 Qt SDK](docs/guest-inputs.zh-CN.md)，在本机构建镜像。参与[离线源码检查](#离线检查源码)无需这两份原件。
 

@@ -234,6 +234,18 @@ class DbusSubtractiveTests(unittest.TestCase):
             db.project_dbus_tree({db.SYSTEM_CONF: SYSTEM_XML, db.SESSION_CONF: SESSION_XML},
                                  jobs={}, daily=True, offline=False)
 
+    def test_only_live_split_bearer_has_scoped_property_calls(self):
+        for daily, split in ((False, True), (True, False), (True, True)):
+            policy = ET.fromstring(db.build_system_local_conf(offline=not daily, daily=daily, split_gprs=split))
+            expected = []
+            if daily and split:
+                for suffix, methods in (('', ('Get', 'GetAll')), ('/context1', ('Set', 'GetAll'))):
+                    for member in methods:
+                        expected.append(dict(send_type='method_call', send_destination='com.nokia.csd.GPRS',
+                                             send_path='/com/nokia/csd/gprs'+suffix,
+                                             send_interface='org.freedesktop.DBus.Properties', send_member=member))
+            self.assertEqual([r.attrib for r in policy.findall('policy[@user="user"]/allow')], expected)
+
     def test_daily_uim_denies_only_incompatible_sim1_calls_independent_of_destination(self):
         from unittest.mock import patch
         path = '/com/nokia/csd/sim'

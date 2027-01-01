@@ -71,9 +71,14 @@
 #endif
 #define WITH_WLAN_TRIAL 1
 #endif
+#if defined(WCN739_RESIDENT) && defined(WCN739_DAILY) && defined(POWER_CHECK) && \
+    defined(PR13_OVERLAY) && defined(PANEL_REPORT) && !defined(WITH_STANDALONE)
+#define RETAIL_POWER_PREVIEW 1
+#endif
 #if defined(WCN739_RESIDENT) && (!defined(WITH_RESIDENT) || !defined(WITH_ROM) || \
     (!defined(WCN739_DAILY) && (!defined(WCN739_STATION) || !defined(WCN739_DRIVER) || !defined(WCN739_SETTINGS))) || \
-    (defined(WCN739_DAILY) && (!defined(PR13_UPSTART) || !defined(PR13_LIVE_ICD) || defined(UI_CHECK))) || \
+    (defined(WCN739_DAILY) && (!defined(PR13_UPSTART) || !defined(PR13_LIVE_ICD) || \
+     (defined(UI_CHECK) && !defined(RETAIL_POWER_PREVIEW)))) || \
     defined(WCN739_DIRECT) || defined(WCN739_INTERACTIVE) || defined(WCN739_SETTINGS_CHECK) || \
     defined(WCN739_WEB) || defined(WITH_PERFORMANCE))
 #error The resident station uses only the on-device PR1.3 Internet settings

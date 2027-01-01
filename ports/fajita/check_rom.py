@@ -55,19 +55,23 @@ def compare_sessions(candidate, trial):
     other = trial['entries']
     transport = {'init', 'bin/load-pack'}
     identity = 'var/lib/dbus/machine-id'
-    require(entries.keys() == other.keys() and transport | {identity} <= entries.keys(),
+    identities = {identity}
+    if 'pr13_overlay' in candidate:
+        identities.add('pr13-board/'+identity)
+    require(entries.keys() == other.keys() and transport | identities <= entries.keys(),
             'different rehearsal file set')
     for meta in (candidate, trial):
         machine = (sha(meta['run_id'].encode())[:32]+'\n').encode()
-        require(meta['entries'][identity] == dict(mode='0o100644', size=len(machine), sha256=sha(machine)),
+        require(all(meta['entries'][name] == dict(mode='0o100644', size=len(machine), sha256=sha(machine))
+                    for name in identities),
                 'unexpected session machine ID')
     for path in entries:
         if path in transport:
             require(entries[path]['mode'] == other[path]['mode'] == '0o100755' and
                     entries[path]['sha256'] != other[path]['sha256'], 'unexpected ROM program '+path)
-        elif path != identity:
+        elif path not in identities:
             require(entries[path] == other[path], 'different rehearsal entry '+path)
-    return len(entries) - len(transport) - 1
+    return len(entries) - len(transport) - len(identities)
 
 
 def compare(args):
@@ -101,12 +105,15 @@ def compare(args):
             'different desktop or application set')
     result['matched_entries'] = compare_sessions(candidate, trial)
     result['transport_specific'] = ['init', 'bin/load-pack', 'var/lib/dbus/machine-id']
+    if 'pr13_overlay' in candidate:
+        result['transport_specific'].append('pr13-board/var/lib/dbus/machine-id')
     if args.rootfs:
         result['original_files'] = verify.compare_retail(candidate, args.rootfs)
     if candidate['hardware'].get('resident'):
         bank = candidate['hardware']['rom'].get('bank', 0)
-        result.update(boot_target='boot_a', system_target='system_b', bank=bank, bank_offset=bank*rom.BANK_SIZE,
-                      bank_spare=rom.BANK_SIZE-candidate['hardware']['rom']['bytes'],
+        offset, capacity = rom.bank_layout(bank)
+        result.update(boot_target='boot_a', system_target='system_b', bank=bank, bank_offset=offset,
+                      bank_spare=capacity-candidate['hardware']['rom']['bytes'],
                       slot_success='preserve' if ab['slot-successful:a'] == 'yes' else 'separate acceptance',
                       installation='separate paired tool required', automatic_timeout=False)
     result.update(current_slot=ab['current-slot'], successful=[s for s in ('a', 'b')

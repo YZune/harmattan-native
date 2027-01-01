@@ -893,7 +893,7 @@ static int home_obscured(void) {
 #include "lock_preview.h"
 #endif
 
-#if defined(PR13_UPSTART) && !defined(PR13_OFFLINE_DESKTOP)
+#if defined(PR13_UPSTART) && !defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)
 struct offline_startup { long next; unsigned long owner; long answered_at; };
 extern long offline_step(struct offline_startup *, long, const unsigned char *, unsigned long (*)(void));
 
@@ -933,7 +933,7 @@ static unsigned long flight_dialog(void) {
 }
 #endif
 
-#if defined(PR13_OVERLAY) && defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)
+#if defined(PR13_OVERLAY) && (defined(PR13_OFFLINE_DESKTOP) || defined(POWER_CHECK))
 /* The bridge shares the PID namespace with retail init, but not /var.
  * Its init-done job retires first-boot after updating the boot counter. */
 static long overlay_init_ms(long now) {
@@ -975,7 +975,7 @@ static int row_ready(int y, long late, long *stable) {
 
 static void ui_check(long now) {
     static long offset;
-#if defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)
+#if (defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)) || (defined(PR13_OVERLAY) && defined(POWER_CHECK))
     /* Observe the guest's own event. Leave panel readiness, the session
      * deadline and all intervals within the input script untouched. */
     static long origin;
@@ -1019,7 +1019,7 @@ static void ui_check(long now) {
         workload_tick = 0;
     }
 #endif
-#if defined(PR13_UPSTART) && !defined(PR13_OFFLINE_DESKTOP)
+#if defined(PR13_UPSTART) && !defined(PR13_OFFLINE_DESKTOP) && !defined(POWER_CHECK)
     /* Complete the Cell UI interaction before beginning the Home replay.
      * Keep the original six-second Home budget and the total probe deadline. */
     static struct offline_startup startup;
@@ -1079,6 +1079,17 @@ static void ui_check(long now) {
     }
 #endif
     const struct test_step *op = &steps[step++];
+#if defined(PR13_OVERLAY) && defined(POWER_CHECK)
+    if (op->action == LAUNCH && op->dx == POWER_APP) {
+        extern _Bool scanout_power_target(const unsigned char *, int, int);
+        if (front != DESKTOP || !scanout_power_target(previous, op->x, op->y)) {
+            printf("UI_TEST failed=launcher-power\n");
+            step = sizeof steps / sizeof steps[0];
+            return;
+        }
+        printf("WM tile=fajita-power y=%d\n", op->y);
+    }
+#endif
 #if defined(PR13_OVERLAY) && (defined(DESKTOP_CHECK) || defined(MOTION_CHECK))
     struct test_step located;
     if (op->action == LAUNCH && (op->dx == GUIDE_APP || op->dx == CALC)) {

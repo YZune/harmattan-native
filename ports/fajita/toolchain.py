@@ -432,6 +432,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                 '--remap-path-prefix='+str(SRC)+'=ports/fajita',
                                 *(['--cfg', 'acl_peer'] if role == 'peer' else []),
                                 *(['--cfg', 'daily'] if daily and role == 'peer' else []),
+                                *(['--cfg', 'early_account'] if role == 'mc' and daily and overlay_inputs
+                                   and not resident else []),
                                 SRC/'cellular'/('call_pixmap.rs' if role == 'pixmap' else 'permission.rs'),
                                 '-o', permission], check=True)
                 soname = f'libfajita-call-{role}.so'
@@ -441,7 +443,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                             *libraries(*(('lib/libQtGui.so.4', 'lib/libstdc++.so.6') if role == 'pixmap' else
                                          ('lib/libcreds.so.2', 'lib/libdl.so.2')), 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
             adapter = rust_library(scratch, 'cellular', target=EGL_TARGET, phone=True, inbound=inbound,
-                                   daily=daily, upstart=daily, overlay=daily and not resident and bool(overlay_inputs))
+                                   daily=daily, upstart=daily, overlay=daily and bool(overlay_inputs))
             compile_one('bin/telephony', *arm32, '-Wl,--gc-sections,-s', adapter,
                         *libraries(*(['lib/libpulse-simple.so.0'] if inbound else []), 'lib/libdbus-1.so.3', 'lib/libglib-2.0.so.0', 'lib/libgcc_s.so.1', 'lib/libc.so.6'))
         mobile = '-DWCN739_MOBILE=1' in flags

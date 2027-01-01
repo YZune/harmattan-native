@@ -136,6 +136,15 @@ pub extern "C" fn scanout_launcher_y(
     launcher_row(frame, x, y, pitch, icon)
 }
 
+// The existing resident Power cell at the end of the nine-row retail
+// grid. The checksum is the same icon as the paired six-row replay.
+#[unsafe(no_mangle)]
+pub extern "C" fn scanout_power_target(frame: &Frame, x: i32, y: i32) -> bool {
+    (40..=WIDTH - 40).contains(&x)
+        && (76..=HEIGHT - 40).contains(&y)
+        && launcher_icon(frame, x, y) == 0x5d2e_d5dd
+}
+
 // The upward return must have reached the original top clamp. Exclude
 // the status bar, scrollbar and live Calendar tile from this comparison.
 fn clock_target(frame: &Frame, x: i32, y: i32, top: u32, icon: u32) -> bool {

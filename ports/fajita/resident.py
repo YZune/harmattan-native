@@ -59,6 +59,13 @@ def install(tree, chinese):
     tree.file(ICON, icon())
 
 
+def install_overlay(tree, chinese, *, program=None):
+    from pr13_layer import BOARD_DIR
+    tree.file(BOARD_DIR+'/'+PROGRAM, tree.resolve(PROGRAM) if program is None else program, 0o755)
+    tree.file(BOARD_DIR+'/'+ENTRY, launcher(chinese))
+    tree.file(BOARD_DIR+'/'+ICON, icon())
+
+
 def storage_policy(survey):
     data = survey.get('userdata_check')
     require(data and survey['partitions'].get('userdata') == dict(type='f2fs', bytes=118112366592)
@@ -93,7 +100,9 @@ def mydocs_evidence(build, capture, device, *, release=None, lock=None, station=
 def verify(tree, meta):
     info = meta.get('hardware') or {}
     active = info.get('resident', False)
-    require(type(active) is bool and all((path in tree.rows) == active for path in (PROGRAM, ENTRY, ICON)),
+    overlay = 'pr13_overlay' in meta
+    require(type(active) is bool and (PROGRAM in tree.rows) == active and
+            all((path in tree.rows) == (active and not overlay) for path in (ENTRY, ICON)),
             'unexpected power application')
     init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
     persistent = 'mydocs' in meta
@@ -113,8 +122,9 @@ def verify(tree, meta):
     if not active:
         return
     installed = meta['mode'] == 'standalone'
+    prefix = 'pr13-board/' if overlay else ''
     require(info['rom']['source'] == ('partition' if installed else 'usb')
-            and tree.resolve(ENTRY) == launcher(meta['chinese']) and tree.resolve(ICON) == icon()
+            and tree.resolve(prefix+ENTRY) == launcher(meta['chinese']) and tree.resolve(prefix+ICON) == icon()
             and tree.rows[PROGRAM].mode == 0o100755 and b'libQtGui.so.4' in tree.resolve(PROGRAM)
             and (b'/run/resident' in init) == (b'/run/ui-alive' in init) == installed
             and b'/run/resident' in bridge and b'/run/ui-alive' in bridge

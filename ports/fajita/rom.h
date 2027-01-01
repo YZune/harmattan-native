@@ -65,7 +65,22 @@ static int open_system(void) {
         close(fd);
         return -1;
     }
-#ifdef SECOND_SYSTEM_BANK
+#ifdef RETAIL_BANK
+#if !defined(WITH_RESIDENT) || !defined(PR13_OVERLAY) || defined(SECOND_SYSTEM_BANK) || \
+    (RETAIL_BANK != 2 && RETAIL_BANK != 3)
+#error Expected a fixed resident OverlayFS bank
+#endif
+    _Static_assert(RETAIL_OFFSET(RETAIL_BANK) + RETAIL_BANK_BYTES <= ROM_SIZE, "system_b overflow");
+    if (fd >= 0 && lseek(fd, RETAIL_OFFSET(RETAIL_BANK), SEEK_SET) != RETAIL_OFFSET(RETAIL_BANK)) {
+        close(fd);
+        return -1;
+    }
+#if RETAIL_BANK == 2
+    dprintf(1, "ROM bank=2\n");
+#else
+    dprintf(1, "ROM bank=3\n");
+#endif
+#elif defined(SECOND_SYSTEM_BANK)
 #ifndef WITH_RESIDENT
 #error A second bank requires the original resident A desktop
 #endif

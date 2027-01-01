@@ -313,6 +313,7 @@ static int resident_ready(void) {
 
 #if defined(WCN739_DAILY) && defined(INSTALLED_DESKTOP)
 struct radio_requests { unsigned char wanted, issued; };
+static struct radio_requests radios;
 extern int up_radio_poll(struct radio_requests *, unsigned char, int, int, int (*)(const char *, int));
 
 static int radio_marker(const char *path, int create) {
@@ -372,7 +373,14 @@ static int resident_request(void) {
     else
         return 0;
 #ifdef INSTALLED_DESKTOP
-    static struct radio_requests radios;
+#ifdef PR13_OVERLAY
+    if (retail_radios) {
+        extern int up_radio_boot(struct radio_requests *, int (*)(const char *, int));
+        retail_radios = 0;
+        if (!up_radio_boot(&radios, radio_marker))
+            return 0;
+    }
+#endif
     return up_radio_poll(&radios, state, host_granted, daily_driver_ready, radio_marker);
 #else
     /* Never link the installed marker writer into a USB rehearsal. */

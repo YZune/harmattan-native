@@ -52,6 +52,30 @@ class Bluetooth(unittest.TestCase):
             wcn739.panel_for(dict(upstart=upstart.BLUETOOTH_MODE, hardware={}))
         self.assertEqual(wcn739.panel_for(dict(upstart=upstart.NETWORK_MODEM)), wcn739.KERNEL['panel_dtb'])
 
+    def test_resident_preview_requires_two_idle_samples_and_no_wlan_owner(self):
+        owners = {upstart.CELL: (90, 10), upstart.BLUETOOTH: (101, 20), upstart.ICD: (110, 21)}
+        idle = 'bluetooth=20 adapters=0 powered=0 icd=21 names=4 other=0 active=0 wlancond=0 context=disconnected\n'
+        sample = (''.join(f'module /modules/{n}.ko loaded\n' for n in bt.extra(False)) +
+                  'CELL_WAIT first_boot=1 start=100 deadline=110 check=120 stamp=130 root=1 allowed=1\n'
+                  'MPI cell-wait=observed 1\nNETWORK begin=20.14\nNETWORK event=21.18 NETWORKS_STARTED\n'
+                  'NETWORK phase=started '+idle+'[OK] Networks final rc=0\nNETWORK phase=final '+idle+
+                  'UP init=final 1\n')
+
+        def verify(text):
+            def once(prefix, pattern):
+                values = re.findall('^'+re.escape(prefix)+'(.*)$', text, re.M)
+                self.assertEqual(len(values), 1)
+                return re.fullmatch(pattern, values[0])
+            return upstart.wireless_receipt(text, owners, lambda *args: 21, once, daily=True,
+                                            bluetooth=True, overlay=True, preview=True)
+        self.assertFalse(verify(sample)['powered'])
+        for bad in (sample.replace('powered=0', 'powered=1', 1), sample.replace('21.18', '20.22'),
+                    sample.replace('wlancond=0', 'wlancond=1'), sample.replace('phase=final', 'phase=started'),
+                    sample.replace('MPI cell-wait=observed', 'MPI cell-wait=unknown')):
+            self.assertRaises(ValueError, verify, bad)
+        owners[upstart.WLAN] = (102, 22)
+        self.assertRaises(ValueError, verify, sample)
+
     def test_two_reads_and_order(self):
         owners = {upstart.CELL: (90, 10), upstart.BLUETOOTH: (101, 20), upstart.ICD: (110, 21)}
 

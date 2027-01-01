@@ -224,8 +224,9 @@ EXEC_HANDOFFS = {
 DAILY_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('etc/dbus-1/system-local.conf', 'hardware-incompatible',
      'The daily UIM adapter supplies the SIM1 callbacks but lacks the N9 libsim transaction and lock state. '
-     'Keep requests that require those fields out of the retail SIM object.',
-     'Reopen each method when the modem adapter implements its native request and reply contract.'),
+     'Keep incompatible SIM calls out. The separate GPRS provider needs the original property calls '
+     'for its manager and its single data context.',
+     'Reopen each SIM method with the native contract. Drop the GPRS rules when CSD owns the bearer.'),
     ('usr/lib/csd/variant-settings/csd-call', 'hardware-incompatible',
      'The N9 Call plugin competes with the daily voice adapter for com.nokia.csd.Call. '
      'The variant overrides the default after plugin discovery.',
@@ -295,7 +296,7 @@ OHM_ADAPTATIONS: dict[str, Exclusion] = _entries((
 
 STANDBY_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('etc/prestart/nokia.conf', 'hardware-incompatible',
-     'Camera prestart covers Home. Only daily RAM also omits CallUi because its voice client starts the same '
+     'Camera prestart covers Home. Daily desktops also omit CallUi because their voice client starts the same '
      'program after telephone account setup.',
      'Restore Camera when it stays in the background and daily CallUi when its booster owns the voice handoff.'),
 ))
@@ -317,7 +318,7 @@ CALENDAR_ADAPTATIONS: dict[str, Exclusion] = _entries((
 
 MCE_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('etc/mce/mce-radio-states.ini', 'radio-policy',
-     'The N9 enables cellular and WLAN by default. Use the 6T offline master-only defaults in the merged root.',
+     'Only RAM desktops override the N9 cellular and WLAN defaults. Resident boots and their previews keep them.',
      'Remove when retail defaults leave all individual radios off in the isolated session.'),
     ('var/lib/mce', 'board-superseded-early',
      'The original MCE plugin discards defaults if the session user cannot save them in the empty RAM directory.',
@@ -424,8 +425,10 @@ UPSTART_ADAPTATIONS: dict[str, Exclusion] = _entries((
 DBUS_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('etc/dbus-1/system.conf', 'aegis-security',
      'The retail helper returned Spawn.PermissionsInvalid for SystemInfo without Aegis. '
-     'Route that exact request to the session user and pass other requests to the retail helper.',
-     'Remove the dispatch adapter when the retail helper can activate SystemInfo without elevated rights.'),
+     'Run SystemInfo and live EAP as the session user. Check the stock wrapper before assigning '
+     'network capabilities to eapd.real alone. '
+     'Pass other requests to the retail helper.',
+     'Remove the dispatch adapter when the retail helper can activate both services without elevated rights.'),
     ('etc/dbus-1/system.d/sysinfod.conf', 'aegis-security',
      'Only the session account running the original SystemInfo binary needs ownership of its bus name.',
      'Restore the original owner together with native SystemInfo activation.'),
@@ -535,25 +538,36 @@ def partition_jobs(retail_jobs: set[str]) -> tuple[list[str], dict[str, Exclusio
     return included, dict(EXCLUDED_JOBS)
 
 
-def whiteout_paths(retail_paths: set[str] | None = None) -> list[str]:
+RESIDENT_ACTIVATIONS = _entries((
+    ('usr/share/dbus-1/services/Com.Nokia.Telephony.CallUi.service', 'hardware-incompatible',
+     'On the resident desktop the original Call History client can request CallUi before the 6T phone '
+     'adapter starts it in the telephone group. Suppress only this duplicate activation, not the name or UI.',
+     'Restore when both the original booster and the voice client share one telephone group handoff.'),
+))
+
+
+def whiteout_paths(retail_paths: set[str] | None = None, *, resident=False) -> list[str]:
     """Return sorted OverlayFS whiteout destinations relative to the guest root."""
     combined = set(EXCLUDED_JOBS) | set(EXCLUDED_DBUS_SYSTEM_CONFS) | set(MASKED_PATHS)
+    if resident:
+        combined.update(RESIDENT_ACTIVATIONS)
     if retail_paths is not None:
         missing = sorted(combined - retail_paths)
         require(not missing, f'whiteout targets absent from retail filesystem: {missing}')
     return sorted(combined)
 
 
-def summary() -> dict[str, object]:
+def summary(*, resident=False) -> dict[str, object]:
     by_category: dict[str, int] = {}
+    masks = MASKED_PATHS | RESIDENT_ACTIVATIONS if resident else MASKED_PATHS
     for entry in (*OPTIONAL_GAMES, *EXCLUDED_JOBS.values(),
-                  *EXCLUDED_DBUS_SYSTEM_CONFS.values(), *MASKED_PATHS.values()):
+                  *EXCLUDED_DBUS_SYSTEM_CONFS.values(), *masks.values()):
         by_category[entry.category] = by_category.get(entry.category, 0) + 1
     return {
         'optional_games': len(OPTIONAL_GAMES),
         'excluded_jobs': len(EXCLUDED_JOBS),
         'excluded_dbus_system_confs': len(EXCLUDED_DBUS_SYSTEM_CONFS),
-        'masked_paths': len(MASKED_PATHS),
-        'whiteouts': len(whiteout_paths()),
+        'masked_paths': len(masks),
+        'whiteouts': len(whiteout_paths(resident=resident)),
         'by_category': dict(sorted(by_category.items())),
     }

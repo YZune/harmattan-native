@@ -291,6 +291,9 @@ def inventory(meta, daily):
                  if src not in startup_audio.DECODER and src != wcn_station.MCE_ORIGINAL)
     if daily:
         files.update((wcn_station.MCE_SUBSCRIBER, wcn_station.HOOK, hardware.DAILY_DECODER))
+    if upstart.resident_desktop(meta):
+        import resident
+        files.add(resident.PROGRAM)
     if meta.get('apps_check'):
         files.update(('bin/music-audio', 'etc/media.rq'))
     if meta.get('desktop_check'):

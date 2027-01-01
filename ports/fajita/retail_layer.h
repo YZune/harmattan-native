@@ -24,10 +24,11 @@
 #define MAX_PAGES 1024u
 #define PLAN_RECORD 68u
 static unsigned char table[MAX_PAGES * PLAN_RECORD], compressed_page[EXTENT + 65536], plain_page[EXTENT];
-extern int restore_pr13(int, const void *, size_t, void *, void *, size_t *);
+extern int restore_pr13(int, const void *, size_t, void *, void *, size_t *, size_t);
+static int layer_source;
 
 bool layer_read(unsigned char *ptr, size_t n) {
-    return receive_data(STDIN_FILENO, ptr, n, 0);
+    return receive_data(layer_source, ptr, n, 0);
 }
 
 bool layer_digest(const unsigned char *ptr, size_t n, const unsigned char *pin) {
@@ -130,7 +131,8 @@ static int mount_overlay_root(size_t page_count, long begin, long first, long en
 }
 #endif
 
-static int load_layer(void) {
+static int load_layer(int source) {
+    layer_source = source;
     int plan = open("/etc/pr13.pages", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     struct stat st;
     if (plan < 0 || fstat(plan, &st) || st.st_size <= 0 ||
@@ -150,9 +152,14 @@ static int load_layer(void) {
     size_t wire = 0;
     long begin = layer_us();
     alarm(PR13_LAYER_SECONDS);
+#ifdef RETAIL_BANK
+    const size_t limit = RETAIL_BANK_BYTES - SYSTEM_BANK_BYTES;
+#else
+    const size_t limit = 0;
     if (dprintf(1, "PR13 request=1\n") < 0)
         return 33;
-    int rc = restore_pr13(fd, table, page_count, compressed_page, plain_page, &wire);
+#endif
+    int rc = restore_pr13(fd, table, page_count, compressed_page, plain_page, &wire, limit);
     if (rc)
         return rc;
     if (fstat(fd, &st) || close(fd))

@@ -2,7 +2,7 @@
 
 [简体中文](STATUS.zh-CN.md) · [Overview](README.md) · [Development history](CHANGELOG.md) · [Validation levels](ports/fajita/README.md#validation-levels-and-evidence-reuse)
 
-**Developer preview · Results through 1 January 2027 · fajita · Linux 7.3.9.** The [latest daily RAM boot](#daily-ram-boot-on-30-december) reached the original PR1.3 `INIT_DONE` event on one paired 6T. **The [full offline L4 batch](#configured-replays-on-31-december) passed all 22 RAM runs and the separate Power rehearsal.** The table includes earlier targeted tests on that phone. The [installed desktop](#choosing-a-build) has a separate test record. Keep another phone for important calls and messages, and back up your data.
+**Developer preview · Results through 1 January 2027 · fajita · Linux 7.3.9.** The [30 December daily RAM boot](#daily-ram-boot-on-30-december) reached the original PR1.3 `INIT_DONE` event on one paired 6T. **The [full offline L4 batch](#configured-replays-on-31-december) passed all 22 RAM runs and the separate Power rehearsal.** The table includes earlier targeted tests on that phone. The [1 January resident upgrade](#subtractive-resident-upgrade-on-1-january) has separate targeted results. Keep another phone for important calls and messages, and back up your data.
 
 ## What works and what remains
 
@@ -15,11 +15,11 @@
 | [Nokia Terminal](ports/fajita/services.md#nokia-terminal) | The 15-frame paired RAM replay verified keyboard input, `id` as UID 1000, task switching, exit and relaunch. | Hands-on testing remains pending. At 0 lux, the Qt light sensor check failed during the replays. |
 | [Experimental rear camera](ports/fajita/desktop.md#rear-camera-experiment) | In a dark scene, the original `camera-ui` and `libqcamera` received IMX519 preview frames and saved two 4656×3496 JPEGs, one with flash set to Off and one to On. The N9 preset still reads **7M**. | Stills only. Standard images show the missing-device alert. Front and secondary cameras, video recording, tap focus and geotagging are outside this experiment. Photos disappear on reboot. |
 | [Bluetooth](ports/fajita/upstart.md#unified-daily-image-on-30-december-2026) | BlueZ reported one powered UART controller at network startup and again before shutdown. | Scanning, pairing a peripheral and audio remain unverified. |
-| [Daily Wi-Fi](ports/fajita/hardware.md#daily-ram-wi-fi) | The unified image loaded the WLAN driver and ICD2 plugin. Earlier RAM checks at `16cbf55` and `9c82122` covered a connection, Settings and the status menu. | The latest boot did not associate with an access point. Website probes alone cannot establish general browser compatibility. |
-| [China Mobile data](ports/fajita/hardware.md#wi-fi-china-mobile-data-and-volte) | Earlier builds verified China Mobile LTE, IMS, CMNET and a Wi-Fi handoff. The earlier client requested one reconnect when Wi-Fi disconnected. | The daily adapter now leaves selection to ICD2 and sends no test requests. Mobile data can incur charges. The new handoff path needs a separate device check. |
+| [Daily Wi-Fi](ports/fajita/hardware.md#daily-ram-wi-fi) | In a paired RAM session the user selected Wi-Fi in the original Internet settings. The phone reported a carrier, lease, default route and DNS handoff. | The original browser displayed an HTTP page. HTTPS compatibility and long sessions remain unverified. |
+| [China Mobile data](ports/fajita/hardware.md#wi-fi-china-mobile-data-and-volte) | ICD2 requested a CMNET connection. The phone recorded IPv4, DNS and two-way traffic before the user switched to Wi-Fi. | The adapter leaves selection to ICD2. Mobile data can incur charges. |
 | [VoLTE calls](ports/fajita/hardware.md#original-pr13-phone-in-ram) | In daily RAM the tester answered an incoming call in the original CallUi, confirmed two-way speech and hung up. A separate `phone` diagnostic verified outgoing connection and release through Phone and Ring. | The outgoing test used the Phone API. Dial-pad interaction and outgoing audio remain unconfirmed. The mute icon cannot guarantee microphone silence. |
 | [Experimental SMS in daily RAM](ports/fajita/services.md#text-messages-on-the-daily-ram-desktop) | The original Messaging interface sent a carrier query. The adapter reassembled a two-part reply, Ring acknowledged it and Tracker showed both messages in one conversation. | Open Messaging after the cellular account comes online. An early launch can leave it unable to handle texts. The reply was still unread at the last check. Screen display and marking it read by hand remain unverified. |
-| [Resident desktop](ports/fajita/resident.md) | The offline 22 December installation had hands-on confirmation of display, touch, lock/wake, vibration and speaker. | The WLAN candidate at `e0302f3` was built and checked offline. Installation, association, DHCP and internet access on that candidate are unverified. |
+| [Resident desktop](ports/fajita/resident.md) | The 1 January subtractive upgrade booted from storage. The tester confirmed display, touch and HTTP access over mobile data and Wi-Fi. | Settings and network profiles remain in RAM. See the [open checks](#subtractive-resident-upgrade-on-1-january). |
 | [Storage and Mac companion](ports/fajita/mac/README.md) | Paired builds support USB media import and screen control. [Opt-in MyDocs](ports/fajita/resident.md#persistent-mydocs) can retain files on a configured installation. | Temporary MyDocs, settings, app data and network choices are lost on reboot. Keep backups. |
 | [Power and hardware](ports/fajita/hardware.md) | Lock and wake, brightness, sensors and speaker output have targeted evidence. | System suspend, alarm wake and complete audio routing remain open. The lock screen provides no authentication. |
 
@@ -35,13 +35,19 @@ Start with the [offline build](docs/build-from-scratch.md). The bundle names bel
 | [Daily RAM](ports/fajita/hardware.md#wi-fi-china-mobile-data-and-volte) | `bundle-daily` + RMNET and Bluetooth exports | One paired image for Bluetooth and Wi-Fi. No-card startup has software coverage. A ready China Mobile USIM in slot 1 enables CMNET, incoming VoLTE and experimental SMS. Texts can cost money. History lives only in RAM. |
 | [Dedicated Phone tests](ports/fajita/hardware.md#paired-739-radio-stages) | `bundle-diagnostic` + pinned `rmnet.ko` | Separate paired RAM stages for outgoing (`phone`) and incoming (`incoming`) calls. Each live test needs specific authorization. |
 | Resident with `--offline` | `bundle-offline` | The installed 22 December desktop has hands-on results. |
-| [Resident radios](ports/fajita/hardware.md#resident-wi-fi) | `bundle-daily` | New `--resident` desktops start with Wi-Fi, cellular and Bluetooth off. Offline checks passed. Interactive and installed checks pending. |
+| [Resident radios](ports/fajita/hardware.md#resident-wi-fi) | `bundle-daily` | On the installed `--resident --pr13-overlay` build, the original MCE defaults enable cellular and Wi-Fi. Bluetooth waits for a request. The legacy layout starts with all three off. |
 
 USB ROM and Power rehearsals cannot start the radio. The [retired trials](ports/fajita/hardware.md#failed-passive-scan) stay closed.
 
 RAM boots can affect boot metadata. Resident installation overwrites parts of the existing OS. Read the [phone precautions](ports/fajita/README.md#physical-device-precautions) and [recovery requirements](ports/fajita/resident.md#evidence-before-installation) first.
 
 ## Reading the evidence
+
+### Subtractive resident upgrade on 1 January
+
+On one paired 6T, both USB rehearsals kept radio power off. The installer verified the full `system_b` and `boot_a` readbacks. The tester confirmed the desktop, touch and HTTP pages on both connections after a normal boot from storage, then returned through the Power menu. Both slot states stayed unchanged. The final launch stayed out of fastboot for 215 seconds.
+
+These were targeted checks. The December L4 results apply to the earlier offline build. The final online RAM run passed the network checks but failed the compositor check with `EGL invalid=204` on unmapped windows. A separate USB rehearsal timed out on the first sensor samples. The next rehearsal passed with the same deadlines and the tester confirmed Calculator, lock and wake. The cause of the timeout remains open.
 
 ### Linux x86_64 host verification
 

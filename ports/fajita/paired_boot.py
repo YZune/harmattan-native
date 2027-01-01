@@ -138,7 +138,8 @@ class PairedPhone:
         require(not self.sent, 'a boot was already attempted')
         require('maintenance' not in meta, 'maintenance images require commission.py and independent evidence')
         check_target(self.profile, meta, panel=panel_out is not None)
-        if host_mode is None and 'pr13_overlay' in meta and upstart.daily_desktop(meta):
+        if (host_mode is None and 'pr13_overlay' in meta and upstart.daily_desktop(meta)
+                and not wcn739.rehearsal(meta['hardware'])):
             host_mode = 'wcn-daily'
         require(host_mode == hardware.launch_mode(meta),
                 'need the matching build and launch option; --live-once, --driver-desk-once, '
