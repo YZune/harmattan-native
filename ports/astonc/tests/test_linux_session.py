@@ -1802,6 +1802,96 @@ class Guards(unittest.TestCase):
         finally:
             os.close(fd)
 
+    def test_normal_android_wait_records_last_observation(self):
+        data, slots = bootloader_data('b')
+        real_wait_android = linux_session.wait_android_path
+        cases = (
+            ('booting', 'booting', 'unconfirmed', None, 'stock Android did not return'),
+            ('offline', 'offline', 'unconfirmed', None, 'stock Android did not return'),
+            ('conflict', 'conflict', 'other_device', 'other_device',
+             'different Android device'),
+            ('unknown', 'unknown', 'unconfirmed', None, 'stock Android did not return'),
+        )
+        for mode, android, status, stop_reason, message in cases:
+            with self.subTest(mode=mode):
+                clock = [1000]
+                deadline = clock[0] + linux_session.ANDROID_TIMEOUT
+                state = {'phase': 'android'}
+                wait_calls = []
+
+                def adb(*args, **kwargs):
+                    if args == ('devices', '-l'):
+                        if state['phase'] == 'waiting':
+                            wait_calls.append((clock[0], kwargs.get('timeout')))
+                            if mode == 'booting':
+                                return HEADER+PHONE
+                            if mode == 'offline':
+                                return HEADER
+                            if mode == 'conflict':
+                                if len(wait_calls) == 1:
+                                    return HEADER + (
+                                        'OTHER\tdevice usb:1-1.2 product:PJE110 '
+                                        'model:PJE110 device:OP5CF9L1\n')
+                                return HEADER+PHONE
+                            raise ValueError('ADB device listing failed')
+                        return HEADER+PHONE
+                    if args == ('-s', PRIVATE, 'shell', '-T', 'QUERY'):
+                        return ''
+                    if args == ('-s', PRIVATE, 'shell', '-T', 'dumpsys battery'):
+                        return ('status: 2\nhealth: 2\nlevel: 77\nscale: 100\n'
+                                'temperature: 300\n')
+                    if args == ('-s', PRIVATE, 'reboot', 'bootloader'):
+                        state['phase'] = 'bootloader'
+                        return ''
+                    if args == ('-s', PRIVATE, 'shell', '-T',
+                                'getprop sys.boot_completed'):
+                        self.assertEqual(mode, 'booting')
+                        self.assertEqual(state['phase'], 'waiting')
+                        return '0\n'
+                    self.fail(args)
+
+                controls = self.prepare(dict(values=data, confirmed_ab=slots),
+                                        real_safe_return=True, clock=clock,
+                                        sleep_step=10, adb_handler=adb)
+                controls.wait_android.side_effect = real_wait_android
+                original_boot = controls.boot_image.side_effect
+
+                def boot(serial, path):
+                    state['phase'] = 'waiting'
+                    return original_boot(serial, path)
+
+                controls.boot_image.side_effect = boot
+                with contextlib.redirect_stderr(io.StringIO()), \
+                     self.assertRaisesRegex(ValueError, message):
+                    linux_session.run_session(controls.image, controls.obs)
+                controls.run_fastboot.assert_not_called()
+                self.assertTrue(wait_calls)
+                self.assertTrue(all(at < deadline for at, _ in wait_calls))
+                self.assertTrue(all(timeout is not None and timeout <= 12
+                                    for _, timeout in wait_calls))
+                if mode == 'conflict':
+                    self.assertEqual(len(wait_calls), 1)
+                    self.assertLess(clock[0], deadline)
+                else:
+                    self.assertEqual(clock[0], deadline)
+                recovery = json.loads((controls.obs/'recovery.json').read_text())
+                self.assertEqual(recovery['result'], {'status': status})
+                failure_text = (controls.obs/'failure.json').read_text()
+                failure = json.loads(failure_text)['result']
+                self.assertEqual(failure['stage'], 'return_android')
+                self.assertEqual(failure['stop_reason'], stop_reason)
+                self.assertEqual(failure['failure']['message'], message)
+                self.assertEqual(failure['device'],
+                                 {'android': android, 'fastboot': 'not_observed'})
+                self.assertEqual(failure['command'],
+                                 {'bootloader_request': True, 'ram_boot': True,
+                                  'return_reboot': False})
+                self.assertEqual(failure['reboot'],
+                                 {'attempted': False, 'rebooted': False,
+                                  'failed': False})
+                self.assertNotIn(PRIVATE, failure_text)
+                self.assertNotIn('OTHER', failure_text)
+
     def test_interrupt_while_waiting_fastboot_runs_recovery(self):
         data, slots = bootloader_data('b')
         controls = self.prepare(dict(values=data, confirmed_ab=slots))
