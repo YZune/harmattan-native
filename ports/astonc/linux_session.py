@@ -133,24 +133,46 @@ def gadget_tty(gadget, sys_root=Path('/sys'), dev_root=Path('/dev')):
     return matches[0] if matches else None
 
 
-def android_ready(listing):
+def android_ready(listing, *, serial=None, usb_path=None, allow_identifying=False):
     lines = [line for line in listing.splitlines() if line.strip()]
     require(lines and lines[0] == 'List of devices attached', 'unexpected ADB listing')
     rows = [line.split() for line in lines[1:]]
     if not rows:
         return None
     require(len(rows) == 1 and len(rows[0]) >= 2, 'expected one Android device')
+    current = rows[0][0]
     state = rows[0][1]
     if state in ('offline', 'unauthorized', 'authorizing', 'connecting'):
         return None
     require(state == 'device', 'unexpected Android state')
-    survey.check_listing(listing)
-    serial = rows[0][0]
-    require(re.fullmatch(r'[0-9A-Za-z]+', serial), 'missing Android device identity')
+    require(re.fullmatch(r'[0-9A-Za-z]+', current), 'missing Android device identity')
+    if serial is not None:
+        require(current == serial, 'different Android device')
     usb = [field[4:] for field in rows[0] if field.startswith('usb:')]
-    require(len(usb) == 1 and re.fullmatch(r'[0-9]+-[0-9]+(?:\.[0-9]+)*', usb[0]),
-            'missing Android USB path')
-    return serial, usb[0]
+    require(len(usb) <= 1, 'ambiguous Android USB path')
+    if usb:
+        require(re.fullmatch(r'[0-9]+-[0-9]+(?:\.[0-9]+)*', usb[0]),
+                'missing Android USB path')
+        if usb_path is not None:
+            require(usb[0] == usb_path, 'Android USB path changed')
+        path = usb[0]
+    else:
+        path = None
+    missing = path is None
+    fields = rows[0][2:]
+    for key, value in (('product', 'PJE110'), ('model', 'PJE110'), ('device', 'OP5CF9L1')):
+        matches = [field for field in fields if field.startswith(key+':')]
+        require(len(matches) <= 1, 'expected a stock PJE110 Android USB connection')
+        if matches:
+            require(matches[0] == key+':'+value,
+                    'expected a stock PJE110 Android USB connection')
+        else:
+            missing = True
+    if missing:
+        require(allow_identifying, 'missing Android identity fields')
+        return None
+    survey.check_listing(listing)
+    return current, path
 
 
 def android_ready_path(listing):
@@ -254,7 +276,7 @@ def boot_image(serial, path):
     return acknowledgement(result.returncode, (result.stdout or '')+(result.stderr or ''))
 
 
-def wait_android_path(timeout=ANDROID_TIMEOUT, serial=None):
+def wait_android_path(timeout=ANDROID_TIMEOUT, serial=None, usb_path=None):
     deadline = time.monotonic()+timeout
     while time.monotonic() < deadline:
         try:
@@ -262,7 +284,8 @@ def wait_android_path(timeout=ANDROID_TIMEOUT, serial=None):
         except ValueError:
             time.sleep(0.5)
             continue
-        device = android_ready(listing)
+        device = android_ready(listing, serial=serial, usb_path=usb_path,
+                               allow_identifying=serial is not None and usb_path is not None)
         if device is not None:
             if serial is not None and device[0] != serial:
                 raise ValueError('different Android device')
@@ -520,7 +543,8 @@ def android_target_state(serial, usb_path):
     except ValueError:
         return False
     try:
-        device = android_ready(listing)
+        device = android_ready(listing, serial=serial, usb_path=usb_path,
+                               allow_identifying=True)
     except ValueError:
         return None
     if device is None:
@@ -566,6 +590,12 @@ def safe_android_return(serial, usb_path, deadline):
                     return 'unconfirmed'
                 if usb is None or usb.name != usb_path:
                     return 'other_device'
+                try:
+                    userspace = bootloader_value(serial, 'is-userspace')
+                except (OSError, ValueError):
+                    return 'unconfirmed'
+                if userspace != 'no':
+                    return 'unconfirmed'
                 try:
                     result = run_fastboot(['-s', serial, 'reboot'], timeout=20)
                 except (OSError, ValueError):
@@ -620,8 +650,10 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
                                             sha256=boot_sha))
         boot_started = time.monotonic()
         booted = True
-        ack = boot_image(android_serial, image/'boot.img')
-        boot_started = time.monotonic()
+        try:
+            ack = boot_image(android_serial, image/'boot.img')
+        finally:
+            boot_started = time.monotonic()
         write_observation(obs, 'ack', ack)
         require(not ack['fail'] and ack['ok_count'] == 2
                 and ack['sending'] and ack['booting'],
@@ -649,14 +681,14 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
             ram_report.boot_observation(after, boot_size, before=before['values'])
             result = run_fastboot(['-s', android_serial, 'reboot'], timeout=20)
             require(result.returncode == 0, 'could not leave Fastboot')
-            returned_path = wait_android_path(serial=android_serial)
+            returned_path = wait_android_path(serial=android_serial, usb_path=android_path)
             require(returned_path == android_path, 'USB path changed after returning to Android')
             write_observation(obs, 'start',
                               dict(mode='android',
                                    same_usb=android_path == boot_usb.name == gadget.name
                                    == after_usb.name == returned_path))
         else:
-            after_path = wait_android_path(serial=android_serial)
+            after_path = wait_android_path(serial=android_serial, usb_path=android_path)
             require(after_path == android_path, 'USB path changed after returning to Android')
             after_stock = survey.summary(
                 survey.adb('-s', android_serial, 'shell', '-T', survey.query()))
