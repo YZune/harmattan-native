@@ -86,6 +86,20 @@ class StartupAudio(unittest.TestCase):
             'outer=280 ', 'outer=120 ').replace('outer=290 ', 'outer=8 ')
         self.assertEqual(startup.inspect_overlay_animation(remapped), result)
 
+    def test_overlay_first_boot_home_deadline_requires_the_observed_marker(self):
+        report = overlay_report()
+        first = report.replace('deadline=30000 check=30001', 'deadline=34000 check=34001')
+        for marker, text in (('', report), ('first_boot=0 ', report), ('first_boot=1 ', first)):
+            for candidate in (report, first):
+                proof = startup.inspect_overlay_animation(candidate.replace('CELL_WAIT ', 'CELL_WAIT '+marker))
+                self.assertEqual(proof['window'], candidate == text)
+                self.assertEqual(proof['desktop'], candidate == text)
+        first = first.replace('CELL_WAIT ', 'CELL_WAIT first_boot=1 ')
+        for bad in (first.replace('first_boot=1', 'first_boot=2'), first.replace('first_boot=1', 'first_boot=01'),
+                    first.replace('first_boot=1', 'first_boot=1 first_boot=1'),
+                    first.replace('deadline=34000', 'deadline=33999'), first.replace('check=34001', 'check=44001')):
+            self.assertFalse(startup.inspect_overlay_animation(bad)['window'])
+
     def test_overlay_player_lifetime_covers_the_worker_observation(self):
         report = overlay_report()
         marker = 'MPI cell-wait=observed recorded=23000 phase=early entered=16000 checked=23001\n'
@@ -149,6 +163,10 @@ class StartupAudio(unittest.TestCase):
                 ('pipeline', 'eos=1 errors=0', 'eos=1 errors=1'),
                 ('pipeline', 'MPI stop=1', 'MPI animation=1\nMPI stop=1'),
                 ('pipeline', 'MPI stop=1', 'FIFO VIDEO_END=130 player=120\nMPI stop=1'),
+                ('pipeline', 'MPI stop=1', ''), ('pipeline', 'MPI stop=1', 'MPI stop=1\nMPI stop=1'),
+                ('pipeline', 'MPI log=0 textures=0 swaps=0 errors=0', ''),
+                ('pipeline', 'MPI log=0 textures=0 swaps=0 errors=0', 'MPI log=0 incomplete=1'),
+                ('pipeline', 'MPI log=0 textures=0 swaps=0 errors=0', 'MPI log=0 textures=0 swaps=0 errors=1'),
                 ('scanout', 'movie=101', 'movie=100'), ('scanout', 'gap=48', 'gap=126'),
                 ('scanout', 'changes=96', 'changes=94'), ('scanout', 'shown=1', 'shown=0'),
                 ('scanout', 'frame=1 ms=0', 'frame=1 ms=126'),
@@ -176,6 +194,8 @@ class StartupAudio(unittest.TestCase):
                      ('MPI exit status=0 signal=0', 'MODE desktop=ready')]:
             swapped = text.replace(a, '@').replace(b, a).replace('@', b)
             self.assertFalse(startup.inspect_overlay_animation(swapped)['desktop'])
+        late = text.replace('MPI stop=1\n', '').replace('MPI eos=1', 'MPI stop=1\nMPI eos=1')
+        self.assertFalse(startup.inspect_overlay_animation(late)['pipeline'])
 
     @unittest.skipIf(sys.platform == 'win32', 'requires Unix descriptors')
     def test_overlay_audio_meter_consumes_real_log_in_chunks_and_rejects_replacement(self):
@@ -241,6 +261,89 @@ int main(void) {
             subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-x', 'none', gc,
                             archive, '-o', exe], input=code, text=True, check=True)
             subprocess.run([exe], cwd=tmp, check=True, timeout=5)
+
+    @unittest.skipIf(sys.platform == 'win32', 'requires Unix descriptor and file mode APIs')
+    def test_overlay_player_reads_real_stop_past_the_old_record_limit(self):
+        source = (Path(toolchain.SRC)/'startup_session.h').read_text()
+        gl = (Path(toolchain.SRC)/'compositor_log.h').read_text()
+
+        def function(text, start):
+            pos = text.index(start)
+            return text[pos:text.index('\n}', pos)+2]+'\n'
+
+        code = r'''
+#define _GNU_SOURCE
+#define FAJITA_LINUX_739
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static int mpi_eos, mpi_error;
+#define say printf
+''' + function(gl, 'static int gl_log_matches(') + function(gl, 'static int gl_image_release_failure(') + r'''
+#ifdef PR13_OVERLAY
+''' + function(source, 'static int up_owned_log(').replace('st->st_uid != uid', 'st->st_uid != getuid()+uid') + r'''
+#endif
+static char *read_line(char *s, int n, FILE *f) {
+    static int changed;
+    if (getenv("READ_FAILURE")) return NULL;
+    if (!changed && getenv("GROW")) {
+        FILE *extra = fopen("mpi.log", "a");
+        if (!extra || fputs("extra\n", extra) < 0 || fclose(extra)) exit(1);
+        changed = 1;
+    }
+    return fgets(s, n, f);
+}
+#define fgets read_line
+''' + function(source, 'static void indicator_log(').replace('"/tmp/', '"') + r'''
+int main(void) {
+    indicator_log(0);
+    printf("MPI eos=%d errors=%d\n", mpi_eos, mpi_error);
+}
+'''
+        # First-boot client log. EGL surface and shared_swap are not forwarded.
+        rows = ['EGL surface=854x480 depth=24', 'EGL shared_swap=1', 'MPI layer=6', 'MPI decoder=1',
+                'MPI audio=1', 'MPI expose=0', 'MPI events=0', 'MPI sink=1', 'MPI watch=1',
+                'MPI surface=854 depth=24', 'MPI wave_frame=71', 'MPI state=3 result=2',
+                *['MPI upload=0 time=1 hash=2']*905, 'MPI state=4 result=1',
+                *(f'MPI upload={i} time={i} hash=3' for i in range(1, 102)),
+                'MPI eos=1', 'MPI state=3 result=1', 'MPI bus_return=1', 'MPI state=1 result=1',
+                'MPI movie=101 span=4132 gap=46']
+        self.assertEqual(len(rows), 1024)
+        body = ('\n'.join(rows)+'\n').encode()
+        stop = b'MPI stop=1\n'
+        complete = 'MPI log=0 textures=0 swaps=0 errors=0\n'
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder)/'client'
+
+            def observe(data, **env):
+                (Path(folder)/'mpi.log').write_bytes(data)
+                return subprocess.check_output([exe], cwd=folder, env=env, timeout=5, text=True)
+
+            for overlay in (False, True):
+                flags = ['-DPR13_OVERLAY'] if overlay else []
+                subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', *flags, '-x', 'c', '-', '-o', exe],
+                               input=code, text=True, check=True)
+                self.assertEqual(observe(stop).count('MPI stop=1\n'), 1)
+                result = observe(body+stop)
+                self.assertEqual(result.count('MPI stop=1\n'), int(overlay))
+                self.assertIn(complete, result)
+                self.assertIn('MPI video=0 sent=905 ', result)
+                self.assertIn('MPI video=1 sent=101 ', result)
+                self.assertNotIn('EGL', result)
+            self.assertNotIn('MPI stop=', observe(body))
+            self.assertIn('MPI eos=1 errors=1', observe(body+stop+b'MPI error=1\n'))
+            self.assertIn(complete, observe((b'x'*510+b'\n')*1024))
+            for bad in (b'', body+stop[:-1], body+stop+b'partial', b'x'*511+b'\n'+stop,
+                        body+b'ignored\0'+stop, (b'x'*510+b'\n')*1024+b'\n'):
+                result = observe(bad)
+                self.assertIn('MPI log=0 incomplete=1\n', result)
+                self.assertNotIn(complete, result)
+            self.assertIn('MPI log=0 incomplete=1\n', observe(body+stop, READ_FAILURE='1'))
+            self.assertIn('MPI log=0 incomplete=1\n', observe(body+stop, GROW='1'))
 
     @unittest.skipIf(sys.platform == 'win32', 'requires Unix descriptor and file mode APIs')
     def test_overlay_player_observer_uses_pinned_process_and_owned_logs(self):
@@ -343,6 +446,9 @@ int main(void) {
 
         writer = binding('startup_session.h', 'void up_mpi_cell_wait(')
         reader = binding('bridge.c', 'static void report_cell_wait(')
+        bridge = (Path(toolchain.SRC)/'bridge.c').read_text()
+        home = bridge[bridge.index('long home_start = start;'):bridge.index('int status = 0, pending_read')]
+        home = home.replace('"/proc/1/root/var/run/first-boot"', '"guest"').replace('"/var/run/first-boot"', '"outer"')
         log = (Path(toolchain.SRC)/'compositor_log.h').read_text()
         log = log[log.index('static int gl_log_matches('):log.index('static int gl_diagnostic(')]
         panel = (Path(toolchain.SRC)/'panel_report.h').read_text()
@@ -361,6 +467,7 @@ int main(void) {
 #include <unistd.h>
 static int mpi_reader = 32, mpi_pid = 31, mpi_handle = 42;
 static int result, owner, clock_ms = 15500;
+static int cell_first_boot;
 static char buf[256];
 static const char *reported;
 static int ms(void) { return clock_ms; }
@@ -380,15 +487,44 @@ static int metadata(int fd, struct stat *st) {
     st->st_uid = owner;
     return 0;
 }
+static int marker(const char *path, struct stat *st) {
+    if (lstat(path, st)) return -1;
+    st->st_uid = owner;
+    return 0;
+}
+#define lstat marker
+#define PR13_FIRST_BOOT_EXTRA_MS 4000
+static long legacy(long start) {
+''' + home + r'''
+    return home_start;
+}
+#define PR13_OVERLAY
+static long overlay(long start) {
+''' + home + r'''
+    return home_start;
+}
 #define poll observe
 #define fstat metadata
 #define printf(...) snprintf(buf, sizeof buf, __VA_ARGS__)
 ''' + writer + reader + log + 'static int accepted(void) { return ' + match + '; }\n' + r'''
 #define up_mpi_cell_wait(reader, player, error) up_mpi_cell_wait((reader), (player), (error), "early", 13900)
 int main(void) {
+    assert(!close(creat("outer", 0600)));
+    assert(legacy(1000) == 5000 && overlay(1000) == 1000);
+    assert(!symlink("outer", "guest") && overlay(1000) == 1000 && !unlink("guest"));
+    assert(!close(creat("guest", 0600)) && !unlink("outer"));
+    owner = 1000;
+    assert(overlay(1000) == 1000);
+    owner = 0;
+    assert(legacy(1000) == 1000 && overlay(1000) == 5000);
+    assert(!unlink("guest"));
+    report_cell_wait(1000, 25000, 15500, 1);
+    assert(accepted() && strstr(buf, "CELL_WAIT first_boot=1 "));
+    assert(overlay(1000) == 1000);
     up_mpi_cell_wait(32, 31, "launcher");
     assert(!strcmp(reported, "launcher") && observed_cell_wait() == -ENOENT);
     report_cell_wait(1000, 21000, observed_cell_wait(), 0);
+    assert(strstr(buf, "CELL_WAIT first_boot=0 "));
     assert(accepted() && strstr(buf, "check=21003 stamp=-") && strstr(buf, " allowed=0\n"));
     buf[strlen(buf)-1] = 0;
     assert(!accepted());

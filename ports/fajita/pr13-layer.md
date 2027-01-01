@@ -12,7 +12,7 @@
 
 The Rust page loader (`retail_layer/lib.rs`) accepts any `1..=1024` 4 MiB page count. With `--pr13-overlay` (requiring `overlay.ko` exported by `build_linux739.py --overlay` or `--overlay-module PATH`), `load-pack` mounts the read-only loop ext4 at `/run/pr13/lower`, mounts `/pr13-board` (translated D-Bus policies, `aegis-exec` and `aegis-session` shims, and OverlayFS character `0/0` whiteouts generated from `/etc/pr13.whiteouts`), overlays a bounded 512 MiB volatile tmpfs upperdir at `/run/pr13/merged`, verifies every masked path returns `ENOENT` and `defaults.list` is readable, and emits `PR13 overlay=1 pages=... whiteouts=... merged=1 ...`. Inside `up_child()`, PR1.3 `/sbin/init --verbose` enters `/run/pr13/merged` via `chroot`.
 
-The offline D-Bus projection keeps the retail activation directories, system bus account (`messagebus`) and authentication. Of 77 original configuration files, 43 policy files need Aegis or Unix ownership changes. The adapter retains the original denials and grants only supported exceptions to the Unix accounts used by their callers. With both main configurations and two mandatory local policies loaded last, D-Bus accounts for 47 of the 93 projected files. The account projection keeps all 39 user and 67 group records, locks password login and maps only the desktop and PulseAudio identities to the board IDs.
+The offline D-Bus projection keeps the retail activation directories, system bus account (`messagebus`) and authentication. Of 77 original configuration files, 43 policy files need Aegis or Unix ownership changes. The adapter retains the original denials and grants only supported exceptions to the Unix accounts used by their callers. With both main configurations and two mandatory local policies loaded last, D-Bus accounts for 47 of the 96 projected files. The account projection keeps all 39 user and 67 group records, locks password login and maps only the desktop and PulseAudio identities to the board IDs.
 
 ### Paired offline RAM checks, 1 January 2027
 
@@ -58,18 +58,22 @@ The [registry](../../core/pr13/exclusions.py) initially hid 55 of 147 jobs. This
 | `sim-snitch`, `xsession/crash-reporter-daemon`, `xsession/bugreporter` | The SIM agent stops if absent. The crash job exits normally with 99. The bug job can still read GConf. All three executables are absent. |
 | `xsession/backup-framework` | The program exists. It runs only for a restore record or a backup or restore lock. The fresh RAM home contains none. |
 
-[Host checks](pr13_layer.py) reject the seven absent programs in the source or guest bindings. The 47 jobs below remain masked. The first two rows describe candidates for separate tests.
+[Host checks](pr13_layer.py) reject the seven absent programs in the source or guest bindings.
 
-| Still masked | Original behavior and condition for review |
+| Restored in the second batch | Behavior in the offline guest |
 |---|---|
-| `aegis` | Checks for a securityfs directory and an audit helper. Both are absent. Verify that neither becomes available to this guest. |
-| `sysconfig-early`, `group-console` | Recover the RAM boot count and original Tracker preparation order only after separating system mounts, sysctl writes, the persistent home, serial console and dump setup. |
+| `aegis`, `no-bme`, `xsession/group-actd-daemons` | Unchanged. The securityfs directory and audit helper are absent. The original fallback emits `BME_OK` when the charger job is missing. Both consumers that could wipe data or enable swap stay masked. The charging group waits for its own mode. |
+| `sysconfig-early`, `group-console` | Keep the RAM boot counter and first-boot marker. Skip board mounts and sysctl writes. After successful setup the console group starts the original Tracker preparation and stops on core shutdown. |
+| `pvrsrv-watch` | The script exits before any mount or dump when debugfs is absent. Only exit 0 is marked normal to avoid restarting a clean exit. |
+
+| Still masked (41) | Original behavior and condition for review |
+|---|---|
 | `sysconfig-middle`, `sysconfig-late`, `timeconfig`, `group-system` | Set the host name, Bluetooth timeout, FIFO ownership and clock, run package updates or start privileged system jobs. Keep board ownership of shared resources. |
 | `aegis-session`, `aegisfs` | The session adapter lacks the original clear/set operations. The credential filesystem needs FUSE and Nokia services. |
-| `bme`, `no-bme`, `dsme-thermal` | Control charging, emit `BME_OK` when the charger job is absent or replace thermal settings. Review fallback consumers separately from physical battery control. |
-| `xsession/group-actd-daemons`, `xsession/act-dead-charging-indicator` | Charging-only mode requires a compatible power source and low-power display interface. |
+| `bme`, `dsme-thermal` | Control charging or replace thermal settings. The 6T board manages the battery and temperature. |
+| `xsession/act-dead-charging-indicator` | Charging-only mode requires a compatible power source and low-power display interface. |
 | `hal`, `udev`, `udevtrigger`, `infoserver`, `stserver`, `stserver-normal` | Run privileged device discovery, replay hardware events or query N9 sensors and diagnostic nodes. Isolate the required read-only interfaces first. |
-| `sgx`, `pvrsrv-watch`, `xsession/extra-modules`, `xsession/mxt-configure` | Target PowerVR debugfs, OMAP modules or maXTouch configuration. These interfaces do not match the 6T. |
+| `sgx`, `xsession/extra-modules`, `xsession/mxt-configure` | Target PowerVR drivers, OMAP modules or maXTouch configuration. These interfaces do not match the 6T. |
 | `select-usb-module`, `xsession/usb_moded`, `xsession/wl1271-cal` | Change USB gadget modes or calibrate TI WLAN. Preserve paired USB and offline radio isolation. |
 | `xsession/pkgm-timed-checks`, `dnsmasq`, `xsession/immvbsd` | Schedule package cache refreshes, serve loopback DNS or accept UDP discovery for a host bridge. Each requires separate network review. The local haptics job is `immvibed`. |
 | `group-local-test-mode`, `testserver`, `ttyS0`, `ttyUSB0`, `rich-core-pattern` | Factory mode changes CPU and USB settings. Serial gettys and changes to privileged core dumping require separate isolation. |
@@ -80,6 +84,14 @@ The [registry](../../core/pr13/exclusions.py) initially hid 55 of 147 jobs. This
 
 The audit verified 36 supervised processes and 14 names on each bus. All 100 jobs stopped and A/B state was unchanged. The legacy `CELL` and MPI checks still failed. Visibility and L4 remain unverified.
 
+**Second batch, build 19 (`dd69791c06eb`), failed.** There were ten lists of 106 jobs. `missing` and `stalled` replaced the usual `session` list. With the first-boot marker present, the desktop group waited five seconds instead of one before releasing the load queue. The observer finished while `tonegend`, item 16, was still waiting. The system bus had no owner for `com.Nokia.Telephony.Tones` (rc 4). The final list confirmed the process only. Desktop readiness and unchanged A/B state could not establish a pass. The next check will preserve the retail timing and align observation with the actual queue.
+
+**Build 20 (`d22990d2357d`) still lacked evidence.** Only a root-owned regular `/var/run/first-boot` in the overlay guest allows up to 80 extra polls at 50 ms for the four-second difference. After correcting the old audit’s rejection of early `group-console`, replay verified nine lists of 106 jobs, 14 names per bus and `tonegend` as the owner of `com.Nokia.Telephony.Tones`. The desktop reported `MODE desktop=ready`, all jobs stopped and A/B state was unchanged. The first 1,024 log reads did not capture `MPI stop`. As in build 16, the last GLES sample was `swaps=3`, below the required 10.
+
+**Build 21 (`a171a57d82c5`).** All 446 host tests passed. With 66 whiteouts, the offline 6T reported `first_boot=1` and `MODE desktop=ready`, but `boot-complete=-1`. Each of nine lists contained 106 jobs. The final list showed 70 running, 45 with a main PID. All 39 persistent PIDs matched. The audit verified 36 supervised processes, 14 names per bus and PulseAudio. All jobs stopped, the phone returned normally and A/B state was unchanged.
+
+The player log recorded 1,005 waveform uploads, 101 movie uploads and `MPI stop=1`. The original compositor loaded Nokia Swipe. Its last GLES sample was `swaps=3`, below the required 10. The legacy `CELL` and MPI criteria remain unmet and `--capture` still rejected the report. Visibility and L4 remain unverified.
+
 ### Build the offline panel image
 
 ```sh
@@ -88,7 +100,7 @@ python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/reta
 
 For the paired offline panel, add `--offline --pr13-layer "$PRIVATE/retail-trimmed.z" --pr13-overlay` to the [6T build](README.md#offline-build). Use the pinned kernel with `--bluetooth --overlay`. The extra module is locked separately beside the unchanged bundle. This path requires configured RAM with no powered radio or controller. Use a new build and one-use profile per session.
 
-The original init reads the merged `/etc/init`. The image omits the synthetic `etc/board-jobs` tree and the selective action packs. Of 147 original jobs, 47 are excluded by the [registry](../../core/pr13/exclusions.py). Of the remaining 100, 60 keep their bytes and 40 have [registered edits](../../core/pr13/overlay_jobs.py). The separate `/etc/init.conf` retains mandatory entries for every unmasked target. The adapter hands hardware access to existing 6T components. Only specific runtime directories and verified board files are bound into the guest.
+The original init reads the merged `/etc/init`. The image omits the synthetic `etc/board-jobs` tree and the selective action packs. Of 147 original jobs, 41 are excluded by the [registry](../../core/pr13/exclusions.py). Of the remaining 106, 63 keep their bytes and 43 have [registered edits](../../core/pr13/overlay_jobs.py). The separate `/etc/init.conf` retains mandatory entries for every unmasked target. The adapter hands hardware access to existing 6T components. Only specific runtime directories and verified board files are bound into the guest.
 
 The session helper checks the address and PID published by the retail bus job before exporting them. It does not emulate the Nokia LSM. The battery status add-on can publish read-only information from the 6T provider. The N9 charging daemon stays masked. Verify against the locked rootfs to reproduce the board files and check each destination. A verified build, a successful mount and a running desktop require separate evidence.
 

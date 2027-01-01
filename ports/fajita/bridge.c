@@ -116,6 +116,9 @@ static long msec(void) {
     return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+#if defined(PR13_OVERLAY) && (defined(PR13_FIRST_BOOT_EXTRA_MS) || defined(PR13_CELL_WAIT_MS))
+static int cell_first_boot;
+#endif
 #if defined(PR13_OVERLAY) && defined(PR13_CELL_WAIT_MS)
 /* The guest cannot see this private RAM directory. */
 extern int scanout_cell_wait(int *, int64_t, int64_t, int64_t (*)(void),
@@ -123,8 +126,8 @@ extern int scanout_cell_wait(int *, int64_t, int64_t, int64_t (*)(void),
 static void report_cell_wait(int64_t start, int64_t deadline, int64_t stamp, int allowed) {
     /* Negative stamps are open errors or rejected metadata. Never expose
      * file contents or credentials beyond the fixed monotonic clock fields. */
-    printf("CELL_WAIT start=%ld deadline=%ld check=%ld stamp=%ld root=%d allowed=%d\n",
-           (long)start, (long)deadline, msec(), (long)stamp, geteuid() == 0, allowed);
+    printf("CELL_WAIT first_boot=%d start=%ld deadline=%ld check=%ld stamp=%ld root=%d allowed=%d\n",
+           cell_first_boot, (long)start, (long)deadline, msec(), (long)stamp, geteuid() == 0, allowed);
 }
 static int64_t observed_cell_wait(void) {
     int fd = open("/run/pr13/cell-wait", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
@@ -1160,7 +1163,15 @@ int main(int argc, char **argv) {
     /* Interactive panels wait for Home or the setup window. Charge
      * the extra first-boot sleep to group-desktop, before init-done clears
      * the marker. Keep the normal watchdog and session clocks unchanged. */
+#ifdef PR13_OVERLAY
+    /* xbridge shares the guest PID view but keeps the outer /var/run. */
+    struct stat first_boot_marker;
+    cell_first_boot = !lstat("/proc/1/root/var/run/first-boot", &first_boot_marker) &&
+                      S_ISREG(first_boot_marker.st_mode) && !first_boot_marker.st_uid;
+    if (cell_first_boot)
+#else
     if (!access("/var/run/first-boot", F_OK))
+#endif
         home_start += PR13_FIRST_BOOT_EXTRA_MS;
 #endif
     int status = 0, pending_read = 0;

@@ -160,15 +160,27 @@ static void start_animation(void) {
 /* Re-encode only fixed numeric diagnostics. Never copy arbitrary GL,
  * GStreamer, D-Bus or application output to the USB report. */
 static void indicator_log(int renderer) {
+    char line[512];
+    size_t remaining = 1024;
 #ifdef PR13_OVERLAY
     struct stat st;
     int log = up_owned_log(renderer ? "/tmp/mpi-render.log" : "/tmp/mpi.log", 0, &st);
     if (log < 0)
-        return;
+        goto incomplete;
+    /* The retail first-boot wait can put the real stop after 1024 short
+     * records. Keep the same maximum bytes and read the exited client's
+     * entire file. The renderer still has its independent line budget. */
+    if (!renderer) {
+        if (st.st_size <= 0 || (uint64_t)st.st_size > remaining * (sizeof line - 1)) {
+            close(log);
+            goto incomplete;
+        }
+        remaining = st.st_size;
+    }
     FILE *f = fdopen(log, "r");
     if (!f) {
         close(log);
-        return;
+        goto incomplete;
     }
 #else
     FILE *f = fopen(renderer ? "/tmp/mpi-render.log" : "/tmp/mpi.log", "re");
@@ -193,9 +205,17 @@ static void indicator_log(int renderer) {
     unsigned matched[2] = {0}, total[2] = {0}, previous[2] = {0};
     unsigned changes[2] = {0}, first[2] = {0}, last[2] = {0};
     int index = 0;
-    char line[512];
     unsigned a, b, c, d, e, errors = 0, swaps = 0, textures = 0;
-    for (int i = 0; i < 1024 && fgets(line, sizeof line, f); ++i) {
+    while (remaining && fgets(line, sizeof line, f)) {
+#ifdef PR13_OVERLAY
+        if (!renderer) {
+            size_t n = strlen(line);
+            if (!n || n > remaining || line[n-1] != '\n')
+                break;
+            remaining -= n;
+        } else
+#endif
+            --remaining;
         if (sscanf(line, "GLES swaps=%u draws=%u uploads=%u programs=%u errors=%u", &a, &b, &c, &d, &e) == 5) {
             swaps = a;
             errors |= e;
@@ -248,12 +268,27 @@ static void indicator_log(int renderer) {
                  strstr(line, "symbol lookup error") || strstr(line, "CRITICAL"))
             ++errors;
     }
-    fclose(f);
+#ifdef PR13_OVERLAY
+    if (!renderer) {
+        int complete = !remaining && fgetc(f) == EOF && !ferror(f);
+        if (fclose(f) || !complete)
+            goto incomplete;
+    } else
+#endif
+        fclose(f);
     if (!renderer)
         for (int i = 0; i < 2; ++i)
             say("MPI video=%d sent=%u matched=%u changes=%u span=%u scans=%d\n",
                 i, total[i], matched[i], changes[i], last[i]-first[i], count);
     say("MPI log=%d textures=%u swaps=%u errors=%u\n", renderer, textures, swaps, errors);
+#ifdef PR13_OVERLAY
+    return;
+incomplete:
+    if (!renderer) {
+        ++mpi_error;
+        say("MPI log=0 incomplete=1\n");
+    }
+#endif
 }
 
 #ifdef PR13_GRAPHICS_RECOVERY

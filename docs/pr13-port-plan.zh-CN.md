@@ -6,13 +6,13 @@
 
 **默认策略已翻转为减法式 OverlayFS（RAM 路径）。** 在 `local_actions` 收尾提交之后，新的 RAM 移植工作默认采用**减法基线**：
 - **文件系统（`--pr13-layer` + `--pr13-overlay`）。** `tools/host/retail_layer.py` 默认用 `e2fsprogs` 从克隆的 ext4 镜像中仅移除三款可选游戏（`opt/realgolf2011`、`opt/gof2`、`opt/ea-mobile-nfsshift`，共 780,185,999 字节）。目标是完整保留其余文件和元数据。[恢复缩容改写的时间戳](../ports/fajita/pr13-layer.zh-CN.md)后，主机对照确认保留的 49,262 条路径在模式、UID/GID、大小、普通文件内容、软链接目标和硬链接分组上均与原盘一致。所有保留路径及根目录的四项 ext4 时间戳均匹配，两盘都没有扩展属性。OverlayFS 使用只读克隆作为 lowerdir，使用有容量上限的易失 tmpfs 作为 upperdir（`ports/fajita/retail_layer.h`）。常驻 `boot_a`/`system_b` 分区保持不变，待新布局另行评审。
-- **显式排除清单（`core/pr13/exclusions.py`）。** 每项例外均注明分类、原因和重开条件。72 个 OverlayFS whiteout 隐藏了 147 项 Upstart 任务中的 47 项、59 项 D-Bus `system.d` 策略中的 8 项，以及 17 个可执行文件或脚本路径。其余 100 个原版任务默认纳入。游戏裁剪单独计数。
+- **显式排除清单（`core/pr13/exclusions.py`）。** 每项例外均注明分类、原因和重开条件。66 个 OverlayFS whiteout 隐藏了 147 项 Upstart 任务中的 41 项、59 项 D-Bus `system.d` 策略中的 8 项，以及 17 个可执行文件或脚本路径。其余 106 个原版任务默认纳入。游戏裁剪单独计数。
 - **减法 D-Bus（`core/pr13/dbus_subtractive.py`）。** 保留原版 `system.conf`、`session.conf`、`system.d/` 和 `session.d/`，将 Aegis `creds="..."` 策略转换为标准 Linux 7.3.9 `dbus-daemon` 可识别规则，并在最后加载的 `system-local.conf` 中执行显式安全 `<deny>` 覆写（关机/重启/开机、BME、USB 模式切换、SIM 锁、包管理器及离线无线限制）。
 - **Aegis 兼容垫片（`ports/fajita/aegis_exec/lib.rs`、`ports/fajita/aegis-exec.c`）。** 由 Rust 解析的 `aegis-exec` 兼容层与最小 `aegis-session` 垫片，让未改动的原版 Upstart 任务按标准 Unix UID/GID（`user`=1000、`pulse`=1002、`root`=0）直接从 OverlayFS 根目录运行。
 
-[首批复核](../ports/fajita/pr13-layer.zh-CN.md#最初屏蔽的-55-项任务复核)原样恢复了八份任务声明。七项检查的程序在原盘上缺失，另一项仅在检测到恢复记录或锁文件时才运行备份程序。
+[首批复核](../ports/fajita/pr13-layer.zh-CN.md#最初屏蔽的-55-项任务复核)原样恢复了八份任务声明。七项检查的程序在原盘上缺失，另一项仅在检测到恢复记录或锁文件时才运行备份程序。第二批又恢复六项，其中三项保留原文，另三项只调整内存启动准备、关停和正常退出处理。
 
-[6T 定向离线检查](../ports/fajita/pr13-layer.zh-CN.md#2027-年-1-月-1-日配对离线-ram-检查)已确认第 15–17 版桌面就绪。第 1–16 版使用首次裁剪盘，该盘现仅供复核已有镜像。第十七版首次使用恢复了 ext4 时间戳的裁剪盘。完整验收仍待进行。
+[6T 定向离线检查](../ports/fajita/pr13-layer.zh-CN.md#2027-年-1-月-1-日配对离线-ram-检查)记录了第 15–21 版的桌面就绪标记。第 1–16 版使用首次裁剪盘，该盘现仅供复核已有镜像。第十七版首次使用恢复了 ext4 时间戳的裁剪盘。第十九、二十版定向检查未通过。第二十一版核实了 106 项任务清单、总线归属、PulseAudio 和播放器停止。启动完成标记、GLES 门槛与旧回执判据仍未满足。完整验收仍待进行。
 
 **策略翻转前的历史进度。** [第一阶段](../ports/fajita/pr13-audit.zh-CN.md)的五份样本是历史基线。2A 已按配置对照 108 个默认键、18 个目标的声明与首个断点。2B 的[完整只读层](../ports/fajita/pr13-layer.zh-CN.md)已验证可在 6T 上挂载锁定零售 ext4。早前的 `media_pack` 和 `local_actions` 加法打包已收尾（108 个默认键中余 7 个缺口、18 个目标余 4 个），仅保留兼容旧 60.5 MB initramfs / 常驻布局。
 

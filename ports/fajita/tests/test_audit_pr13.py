@@ -135,6 +135,8 @@ class OverlayJobReceipt(unittest.TestCase):
         def snapshot(phase, jobs=(), extra=(), groups=()):
             emit(f'UP init={phase} outer=101 inner=1 parent=1')
             states = dict.fromkeys(names, 'stop/waiting')
+            if phase != 'stopped':
+                states['group-console'] = 'start/running'
             for job in jobs:
                 outer, inner = cls.owners[job]
                 emit(f'UP owner={phase} job={job} outer={outer} inner={inner} parent=101')
@@ -251,12 +253,17 @@ class OverlayJobReceipt(unittest.TestCase):
         for snapshot in snapshots:
             marker = 'UP end='+snapshot.phase+'\n'
             current = current.replace(marker, row+marker)
+
+        def replace_row(replacement):
+            # A job name can be a suffix of another (bme and no-bme).
+            return current.replace('\n'+row, '\n'+replacement, 1)
+
         with patch.dict(exclusions.EXCLUDED_JOBS):
             del exclusions.EXCLUDED_JOBS[path]
             self.assertEqual(audit.overlay_job_receipt(current), self.owners)
-            for bad, reason in ((self.report, 'incomplete'), (current.replace(row, '', 1), 'incomplete'),
-                                (current.replace(row, row*2, 1), 'duplicate'),
-                                (current.replace(row, 'foreign stop/waiting\n', 1), 'unexpected')):
+            for bad, reason in ((self.report, 'incomplete'), (replace_row(''), 'incomplete'),
+                                (replace_row(row*2), 'duplicate'),
+                                (replace_row('foreign stop/waiting\n'), 'unexpected')):
                 with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
                     audit.overlay_job_receipt(bad)
 
@@ -266,6 +273,34 @@ class OverlayJobReceipt(unittest.TestCase):
                 self.assertTrue(old in self.report, old)
                 with self.assertRaises(ValueError):
                     audit.overlay_job_receipt(self.report.replace(old, replacement, 1))
+
+    def test_console_is_a_completed_group_from_before_runlevel_until_shutdown(self):
+        for snapshot in audit.overlay_job_snapshots(self.report):
+            phase = snapshot.phase
+            prefix, boundary, rest = self.report.partition(f'UP control={phase} rc=0\n')
+            for name in ('group-console', 'sysconfig-early', 'tracker-init', 'klogd', 'syslogd'):
+                current = snapshot.jobs[name]
+                wrong = 'stop/waiting' if current == 'start/running' else 'start/running'
+                for state in (wrong, 'start/running, process 812', 'start/post-start, (post-start) process 813'):
+                    with self.subTest(phase=phase, name=name, state=state), self.assertRaises(ValueError):
+                        audit.overlay_job_receipt(prefix+boundary+rest.replace(
+                            f'{name} {current}\n', f'{name} {state}\n', 1))
+        self.changes(
+            ('group-dbus stop/waiting', 'group-dbus start/running'),
+            ('xsession/group-desktop stop/waiting', 'xsession/group-desktop start/running'),
+            ('[OK] PR1.3 bus owners rc=0', '[FAIL] PR1.3 bus owners rc=4'),
+            ('UP control=session rc=0', 'UP control=missing rc=0'))
+
+    def test_historical_before_list_without_the_console_group_must_be_idle(self):
+        paths = ('etc/init/group-console.conf', 'etc/init/sysconfig-early.conf')
+        masks = {path: exclusions.UPSTART_ADAPTATIONS[path] for path in paths}
+        historical = self.report
+        for row in ('group-console start/running', 'group-console stop/waiting', 'sysconfig-early stop/waiting'):
+            historical = historical.replace(row+'\n', '')
+        with patch.dict(exclusions.EXCLUDED_JOBS, masks):
+            self.assertEqual(audit.overlay_job_receipt(historical), self.owners)
+            with self.assertRaisesRegex(ValueError, 'active overlay job at before'):
+                audit.overlay_job_receipt(historical.replace('group-dbus stop/waiting', 'group-dbus start/running', 1))
 
     def test_controls_and_shutdown(self):
         self.changes(
@@ -934,6 +969,11 @@ class LocalActionsTest(unittest.TestCase):
 class OverlayTest(unittest.TestCase):
     def setUp(self):
         self.out = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        # Exercise lost triggers even when the board keeps their original jobs.
+        self.enterContext(patch.dict(exclusions.EXCLUDED_JOBS, {
+            path: exclusions.Exclusion(path, 'board-superseded-early', 'Synthetic lost trigger', 'Restore in fixture')
+            for path in ('etc/init/sysconfig-early.conf', 'etc/init/group-console.conf', 'etc/init/runlevel-switch.conf')
+        }))
         self.masks = exclusions.whiteout_paths()
         self.games = sorted(e.path for e in exclusions.OPTIONAL_GAMES)
         self.service = 'usr/share/dbus-1/services/sample.service'

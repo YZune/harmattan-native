@@ -827,6 +827,17 @@ static void up_heartbeat_poll(void) {
         heartbeat = 0;
 }
 
+#ifdef PR13_OVERLAY
+unsigned up_first_boot_ms(void) {
+#ifdef PR13_FIRST_BOOT_EXTRA_MS
+    struct stat marker;
+    if (!lstat(UP_GUEST("/var/run/first-boot"), &marker) && S_ISREG(marker.st_mode) && !marker.st_uid)
+        return PR13_FIRST_BOOT_EXTRA_MS;
+#endif
+    return 0;
+}
+#endif
+
 void up_wait(unsigned delay) {
 #ifdef PR13_EARLY_RADIO
     cellular_progress();

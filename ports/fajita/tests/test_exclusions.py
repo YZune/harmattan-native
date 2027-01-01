@@ -13,12 +13,13 @@ import audit_pr13 as audit
 import pr13_layer
 import upstart as board
 from core.pr13 import exclusions, overlay_jobs, upstart
+from tools.host import host_work
 from tools.host.checks import sha
 
 
 class ExclusionsTests(unittest.TestCase):
     def test_optional_jobs_stay_in_the_original_layer(self):
-        names = ('ssh', 'sim-snitch', 'rich-core-dumps', 'klogd', 'syslogd',
+        names = ('ssh', 'sim-snitch', 'rich-core-dumps', 'klogd', 'syslogd', 'no-bme', 'aegis', 'xsession/group-actd-daemons',
                  'xsession/crash-reporter-daemon', 'xsession/bugreporter', 'xsession/backup-framework')
         paths = {upstart.PREFIX+name+'.conf' for name in names}
         self.assertTrue(paths <= set(audit.review_queues()))
@@ -37,6 +38,26 @@ class ExclusionsTests(unittest.TestCase):
                                                           return_value=(('usr/lib/adapt', target),)):
                 with self.assertRaisesRegex(ValueError, error):
                     pr13_layer._check_job_guards()
+
+    def test_no_bme_and_aegis_cannot_enable_board_maintenance_or_securityfs(self):
+        for name in ('bme', 'check_wipe', 'enable-swap', 'xsession/act-dead-charging-indicator'):
+            with self.subTest(name=name), patch.dict(exclusions.EXCLUDED_JOBS):
+                del exclusions.EXCLUDED_JOBS[upstart.PREFIX+name+'.conf']
+                with self.assertRaisesRegex(ValueError, 'missing PR1.3 offline job isolation'):
+                    pr13_layer._check_job_guards()
+        for target in ('sys', 'sys/kernel', 'sys/kernel/security', 'sys/kernel/security/entry'):
+            with self.subTest(target=target), patch.object(board, 'overlay_bindings',
+                                                          return_value=(('usr/lib/adapt', target),)):
+                with self.assertRaisesRegex(ValueError, 'unexpected PR1.3 securityfs mount'):
+                    pr13_layer._check_job_guards()
+        for target in ('sys/kernel/debug', 'sys/kernel/debug/pvr'):
+            with self.subTest(target=target), patch.object(board, 'overlay_bindings',
+                                                          return_value=(('usr/lib/adapt', target),)):
+                with self.assertRaisesRegex(ValueError, 'unexpected PR1.3 debugfs mount'):
+                    pr13_layer._check_job_guards()
+        retail = SimpleNamespace(lookup={'/usr/bin/libcreds-audit': (42, 0o100755)}.get)
+        with self.assertRaisesRegex(ValueError, 'unexpected optional PR1.3 program usr/bin/libcreds-audit'):
+            pr13_layer._check_job_guards(retail)
 
     @unittest.skipUnless(os.environ.get('HARMATTAN_TEST_ROOTFS'), 'needs the locked retail ext4')
     def test_stock_optional_program_checks_and_backup_state(self):
@@ -60,10 +81,57 @@ class ExclusionsTests(unittest.TestCase):
         for marker in ('last-restore.xml', 'backuplockfile', 'restorelockfile'):
             self.assertIn('[ -f '+backup+'/'+marker+' ]', task)
         self.assertIn('exec /usr/bin/backup-framework -f', task)
-        for name in ('ssh', 'klogd', 'syslogd', 'rich-core-dumps'):
+        for name in ('ssh', 'klogd', 'syslogd', 'rich-core-dumps', 'aegis', 'no-bme', 'sysconfig-early', 'group-console'):
             self.assertIn('mandatory /etc/init/'+name+'.conf', files['etc/init.conf'].decode().splitlines())
         group = files['etc/init/group-mce.conf'].decode()
         self.assertEqual(audit.job(group)[3], 'mce|ssh|ohmd|sensord|rich-core-dumps')
+
+    @unittest.skipUnless(os.environ.get('HARMATTAN_TEST_ROOTFS'), 'needs the locked retail ext4')
+    def test_original_console_counter_and_conditional_jobs(self):
+        from core.pr13.retail import Retail
+        retail = Retail(Path(os.environ['HARMATTAN_TEST_ROOTFS']), pr13_layer.PIN)
+        files = pr13_layer._policy_files(retail)
+        for path in ('/var/local/bootcount', '/var/run/first-boot', '/usr/bin/libcreds-audit', '/sys/kernel/security'):
+            self.assertIsNone(retail.lookup(path))
+        self.assertIsNone(retail.lookup('/sys/kernel/debug'))
+        watch = retail.read('cat "/usr/sbin/pvrsrv-watch.sh"')
+        guard = watch.index('if [ ! -e $DEBUGFS_DIR ]; then')
+        self.assertIn('DEBUGFS_DIR=/sys/kernel/debug\n', watch[:guard])
+        self.assertIn('\n\texit\nfi', watch[guard:watch.index('mount -t debugfs')])
+        original = retail.read('cat "/etc/init/pvrsrv-watch.conf"')
+        self.assertEqual(files['etc/init/pvrsrv-watch.conf'].decode().replace('normal exit 0\n', ''), original)
+        self.assertEqual(audit.job(files['etc/init/group-dbus.conf'].decode())[3], 'dbus|gconfd|no-bme')
+        fallback = retail.read('cat "/etc/init/no-bme.conf"')
+        self.assertIn('if [ ! -f /etc/init/bme.conf ]; then', fallback)
+        self.assertEqual(audit.job(fallback)[2], 'BME_OK')
+        aegis = retail.read('cat "/etc/init/aegis.conf"')
+        self.assertIn('if [ -d /sys/kernel/security ]; then', aegis)
+        self.assertIn('if [ -x /usr/bin/libcreds-audit ]; then', aegis)
+        actd = retail.read('cat "/etc/init/xsession/group-actd-daemons.conf"')
+        self.assertEqual(audit.job(actd)[:2], ['XSESSION_ACTDEAD_STARTING', 'stopping xsession'])
+        self.assertNotIn('xsession/usb_moded', audit.job(actd)[3])
+        self.assertIn('if [ -e /tmp/ACT_DEAD ];', files['etc/init/xsession.conf'].decode())
+        early = files['etc/init/sysconfig-early.conf'].decode()
+        self.assertNotIn('/etc/init.d/rcS', early)
+        self.assertNotIn('/sbin/sysctl', early)
+        console = files['etc/init/group-console.conf'].decode()
+        self.assertEqual(audit.job(console)[:4],
+                         ['stopped sysconfig-early RESULT=ok', 'core_shutdown', '', 'klogd|syslogd|tracker-init'])
+        self.assertNotIn('start on ', files['etc/init/tracker-init.conf'].decode())
+        if not Path('/bin/bash').is_file():
+            return
+        # Execute the projected retail counter twice in private RAM-like state.
+        script = early.split('\nscript\n', 1)[1].split('\nend script', 1)[0]
+        script = script.replace('/var/local/bootcount', './bootcount').replace('/var/run/first-boot', './first-boot')
+        with host_work.session() as work:
+            command = ['/bin/bash', '-e', '-c', script]
+            subprocess.run(command, cwd=work, check=True)
+            self.assertEqual((work/'bootcount').read_text().split(), ['1', '0', '0', '0'])
+            (work/'first-boot').unlink()
+            (work/'bootcount').write_text('1 1 1 old-id\n')
+            subprocess.run(command, cwd=work, check=True)
+            self.assertEqual((work/'bootcount').read_text().split(), ['2', '1', '0', 'old-id'])
+            self.assertFalse((work/'first-boot').exists())
 
     def test_gprs_default_switch_keeps_the_plugin_job_and_bus_policy_visible(self):
         path = 'etc/default/csd-gprs'
@@ -89,7 +157,9 @@ class ExclusionsTests(unittest.TestCase):
     def test_readonly_battery_addon_policy_does_not_enable_n9_charging_or_hal(self):
         whiteouts = set(exclusions.whiteout_paths())
         self.assertNotIn('etc/dbus-1/system.d/hald-addon-bme.conf', whiteouts)
-        self.assertTrue({'etc/init/bme.conf', 'usr/sbin/bme_RX-71', 'etc/init/no-bme.conf',
+        self.assertNotIn('etc/init/no-bme.conf', whiteouts)
+        self.assertTrue({'etc/init/bme.conf', 'usr/sbin/bme_RX-71', 'etc/init/check_wipe.conf', 'etc/init/enable-swap.conf',
+                         'etc/init/xsession/act-dead-charging-indicator.conf', 'etc/init/xsession/usb_moded.conf',
                          'etc/init/hal.conf', 'usr/sbin/hald', 'etc/dbus-1/system.d/hal.conf'} <= whiteouts)
 
     def test_metadata_and_whiteout_uniqueness(self):
@@ -155,6 +225,12 @@ class OverlayJobsTest(unittest.TestCase):
             'group-dbus': ('start on runlevel [25]\nstart dbus\nstart sysconfig-middle\nstart gconfd\n'
                            'start no-bme || true\nstart new-retail-job || true\n'),
             'gconfd': 'reboot\nexec /usr/lib/gconf2/gconfd-2\n',
+            'sysconfig-early': ('start on startup\nscript\n/etc/init.d/rcS\n/sbin/sysctl -p /etc/default/sysctl >/dev/null\n'
+                                'touch /var/run/first-boot\nlet a=$a+1\nend script\n'),
+            'group-console': ('start on stopped sysconfig-early\npost-start script\n'
+                              'if [ $RUNLEVEL -eq 0 ] || [ $RUNLEVEL -eq 6 ]; then\nexit 0\nfi\n'
+                              'start --no-wait klogd || true\nstart syslogd  || true\nstart ttyS0 || true\n'
+                              'start mount-home\nstart tracker-init || true\nstart rich-core-pattern\nend script\n'),
             'tracker-init': ('task\nscript\nset +e\nmkdir -p /home/user/.cache/tracker\n'
                              'chmod 070  /home/user/.cache/tracker\n'
                              'chown metadata-user:metadata-users /home/user/.cache/tracker\n'
@@ -169,6 +245,8 @@ class OverlayJobsTest(unittest.TestCase):
                           'start dnsmasq || true\nstart rich-core-dumps || true\n'),
             'group-hal': after_test+'start hal\nmodprobe bridgedriver\nstart pulseaudio\nstart infoserver\nstart csd\nstart sscd\n',
             'group-x': after_test+'start sgx\nstart --no-wait pvrsrv-watch || true\nstart xomap\n',
+            'pvrsrv-watch': ('stop on core_shutdown\nrespawn\nrespawn limit 3 30\n'
+                             'exec /usr/sbin/pvrsrv-watch.sh\n'),
             'xomap': 'stop on stopping sgx\nreboot\nexpect stop\nnice -15\nexec /usr/bin/Xorg -sigstop\n',
             'xsession': ('start on started xomap and stopped tracker-init\nstop on stopping xomap\n'
                          'initctl emit "$XEVENT"\ndbus-send com.nokia.startup.signal.runlevel_switch_done\n'),
@@ -263,7 +341,7 @@ class OverlayJobsTest(unittest.TestCase):
 
     def test_original_bus_supervision_publication_and_failure_without_reboot(self):
         jobs = self.project()
-        self.assertEqual(audit.job(jobs['group-dbus'])[3], 'dbus|gconfd|new-retail-job')
+        self.assertEqual(audit.job(jobs['group-dbus'])[3], 'dbus|gconfd|no-bme|new-retail-job')
         for name in ('dbus', 'xsession/dbus'):
             self.assertIn('respawn limit 3 300\n', jobs[name])
             self.assertNotIn('reboot', jobs[name])
@@ -375,7 +453,10 @@ class OverlayJobsTest(unittest.TestCase):
         for name in ('ssh', 'rich-core-dumps'):
             self.assertIn('start '+name+' || true', jobs['group-mce'].splitlines())
         self.assertNotIn('modprobe', jobs['group-hal'])
-        self.assertEqual(audit.job(jobs['group-x'])[:4], ['board-panel', 'core_shutdown', '', 'xomap'])
+        self.assertEqual(audit.job(jobs['group-x'])[:4], ['board-panel', 'core_shutdown', '', 'pvrsrv-watch|xomap'])
+        self.assertIn('start --no-wait pvrsrv-watch || true', jobs['group-x'].splitlines())
+        self.assertEqual(jobs['pvrsrv-watch'],
+                         'stop on core_shutdown\nrespawn\nrespawn limit 3 30\nnormal exit 0\nexec /usr/sbin/pvrsrv-watch.sh\n')
         self.assertIn('expect stop\nnice -15\nexec /init /usr/bin/Xorg', jobs['xomap'])
         self.assertEqual(audit.job(jobs['xomap'])[1], 'stopping group-x')
         self.assertEqual(audit.job(jobs['xsession'])[0],
@@ -383,9 +464,21 @@ class OverlayJobsTest(unittest.TestCase):
         self.assertIn('initctl emit "$XEVENT"', jobs['xsession'])
         self.assertFalse(any('BME_OK' in body or 'BME_LOCAL_OK' in body for body in jobs.values()))
 
+    def test_only_successful_sysconfig_starts_console_and_tracker(self):
+        jobs = self.project()
+        self.assertEqual(jobs['sysconfig-early'],
+                         'start on startup\nscript\ntouch /var/run/first-boot\nlet a=$a+1\nend script\n')
+        self.assertEqual(jobs['group-console'],
+                         'start on stopped sysconfig-early RESULT=ok\nstop on core_shutdown\npost-start script\n'
+                         'if [ $RUNLEVEL -eq 0 ] || [ $RUNLEVEL -eq 6 ]; then\nexit 0\nfi\n'
+                         'start --no-wait klogd || true\nstart syslogd  || true\nstart tracker-init || true\nend script\n')
+        self.assertEqual([name for name, body in jobs.items() if 'start tracker-init' in body], ['group-console'])
+        self.assertIn('start no-bme || true', jobs['group-dbus'].splitlines())
+
     def test_tracker_requires_successful_private_session_directories(self):
         tracker = self.project()['tracker-init']
-        self.assertIn('start on startup\ntask\nscript\nset -e', tracker)
+        self.assertNotIn('start on ', tracker)
+        self.assertIn('task\nscript\nset -e', tracker)
         self.assertIn('set +e\n    touch_dir() {', tracker)
         self.assertNotIn('metadata-', tracker)
         self.assertNotIn('/*', tracker)

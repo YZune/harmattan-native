@@ -39,7 +39,7 @@ BOARD_EVENTS = dict(session='fajita-session-requested', mode='fajita-mode-ready'
                     desktop='fajita-desktop-ready')
 # A paired check may only have the private image. Pin paths, modes and
 # contents of the deterministic output, including unchanged parent directories.
-POLICY_SHA256 = '85dfc49ae3c5f58902e7893626171002e129ff63964074e8f3d0884f469cd658'
+POLICY_SHA256 = '8bacb60f7c2c8ef84e37848a520ed0672ece249244f33baa9b38d143b6f5f188'
 DBUS_TRANSLATED = 43
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
@@ -136,8 +136,18 @@ def _check_offline_mce(tree):
 def _check_job_guards(retail=None):
     """Keep the stock jobs without supplying their absent optional programs."""
     import upstart
-    targets = upstart.OVERLAY_RUNTIME | {dst for _, dst in upstart.overlay_bindings()}
-    for path in ('sbin/klogd', 'sbin/syslogd', 'usr/sbin/sshd', 'usr/sbin/sim-snitch',
+    # The original no-bme fallback emits BME_OK. Its only consumers can
+    # wipe data or enable swap. Charging mode stays outside this guest.
+    require({'etc/init/check_wipe.conf', 'etc/init/enable-swap.conf', 'etc/init/bme.conf',
+             'etc/init/xsession/act-dead-charging-indicator.conf'}
+            <= exclusions.EXCLUDED_JOBS.keys(), 'missing PR1.3 offline job isolation')
+    # The runtime /sys is an isolated read-only tmpfs with only /sys/class.
+    targets = (upstart.OVERLAY_RUNTIME - {'sys'}) | {dst for _, dst in upstart.overlay_bindings()}
+    for branch, kind in (('security', 'securityfs'), ('debug', 'debugfs')):
+        path = 'sys/kernel/'+branch
+        require(not any(dst in ('sys', 'sys/kernel', path) or dst.startswith(path+'/') for dst in targets),
+                f'unexpected PR1.3 {kind} mount')
+    for path in ('usr/bin/libcreds-audit', 'sbin/klogd', 'sbin/syslogd', 'usr/sbin/sshd', 'usr/sbin/sim-snitch',
                  'etc/init.d/rich-core-dumps', 'usr/bin/crash-reporter-daemon', 'usr/bin/bugreporter-daemon'):
         require((retail is None or retail.lookup('/'+path) is None) and
                 not any(path == dst or path.startswith(dst+'/') for dst in targets),

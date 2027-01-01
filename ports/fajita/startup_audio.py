@@ -325,6 +325,7 @@ def inspect_overlay_animation(text):
         for name in ('decoder', 'sink', 'audio', 'watch', 'bus_return', 'stop'):
             once('MPI '+name+'=', '1')
         once('MPI events=', '0')
+        once('MPI log=0 ', 'textures=0 swaps=0 errors=0')
         once('MPI eos=', '1 errors=0')
         require(not re.search(r'^(?:MPI (?:error|invalid|rejected|animation|welcome)=|FIFO VIDEO_END=|'
                               r'AUDIO arm32=)', text, re.M), 'invalid player evidence')
@@ -335,7 +336,7 @@ def inspect_overlay_animation(text):
         # follows both log summaries and is not a timestamp for the event.
         ordered('MPI finished ', 'MPI state=3 result=2', 'MPI state=4 result=', 'MPI frame=101 ',
                 'MPI state=3 result=1', 'MPI bus_return=', 'MPI state=1 result=1', 'MPI movie=',
-                'MPI stop=', 'MPI eos=')
+                'MPI stop=', 'MPI log=0 ', 'MPI eos=')
         issues.append('legacy-stop-order')
 
     def scanout():
@@ -361,9 +362,11 @@ def inspect_overlay_animation(text):
     def window():
         require(result['fifo'] and result['pipeline'], 'missing original VIDEO_END consumer')
         recorded, entered, checked = observed_wait()
+        # Older reports have no marker evidence and only qualify for the ordinary wait.
+        extra = FIRST_BOOT_EXTRA_MS if re.search(r'^CELL_WAIT first_boot=1 ', text, re.M) else 0
         start, deadline, check, stamp = once(
-            'CELL_WAIT ', r'start=(\d+) deadline=(\d+) check=(\d+) stamp=(\d+) root=1 allowed=1')
-        require(0 <= start <= entered <= recorded == stamp <= deadline == start+20000 and
+            'CELL_WAIT ', r'(?:first_boot=[01] )?start=(\d+) deadline=(\d+) check=(\d+) stamp=(\d+) root=1 allowed=1')
+        require(0 <= start <= entered <= recorded == stamp <= deadline == start+20000+extra and
                 recorded <= checked <= check and deadline < check <= deadline+CELL_WAIT_MS,
                 'invalid no-modem wait')
         early = 'MPI cell-wait=observed recorded='+str(recorded)+' phase=early' in text

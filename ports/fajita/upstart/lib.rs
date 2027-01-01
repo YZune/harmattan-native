@@ -1438,6 +1438,13 @@ fn main_pid(group: &[u8], status: &[u8]) -> Option<i32> {
         .filter(|&pid| pid > 1)
 }
 
+const OBSERVE_MS: u32 = 50;
+
+fn session_polls(first_boot_ms: u32) -> u32 {
+    // Keep sampling while the retail group-desktop delays GROUP_DESKTOP_DONE.
+    320 + first_boot_ms / OBSERVE_MS
+}
+
 // The task list can change between readlink(exe) and reading status. A
 // forked child also retains its parent's executable until exec. Discard
 // the whole inconsistent view and stay within the original poll budget.
@@ -1583,6 +1590,8 @@ mod native {
         fn up_owner_issue(phase: *const c_char, issue: DeviceIssue);
         fn up_report(label: *const c_char, rows: &Snapshot, count: usize);
         fn up_wait(ms: u32);
+        #[cfg(pr13_overlay)]
+        fn up_first_boot_ms() -> u32;
         fn up_audio_poll();
         fn up_welcomed() -> i32;
         fn up_session_checks();
@@ -1968,7 +1977,7 @@ mod native {
                         })
                     && group_ready(count, rows)
             },
-            || unsafe { up_wait(50) },
+            || unsafe { up_wait(OBSERVE_MS) },
         ) {
             // SAFETY: up_report only reads the counted prefix and init record.
             unsafe { up_report(label.as_ptr(), &rows, count) };
@@ -2155,9 +2164,12 @@ mod native {
 
     #[unsafe(no_mangle)]
     extern "C" fn up_session() -> i32 {
-        // Wait for the original load queue after GROUP_DESKTOP_DONE.
-        // The first-boot branch spends four extra seconds in group-desktop.
-        let ok = observe(c"session", persistent(), 320);
+        // Sample the guest marker once, before init-done can clear it.
+        #[cfg(pr13_overlay)]
+        let extra = unsafe { up_first_boot_ms() };
+        #[cfg(not(pr13_overlay))]
+        let extra = 0;
+        let ok = observe(c"session", persistent(), session_polls(extra));
         if !ok {
             control(c"stalled", &[c"list"]);
         }
@@ -3534,6 +3546,37 @@ mod tests {
         );
         s.owners[CELL] = Owner::default();
         assert!(!s.matches_feed(count, false, true, false));
+    }
+
+    #[test]
+    fn session_observes_the_original_queue_without_restarting_or_skipping_polls() {
+        assert_eq!(session_polls(0), 320);
+        assert_eq!(session_polls(49), 320);
+        assert_eq!(session_polls(50), 321);
+        assert_eq!(session_polls(3999), 399);
+        assert_eq!(session_polls(4000), 400);
+        for (extra, ready_at, expected) in [
+            (0, 320, true),
+            (0, 321, false),
+            (4000, 1, true),
+            (4000, 400, true),
+            (4000, 401, false),
+        ] {
+            let mut scans = 0;
+            let mut waits = 0;
+            let ready = sample(
+                session_polls(extra),
+                |_| {
+                    scans += 1;
+                    scans == ready_at
+                },
+                |_| true,
+                || waits += 1,
+            );
+            assert_eq!(ready.is_some(), expected);
+            assert_eq!(scans, ready_at.min(session_polls(extra)));
+            assert_eq!(waits, scans - u32::from(expected));
+        }
     }
 
     #[test]

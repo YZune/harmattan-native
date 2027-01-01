@@ -241,6 +241,22 @@ def _overlay_owners(report, services):
     return init, owners, player
 
 
+def _overlay_startup(states):
+    # The first list precedes the board's runlevel event, but not Upstart's
+    # startup event. Only the completed, processless console group persists.
+    before = states['before']
+    running = {'group-console'} & before.keys()
+    if running:
+        for phase, jobs in states.items():
+            if phase != 'stopped':
+                require(jobs['group-console'] == 'start/running', 'wrong overlay console state at '+phase)
+                for name in ('sysconfig-early', 'tracker-init', 'klogd', 'syslogd'):
+                    require(jobs.get(name) == 'stop/waiting', 'unexpected overlay job at '+phase+' '+name)
+    require(all(name in running or state == 'stop/waiting' for name, state in before.items()),
+            'active overlay job at before')
+    require(set(states['stopped'].values()) == {'stop/waiting'}, 'active overlay job at stopped')
+
+
 def _overlay_controls(report, snapshots, init, owners, player):
     import upstart
     from core.pr13 import first_use
@@ -280,8 +296,7 @@ def _overlay_controls(report, snapshots, init, owners, player):
         expected += [header, end]
     require([line for line in report.lines if line.startswith('UP ')] == expected,
             'wrong overlay lifecycle or owner')
-    for phase in ('before', 'stopped'):
-        require(set(states[phase].values()) == {'stop/waiting'}, 'active overlay job at '+phase)
+    _overlay_startup(states)
     require(states['session'][upstart.PLAYER] in ('stop/waiting', f'start/running, process {player}'),
             'wrong overlay player')
     final = states['final']

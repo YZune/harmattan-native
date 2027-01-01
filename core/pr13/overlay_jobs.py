@@ -1,13 +1,16 @@
 """Edit only registered Upstart declarations in the PR1.3 RAM board layer."""
 import re
 
-from core.pr13 import audio, exclusions, upstart
+from core.pr13 import audio, desktop_boot, exclusions, upstart
 from tools.host.checks import require, sha
 
 
 _PINS = (upstart.INPUTS | upstart.SYSTEM_INPUTS | upstart.DESKTOP_INPUTS | upstart.HAL_INPUTS |
          upstart.SHELL_INPUTS | upstart.POLICY_INPUTS | upstart.OHM_INPUTS | upstart.WLAN_INPUTS |
          upstart.NETWORK_INPUTS | upstart.CELL_INPUTS | upstart.FEEDBACK_INPUTS | audio.JOBS | {
+             'etc/init/sysconfig-early.conf': desktop_boot.INPUTS['etc/init/sysconfig-early.conf'][2],
+             'etc/init/group-console.conf': '478f86905154bbd7fdef9876281f0b321576751a3324083011f3d790850b420d',
+             'etc/init/pvrsrv-watch.conf': '0e679fd19f7a2cab3c62fdbc2d084ae3dd2d54cc24952752e31ae3459f9d6442',
              'etc/init/xsession/contactsd.conf': '75bdfebed9a2542722f4939acf9d416c67509cf2fdb7f217729677f7d8e00025',
              'etc/init/xsession/wappushd.conf': 'c704aec94f780bd521530e9c86574461f77870617e5f7da94f5a070e54eee1b7',
          })
@@ -75,11 +78,9 @@ def _bus(text, request=None):
 
 
 def _tracker(text):
-    # group-console used to start this task after sysconfig-early. The board
-    # already mounted a disposable home before the real init startup event.
     # Aegis supplementary groups are unavailable. The same session account
     # owns the private directories and runs Tracker, without recursive chown.
-    changes = {'task': 'start on startup\ntask', 'set +e': 'set -e',
+    changes = {'set +e': 'set -e',
                'chown user:metadata-users /home/user/.cache/tracker/*': None,
                'chmod 644 /home/user/.cache/tracker/*': None,
                'touch_dir() {': 'set +e\n    touch_dir() {'}
@@ -92,7 +93,7 @@ def _tracker(text):
 def _dsme_group(text, mode):
     # The heartbeat listener actually exists when the board sends mode.
     # waitfordsme and all later branches assume BME and N9 USB selection.
-    # Importantly, the 6T does not emit either BME completion event.
+    # Only the original no-bme job handles the absence of bme.conf.
     text = _edit(text, {'start on runlevel [2345]':
                         'start on runlevel [2345] and '+mode+'\nstop on dsme_shutdown'})
     before, marker, body = text.partition('post-start script\n')
@@ -202,6 +203,13 @@ def project(files: dict[str, bytes], *, session: str, mode: str, sensors: str, p
     def save(name, text):
         result[upstart.PREFIX+name+'.conf'] = text
 
+    # The supervisor has already prepared the RAM filesystems and devices.
+    # Keep the original counter and first-boot marker in that disposable root.
+    save('sysconfig-early', _edit(job('sysconfig-early'), {
+        '/etc/init.d/rcS': None, '/sbin/sysctl -p /etc/default/sysctl >/dev/null': None}))
+    save('group-console', _edit(_starts(job('group-console')), {
+        'start on stopped sysconfig-early': 'start on stopped sysconfig-early RESULT=ok\nstop on core_shutdown'}))
+    save('tracker-init', _tracker(job('tracker-init')))
     save('dbus', _bus(job('dbus')))
     save('xsession/dbus', _bus(job('xsession/dbus'), session))
     save('xsession/group-desktop', _edit(_starts(job('xsession/group-desktop')), {
@@ -212,7 +220,6 @@ def project(files: dict[str, bytes], *, session: str, mode: str, sensors: str, p
         'start on runlevel [25]': 'start on runlevel [25]\nstop on core_shutdown'}))
     save('gconfd', _edit(job('gconfd'), {
         'reboot': None, 'exec /usr/lib/gconf2/gconfd-2': 'exec /usr/bin/aegis-exec -u user /usr/lib/gconf2/gconfd-2'}))
-    save('tracker-init', _tracker(job('tracker-init')))
     save('group-dsme', _dsme_group(job('group-dsme'), mode))
     # The board adapter uses the existing dsme-server and its real heartbeat
     # socket instead of querying the absent CAL service or arming N9 watchdogs.
@@ -224,6 +231,10 @@ def project(files: dict[str, bytes], *, session: str, mode: str, sensors: str, p
     save('group-mce', _edit(_starts(job('group-mce')), {old: ready}))
     save('group-hal', _edit(_starts(job('group-hal')), {old: ready, 'modprobe bridgedriver': None}))
     save('group-x', _edit(_starts(job('group-x')), {old: 'start on '+panel}))
+    # No debugfs mountpoint in this guest. The original script exits cleanly
+    # in that case. Leave abnormal exits under the original restart limit.
+    save('pvrsrv-watch', _edit(job('pvrsrv-watch'), {
+        'respawn limit 3 30': 'respawn limit 3 30\nnormal exit 0'}))
     # Retain expect stop, nice, post-stop and the retail restart limit.
     xomap = job('xomap')
     xorg, = (line for line in upstart.lines(xomap) if line.startswith('exec /usr/bin/Xorg ') and '-sigstop' in line)

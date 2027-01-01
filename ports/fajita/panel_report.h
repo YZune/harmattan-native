@@ -172,7 +172,7 @@ static void monitor_panel(long start) {
 #endif
 #ifdef WITH_RETAIL_UI
 #if defined(PR13_OVERLAY) && defined(PR13_CELL_WAIT_MS)
-                gl_log_matches(buf, "CELL_WAIT start=# deadline=# check=# stamp=# root=# allowed=#") ||
+                gl_log_matches(buf, "CELL_WAIT first_boot=# start=# deadline=# check=# stamp=# root=# allowed=#") ||
 #endif
                 !strcmp(buf, "PANEL controls=ready\n") || !strcmp(buf, "MODE desktop=ready\n") ||
                 !strncmp(buf, "XORG release=", 13) || !strcmp(buf, "XORG concurrent_scanout=1\n") ||
