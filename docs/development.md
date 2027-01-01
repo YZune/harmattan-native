@@ -30,6 +30,12 @@ python3.14 -B scripts/check-host.py
 python3.14 -B scripts/check-public-tree.py
 ```
 
+The suite creates image fixtures under `TMPDIR` and checks for at least 8 GiB free on that volume. If `/tmp` is a small tmpfs, run it with managed scratch storage:
+
+```sh
+python3.14 -B scripts/scratch.py run -- python3.14 -B scripts/check-host.py
+```
+
 The [public runner](../scripts/check-host.py) clears `HARMATTAN_TEST_ROOTFS` and `HARMATTAN_DEBUGFS` for its process before discovering tests. It requires exactly one skip for each of the 13 tests below, with the recorded reason. Any other skip, test failure or error fails the check.
 
 - [Game](../ports/fajita/tests/test_angrybirds.py) — `test_real_ext4_selection_install_and_verify`.

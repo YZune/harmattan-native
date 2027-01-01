@@ -11,11 +11,11 @@
 | 症状 | 检查方法 |
 | --- | --- |
 | 无法导入 `itertools.batched` | 检查运行那条命令的解释器。使用 `python3.12` 或更高版本。严格公开套件使用支持 `compression.zstd` 的 `python3.14`。 |
-| 意外跳过或缺少预期跳过项 | 对照[三个介质用例](development.zh-CN.md#完整主机测试)的名称和原因。用 Python 3.14 运行 `scripts/doctor.py host` 并补足依赖。公开测试脚本会清除本进程的私有介质变量。 |
+| 意外跳过或缺少预期跳过项 | 对照[预期跳过项](development.zh-CN.md#完整主机测试)的名称和原因。用 Python 3.14 运行 `scripts/doctor.py host` 并补足依赖。公开测试脚本会清除本进程的私有介质变量。 |
 | Rust 目标找不到 `std` | 用 Python 3.14 运行 `scripts/doctor.py graphics`。检查 `FAJITA_RUSTC` 选中的编译器，给该编译器安装对应目标库。 |
 | 缺少 `ld.lld` 或 `pkg-config` 模块 | 在当前 shell 核对 `PATH` 和 `PKG_CONFIG_PATH`。X11 环境可运行 `python3.12 -B scripts/doctor.py x11` 检查。窗口测试会自行启动 Xvfb。 |
 | 锁定 LLVM 工具缺少 `libxml2.so.2` 或 `libicuuc.so.74` | 对失败的工具运行 `ldd`，用兼容的本地软件包提供缺少的 soname（Ubuntu 24.04 自带这些库）。不要替换锁定的 LLVM 归档。部分构建会清理 `LD_LIBRARY_PATH`，必要时为 `ld.lld` 提供本地包装脚本。 |
-| 较新的 Linux 主机在构建内核时报告 `unexpected 7.3.9 kernel configuration` | 探测会运行 `openssl list -key-managers`。OpenSSL 3.5 或更高版本会加入 `CONFIG_OPENSSL_SUPPORTS_ML_DSA`，而锁定配置中没有该项。请在默认工具前提供兼容本地软件包中的 OpenSSL 3.0 工具和头文件，或使用 Ubuntu 24.04。不要修改配置锁。 |
+| 较新的 Linux 主机在构建内核时报告 `unexpected 7.3.9 kernel configuration` | 探测会运行 `openssl list -key-managers`。OpenSSL 3.5 或更高版本会加入 `CONFIG_OPENSSL_SUPPORTS_ML_DSA`，而锁定配置中没有该项。请在默认工具前提供兼容本地软件包中低于 3.5 的 OpenSSL 工具和头文件（Ubuntu 24.04 提供 3.0.13），或使用 Ubuntu 24.04。不要修改配置锁。 |
 | Mesa 无法解析 `%code requires` | 在构建终端运行 `bison --version`。macOS 自带的 Bison 2.3 无法通过这项检查。激活带 Bison 3.8.2 的[构建环境](build-from-scratch.zh-CN.md#使用统一入口构建)，重新执行桌面构建前检查。 |
 | Xorg 需要 `pciaccess.h` 或 `pixman.h` | 运行 `prepare offline`。它会核对本地头文件，或从锁定的 libpciaccess 和 Pixman 归档中提取。Mesa 输入也应使用同一模式。 |
 | 源码检查读到旧内容 | 在 Git 仓库中，检查器读取索引。先看 `git diff` 和 `git diff --cached`，再暂存预期文件。若用源码归档，改在没有生成物的全新导出目录中复验。 |
