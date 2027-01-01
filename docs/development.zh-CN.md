@@ -6,14 +6,22 @@
 
 ## 完整主机测试
 
-为覆盖全部测试，请使用支持 `compression.zstd` 和 SQLite 序列化的 Python 3.14。Python 3.12 和 3.13 也能运行测试，但会跳过 Zstandard 用例。参考环境为 macOS arm64。在 Linux 主机遇到兼容性问题时，请一并报告编译器和发行版版本。
+为覆盖全部测试，请使用支持 `compression.zstd` 和 SQLite 序列化的 Python 3.14。使用 Python 3.12 或 3.13 直接运行 `unittest` 会跳过 Zstandard 用例，这会导致公开检查失败。参考环境为 macOS arm64。在 Linux 主机遇到兼容性问题时，请一并报告编译器和发行版版本。
 
 | 依赖 | 用途 |
 | --- | --- |
 | 主机 C 和 C++ 编译器（`cc`、`c++`）、支持 2024 edition 的 Rust 及其主机标准库 | 本机辅助程序、图形模型与 C ABI 测试。参考版本为 Rust 1.100.1。可用 `FAJITA_RUSTC` 指定已有编译器。 |
 | `clang`、`ld.lld`、`xz`、主机 zlib 和 liblzma | 构建缓存、并行压缩和常驻版 XZ 解码测试。 |
 | `pkg-config`、GLib 开发文件、libcurl ≥ 7.85 | 触摸、助手和 WLAN 套接字回调测试。 |
+| `e2fsprogs`（`mke2fs`、`debugfs`、`e2fsck`、`resize2fs`、`e2image`、`dumpe2fs`） | 六项测试使用合成 ext4 镜像核验精简过程和 inode 时间戳。公开 CI 必须运行这六项测试。 |
 | Git | 临时索引测试和暂存文件检查。 |
+
+确保能从 `PATH` 找到 `ld.lld` 和 e2fsprogs 工具。在使用 Homebrew 的 macOS 上，按 CI 的搜索顺序配置路径，避免优先用到其他版本的 `mke2fs`。
+
+```sh
+brew install lld e2fsprogs
+export PATH="$(brew --prefix lld)/bin:$(brew --prefix e2fsprogs)/sbin:$PATH"
+```
 
 ```sh
 python3.14 -B scripts/doctor.py host
@@ -21,13 +29,17 @@ python3.14 -B scripts/check-host.py
 python3.14 -B scripts/check-public-tree.py
 ```
 
-确保能从 `PATH` 找到 `ld.lld`。使用 Homebrew 的 macOS 用户可按需安装 `lld` 并添加 `$(brew --prefix lld)/bin`。[公开测试脚本](../scripts/check-host.py)在查找用例前清除本进程的 `HARMATTAN_TEST_ROOTFS` 和 `HARMATTAN_DEBUGFS`。测试失败、报错，或以下六项跳过用例的名称、原因、数量有变化，都会使检查失败。
+[公开测试脚本](../scripts/check-host.py)在查找用例前清除本进程的 `HARMATTAN_TEST_ROOTFS` 和 `HARMATTAN_DEBUGFS`。以下 13 项测试必须各按指定原因跳过一次。任何其他跳过、测试失败或报错都会使检查失败。
 
 - [游戏](../ports/fajita/tests/test_angrybirds.py)的 `test_real_ext4_selection_install_and_verify`。
 - [WLAN 设置](../ports/fajita/tests/test_wcn_settings.py)的 `test_real_ext4_selection` 和 `test_status_asset_matches_every_pixel`。
 - [Upstart](../ports/fajita/tests/test_upstart.py) 的 `test_retail_first_use_jobs`、`test_retail_wireless_group` 和 `test_retail_job_graph`。
+- [排除规则](../ports/fajita/tests/test_exclusions.py)的 `test_stock_optional_program_checks_and_backup_state`、`test_original_console_counter_and_conditional_jobs` 和 `test_original_completion_requires_the_real_late_boot_id_and_counts_it_once`。
+- [Overlay 启动](../ports/fajita/tests/test_overlay_boot.py)的 `test_qt_client_mounts_and_permissions_against_retail`。
+- [Overlay 挂载](../ports/fajita/tests/test_overlay_mounts.py)的 `test_original_mountpoints`。
+- [Overlay 策略](../ports/fajita/tests/test_pr13_layer.py)的 `test_policy_lock_keeps_both_original_programs_and_activation_declarations` 和 `test_daily_policy_binds_original_radio_jobs_and_adapters`。
 
-要在本地补测，将 `HARMATTAN_TEST_ROOTFS` 指向已核验的 [PR1.3 ext4](guest-inputs.zh-CN.md)，将 `HARMATTAN_DEBUGFS` 指向可信的可执行文件，并将 `llvm-readelf` 所在目录加入 `PATH`。先核对输入摘要，再直接运行完整套件。私有路径和输入不得进入共享自动化环境。
+要在本地补测，将 `HARMATTAN_TEST_ROOTFS` 指向已核验的 [PR1.3 ext4](guest-inputs.zh-CN.md)，将 `HARMATTAN_DEBUGFS` 指向可信的可执行文件，并将 `llvm-readelf` 所在目录加入 `PATH`。启动计数测试还需要 `/bin/bash` 和 `md5sum`。先核对输入摘要，再直接运行完整套件。私有路径和输入不得进入共享自动化环境。
 
 ```sh
 python3.14 -B scripts/doctor.py media

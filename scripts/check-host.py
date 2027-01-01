@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the public host suite. Only six named original-media skips are expected."""
+"""Run the public host suite with an exact list of original-media skips."""
 from collections import Counter
 import os
 from pathlib import Path
@@ -16,6 +16,19 @@ MEDIA_SKIPS = Counter([
     ('test_wcn_settings.WCNSettings.test_real_ext4_selection', 'original PR1.3 ext4 is not available'),
     ('test_wcn_settings.WCNSettings.test_status_asset_matches_every_pixel',
      'original PR1.3 ext4 is not available'),
+    ('test_exclusions.ExclusionsTests.test_stock_optional_program_checks_and_backup_state',
+     'needs the locked retail ext4'),
+    ('test_exclusions.ExclusionsTests.test_original_console_counter_and_conditional_jobs',
+     'needs the locked retail ext4'),
+    ('test_exclusions.ExclusionsTests.test_original_completion_requires_the_real_late_boot_id_and_counts_it_once',
+     'needs locked retail ext4 and the shell tools for the boot counter'),
+    ('test_overlay_boot.BootFiles.test_qt_client_mounts_and_permissions_against_retail',
+     'needs the locked retail ext4'),
+    ('test_overlay_mounts.OverlayMounts.test_original_mountpoints', 'needs the locked retail ext4'),
+    ('test_pr13_layer.Overlay.test_policy_lock_keeps_both_original_programs_and_activation_declarations',
+     'needs the locked retail ext4'),
+    ('test_pr13_layer.Overlay.test_daily_policy_binds_original_radio_jobs_and_adapters',
+     'needs the locked retail ext4'),
 ])
 
 
