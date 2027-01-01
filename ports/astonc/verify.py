@@ -49,8 +49,8 @@ def check_run(folder, image, manifest):
     if fastboot:
         ram_report.boot_observation(observation('return-bootloader'), size, before=values)
         require(not (folder/'return.json').exists(), 'unexpected Android return')
-        if source['mode'] == 'bootloader':
-            ram_report.boot_observation(observation('previous-bootloader'), size, before=values)
+    if source['mode'] == 'bootloader':
+        ram_report.boot_observation(observation('previous-bootloader'), size, before=values)
     device = read(folder, 'descriptor')
     name = device.get('product')
     if 'usb_sha256' in manifest:

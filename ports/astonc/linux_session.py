@@ -142,9 +142,6 @@ def android_ready(listing, *, serial=None, usb_path=None, allow_identifying=Fals
     require(len(rows) == 1 and len(rows[0]) >= 2, 'expected one Android device')
     current = rows[0][0]
     state = rows[0][1]
-    if state in ('offline', 'unauthorized', 'authorizing', 'connecting'):
-        return None
-    require(state == 'device', 'unexpected Android state')
     require(re.fullmatch(r'[0-9A-Za-z]+', current), 'missing Android device identity')
     if serial is not None:
         require(current == serial, 'different Android device')
@@ -168,6 +165,9 @@ def android_ready(listing, *, serial=None, usb_path=None, allow_identifying=Fals
                     'expected a stock PJE110 Android USB connection')
         else:
             missing = True
+    if state in ('offline', 'unauthorized', 'authorizing', 'connecting'):
+        return None
+    require(state == 'device', 'unexpected Android state')
     if missing:
         require(allow_identifying, 'missing Android identity fields')
         return None
@@ -252,7 +252,10 @@ def wait_classic_fastboot(serial, usb_path, timeout):
 
 def bootloader_value(serial, name):
     result = run_fastboot(['-s', serial, 'getvar', name], timeout=15)
-    return fastboot_getvar((result.stdout or '')+(result.stderr or ''), name)
+    text = (result.stdout or '')+(result.stderr or '')
+    require(result.returncode == 0 and 'FAILED' not in text,
+            'Fastboot getvar failed: '+name)
+    return fastboot_getvar(text, name)
 
 
 def bootloader_values(serial):

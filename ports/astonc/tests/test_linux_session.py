@@ -90,6 +90,25 @@ class Parsing(unittest.TestCase):
         with patch.object(linux_session.survey, 'adb', return_value=wrong_product):
             self.assertIsNone(linux_session.android_target_state(PRIVATE, '1-1.2'))
 
+    def test_android_non_ready_states_check_known_identity(self):
+        original_offline = (HEADER + f'{PRIVATE}\toffline usb:1-1.2 product:PJE110 '
+                            'model:PJE110 transport_id:4\n')
+        self.assertIsNone(linux_session.android_ready(
+            original_offline, serial=PRIVATE, usb_path='1-1.2', allow_identifying=True))
+        for listing in (
+            HEADER + 'OTHER\toffline usb:1-1.2 product:PJE110 transport_id:4\n',
+            HEADER + f'{PRIVATE}\tunauthorized usb:1-1.3 product:PJE110 transport_id:4\n',
+            HEADER + f'{PRIVATE}\toffline usb:1-1.2 product:CPH2609 transport_id:4\n',
+        ):
+            with self.subTest(listing=listing), self.assertRaises(ValueError):
+                linux_session.android_ready(
+                    listing, serial=PRIVATE, usb_path='1-1.2', allow_identifying=True)
+        other_offline = HEADER + 'OTHER\toffline usb:1-1.2 product:PJE110 transport_id:4\n'
+        with patch.object(linux_session.survey, 'adb', return_value=original_offline):
+            self.assertFalse(linux_session.android_target_state(PRIVATE, '1-1.2'))
+        with patch.object(linux_session.survey, 'adb', return_value=other_offline):
+            self.assertIsNone(linux_session.android_target_state(PRIVATE, '1-1.2'))
+
     def test_wait_android_path_waits_for_identity_fields(self):
         partial = HEADER + f'{PRIVATE}\tdevice usb:1-1.2 product:PJE110 model:PJE110\n'
         listings = [partial, partial, HEADER+PHONE]
@@ -108,6 +127,14 @@ class Parsing(unittest.TestCase):
             self.assertEqual(linux_session.wait_android_path(
                 timeout=5, serial=PRIVATE, usb_path='1-1.2'), '1-1.2')
         self.assertEqual(len(calls), 3)
+
+    def test_wait_android_path_rejects_other_offline_device(self):
+        other_offline = HEADER + 'OTHER\toffline usb:1-1.2 product:PJE110 transport_id:4\n'
+        with patch.object(linux_session.survey, 'adb', return_value=other_offline), \
+             patch.object(linux_session.time, 'sleep'):
+            with self.assertRaisesRegex(ValueError, 'different Android device'):
+                linux_session.wait_android_path(
+                    timeout=5, serial=PRIVATE, usb_path='1-1.2')
 
     def test_fastboot_device_listing(self):
         self.assertFalse(linux_session.classic_fastboot_ready(''))
@@ -130,6 +157,15 @@ class Parsing(unittest.TestCase):
                            ('product: \n', 'product'), ('partition-size:boot_b: 1\n', 'boot_b')):
             with self.subTest(text=text, name=name), self.assertRaises(ValueError):
                 linux_session.fastboot_getvar(text, name)
+
+    def test_getvar_requires_a_successful_command(self):
+        for result in (
+            SimpleNamespace(returncode=1, stdout='product: kalama\n', stderr=''),
+            SimpleNamespace(returncode=0, stdout='product: kalama\nFAILED\n', stderr=''),
+        ):
+            with patch.object(linux_session, 'run_fastboot', return_value=result):
+                with self.assertRaises(ValueError):
+                    linux_session.bootloader_value(PRIVATE, 'product')
 
     def test_boot_acknowledgement(self):
         good = ("Sending 'boot.img' (1024 KB) OKAY [ 0.010s]\n"
@@ -488,7 +524,7 @@ class Guards(unittest.TestCase):
                 adb_listing=HEADER+PHONE, return_to=False, wait_path='1-1.2',
                 real_fastboot_wait=False, real_safe_return=False, clock=None,
                 boot_advance=0, boot_error=None, sleep_step=0, run_fastboot=None,
-                adb_handler=None):
+                adb_handler=None, real_bootloader_values=False):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         root = Path(tmp)
         image = root/'image'
@@ -543,7 +579,6 @@ class Guards(unittest.TestCase):
         patches = [
             patch.object(linux_session, 'load_image', return_value=(manifest, object())),
             patch.object(linux_session, 'find_usb', side_effect=find_usb),
-            patch.object(linux_session, 'bootloader_values', return_value=loader),
             patch.object(linux_session, 'boot_image', boot_image),
             patch.object(linux_session, 'wait_gadget', return_value=gadget),
             patch.object(linux_session, 'capture_serial', side_effect=capture),
@@ -560,6 +595,9 @@ class Guards(unittest.TestCase):
             patch.object(linux_session.survey, 'query', return_value='QUERY'),
             patch.object(linux_session.verify, 'check_run'),
         ]
+        if not real_bootloader_values:
+            patches.append(patch.object(
+                linux_session, 'bootloader_values', return_value=loader))
         if not real_fastboot_wait:
             patches.append(patch.object(linux_session, 'wait_classic_fastboot', wait_classic))
         if not real_safe_return:
@@ -583,6 +621,25 @@ class Guards(unittest.TestCase):
         controls.run_fastboot.assert_not_called()
         controls.safe_return.assert_not_called()
         self.assertFalse((controls.obs/'recovery.json').exists())
+
+    def test_failed_getvar_reading_aborts_before_boot(self):
+        data, _ = bootloader_data('b')
+
+        def fastboot(args, timeout=30):
+            if args[:3] == ['-s', PRIVATE, 'getvar']:
+                name = args[3]
+                return SimpleNamespace(returncode=1, stdout=f'{name}: {data[name]}\n', stderr='')
+            self.fail(args)
+
+        run_fastboot = Mock(side_effect=fastboot)
+        controls = self.prepare(loader=None, real_bootloader_values=True,
+                                run_fastboot=run_fastboot)
+        with contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaisesRegex(ValueError, 'Fastboot getvar failed: product'):
+            linux_session.run_session(controls.image, controls.obs)
+        controls.boot_image.assert_not_called()
+        controls.safe_return.assert_called_once()
+        self.assertFalse((controls.obs/'bootloader.json').exists())
 
     def test_changed_slot_aborts_before_boot(self):
         data, slots = bootloader_data('b')
@@ -797,6 +854,76 @@ class Recovery(unittest.TestCase):
             self.assertNotIn(('reboot',), calls)
             self.assertNotIn(('-s', PRIVATE, 'reboot'), calls)
 
+    def test_failed_getvar_output_does_not_reboot(self):
+        calls = []
+
+        def fastboot(args, timeout=30):
+            calls.append(tuple(args))
+            if args == ['devices']:
+                return SimpleNamespace(returncode=0,
+                                       stdout=f'{PRIVATE}\tfastboot\n', stderr='')
+            if args == ['-s', PRIVATE, 'getvar', 'is-userspace']:
+                return SimpleNamespace(returncode=1, stdout='is-userspace: no\n', stderr='')
+            self.fail(args)
+
+        boot_usb = linux_session.UsbDevice('1-1.2', '18d1', 'd00d', None, None)
+        with patch.object(linux_session, 'run_fastboot', side_effect=fastboot), \
+             patch.object(linux_session.survey, 'adb', return_value=HEADER), \
+             patch.object(linux_session, 'find_usb', return_value=boot_usb):
+            result = linux_session.safe_android_return(
+                PRIVATE, '1-1.2', linux_session.time.monotonic()+10)
+        self.assertEqual(result, 'unconfirmed')
+        self.assertEqual(calls, [('devices',), ('-s', PRIVATE, 'getvar', 'is-userspace')])
+
+    def test_other_offline_device_stops_recovery(self):
+        other_offline = HEADER + 'OTHER\toffline usb:1-1.2 product:PJE110 transport_id:4\n'
+        calls = []
+
+        def fastboot(args, timeout=30):
+            calls.append(tuple(args))
+            return SimpleNamespace(returncode=0,
+                                   stdout=f'{PRIVATE}\tfastboot\n', stderr='')
+
+        boot_usb = linux_session.UsbDevice('1-1.2', '18d1', 'd00d', None, None)
+        with patch.object(linux_session, 'run_fastboot', side_effect=fastboot), \
+             patch.object(linux_session.survey, 'adb', return_value=other_offline), \
+             patch.object(linux_session, 'find_usb', return_value=boot_usb):
+            result = linux_session.safe_android_return(
+                PRIVATE, '1-1.2', linux_session.time.monotonic()+10)
+        self.assertEqual(result, 'other_device')
+        self.assertEqual(calls, [])
+
+    def test_original_offline_device_still_allows_return(self):
+        state = {'rebooted': False}
+        original_offline = (HEADER + f'{PRIVATE}\toffline usb:1-1.2 product:PJE110 '
+                            'model:PJE110 transport_id:4\n')
+
+        def fastboot(args, timeout=30):
+            if args == ['devices']:
+                return SimpleNamespace(returncode=0,
+                                       stdout=f'{PRIVATE}\tfastboot\n', stderr='')
+            if args == ['-s', PRIVATE, 'getvar', 'is-userspace']:
+                return SimpleNamespace(returncode=0, stdout='is-userspace: no\n', stderr='')
+            if args == ['-s', PRIVATE, 'reboot']:
+                state['rebooted'] = True
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+            self.fail(args)
+
+        def adb(*args):
+            if args == ('devices', '-l'):
+                return HEADER+PHONE if state['rebooted'] else original_offline
+            if args == ('-s', PRIVATE, 'shell', '-T', 'getprop sys.boot_completed'):
+                return '1\n'
+            self.fail(args)
+
+        boot_usb = linux_session.UsbDevice('1-1.2', '18d1', 'd00d', None, None)
+        with patch.object(linux_session, 'run_fastboot', side_effect=fastboot), \
+             patch.object(linux_session.survey, 'adb', side_effect=adb), \
+             patch.object(linux_session, 'find_usb', return_value=boot_usb):
+            result = linux_session.safe_android_return(
+                PRIVATE, '1-1.2', linux_session.time.monotonic()+10)
+        self.assertEqual(result, 'android_returned')
+
     def test_partial_android_identity_waits_after_reboot(self):
         state = {'rebooted': False, 'listings': 0}
         partial = HEADER + f'{PRIVATE}\tdevice usb:1-1.2 product:PJE110 model:PJE110\n'
@@ -984,7 +1111,8 @@ class Recovery(unittest.TestCase):
 
 
 class VerifyRun(unittest.TestCase):
-    def check(self, return_to, *, same_usb=True):
+    def check(self, return_to, *, same_usb=True, mode='android', previous=None,
+              bootloader=None, real_boot_observation=False):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         image, run = root/'image', root/'run'
         image.mkdir()
@@ -1006,21 +1134,30 @@ class VerifyRun(unittest.TestCase):
                     'sending': True, 'booting': True})
         put('power', {})
         put('android', stock)
-        put('bootloader', {})
-        put('start', {'mode': 'android', 'same_usb': same_usb})
+        put('bootloader', bootloader if bootloader is not None else {})
+        put('start', {'mode': mode, 'same_usb': same_usb})
         put('descriptor', {})
         put('report', {})
         if return_to:
-            put('return-bootloader', {})
+            put('return-bootloader', bootloader if bootloader is not None else {})
         else:
             put('return', stock)
+        if previous is not None:
+            put('previous-bootloader', previous)
         boot_observation = Mock(return_value={})
-        with patch.object(linux_session.verify.ram.fdt, 'parse', return_value=object()), \
-             patch.object(linux_session.verify.ram_report, 'power'), \
-             patch.object(linux_session.verify.ram_report, 'stock'), \
-             patch.object(linux_session.verify.ram_report, 'boot_observation', boot_observation), \
-             patch.object(linux_session.verify.ram_report, 'receipt', return_value={}), \
-             patch.object(linux_session.verify.ram_report, 'check_board_record'):
+        patches = [
+            patch.object(linux_session.verify.ram.fdt, 'parse', return_value=object()),
+            patch.object(linux_session.verify.ram_report, 'power'),
+            patch.object(linux_session.verify.ram_report, 'stock'),
+            patch.object(linux_session.verify.ram_report, 'receipt', return_value={}),
+            patch.object(linux_session.verify.ram_report, 'check_board_record'),
+        ]
+        if not real_boot_observation:
+            patches.append(patch.object(
+                linux_session.verify.ram_report, 'boot_observation', boot_observation))
+        with contextlib.ExitStack() as stack:
+            for item in patches:
+                stack.enter_context(item)
             result = linux_session.verify.check_run(run, image, manifest)
         return result, boot_observation, stock
 
@@ -1036,6 +1173,26 @@ class VerifyRun(unittest.TestCase):
                 result, boot_observation, stock = self.check(return_to)
                 self.assertIsNone(result)
                 self.assertEqual(boot_observation.call_args_list[0].kwargs.get('stock'), stock)
+
+    def test_bootloader_entry_requires_previous_record(self):
+        for return_to in (False, True):
+            with self.subTest(return_to=return_to), \
+                 self.assertRaisesRegex(ValueError, 'missing or oversized previous-bootloader'):
+                self.check(return_to, mode='bootloader')
+
+    def test_bootloader_entry_checks_previous_slots_for_both_returns(self):
+        data_b, slots_b = bootloader_data('b')
+        data_a, slots_a = bootloader_data('a')
+        loader_b = dict(values=data_b, confirmed_ab=slots_b)
+        loader_a = dict(values=data_a, confirmed_ab=slots_a)
+        for return_to in (False, True):
+            with self.subTest(return_to=return_to, mismatch=True), \
+                 self.assertRaisesRegex(ValueError, 'bootloader observations changed'):
+                self.check(return_to, mode='bootloader', previous=loader_a,
+                           bootloader=loader_b, real_boot_observation=True)
+            result, _, _ = self.check(return_to, mode='bootloader', previous=loader_b,
+                                      bootloader=loader_b, real_boot_observation=True)
+            self.assertIsNone(result)
 
 
 class Serial(unittest.TestCase):

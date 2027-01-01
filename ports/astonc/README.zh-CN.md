@@ -174,7 +174,7 @@ python3.12 -B scripts/scratch.py check
 
 上述命令不接触手机。真机流程针对已核对身份的设备单独发出一次性启动请求。请勿在 Ace 3 上运行 6T 工具，不要假定 B 槽能够恢复系统，勿将这些镜像写入分区。
 
-已有对应私有记录时，可在校验命令后追加 `--run <记录目录>`。返回 Android 时，该目录中应有启动前后的 `android.json` 和 `return.json`、供电状态 `power.json`、引导程序应答 `ack.json`、两次槽位查询 `bootloader.json`、一次性镜像记录 `used.json`、USB 标识摘要和产品名 `descriptor.json` 和两条报告的核对结果 `report.json`。校验器从已解析的数值重建报文并比对现场摘要，同时对照两份公开示例的保留区摘要。计算方式为将每个地址和长度编码为大端 64 位整数，后接一字节 `no-map` 标志，按记录排序并串接后计算 SHA-256。离线复核只检查保存的证据是否一致。
+已有对应私有记录时，可在校验命令后追加 `--run <记录目录>`。返回 Android 时，该目录中应有启动前后的 `android.json` 和 `return.json`、供电状态 `power.json`、引导程序应答 `ack.json`、两次槽位查询 `bootloader.json`、一次性镜像记录 `used.json`、USB 标识摘要和产品名 `descriptor.json`、两条报告的核对结果 `report.json`，以及会话入口和同端口检查 `start.json`。若从 Fastboot 开始，目录中还需有 `previous-bootloader.json`；两种返回目标都会核对这份记录及其槽位。校验器从已解析的数值重建报文并比对现场摘要，同时对照两份公开示例的保留区摘要。计算方式为将每个地址和长度编码为大端 64 位整数，后接一字节 `no-map` 标志，按记录排序并串接后计算 SHA-256。离线复核只检查保存的证据是否一致。
 
 ## 原版 Xorg 和 QtGui
 
@@ -234,7 +234,7 @@ python3.12 -B scripts/scratch.py check
 
 连续调试时给构建命令加 `--return-fastboot`。PID 1 用 `RESTART2` 请求 `bootloader`。7.3.9 的 PMK8550 设备树和[一加重启驱动](https://github.com/OnePlusOSS/android_kernel_oneplus_sm8550/blob/15a0e25e0dda3be945dce068b8f9457b812fb267/drivers/power/reset/qcom-reboot-reason.c)对这个模式的编码一致。唯一的重启目标是 PMIC 重启原因字节中的第 1 至 7 位。没有块设备或分区写入路径。按请求返回引导程序 Fastboot 后停止，不切槽、不标记启动成功，也不自动发出下一轮请求。内屏测试时，内核在探测显示设备前预设并读回这个一次性重启原因。一次正常退出约 87 秒回到 Fastboot。显示初始化过程中提前复位的几次也在约 17 至 20 秒内回到 Fastboot。若在设置重启原因前复位，仍可能回到原厂系统。
 
-复核 Fastboot 返回时，`android.json` 和 `power.json` 保留本轮调试开始时的原厂读数。`start.json` 区分本次从 Android 还是引导程序进入。`return-bootloader.json` 替代 `return.json`，若从 Fastboot 开始还要核对 `previous-bootloader.json`。每轮前后重新检查 Fastboot 类型、机型、电压、电量状态、分区大小、两槽标记和重试次数。原厂温度读数只代表首次进入前的状态。
+复核 Fastboot 返回时，`android.json` 和 `power.json` 保留本轮调试开始时的原厂读数。`start.json` 区分本次从 Android 还是引导程序进入。`return-bootloader.json` 替代 `return.json`，若从 Fastboot 开始，无论返回哪个目标都要核对 `previous-bootloader.json`。每轮前后重新检查 Fastboot 类型、机型、电压、电量状态、分区大小、两槽标记和重试次数。原厂温度读数只代表首次进入前的状态。
 
 ### Linux 主机采集
 
@@ -256,7 +256,7 @@ python3.12 -B ports/astonc/linux_session.py <IMAGE> <OBSERVATIONS> \
   [--rootfs <RETAIL_ROOTFS>] [--timeout 140]
 ```
 
-工具先校验镜像，再访问 USB；要求 Android、传统 Fastboot 和 RAM 配件阶段始终只有一台设备且 USB 路径一致，[采集](survey.py)原厂系统状态，保留原始串口数据流，仅在收到完全一致的 `ASTONC-PACK` 请求后发送一次 `desktop.z`，并写入上文所述观测文件。它支持两种返回目标：`return_to: bootloader` 时核对返回后的槽位标记与重试次数再回到 Android，否则等待原厂 Android 返回并写入 `return.json`；两种返回路径都会在回到 Android 后核对原 USB 路径。Android 重启及设备发现后的每条 Fastboot 命令都针对已确认的序列号，两次进入 Fastboot 都会重新核对序列号和 USB 路径。返回 Android 时，如果序列号和 USB 路径匹配但 ADB 身份字段尚未齐全，工具会继续等待；已知字段冲突则立即停止。启动前会二次读取槽位字段，并要求 Fastboot 当前槽位与 Android 调查记录一致。引导程序切换后发生失败时，工具会等待 75 秒用户空间观察窗口（自启动尝试结束起 110 秒），仅将确认属于原序列号和 USB 路径、且 `is-userspace` 读回为 `no` 的传统 Fastboot 设备恢复为原厂 Android，并把结果写入 `recovery.json`；无法确认的恢复命令记为 unknown，且不会覆盖原始故障。串口重试会绑定已核验配件的路径、产品名和序列号摘要。预检失败不会发送任何 Fastboot 命令。随后执行与 `verify.py --run` 相同的离线记录检查。打开 ACM 端口可能截断一条报告；工具会跳过残帧并在后续行重新对齐，仍要求两份完整且一致的报告。它不刷写分区、不切槽、不重试内存启动，也不接受多台设备。`--rootfs` 会增加原版 PR1.3 文件系统检查；若跳过该检查，可用 `verify.py --rootfs ... --run ...` 单独复验。观测目录必须是全新的，且不能位于临时存储中。
+工具先校验镜像，再访问 USB；要求 Android、传统 Fastboot 和 RAM 配件阶段始终只有一台设备且 USB 路径一致，[采集](survey.py)原厂系统状态，保留原始串口数据流，仅在收到完全一致的 `ASTONC-PACK` 请求后发送一次 `desktop.z`，并写入上文所述观测文件。它支持两种返回目标：`return_to: bootloader` 时核对返回后的槽位标记与重试次数再回到 Android，否则等待原厂 Android 返回并写入 `return.json`；两种返回路径都会在回到 Android 后核对原 USB 路径。Android 重启及设备发现后的每条 Fastboot 命令都针对已确认的序列号，两次进入 Fastboot 都会重新核对序列号和 USB 路径。即使 Android 处于非就绪状态，也会先核对列表中已提供的序列号、USB 路径和产品字段。返回 Android 时，如果序列号和 USB 路径匹配但 ADB 身份字段尚未齐全，工具会继续等待；已知字段冲突则立即停止。返回非零退出码或包含 `FAILED` 的 Fastboot 查询输出不会被采信。启动前会二次读取槽位字段，并要求 Fastboot 当前槽位与 Android 调查记录一致。引导程序切换后发生失败时，工具会等待 75 秒用户空间观察窗口（自启动尝试结束起 110 秒），仅将确认属于原序列号和 USB 路径、且 `is-userspace` 读回为 `no` 的传统 Fastboot 设备恢复为原厂 Android，并把结果写入 `recovery.json`；无法确认的恢复命令记为 unknown，且不会覆盖原始故障。串口重试会绑定已核验配件的路径、产品名和序列号摘要。预检失败不会发送任何 Fastboot 命令。随后执行与 `verify.py --run` 相同的离线记录检查。打开 ACM 端口可能截断一条报告；工具会跳过残帧并在后续行重新对齐，仍要求两份完整且一致的报告。它不刷写分区、不切槽、不重试内存启动，也不接受多台设备。`--rootfs` 会增加原版 PR1.3 文件系统检查；若跳过该检查，可用 `verify.py --rootfs ... --run ...` 单独复验。观测目录必须是全新的，且不能位于临时存储中。
 
 2027-01-01 的早期记录由本机私有脚本采集；仓库工具随后在同一台 Android 17 / B 槽手机上完成了新的最小探针会话，并复现了已验证的报告。其测试无需手机，可通过 `python3.12 -B -m unittest discover -s ports/astonc/tests` 运行。
 
