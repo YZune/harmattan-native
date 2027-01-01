@@ -1232,6 +1232,66 @@ class Guards(unittest.TestCase):
         self.assertEqual(failure['reboot'],
                          {'attempted': True, 'rebooted': True, 'failed': False})
 
+    def test_expired_transition_deadline_skips_bootloader_reboot_command(self):
+        data, slots = bootloader_data('b')
+        clock = [1000]
+        state = {'phase': 'android'}
+        adb_calls = []
+
+        def adb(*args, **kwargs):
+            adb_calls.append((args, kwargs.get('timeout')))
+            if args == ('devices', '-l'):
+                return HEADER+PHONE if state['phase'] == 'android' else HEADER
+            if args == ('-s', PRIVATE, 'shell', '-T', 'QUERY'):
+                return ''
+            if args == ('-s', PRIVATE, 'shell', '-T', 'dumpsys battery'):
+                return ('status: 2\nhealth: 2\nlevel: 77\nscale: 100\n'
+                        'temperature: 300\n')
+            if args == ('-s', PRIVATE, 'reboot', 'bootloader'):
+                state['phase'] = 'bootloader'
+                return ''
+            if args == ('-s', PRIVATE, 'shell', '-T',
+                        'getprop sys.boot_completed'):
+                return '1\n' if state['phase'] == 'android' else ''
+            self.fail(args)
+
+        controls = self.prepare(dict(values=data, confirmed_ab=slots),
+                                real_safe_return=True, clock=clock,
+                                adb_handler=adb)
+        original = linux_session.Session.begin_bootloader_request
+
+        def begin(session):
+            original(session)
+            clock[0] = 1041
+
+        with patch.object(linux_session.Session, 'begin_bootloader_request', begin), \
+             contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaisesRegex(ValueError, 'Fastboot deadline expired'):
+            linux_session.run_session(controls.image, controls.obs)
+        reboot_calls = [timeout for args, timeout in adb_calls
+                        if args == ('-s', PRIVATE, 'reboot', 'bootloader')]
+        self.assertEqual(reboot_calls, [])
+        controls.boot_image.assert_not_called()
+        controls.run_fastboot.assert_not_called()
+        self.assertEqual(
+            json.loads((controls.obs/'recovery.json').read_text())['result'],
+            {'status': 'already_android'})
+        failure = json.loads((controls.obs/'failure.json').read_text())['result']
+        self.assertEqual(failure['stage'], 'request_bootloader')
+        self.assertEqual(failure['failure']['message'], 'Fastboot deadline expired')
+        self.assertFalse(failure['returned_on_time'])
+        self.assertEqual(failure['command'],
+                         {'bootloader_request': True, 'ram_boot': False,
+                          'return_reboot': False})
+        self.assertEqual(failure['reboot'],
+                         {'attempted': False, 'rebooted': False, 'failed': False})
+        lock = controls.root / linux_session.usb_identity.DEFAULT / 'session.lock'
+        fd = os.open(lock, os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
+
     def test_signal_at_stage_boundary_still_bounded_and_released(self):
         for mode, signum in (
             ('interrupt', None),
@@ -1646,6 +1706,86 @@ class Guards(unittest.TestCase):
                 self.assertEqual(failure['stop_reason'], 'other_device')
                 self.assertEqual(failure['capture'], 'not_started')
                 self.assertEqual(failure['failure']['message'], message)
+
+    def test_recovery_records_late_android_return_without_on_time_flag(self):
+        data, slots = bootloader_data('b')
+        clock = [0]
+        state = {'phase': 'android'}
+        adb_calls = []
+
+        def adb(*args, **kwargs):
+            adb_calls.append((clock[0], args, kwargs.get('timeout')))
+            if args == ('devices', '-l'):
+                if state['phase'] in ('android', 'returning'):
+                    return HEADER+PHONE
+                return HEADER
+            if args == ('-s', PRIVATE, 'shell', '-T', 'QUERY'):
+                return ''
+            if args == ('-s', PRIVATE, 'shell', '-T', 'dumpsys battery'):
+                return ('status: 2\nhealth: 2\nlevel: 77\nscale: 100\n'
+                        'temperature: 300\n')
+            if args == ('-s', PRIVATE, 'reboot', 'bootloader'):
+                state['phase'] = 'bootloader'
+                return ''
+            if args == ('-s', PRIVATE, 'shell', '-T',
+                        'getprop sys.boot_completed'):
+                if state['phase'] == 'returning':
+                    clock[0] = 145
+                    return '1\n'
+                return ''
+            self.fail(args)
+
+        controls = self.prepare(dict(values=data, confirmed_ab=slots),
+                                return_to=True, real_safe_return=True,
+                                clock=clock, capture_advance=100,
+                                adb_handler=adb)
+        boot_usb = linux_session.UsbDevice('1-1.2', '18d1', 'd00d', None, None)
+        waits = []
+
+        def wait_classic(*args, **kwargs):
+            waits.append(args)
+            if len(waits) == 2:
+                state['phase'] = 'returning'
+                clock[0] = 139
+                raise KeyboardInterrupt()
+            return boot_usb
+
+        controls.wait_classic.side_effect = wait_classic
+        with contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaises(KeyboardInterrupt):
+            linux_session.run_session(controls.image, controls.obs)
+        self.assertGreaterEqual(clock[0], 145)
+        controls.run_fastboot.assert_not_called()
+        self.assertEqual(
+            json.loads((controls.obs/'recovery.json').read_text())['result'],
+            {'status': 'android_returned'})
+        failure = json.loads((controls.obs/'failure.json').read_text())['result']
+        self.assertEqual(failure['stage'], 'return_fastboot')
+        self.assertEqual(failure['failure']['kind'], 'interrupt')
+        self.assertFalse(failure['returned_on_time'])
+        self.assertEqual(failure['device'],
+                         {'android': 'ready', 'fastboot': 'not_observed'})
+        self.assertEqual(failure['command'],
+                         {'bootloader_request': True, 'ram_boot': True,
+                          'return_reboot': False})
+        self.assertEqual(failure['reboot'],
+                         {'attempted': False, 'rebooted': False, 'failed': False})
+        getprop = [(at, timeout) for at, args, timeout in adb_calls
+                   if args == ('-s', PRIVATE, 'shell', '-T',
+                               'getprop sys.boot_completed')]
+        self.assertEqual(len(getprop), 1)
+        self.assertEqual(getprop[0][0], 139)
+        self.assertTrue(0 < getprop[0][1] <= 1)
+        devices = [(at, timeout) for at, args, timeout in adb_calls
+                   if at >= 139 and args == ('devices', '-l')]
+        self.assertTrue(devices)
+        self.assertTrue(all(0 < timeout <= 1 for _, timeout in devices))
+        lock = controls.root / linux_session.usb_identity.DEFAULT / 'session.lock'
+        fd = os.open(lock, os.O_RDWR)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        finally:
+            os.close(fd)
 
     def test_return_fastboot_slot_check_respects_deadline(self):
         data, slots = bootloader_data('b')
@@ -3497,6 +3637,31 @@ class Recovery(unittest.TestCase):
                 session.send_return_reboot(100)
             run.assert_not_called()
         self.assertFalse(session.reboot.attempted)
+
+    def test_return_reboot_uses_one_pre_send_sample_for_timeout_and_window(self):
+        session = linux_session.Session()
+        session.bind(PRIVATE, '1-1.2')
+        samples = []
+
+        def monotonic():
+            samples.append(None)
+            return 139.0 if len(samples) <= 2 else 141.0
+
+        calls = []
+
+        def fastboot(args, timeout=30):
+            calls.append((len(samples), args, timeout))
+            return SimpleNamespace(returncode=0, stdout='', stderr='')
+
+        with patch.object(linux_session.time, 'monotonic', side_effect=monotonic), \
+             patch.object(linux_session, 'run_fastboot', side_effect=fastboot):
+            session.send_return_reboot(140)
+        self.assertEqual(calls, [(1, ['-s', PRIVATE, 'reboot'], 1.0)])
+        self.assertEqual(session.android_deadline,
+                         139.0 + linux_session.ANDROID_TIMEOUT)
+        self.assertTrue(session.reboot.attempted)
+        self.assertTrue(session.reboot.rebooted)
+        self.assertFalse(session.reboot.failed)
 
 
 class VerifyRun(unittest.TestCase):
