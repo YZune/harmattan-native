@@ -124,18 +124,27 @@ def bootloader(values, image_bytes):
             'bad download size')
 
 
-def boot_observation(loader, image_bytes, *, before=None):
+def boot_observation(loader, image_bytes, *, before=None, stock=None):
     """Require fresh, repeated slot reads, including on a Fastboot return."""
     values = loader.get('values')
     require(isinstance(values, dict), 'missing bootloader fields')
     bootloader(values, image_bytes)
     slots = {k: v for k, v in values.items() if k == 'current-slot' or k.startswith('slot-')}
     require(loader.get('confirmed_ab') == slots, 'inconsistent A/B observations')
+    if stock is not None:
+        require(isinstance(stock, dict) and stock.get('slot') in ('_a', '_b')
+                and values.get('current-slot') == stock['slot'][1:],
+                'Android and Fastboot slots differ')
     if before is not None:
         require(before.keys() == values.keys() and
                 all(values[k] == before[k] for k in before if k != 'battery-voltage'),
                 'bootloader observations changed')
     return values
+
+
+def session_identity(source):
+    require(isinstance(source, dict) and source.get('mode') in ('android', 'bootloader')
+            and source.get('same_usb') is True, 'missing session identity check')
 
 
 def qt_summary(text):

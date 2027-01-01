@@ -626,6 +626,14 @@ class Evidence(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ram_report.power(good | change)
 
+    def test_session_identity(self):
+        ram_report.session_identity({'mode': 'android', 'same_usb': True})
+        ram_report.session_identity({'mode': 'bootloader', 'same_usb': True})
+        for bad in ({}, {'mode': 'android', 'same_usb': False},
+                    {'mode': 'android', 'same_usb': 1}, {'mode': 'other', 'same_usb': True}, None):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                ram_report.session_identity(bad)
+
     def test_stock_geometry_and_build(self):
         memory = pair(0x80000000, 4096)
         tree = SimpleNamespace(node=lambda _: SimpleNamespace(props={'reg': memory}))
@@ -671,6 +679,10 @@ class Evidence(unittest.TestCase):
         ram_report.bootloader(data, 1024)
         slots = {k: v for k, v in data.items() if k == 'current-slot' or k.startswith('slot-')}
         before = ram_report.boot_observation(dict(values=data, confirmed_ab=slots), 1024)
+        loader = dict(values=data, confirmed_ab=slots)
+        ram_report.boot_observation(loader, 1024, stock={'slot': '_a'})
+        with self.assertRaisesRegex(ValueError, 'slots differ'):
+            ram_report.boot_observation(loader, 1024, stock={'slot': '_b'})
         after = dict(values=data | {'battery-voltage': '8200'}, confirmed_ab=slots)
         ram_report.boot_observation(after, 1024, before=before)
         for invalid in (after | dict(confirmed_ab={}),
@@ -704,6 +716,10 @@ class Evidence(unittest.TestCase):
         ram_report.bootloader(data | {'slot-retry-count:b': '7'}, 1024)
         slots = {k: v for k, v in data.items() if k == 'current-slot' or k.startswith('slot-')}
         before = ram_report.boot_observation(dict(values=data, confirmed_ab=slots), 1024)
+        loader = dict(values=data, confirmed_ab=slots)
+        ram_report.boot_observation(loader, 1024, stock={'slot': '_b'})
+        with self.assertRaisesRegex(ValueError, 'slots differ'):
+            ram_report.boot_observation(loader, 1024, stock={'slot': '_a'})
         after = dict(values=data | {'battery-voltage': '8380'}, confirmed_ab=slots)
         ram_report.boot_observation(after, 1024, before=before)
         for change in ({'current-slot': 'a'}, {'product': 'ossi'}, {'is-userspace': 'yes'},
