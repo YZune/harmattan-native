@@ -475,12 +475,12 @@ class Frames:
                     try:
                         self.status = row.decode('ascii')
                     except UnicodeDecodeError:
-                        if not self.resync:
+                        if not self.resync or self.first is not None:
                             raise ValueError('invalid RAM status') from None
-                elif row and self.first is not None and not self.resync:
+                elif row and self.first is not None:
                     raise ValueError('missing RAM status')
                 continue
-            if self.resync and row.startswith(b'ASTONC-STATUS '):
+            if self.resync and self.first is None and row.startswith(b'ASTONC-STATUS '):
                 # Opening the tty can clip an in-flight report. Start over
                 # instead of binding the next report to the broken line.
                 try:
@@ -491,7 +491,7 @@ class Frames:
             try:
                 current = frame(self.status, row.decode('ascii'), self.tag, self.tree)
             except (UnicodeDecodeError, ValueError):
-                if not self.resync:
+                if not self.resync or self.first is not None:
                     raise
                 self.status = None
                 continue

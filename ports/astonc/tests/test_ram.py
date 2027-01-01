@@ -458,6 +458,11 @@ class Evidence(unittest.TestCase):
         clipped = b'ASTONC-STATUS '+tag.encode()+b'ASTONC2 clipped\nstray\n'
         self.assertIsNone(resynced.feed(clipped+wire))
         self.assertEqual(ram_report.receipt(resynced.feed(wire), product, tag, tree), checked)
+        resynced_first = ram_report.Frames(tag, tree, resync=True)
+        wrong_wire = wire.replace(tag.encode(), b'fedcba9876543210')
+        self.assertIsNone(resynced_first.feed(wire))
+        with self.assertRaises(ValueError):
+            resynced_first.feed(wrong_wire + wire)
         # The complete GUI readback is a separate gate from the CRTC.
         pix = ' G10 Yd2711b15f6fe1ed1'
         gui_line = newer.replace('ASTONC5', 'ASTONC6').replace(' END', pix+' END')

@@ -720,7 +720,8 @@ def ram_return_timeout(boot_started):
     return max(BOOTLOADER_TIMEOUT, boot_started + RAM_RETURN_TIMEOUT - time.monotonic())
 
 
-def safe_android_return(serial, usb_path, deadline, deferred=None, reboot=None):
+def safe_android_return(serial, usb_path, deadline, deferred=None, reboot=None,
+                        awaiting_transition=False):
     """Return only the confirmed original device, then wait for stock Android.
 
     The shared RebootState records an earlier or current reboot request so it
@@ -730,6 +731,7 @@ def safe_android_return(serial, usb_path, deadline, deferred=None, reboot=None):
     """
     if reboot is None:
         reboot = RebootState()
+    saw_android_offline = False
     while True:
         try:
             state = android_target_state(serial, usb_path)
@@ -737,9 +739,15 @@ def safe_android_return(serial, usb_path, deadline, deferred=None, reboot=None):
                 status = 'other_device'
                 break
             if state:
+                if awaiting_transition and not saw_android_offline:
+                    if time.monotonic() < deadline:
+                        time.sleep(0.5)
+                        continue
                 status = ('android_returned'
-                          if reboot.rebooted or reboot.attempted else 'already_android')
+                          if (reboot.rebooted or reboot.attempted or saw_android_offline)
+                          else 'already_android')
                 break
+            saw_android_offline = True
             if not reboot.attempted:
                 try:
                     found = fastboot_devices()
@@ -814,7 +822,7 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
     boot_sha = file_sha(image/'boot.img')
     require(boot_sha == manifest.get('sha256', {}).get('boot.img'),
             'image changed after verification')
-    transitioned = booted = False
+    transitioned = booted = fastboot_seen = False
     reboot = RebootState()
     android_serial = android_path = None
     transitioned_at = boot_started = None
@@ -842,6 +850,7 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
         except ValueError:
             pass
         boot_usb = wait_classic_fastboot(android_serial, android_path, BOOTLOADER_TIMEOUT)
+        fastboot_seen = True
         before = bootloader_values(android_serial)
         write_observation(obs, 'bootloader', before)
         ram_report.boot_observation(before, boot_size, stock=stock)
@@ -914,7 +923,8 @@ def _run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
             deferred = []
             try:
                 status = safe_android_return(
-                    android_serial, android_path, deadline, deferred, reboot)
+                    android_serial, android_path, deadline, deferred, reboot,
+                    awaiting_transition=not fastboot_seen)
             except Exception:
                 status = 'unknown'
             try:
