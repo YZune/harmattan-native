@@ -655,6 +655,53 @@ class Overlay(unittest.TestCase):
                 with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'original SystemInfo declaration'):
                     board._system_info_inputs(retail)
 
+    def test_rcs_uses_the_locked_script_and_original_mode(self):
+        original = b'#!/bin/sh\nexit 0\n'
+        entries = {'/'+board.RCS: (1, 0o100740, len(original))}
+        retail = SimpleNamespace(lookup=entries.get, read=lambda _: original.decode())
+        with patch.object(board, 'RCS_SHA256', sha(original)), patch.object(board.overlay_jobs, 'rcs') as project:
+            self.assertEqual(board._offline_rcs(retail), project.return_value)
+            project.assert_called_once_with(original)
+            for mode in (0o100644, 0o100755, 0o120740):
+                with self.subTest(mode=mode), patch.dict(entries, {'/'+board.RCS: (1, mode, len(original))}), \
+                        self.assertRaisesRegex(ValueError, 'unsafe original rcS'):
+                    board._offline_rcs(retail)
+            with patch.dict(board.exclusions.SCRIPT_ADAPTATIONS, clear=True), self.assertRaises(ValueError):
+                board._offline_rcs(retail)
+            retail.read = lambda _: original.decode()+'# unexpected\n'
+            with self.assertRaisesRegex(ValueError, 'changed original rcS'):
+                board._offline_rcs(retail)
+            project.assert_called_once()
+
+    def test_session_inputs_and_inactive_charging_mode(self):
+        import upstart
+        entries = {'/var/run': (1, 0o40755, 0), '/var/tmp': (2, 0o41777, 0),
+                   '/'+board.ACTD_INDICATOR: (3, 0o100755, 85)}
+        retail = SimpleNamespace(lookup=entries.get, fs=Path('fixture'))
+        with patch('core.pr13.retail.read_originals', return_value=[board.ACTD_SHA256]) as reads:
+            board._session_inputs(retail)
+            reads.assert_called_once_with(retail.fs, [(3, 85)], hashes=True)
+            for path in (*entries, '/'+board.AEGIS_STATE):
+                with self.subTest(path=path), patch.dict(entries, {path: (4, 0o120777, 1)}), self.assertRaises(ValueError):
+                    board._session_inputs(retail)
+            reads.return_value = ['0'*64]
+            with self.assertRaisesRegex(ValueError, 'charging indicator'):
+                board._session_inputs(retail)
+        with patch.dict(board.exclusions.EXCLUDED_JOBS):
+            del board.exclusions.EXCLUDED_JOBS['etc/init/runlevel-switch.conf']
+            with self.assertRaisesRegex(ValueError, 'offline job isolation'):
+                board._check_job_guards()
+        for mount in ('tmp', 'sys'):
+            with self.subTest(mount=mount), patch.object(upstart, 'OVERLAY_RUNTIME', upstart.OVERLAY_RUNTIME-{mount}):
+                with self.assertRaisesRegex(ValueError, 'missing PR1.3 guest mounts'):
+                    board._check_job_guards()
+        for dst in ('tmp', board.ACTD_MARKER, board.ACTD_INDICATOR, 'sys/class/backlight',
+                    'sys/class/backlight/display0/device/lpm', 'var/run', board.AEGIS_STATE,
+                    'var/tmp', 'etc/init.d', board.RCS):
+            with self.subTest(dst=dst), patch.object(upstart, 'overlay_bindings', return_value=(('init', dst),)), \
+                    self.assertRaisesRegex(ValueError, 'conflicting PR1.3 session mount'):
+                board._check_job_guards()
+
     @unittest.skipUnless(os.environ.get('HARMATTAN_TEST_ROOTFS'), 'needs the locked retail ext4')
     def test_policy_lock_keeps_both_original_programs_and_activation_declarations(self):
         from core.pr13.retail import Retail
@@ -664,9 +711,18 @@ class Overlay(unittest.TestCase):
         policy = Tree()
         for path, data in files.items():
             self.assertTrue(path.startswith('etc/') or path == board.CSD_SCRIPT)
-            policy.file(path, data, 0o755 if path == board.CSD_SCRIPT else 0o644)
+            policy.file(path, data, {board.CSD_SCRIPT: 0o755, board.RCS: 0o740}.get(path, 0o644))
         self.assertEqual(sha(json.dumps(policy.manifest(), sort_keys=True).encode()), board.POLICY_SHA256)
         self.assertEqual(sum(p.startswith('etc/dbus-1/') for p in files), board.DBUS_TRANSLATED+4)
+        self.assertEqual(retail.lookup('/'+board.RCS)[1], 0o100740)
+        self.assertEqual(files[board.RCS], board.overlay_jobs.rcs(retail.read('cat /'+board.RCS).encode()))
+        indicator = 'etc/init/xsession/act-dead-charging-indicator.conf'
+        self.assertNotIn(indicator, files)
+        self.assertNotIn(board.ACTD_INDICATOR, files)
+        self.assertEqual(audit.job(retail.read('cat /'+indicator))[0], '')
+        group = audit.job(retail.read('cat /etc/init/xsession/group-actd-daemons.conf'))
+        self.assertEqual(group[0], 'XSESSION_ACTDEAD_STARTING')
+        self.assertIn('xsession/act-dead-charging-indicator', group[3].split('|'))
         self.assertIn(board.dbus_subtractive.SYSTEM_INFO_POLICY, files)
         import connectivity
         nm = ET.fromstring(files[board.dbus_subtractive.NETWORK_MANAGER_POLICY])
@@ -699,18 +755,19 @@ class Overlay(unittest.TestCase):
         self.assertEqual(defaults.count(b'=false'), 5)
 
     def test_original_projection_requires_exact_data_and_mode(self):
-        data = {'etc/passwd': b'user', board.CSD_SCRIPT: b'#!/bin/sh\n'}
+        data = {'etc/passwd': b'user', board.CSD_SCRIPT: b'#!/bin/sh\n', board.RCS: b'early'}
         t = Tree()
         for path, raw in data.items():
-            t.file(board.BOARD_DIR+'/'+path, raw, 0o755 if path == board.CSD_SCRIPT else 0o644)
+            t.file(board.BOARD_DIR+'/'+path, raw, {board.CSD_SCRIPT: 0o755, board.RCS: 0o740}.get(path, 0o644))
         with patch('core.pr13.retail.Retail'), patch('upstart.check_overlay_targets'), \
                 patch.object(board, '_policy_files', return_value=data):
-            self.assertEqual(board.verify_original(None, dict(entries=t.manifest())), 2)
-            for key, bad in (('sha256', '0'*64), ('size', 8), ('mode', '0o100644')):
-                entries = t.manifest()
-                entries[board.BOARD_DIR+'/'+board.CSD_SCRIPT][key] = bad
-                with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'projection'):
-                    board.verify_original(None, dict(entries=entries))
+            self.assertEqual(board.verify_original(None, dict(entries=t.manifest())), 3)
+            for name in (board.RCS, board.CSD_SCRIPT):
+                for key, bad in (('sha256', '0'*64), ('size', 8), ('mode', '0o100644')):
+                    entries = t.manifest()
+                    entries[board.BOARD_DIR+'/'+name][key] = bad
+                    with self.subTest(name=name, key=key), self.assertRaisesRegex(ValueError, 'projection'):
+                        board.verify_original(None, dict(entries=entries))
 
     def test_boot_only_check_rejects_extra_file_changed_policy_or_seed(self):
         import desktop
@@ -723,7 +780,7 @@ class Overlay(unittest.TestCase):
         t.file(wcn_station.ORIGINAL, raw)
         t.file(wcn_station.RADIOS, expected)
         for name, raw, mode in [('etc/passwd', b'locked', 0o644), (board.CSD_SCRIPT, b'start', 0o755),
-                                (wcn_station.RADIOS, expected, 0o644),
+                                (board.RCS, b'early', 0o740), (wcn_station.RADIOS, expected, 0o644),
                                 (board.CSD_GPRS, b'ENABLE=0\n', 0o644)]:
             policy.file(name, raw, mode)
             t.file(prefix+name, raw, mode)
@@ -742,7 +799,8 @@ class Overlay(unittest.TestCase):
         self.assertEqual(t.rows[prefix+'usr/bin/aegis-dbus-launch'].data, b'aegis-exec')
         shim = prefix+'usr/bin/aegis-exec'
         tokens = [desktop.INFO_SOURCE, '/'+desktop.SYSINFO, '/usr/lib/dbus-1.0/dbus-daemon-launch-helper',
-                  'aegis-dbus-launch', 'DBUS_STARTER_BUS_TYPE=system']
+                  'aegis-dbus-launch', 'DBUS_STARTER_BUS_TYPE=system',
+                  '/var/run/aegis-session', 'MALLOC_TRIM_THRESHOLD_', 'ulimit.stack_size']
         adapter = ('\0'.join(tokens)+'\0').encode()
         t.file(shim, adapter, 0o755)
         board._check_board(t, 'test')
@@ -754,7 +812,15 @@ class Overlay(unittest.TestCase):
                     board._check_board(t, 'test')
         with self.assertRaisesRegex(ValueError, 'overrides'):
             board._check_board(t, 'other')
-        for path in ('etc/passwd', board.CSD_SCRIPT, board.CSD_GPRS, 'etc/default/csd-future',
+        for path in (board.AEGIS_STATE, board.ACTD_MARKER):
+            with self.subTest(path=path), patch.dict(t.rows), self.assertRaisesRegex(ValueError, 'preloaded'):
+                t.file(path, b'')
+                board._check_board(t, 'test')
+        with patch.dict(t.rows), self.assertRaisesRegex(ValueError, 'policy type'):
+            del t.rows[prefix+board.RCS]
+            t.file(prefix+board.RCS, b'early', 0o755)
+            board._check_board(t, 'test')
+        for path in ('etc/passwd', board.RCS, board.CSD_SCRIPT, board.CSD_GPRS, 'etc/default/csd-future',
                      'usr/lib/csd/plugins/libcsd-gprs.so', 'usr/lib/csd/variant-settings/csd-gprs',
                      desktop.MODEL, pulse_service.PROFILE, 'usr/bin/aegis-session',
                      'usr/bin/aegis-dbus-launch', desktop.INFO_SERVICE, desktop.SYSINFO,

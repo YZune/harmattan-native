@@ -20,8 +20,8 @@ from tools.host.checks import sha
 
 class ExclusionsTests(unittest.TestCase):
     def test_optional_jobs_stay_in_the_original_layer(self):
-        names = ('ssh', 'sim-snitch', 'rich-core-dumps', 'klogd', 'syslogd', 'no-bme', 'aegis', 'xsession/group-actd-daemons',
-                 'group-system', 'xsession/crash-reporter-daemon', 'xsession/bugreporter', 'xsession/backup-framework')
+        names = ('ssh', 'sim-snitch', 'rich-core-dumps', 'klogd', 'syslogd', 'no-bme', 'xsession/group-actd-daemons',
+                 'xsession/crash-reporter-daemon', 'xsession/bugreporter', 'xsession/backup-framework')
         paths = {upstart.PREFIX+name+'.conf' for name in names}
         self.assertTrue(paths <= set(audit.review_queues()))
         self.assertTrue(paths.isdisjoint(exclusions.whiteout_paths()))
@@ -55,7 +55,7 @@ class ExclusionsTests(unittest.TestCase):
                 pr13_layer._check_job_guards()
 
     def test_no_bme_and_aegis_cannot_enable_board_maintenance_or_securityfs(self):
-        for name in ('bme', 'check_wipe', 'enable-swap', 'xsession/act-dead-charging-indicator'):
+        for name in ('bme', 'check_wipe', 'enable-swap'):
             with self.subTest(name=name), patch.dict(exclusions.EXCLUDED_JOBS):
                 del exclusions.EXCLUDED_JOBS[upstart.PREFIX+name+'.conf']
                 with self.assertRaisesRegex(ValueError, 'missing PR1.3 offline job isolation'):
@@ -96,7 +96,8 @@ class ExclusionsTests(unittest.TestCase):
         for marker in ('last-restore.xml', 'backuplockfile', 'restorelockfile'):
             self.assertIn('[ -f '+backup+'/'+marker+' ]', task)
         self.assertIn('exec /usr/bin/backup-framework -f', task)
-        for name in ('ssh', 'klogd', 'syslogd', 'rich-core-dumps', 'aegis', 'no-bme', 'group-system', 'ttyS0',
+        for name in ('ssh', 'klogd', 'syslogd', 'rich-core-dumps', 'aegis', 'aegis-session', 'no-bme', 'group-system', 'ttyS0',
+                     'timeconfig',
                      'sysconfig-early', 'group-console', 'sysconfig-middle', 'sysconfig-late', 'xsession/init-done'):
             self.assertIn('mandatory /etc/init/'+name+'.conf', files['etc/init.conf'].decode().splitlines())
         group = files['etc/init/group-mce.conf'].decode()
@@ -128,13 +129,29 @@ class ExclusionsTests(unittest.TestCase):
         self.assertNotIn('xsession/usb_moded', audit.job(actd)[3])
         self.assertIn('if [ -e /tmp/ACT_DEAD ];', files['etc/init/xsession.conf'].decode())
         early = files['etc/init/sysconfig-early.conf'].decode()
-        self.assertNotIn('/etc/init.d/rcS', early)
+        self.assertIn('/etc/init.d/rcS', early)
         self.assertNotIn('/sbin/sysctl', early)
         console = files['etc/init/group-console.conf'].decode()
         self.assertEqual(audit.job(console)[:4],
                          ['stopped sysconfig-early RESULT=ok', 'core_shutdown', '', 'klogd|syslogd|ttyS0|tracker-init'])
         self.assertNotIn('start on ', files['etc/init/tracker-init.conf'].decode())
-        self.assertEqual(audit.job(retail.read('cat "/etc/init/group-system.conf"'))[0], 'BASE_OK')
+        self.assertEqual(audit.job(files['etc/init/group-system.conf'].decode())[:4],
+                         ['BASE_OK', 'core_shutdown', '', 'aegis|aegis-session|timeconfig'])
+        for name in ('aegis', 'aegis-session'):
+            path = upstart.PREFIX+name+'.conf'
+            original = retail.read(f'cat "/{path}"')
+            self.assertEqual(files[path].decode(), original.replace('console output\n', 'console output\nstop on core_shutdown\n'))
+        rcs = files['etc/init.d/rcS'].decode()
+        self.assertTrue(rcs.startswith('#!/bin/sh'))
+        self.assertEqual(list(upstart.lines(rcs))[-5:], [': > /var/run/utmp', 'chmod 664 /var/run/utmp',
+                         'chgrp utmp /var/run/utmp', '/sbin/initctl --quiet emit BASE_OK', 'exit 0'])
+        self.assertNotRegex(rcs, r'(?m)^\s*(?:mount|mknod|ifup|mount_devpts|prepare_udev|rm|cp)\b|ham-rescue|/sys/kernel|/proc/cpu')
+        self.assertEqual(rcs.count('BASE_OK'), 1)
+        clock = files['etc/init/timeconfig.conf'].decode()
+        self.assertIn('THRESHOLD="2011-01-31 00:00:00"', clock)
+        self.assertIn('thrs_value=$(date +%s -u -d "$THRESHOLD")', clock)
+        self.assertIn('readlink /etc/localtime', clock)
+        self.assertNotRegex(clock, r'udevadm|hwclock|date -s|/dev/rtc|trusted\.gpg|FALLBACK')
         self.assertNotIn('BASE_OK', early)
         for path in ('/etc/hostname', '/etc/hosts', '/var/local/uniq_id'):
             self.assertIsNone(retail.lookup(path))
@@ -156,7 +173,7 @@ class ExclusionsTests(unittest.TestCase):
         if not Path('/bin/bash').is_file():
             return
         # Execute the projected retail counter twice in private RAM-like state.
-        script = early.split('\nscript\n', 1)[1].split('\nend script', 1)[0]
+        script = early[early.index('BOOTCOUNT_FILE='):].split('\nend script', 1)[0]
         script = script.replace('/var/local/bootcount', './bootcount').replace('/var/run/first-boot', './first-boot')
         with host_work.session() as work:
             command = ['/bin/bash', '-e', '-c', script]
@@ -217,7 +234,7 @@ class ExclusionsTests(unittest.TestCase):
         self.assertNotIn('etc/dbus-1/system.d/hald-addon-bme.conf', whiteouts)
         self.assertNotIn('etc/init/no-bme.conf', whiteouts)
         self.assertTrue({'etc/init/bme.conf', 'usr/sbin/bme_RX-71', 'etc/init/check_wipe.conf', 'etc/init/enable-swap.conf',
-                         'etc/init/xsession/act-dead-charging-indicator.conf', 'etc/init/xsession/usb_moded.conf',
+                         'etc/init/xsession/usb_moded.conf',
                          'etc/init/hal.conf', 'usr/sbin/hald', 'etc/dbus-1/system.d/hal.conf'} <= whiteouts)
 
     def test_metadata_and_whiteout_uniqueness(self):
@@ -285,6 +302,20 @@ class OverlayJobsTest(unittest.TestCase):
             'gconfd': 'reboot\nexec /usr/lib/gconf2/gconfd-2\n',
             'sysconfig-early': ('start on startup\nscript\n/etc/init.d/rcS\n/sbin/sysctl -p /etc/default/sysctl >/dev/null\n'
                                 'touch /var/run/first-boot\nlet a=$a+1\nend script\n'),
+            'group-system': ('start on BASE_OK\nconsole output\npost-start script\n'
+                             'start aegis\nstart udev\nstart udevtrigger\nstart aegis-session\n'
+                             'start timeconfig\nstart rc-default\nend script\n'),
+            'aegis': 'console output\npost-start script\ntest -d /sys/kernel/security\nend script\n',
+            'aegis-session': 'console output\npost-start script\n/usr/bin/aegis-session --clear\nend script\n',
+            'timeconfig': ('console output\npre-start exec /sbin/udevadm settle --exit-if-exists=/dev/rtc0\n'
+                           'post-start script\nLOST_FILE=./lost\nTHRESHOLD="2011-01-31 00:00:00"\n'
+                           '# RTC to system time\nhwclock -s -u\n# system time value and threshold\n'
+                           'syst_value=$(date -u +%s)\nthrs_value=$(date +%s -u -d "$THRESHOLD")\n'
+                           '# if the system time is too old, it\'s invalid and LOST_FILE is created\n'
+                           'if [ "$syst_value" -le "$thrs_value" ] && [ ! -f "$LOST_FILE" ] ; then\n'
+                           'echo "System time not valid !"\n# Take fallback date from certificates if available\n'
+                           'date -s "$FALLBACK"\nhwclock -u -w\nfi\necho "Current time settings:"\n'
+                           'echo -n " Real time clock (UTC) : " ; TZ= hwclock -u -r\ndate -u\ndate\nend script\n'),
             'group-console': ('start on stopped sysconfig-early\npost-start script\n'
                               'if [ $RUNLEVEL -eq 0 ] || [ $RUNLEVEL -eq 6 ]; then\nexit 0\nfi\n'
                               'start --no-wait klogd || true\nstart syslogd  || true\nstart ttyS0 || true\n'
@@ -408,7 +439,8 @@ class OverlayJobsTest(unittest.TestCase):
         jobs = self.project()
         self.assertNotIn('unrelated', jobs)
         self.assertEqual(jobs['etc/init'], 'mandatory /etc/init/dbus.conf\nmandatorybinary /usr/bin/dbus-daemon \n'
-                         'mandatorybinary /usr/bin/aegis-session\nmandatory /etc/init/xsession/load-launcher.sh\n')
+                         'mandatory /etc/init/aegis-session.conf\nmandatorybinary /usr/bin/aegis-session\n'
+                         'mandatory /etc/init/xsession/load-launcher.sh\n')
         for path in self.pins:
             with self.subTest(path=path), patch.dict(self.files, {path: self.files[path]+b'# drift\n'}):
                 with self.assertRaisesRegex(ValueError, 'wrong retail Upstart input'):
@@ -542,10 +574,72 @@ class OverlayJobsTest(unittest.TestCase):
         self.assertIn('initctl emit "$XEVENT"', jobs['xsession'])
         self.assertFalse(any('BME_OK' in body or 'BME_LOCAL_OK' in body for body in jobs.values()))
 
+    def test_system_group_waits_for_original_base_ok_and_stops_its_groups(self):
+        jobs = self.project()
+        self.assertEqual(audit.job(jobs['group-system'])[:4],
+                         ['BASE_OK', 'core_shutdown', '', 'aegis|aegis-session|timeconfig'])
+        self.assertFalse(any('BASE_OK' in audit.job(body)[2] for body in jobs.values()))
+        for name in ('aegis', 'aegis-session', 'timeconfig'):
+            self.assertEqual(audit.job(jobs[name])[:2], ['', 'core_shutdown'])
+
+    @unittest.skipIf(sys.platform == 'win32', 'requires a POSIX shell')
+    def test_rcs_requires_ram_mounts_and_a_regular_non_symlink_utmp_before_base_ok(self):
+        source = (b'#!/bin/sh\nif [ -L /var/run ]\nthen\nrm -f /var/run\nfi\nmount /dev\n'
+                  b': > /var/run/utmp\nchmod 664 /var/run/utmp\nchgrp utmp /var/run/utmp\n'
+                  b'# Finalize SSU in case it has been interrupted by power failure\n/usr/libexec/ham-rescue.sh\n'
+                  b'/sbin/initctl --quiet emit BASE_OK\nmount_devpts\nifup lo &\nexit 0\n')
+        projected = overlay_jobs.rcs(source).decode()
+        self.assertNotRegex(projected, r'mount /dev|ham-rescue|ifup|rm -f|mount_devpts')
+        self.assertEqual(projected.count('/sbin/initctl --quiet emit BASE_OK'), 1)
+        script = projected.replace('/var/run', './run').replace('/proc/self/mounts', './mounts')
+        script = script.replace('chgrp utmp', 'test -f').replace('/sbin/initctl --quiet emit BASE_OK', 'touch ./called')
+        mounts = ['overlay / overlay rw,nodev', 'tmpfs /tmp tmpfs rw,nodev', 'tmpfs /dev tmpfs rw,nosuid',
+                  'rootfs /dev/shm rootfs rw,nodev']
+        with host_work.session() as work:
+            (work/'run').mkdir()
+            utmp = work/'run/utmp'
+            utmp.write_bytes(b'old')
+            def run(rows):
+                (work/'mounts').write_text('\n'.join(rows)+'\n')
+                return subprocess.run(['/bin/sh', '-c', script], cwd=work, capture_output=True).returncode
+            for missing in mounts:
+                self.assertNotEqual(run([row for row in mounts if row != missing]), 0)
+                self.assertFalse((work/'called').exists())
+                self.assertEqual(utmp.read_bytes(), b'old')
+            utmp.rename(work/'other')
+            utmp.symlink_to('../other')
+            self.assertNotEqual(run(mounts), 0)
+            self.assertFalse((work/'called').exists())
+            self.assertEqual((work/'other').read_bytes(), b'old')
+            utmp.unlink()
+            (work/'other').rename(utmp)
+            self.assertEqual(run(mounts), 0)
+            self.assertEqual(utmp.read_bytes(), b'')
+            self.assertEqual(utmp.stat().st_mode & 0o777, 0o664)
+            self.assertTrue((work/'called').is_file())
+
+    @unittest.skipIf(sys.platform == 'win32', 'requires a POSIX shell')
+    def test_timeconfig_rejects_lost_invalid_and_old_times_without_setting_the_clock(self):
+        clock = self.project()['timeconfig']
+        self.assertNotRegex(clock, r'hwclock|udev|date -s|FALLBACK')
+        script = clock.split('post-start script\n')[1].split('\nend script')[0]
+        sample = ('date() { case "$*" in "-u +%s") echo "$NOW" ;; "+%s -u -d $THRESHOLD") echo 100 ;; '
+                  '"-u"|"") echo readback ;; *) return 3 ;; esac; }\n')
+        with host_work.session() as work:
+            for now, lost, valid in (('invalid', False, False), ('99', False, False), ('100', False, False),
+                                     ('101', False, True), ('101', True, False)):
+                with self.subTest(now=now, lost=lost):
+                    if lost:
+                        (work/'lost').touch()
+                    result = subprocess.run(['/bin/sh', '-e', '-c', sample+script], cwd=work,
+                                            env=dict(os.environ, NOW=now), capture_output=True)
+                    self.assertEqual(result.returncode == 0, valid)
+                    self.assertEqual(result.stdout.count(b'readback'), 2 if valid else 0)
+
     def test_only_successful_sysconfig_starts_console_and_tracker(self):
         jobs = self.project()
         self.assertEqual(jobs['sysconfig-early'],
-                         'start on startup\nscript\ntouch /var/run/first-boot\nlet a=$a+1\nend script\n')
+                         'start on startup\nscript\n/etc/init.d/rcS\ntouch /var/run/first-boot\nlet a=$a+1\nend script\n')
         self.assertEqual(jobs['group-console'],
                          'start on stopped sysconfig-early RESULT=ok\nstop on core_shutdown\npost-start script\n'
                          'if [ $RUNLEVEL -eq 0 ] || [ $RUNLEVEL -eq 6 ]; then\nexit 0\nfi\n'

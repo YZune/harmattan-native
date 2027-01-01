@@ -2,6 +2,7 @@
  * Drops credentials via standard Unix syscalls and execs the retail command. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <fcntl.h>
 #include <grp.h>
@@ -102,6 +103,34 @@ int aegis_read(const char *path, unsigned char *buf, size_t size) {
     }
     close(fd);
     return (int)n;
+}
+
+/* The merged guest has a private /var/run. Keep the target's open flags,
+ * stat layout, mode_t and off_t on the C side of the ABI. */
+int aegis_settings_open(int modify, int create) {
+    int flags = (modify ? O_RDWR : O_RDONLY) | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK;
+    int fd = open("/var/run/aegis-session", flags | (create ? O_CREAT | O_EXCL : 0), 0644);
+    return fd < 0 ? -errno : fd;
+}
+int aegis_settings_lock(int fd) {
+    return flock(fd, LOCK_EX | LOCK_NB);
+}
+int aegis_settings_stat(int fd, uint64_t fields[5]) {
+    struct stat st;
+    if (fstat(fd, &st))
+        return -1;
+    fields[0] = st.st_mode;
+    fields[1] = st.st_uid;
+    fields[2] = st.st_gid;
+    fields[3] = st.st_nlink;
+    fields[4] = st.st_size;
+    return 0;
+}
+int aegis_settings_mode(int fd, unsigned mode) {
+    return fchmod(fd, mode);
+}
+int aegis_settings_truncate(int fd) {
+    return ftruncate(fd, 0);
 }
 
 int aegis_publish(char *address, int n, char *pid, int m, int print) {

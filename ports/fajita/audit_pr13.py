@@ -251,7 +251,12 @@ def _overlay_startup(states):
         # These synchronous starts precede gconfd and MCE respectively.
         first.update({'group-dbus': 'system', 'sysconfig-middle': 'system',
                       'group-mce': 'devices', 'sysconfig-late': 'devices'})
-        idle.update(('ttyS0', 'group-system', 'aegis'))
+        idle.add('ttyS0')
+        if 'timeconfig' in before:
+            # rcS blocks on BASE_OK before sysconfig-early can finish.
+            first.update(dict.fromkeys(('group-system', 'aegis', 'aegis-session', 'timeconfig'), 'before'))
+        else:
+            idle.update(('group-system', 'aegis'))
     running = set()
     for phase, jobs in states.items():
         if phase == 'stopped':
@@ -266,32 +271,66 @@ def _overlay_startup(states):
     require(set(states['stopped'].values()) == {'stop/waiting'}, 'active overlay job at stopped')
 
 
+def _overlay_network_session(report, states):
+    import upstart
+    from core.pr13 import first_use
+
+    idle = 'stop/waiting'
+    session = states['session']
+    apps = list(first_use.APPLICATIONS)
+    through_feed = apps[:apps.index(first_use.FEED)+1]
+    for phase in ('before', 'system', 'buses', 'x', 'dsme', 'devices'):
+        require(all(states[phase][job] == idle
+                    for job in (upstart.NETWORK_GROUP, upstart.NETWORK, upstart.WLAN, *through_feed)),
+                'early overlay network group')
+    require(session[upstart.WLAN] == idle, 'unexpected overlay WLAN')
+
+    # The ICD pre-start shell prepares /var/run/icd2.pid before the
+    # daemon exec. It is not an owner or a completed network start.
+    script = re.fullmatch(r'start/pre-start, process ([1-9][0-9]*)', session[upstart.ICD])
+    if script:
+        require(session[upstart.BLUETOOTH] != idle and all(session[name] == idle for name in apps),
+                'out-of-order overlay ICD pre-start')
+
+    def started(name):
+        return session[name] != idle and not (script and name == upstart.ICD)
+
+    # The two retail post-start scripts issue synchronous starts. Only
+    # a running prefix may precede completion of its group. The launchers
+    # before FeedEngine are independently identified by _overlay_first_use.
+    for group, jobs in ((upstart.NETWORK_GROUP, list(upstart.NETWORK_JOBS)),
+                        (upstart.NETWORK, through_feed)):
+        active = [name for name in jobs if started(name)]
+        state = session[group]
+        require(active == jobs[:len(active)] and all(session[n] == states['final'][n] for n in active) and
+                ((not active and state == idle) or (active == jobs and state == 'start/running') or
+                 re.fullmatch(r'start/post-start, \(post-start\) process [1-9][0-9]*', state)),
+                'wrong overlay network handoff '+group)
+    require(started(upstart.ICD) or session[upstart.NETWORK] == idle,
+            'premature overlay application group')
+
+    # up_report samples /proc before the initctl list. The latter may
+    # advance but may not lose or replace a process seen by the former.
+    jobs = [*upstart.NETWORK_JOBS, first_use.FEED]
+    scanned = [n for n in jobs if any(line.startswith('UP owner=session job='+n+' ') for line in report.lines)]
+    listed = [n for n in jobs if started(n)]
+    require(scanned == listed[:len(scanned)], 'wrong overlay session owner progress')
+    return set(jobs)-set(scanned), listed, script[1] if script else None
+
+
 def _overlay_controls(report, snapshots, init, owners, player):
     import upstart
     from core.pr13 import first_use
 
-    # up_report emits the early slots in ABI order. The final scan is
-    # the first /proc ownership check for the three later slots.
+    # up_report emits all present slots in ABI order.
     early = list(owners)
     phases = dict(before=(), system=early[:2], buses=early[:3], x=early[:4], dsme=early[:5],
-                  devices=early[:11], session=[n for n in owners if n != first_use.FEED and
-                                               n not in upstart.NETWORK_JOBS],
-                  final=early, stopped=())
+                  devices=early[:11], session=(), final=early, stopped=())
     require([s.phase for s in snapshots] == list(phases), 'incomplete overlay job phases')
     states = {s.phase: s.jobs for s in snapshots}
-    # The retail group-networks post-start starts BlueZ, then ICD. A list
-    # between the calls can already show the very same BlueZ as final.
-    session = states['session']
-    bluez = session[upstart.BLUETOOTH] != 'stop/waiting'
-    if bluez:
-        require(re.fullmatch(r'start/post-start, \(post-start\) process [1-9][0-9]*',
-                             session[upstart.NETWORK_GROUP]) and
-                session[upstart.NETWORK] == session[upstart.WLAN] == 'stop/waiting',
-                'wrong overlay network handoff')
-        for phase in ('before', 'system', 'buses', 'x', 'dsme', 'devices'):
-            require(all(states[phase][job] == 'stop/waiting'
-                        for job in (upstart.NETWORK_GROUP, upstart.NETWORK, upstart.WLAN)),
-                    'early overlay network group')
+    pending, listed, icd_script = _overlay_network_session(report, states)
+    require(icd_script != str(player), 'reused overlay ICD pre-start PID')
+    phases['session'] = [n for n in owners if n not in pending]
     output = {'ohm': 'ohmd start/running, process '+str(owners['ohmd'][1])+'\n',
               'player': f'{upstart.PLAYER} start/running, process {player}\n',
               'stop': 'xomap stop/waiting\n'}
@@ -308,10 +347,13 @@ def _overlay_controls(report, snapshots, init, owners, player):
                 outer, inner = owners[name]
                 expected.append(f'UP owner={phase} job={name} outer={outer} inner={inner} parent={init}')
             for name, (_, inner) in owners.items():
-                active = name in phases[phase] or (phase == 'session' and name == upstart.BLUETOOTH and bluez)
+                active = name in phases[phase] or (phase == 'session' and name in listed)
                 wanted = f'start/running, process {inner}' if active else 'stop/waiting'
+                if phase == 'session' and name == upstart.ICD and icd_script:
+                    wanted = 'start/pre-start, process '+icd_script
                 require(states[phase][name] == wanted, 'wrong overlay job '+phase+' '+name)
             pids = [pid for state in states[phase].values() for pid in re.findall(r'process ([0-9]+)', state)]
+            require(phase == 'session' or icd_script not in pids, 'reused overlay ICD pre-start PID')
             require('1' not in pids and all(len(pid) <= 10 for pid in pids) and len(set(pids)) == len(pids),
                     'invalid or aliased initctl job PID')
         else:

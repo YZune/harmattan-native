@@ -32,6 +32,12 @@ MACHINE_ID = 'var/lib/dbus/machine-id'
 MOUNTPOINTS = ('proc', 'sys', 'dev', 'dev/shm', 'run', 'tmp', 'home/user', 'bin', 'var/run/pulse',
                'usr/lib/fajita-gl', 'usr/lib/fajita-app-gl', 'usr/lib/fajita-mpi')
 CSD_SCRIPT = 'usr/lib/csd/csd.sh'
+RCS = 'etc/init.d/rcS'
+RCS_SHA256 = '5a65b71f945ec9f6296525fbcae41453ab7996e3bc0e25ca1fad92f28d7b370a'
+ACTD_INDICATOR = 'usr/bin/act-dead-charging-indicator'
+ACTD_SHA256 = 'b3902e5a1d3073c13a5bd72665ca9aa207b637a0ef8a619644f84e666fb3599c'
+AEGIS_STATE = 'var/run/aegis-session'
+ACTD_MARKER = 'tmp/ACT_DEAD'
 CSD_GPRS = 'etc/default/csd-gprs'
 CSD_GPRS_SHA256 = '4aff01f5a75779aeac0b49cacef29fb2b22fe96812bfb905e400b8a708ebdc91'
 BOARD_EVENTS = dict(session='fajita-session-requested', mode='fajita-mode-ready',
@@ -39,7 +45,7 @@ BOARD_EVENTS = dict(session='fajita-session-requested', mode='fajita-mode-ready'
                     desktop='fajita-desktop-ready')
 # A paired check may only have the private image. Pin paths, modes and
 # contents of the deterministic output, including unchanged parent directories.
-POLICY_SHA256 = '69894d4e1ddcd9f4aa69de3bb01e032eb1ebf2ea2a50dad4bf510d8385bcaf22'
+POLICY_SHA256 = '8df72bebf6efc5223f13455b1a23e3b0426773a875ff6136c863010a76bfc408'
 DBUS_TRANSLATED = 43
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
@@ -133,18 +139,44 @@ def _check_offline_mce(tree):
                 'unexpected preloaded MCE state')
 
 
+def _policy_mode(path):
+    return {CSD_SCRIPT: 0o755, RCS: 0o740}.get(path, 0o644)
+
+
+def _offline_rcs(retail):
+    entry = retail.lookup('/'+RCS)
+    require(RCS in exclusions.SCRIPT_ADAPTATIONS and entry and entry[1] == 0o100000 | _policy_mode(RCS),
+            'missing or unsafe original rcS')
+    data = retail.read(f'cat "/{RCS}"').encode()
+    require(sha(data) == RCS_SHA256, 'changed original rcS')
+    return overlay_jobs.rcs(data)
+
+
+def _session_inputs(retail):
+    from core.pr13.retail import read_originals
+    for path, mode in (('/var/run', 0o40755), ('/var/tmp', 0o41777)):
+        entry = retail.lookup(path)
+        require(entry and entry[1] == mode, 'unsafe original session directory '+path)
+    require(retail.lookup('/'+AEGIS_STATE) is None, 'preloaded retail session settings')
+    entry = retail.lookup('/'+ACTD_INDICATOR)
+    require(entry and entry[1] == 0o100755 and
+            read_originals(retail.fs, [(entry[0], entry[2])], hashes=True) == [ACTD_SHA256],
+            'unexpected original charging indicator')
+
+
 def _check_job_guards(retail=None):
-    """Keep the stock jobs without supplying their absent optional programs."""
+    """Keep each original offline guard effective in the merged guest."""
     import desktop
     import upstart
     # The original no-bme fallback emits BME_OK. Its only consumers can
-    # wipe data or enable swap. Charging mode stays outside this guest.
+    # wipe data or enable swap. runlevel-switch could start charging mode.
     require({'etc/init/check_wipe.conf', 'etc/init/enable-swap.conf', 'etc/init/bme.conf',
-             'etc/init/xsession/act-dead-charging-indicator.conf'}
+             'etc/init/runlevel-switch.conf'}
             <= exclusions.EXCLUDED_JOBS.keys(), 'missing PR1.3 offline job isolation')
     # Runtime /dev and /sys are isolated tmpfs mounts. Neither a bound
     # console nor the serial flag may reach the retail ttyS0 job.
-    targets = (upstart.OVERLAY_RUNTIME - {'dev', 'sys'}) | {dst for _, dst in upstart.overlay_bindings()}
+    mounts = {'dev', 'tmp', 'sys', 'sys/class', 'sys/class/backlight'}
+    targets = (upstart.OVERLAY_RUNTIME - mounts) | {dst for _, dst in upstart.overlay_bindings()}
     require('dev' in upstart.OVERLAY_RUNTIME and b'/device/rd-flags' not in desktop.MODEL_VALUE and
             not any(dst in ('dev', 'dev/ttyS0', desktop.MODEL) or desktop.MODEL.startswith(dst+'/')
                     for dst in targets), 'unexpected PR1.3 serial console access')
@@ -152,6 +184,11 @@ def _check_job_guards(retail=None):
         path = 'sys/kernel/'+branch
         require(not any(dst in ('sys', 'sys/kernel', path) or dst.startswith(path+'/') for dst in targets),
                 f'unexpected PR1.3 {kind} mount')
+    # /tmp is volatile. The private /sys exposes no N9 LPM device.
+    require({'tmp', 'sys'} <= upstart.OVERLAY_RUNTIME, 'missing PR1.3 guest mounts')
+    for path in (ACTD_MARKER, 'sys/class/backlight/display0/device/lpm', ACTD_INDICATOR, AEGIS_STATE, 'var/tmp', RCS):
+        require(not any(dst == path or path.startswith(dst+'/') or dst.startswith(path+'/') for dst in targets),
+                'conflicting PR1.3 session mount '+path)
     for path in ('usr/bin/libcreds-audit', 'sbin/klogd', 'sbin/syslogd', 'usr/sbin/sshd', 'usr/sbin/sim-snitch',
                  'etc/init.d/rich-core-dumps', 'usr/bin/crash-reporter-daemon', 'usr/bin/bugreporter-daemon'):
         require((retail is None or retail.lookup('/'+path) is None) and
@@ -162,6 +199,7 @@ def _check_job_guards(retail=None):
 def _policy_files(retail):
     """Project the registered offline 6T overrides onto the retail layer."""
     _check_job_guards(retail)
+    _session_inputs(retail)
     for path in exclusions.whiteout_paths():
         parent, name = path.rsplit('/', 1)
         require(name in retail.listing('/'+parent), 'missing retail exclusion '+path)
@@ -180,7 +218,8 @@ def _policy_files(retail):
             dbus_subtractive.NETWORK_MANAGER_POLICY in exclusions.DBUS_ADAPTATIONS,
             'missing offline ICD2 NetworkManager owner handoff')
     # Keep retail plugin discovery and every other plugin's defaults.
-    scripts = {CSD_SCRIPT: upstart.csd_script(files[CSD_SCRIPT]), CSD_GPRS: _offline_gprs(retail)}
+    scripts = {CSD_SCRIPT: upstart.csd_script(files[CSD_SCRIPT]), CSD_GPRS: _offline_gprs(retail),
+               RCS: _offline_rcs(retail)}
     return jobs | accounts | bus | scripts | _offline_mce(retail)
 
 
@@ -198,7 +237,7 @@ def verify_original(rootfs, meta):
     entries = meta['entries']
     for path, data in files.items():
         require(entries.get(f'{BOARD_DIR}/{path}') ==
-                dict(mode='0o100755' if path == CSD_SCRIPT else '0o100644', size=len(data), sha256=sha(data)),
+                dict(mode=oct(0o100000 | _policy_mode(path)), size=len(data), sha256=sha(data)),
                 'unexpected PR1.3 board projection '+path)
     return len(files)
 
@@ -222,6 +261,7 @@ def _check_board(tree, run_id):
     import pulse_service
     import upstart
     _check_job_guards()
+    require(ACTD_MARKER not in tree.rows and AEGIS_STATE not in tree.rows, 'preloaded PR1.3 session state')
     _check_offline_mce(tree)
     policy = Tree()
     expected = Tree()
@@ -230,7 +270,7 @@ def _check_board(tree, run_id):
         if entry.mode == 0o40755 or name.startswith(prefix+'etc/pulse/'):
             continue
         if name.startswith(prefix+'etc/') or name == prefix+CSD_SCRIPT:
-            mode = 0o755 if name == prefix+CSD_SCRIPT else 0o644
+            mode = _policy_mode(name[len(prefix):])
             require(entry.mode == 0o100000 | mode, 'invalid PR1.3 board policy type '+name)
             policy.file(name[len(prefix):], entry.data, mode)
             expected.file(name, entry.data, mode)
@@ -248,8 +288,9 @@ def _check_board(tree, run_id):
     shim = prefix+'usr/bin/aegis-exec'
     require(shim in tree.rows and all(value.encode() in tree.rows[shim].data for value in (
         desktop.INFO_SOURCE, '/'+desktop.SYSINFO, dbus_subtractive.RETAIL_HELPER,
-        Path(dbus_subtractive.SYSTEM_INFO_HELPER).name, 'DBUS_STARTER_BUS_TYPE=system')),
-        'missing PR1.3 SystemInfo dispatch or retail fallback')
+        Path(dbus_subtractive.SYSTEM_INFO_HELPER).name, 'DBUS_STARTER_BUS_TYPE=system',
+        '/'+AEGIS_STATE, 'MALLOC_TRIM_THRESHOLD_', 'ulimit.stack_size')),
+        'missing PR1.3 SystemInfo dispatch, retail fallback or session settings')
     expected.file(shim, tree.rows[shim].data, 0o755)
     actual = {name: row for name, row in tree.rows.items() if name == BOARD_DIR or name.startswith(prefix)}
     require(actual == expected.rows, 'unexpected PR1.3 board overrides')
@@ -357,7 +398,7 @@ def stage_overlay(source, folder, tree, retail, *, overlay_module: Path, offline
     overrides = _policy_files(retail)
     tree.directory(BOARD_DIR, 0o755)
     for rel, content in sorted(overrides.items()):
-        tree.file(f'{BOARD_DIR}/{rel}', content, 0o755 if rel == CSD_SCRIPT else 0o644)
+        tree.file(f'{BOARD_DIR}/{rel}', content, _policy_mode(rel))
     _check_offline_mce(tree)
     _pulse_files(tree, tree.resolve(pulse_service.REFERENCE))
     _credential_links(tree)

@@ -669,7 +669,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     if '-DPR13_MEDIA=1' in flags:
                         opts.append(media_entries())
                 if '-DPR13_OVERLAY=1' in flags:
-                    aegis_lib = rust_library(scratch, 'aegis_exec', target=EGL_TARGET)
+                    aegis_lib = rust_library(scratch, 'aegis_exec', target=EGL_TARGET, overlay=True)
                     compile_one('pr13-board/usr/bin/aegis-exec', *arm32, '--sysroot='+str(touch_sysroot.resolve()),
                                 '-Wl,--gc-sections,-s', SRC/'aegis-exec.c', aegis_lib,
                                 *libraries('lib/libgcc_s.so.1', 'lib/libc.so.6'))

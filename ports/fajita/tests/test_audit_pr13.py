@@ -136,7 +136,8 @@ class OverlayJobReceipt(unittest.TestCase):
             emit(f'UP init={phase} outer=101 inner=1 parent=1')
             states = dict.fromkeys(names, 'stop/waiting')
             if phase != 'stopped':
-                states['group-console'] = 'start/running'
+                for group in ('group-console', 'group-system', 'aegis', 'aegis-session', 'timeconfig'):
+                    states[group] = 'start/running'
                 if phase != 'before':
                     states['group-dbus'] = states['sysconfig-middle'] = 'start/running'
                 if phase in ('devices', 'session', 'final'):
@@ -298,7 +299,8 @@ class OverlayJobReceipt(unittest.TestCase):
     def test_system_and_device_configuration_require_their_real_groups_and_cleanup(self):
         states = {s.phase: s.jobs for s in audit.overlay_job_snapshots(self.report)}
         for phase, jobs in states.items():
-            for name in ('group-dbus', 'sysconfig-middle', 'group-mce', 'sysconfig-late', 'ttyS0', 'group-system', 'aegis'):
+            for name in ('group-dbus', 'sysconfig-middle', 'group-mce', 'sysconfig-late', 'ttyS0',
+                         'group-system', 'aegis', 'aegis-session', 'timeconfig'):
                 wrong = 'stop/waiting' if jobs[name] == 'start/running' else 'start/running'
                 for value in (wrong, 'start/running, process 899', 'start/post-start, (post-start) process 900'):
                     with self.subTest(name=name, phase=phase, value=value), patch.dict(jobs, {name: value}):
@@ -313,11 +315,15 @@ class OverlayJobReceipt(unittest.TestCase):
         self.assertEqual(len(audit.overlay_job_snapshots(self.report.replace(line, ''))), 9)
 
     def test_historical_before_list_without_the_console_group_must_be_idle(self):
-        paths = ('etc/init/group-console.conf', 'etc/init/sysconfig-early.conf')
+        paths = ['etc/init/'+name+'.conf' for name in ('group-console', 'sysconfig-early', 'group-system',
+                                                          'aegis', 'aegis-session', 'timeconfig', 'sysconfig-late',
+                                                          'sysconfig-middle', 'ttyS0')]
         masks = {path: exclusions.UPSTART_ADAPTATIONS[path] for path in paths}
         historical = self.report
-        for row in ('group-console start/running', 'group-console stop/waiting', 'sysconfig-early stop/waiting'):
-            historical = historical.replace(row+'\n', '')
+        for path in masks:
+            name = path.removeprefix('etc/init/').removesuffix('.conf')
+            for state in ('start/running', 'stop/waiting'):
+                historical = historical.replace(name+' '+state+'\n', '')
         with patch.dict(exclusions.EXCLUDED_JOBS, masks):
             self.assertEqual(audit.overlay_job_receipt(historical), self.owners)
             with self.assertRaisesRegex(ValueError, 'active overlay job at before'):
@@ -387,16 +393,18 @@ class OverlayJobReceipt(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit.overlay_job_receipt(bad)
 
+    def change_job(self, text, phase, job, value):
+        head, start, rest = text.partition(f'UP control={phase} rc=0\n')
+        block, end, tail = rest.partition(f'UP end={phase}\n')
+        old, = [line for line in block.splitlines() if line.startswith(job+' ')]
+        self.assertNotEqual(old, job+' '+value)
+        return head+start+block.replace(old+'\n', job+' '+value+'\n')+end+tail
+
     def test_session_between_retail_network_starts(self):
         import upstart as u
         from core.pr13 import first_use
 
-        def change(text, phase, job, value):
-            head, start, rest = text.partition(f'UP control={phase} rc=0\n')
-            block, end, tail = rest.partition(f'UP end={phase}\n')
-            old, = [line for line in block.splitlines() if line.startswith(job+' ')]
-            self.assertNotEqual(old, job+' '+value)
-            return head+start+block.replace(old+'\n', job+' '+value+'\n')+end+tail
+        change = self.change_job
 
         def running(job):
             return f'start/running, process {self.owners[job][1]}'
@@ -411,7 +419,7 @@ class OverlayJobReceipt(unittest.TestCase):
                 ('session', u.NETWORK_GROUP, post+str(self.owners[u.BLUETOOTH][1])),
                 ('session', u.BLUETOOTH, 'start/running, process 179'),
                 ('session', u.BLUETOOTH, 'start/pre-start, process 179'),
-                ('session', u.ICD, running(u.ICD)),
+                ('session', u.ICD, 'start/running, process 179'),
                 ('session', first_use.FEED, running(first_use.FEED)),
                 ('session', u.NETWORK, 'start/running'),
                 ('session', u.WLAN, 'start/running, process 181'),
@@ -427,6 +435,109 @@ class OverlayJobReceipt(unittest.TestCase):
         for bad in ('adapters=1 powered=0', 'adapters=0 powered=1'):
             with self.subTest(controller=bad), self.assertRaises(ValueError):
                 audit.overlay_job_receipt(text.replace('adapters=0 powered=0', bad))
+
+    def test_concurrent_network_groups_require_ordered_scans_and_final_processes(self):
+        import upstart as u
+        from core.pr13 import first_use
+
+        optional = [u.BLUETOOTH, u.ICD, first_use.FEED]
+        prior = ['xsession/msyncd', 'xsession/conndlgs', 'xsession/mission-control']
+        final = next(s.jobs for s in audit.overlay_job_snapshots(self.report) if s.phase == 'final')
+        start = self.report.index('UP owner=session ')
+        end = self.report.index('UP control=session ')
+
+        def scan(text, included):
+            lines = [f'UP owner=session job={name} outer={outer} inner={inner} parent=101\n'
+                     for name, (outer, inner) in self.owners.items() if name not in optional or name in included]
+            return text[:start]+''.join(lines)+text[end:]
+
+        def advance(text, *jobs):
+            for job in jobs:
+                text = self.change_job(text, 'session', job, final[job])
+            return text
+
+        post = 'start/post-start, (post-start) process 180'
+        bluez = self.change_job(advance(self.report, u.BLUETOOTH), 'session', u.NETWORK_GROUP, post)
+        pair = advance(self.report, u.NETWORK_GROUP, u.BLUETOOTH, u.ICD)
+        full = advance(pair, u.NETWORK, *prior, first_use.FEED)
+        for count, text in enumerate((self.report, bluez, pair, full)):
+            for seen in range(4):
+                with self.subTest(scan=seen, listed=count):
+                    report = scan(text, optional[:seen])
+                    if seen <= count:
+                        self.assertEqual(audit.overlay_job_receipt(report), self.owners)
+                    else:
+                        with self.assertRaises(ValueError):
+                            audit.overlay_job_receipt(report)
+        for text in (advance(bluez, u.ICD), self.change_job(full, 'session', u.NETWORK, post),
+                     advance(self.change_job(pair, 'session', u.NETWORK, post), *prior[:2])):
+            self.assertEqual(audit.overlay_job_receipt(scan(text, optional[:2])), self.owners)
+        for incomplete in ([u.ICD], [first_use.FEED], [u.BLUETOOTH, first_use.FEED]):
+            with self.subTest(incomplete=incomplete), self.assertRaises(ValueError):
+                audit.overlay_job_receipt(scan(full, incomplete))
+
+        # A list can catch the PID-file preparation script even if the
+        # preceding /proc scan did not yet see BlueZ. It cannot see ICD.
+        pre = 'start/pre-start, process '
+        preparing = self.change_job(bluez, 'session', u.ICD, pre+'181')
+        for seen in range(4):
+            with self.subTest(before_icd=seen):
+                report = scan(preparing, optional[:seen])
+                if seen <= 1:
+                    self.assertEqual(audit.overlay_job_receipt(report), self.owners)
+                else:
+                    with self.assertRaises(ValueError):
+                        audit.overlay_job_receipt(report)
+        for phase, job, state in (
+                ('session', u.BLUETOOTH, 'stop/waiting'),
+                ('session', u.BLUETOOTH, 'start/running, process 182'),
+                ('session', u.NETWORK_GROUP, 'stop/waiting'),
+                ('session', u.NETWORK_GROUP, 'start/running'),
+                ('session', u.NETWORK, 'start/post-start, (post-start) process 182'),
+                ('session', 'xsession/ombengine', 'start/running, process 182'),
+                ('session', u.ICD, 'start/pre-start'),
+                ('session', u.ICD, 'start/pre-start, (pre-start) process 181'),
+                ('session', u.ICD, 'start/post-start, process 181'),
+                ('session', u.ICD, pre+'1'),
+                ('session', u.ICD, pre+'180'),
+                ('session', u.ICD, pre+str(self.owners[u.ICD][1])),
+                ('session', u.ICD, pre+str(self.owners[first_use.FEED][1])),
+                ('session', u.ICD, pre+'302'),
+                ('devices', 'xsession/usetimed', 'start/running, process 181'),
+                ('devices', u.ICD, pre+'182'),
+                ('final', u.ICD, pre+'182'),
+                ('stopped', u.ICD, pre+'182')):
+            with self.subTest(phase=phase, job=job, state=state), self.assertRaises(ValueError):
+                audit.overlay_job_receipt(self.change_job(preparing, phase, job, state))
+        after_player = self.change_job(preparing, 'session', u.PLAYER, 'stop/waiting')
+        with self.assertRaises(ValueError):
+            audit.overlay_job_receipt(self.change_job(after_player, 'session', u.ICD, pre+'211'))
+
+        complete = scan(full, optional)
+        for phase in ('before', 'system', 'buses', 'x', 'dsme', 'devices'):
+            for job in prior:
+                with self.subTest(phase=phase, job=job), self.assertRaises(ValueError):
+                    audit.overlay_job_receipt(self.change_job(complete, phase, job, final[job]))
+        for job in [*optional, *prior, u.NETWORK, u.NETWORK_GROUP]:
+            for state in ('stop/waiting', 'start/running, process 179'):
+                with self.subTest(job=job, state=state), self.assertRaises(ValueError):
+                    audit.overlay_job_receipt(self.change_job(complete, 'session', job, state))
+        for job in optional:
+            outer, inner = self.owners[job]
+            row = f'UP owner=session job={job} outer={outer} inner={inner} parent=101\n'
+            self.assertIn(row, complete)
+            for wrong in (row*2, row.replace(str(outer), '1999'), row.replace(f'inner={inner}', 'inner=999'),
+                          row.replace('parent=101', 'parent=1')):
+                with self.subTest(job=job, wrong=wrong), self.assertRaises(ValueError):
+                    audit.overlay_job_receipt(complete.replace(row, wrong))
+        for marker in ('adapters=0', 'powered=0', 'active=0', 'wlancond=0'):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                audit.overlay_job_receipt(complete.replace(marker, marker[:-1]+'1'))
+        missing = complete[:complete.index('UP init=session ')]+complete[complete.index('UP control=session '):]
+        for label in ('missing', 'stalled'):
+            with self.subTest(label=label), self.assertRaises(ValueError):
+                audit.overlay_job_receipt(missing.replace('=session rc=', '='+label+' rc=')
+                                          .replace('UP end=session', 'UP end='+label))
 
     def test_namespace_and_job_replacement(self):
         self.changes(

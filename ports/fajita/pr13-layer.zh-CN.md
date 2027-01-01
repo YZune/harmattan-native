@@ -12,7 +12,7 @@
 
 Rust 分页加载器（`retail_layer/lib.rs`）支持任意 `1..=1024` 个 4 MiB 页。启用 `--pr13-overlay`（需 `build_linux739.py --overlay` 导出的 `overlay.ko`，或通过 `--overlay-module PATH` 指定）后，`load-pack` 将只读 loop ext4 挂载到 `/run/pr13/lower`，将板级覆盖层 `/pr13-board`（含转换后的 D-Bus 策略、`aegis-exec`/`aegis-session` 垫片及由 `/etc/pr13.whiteouts` 生成的字符设备 `0/0` whiteout）作为上层只读 lowerdir，再叠挂有界 512 MiB 易失 tmpfs upperdir 到 `/run/pr13/merged`，逐项校验所有屏蔽路径均返回 `ENOENT` 且 `defaults.list` 可读，并输出 `PR13 overlay=1 pages=... whiteouts=... merged=1 ...`。`up_child()` 中原版 `/sbin/init --verbose` 通过 `chroot` 进入 `/run/pr13/merged`。
 
-离线 D-Bus 适配保留原版激活目录、系统总线账户（`messagebus`）和认证方式。原版 77 个配置中有 43 个策略文件需要转换 Aegis 规则或调整 Unix 身份。保留原有拒绝规则，仅按实际调用方的 Unix 身份授权已适配的例外。计入两份主配置和最后加载的两份强制本地策略，100 个投影文件中有 47 个与 D-Bus 有关。账户适配保留全部 39 个用户和 67 个组，锁定密码登录，只把桌面用户和 PulseAudio 的身份映射到板级 ID。
+离线 D-Bus 适配保留原版激活目录、系统总线账户（`messagebus`）和认证方式。原版 77 个配置中有 43 个策略文件需要转换 Aegis 规则或调整 Unix 身份。保留原有拒绝规则，仅按实际调用方的 Unix 身份授权已适配的例外。计入两份主配置和最后加载的两份强制本地策略，105 个投影文件中有 47 个与 D-Bus 有关。账户适配保留全部 39 个用户和 67 个组，锁定密码登录，只把桌面用户和 PulseAudio 的身份映射到板级 ID。
 
 ### 2027 年 1 月 1 日配对离线 RAM 检查
 
@@ -50,7 +50,7 @@ Tracker 停止任务的退出码、`boot-complete` 和启动信号来源仍未�
 
 ### 最初屏蔽的 55 项任务复核
 
-[登记表](../../core/pr13/exclusions.py)最初屏蔽了原版 147 项任务中的 55 项。以下依据锁定原盘和 6T 离线挂载复核。恢复声明后由 Upstart 按原条件判断，任务可以保持等待或正常退出。
+[登记表](../../core/pr13/exclusions.py)最初屏蔽了原版 147 项任务中的 55 项。四批共恢复 21 份声明，在当前叠加层中有 11 份保留原文，10 份有登记改动。全部 113 份可见声明中，62 份原样保留，51 份经过适配。Upstart 逐项判断启动条件，任务可以保持等待、退出或在没有主进程时保持运行。
 
 | 首批原样恢复 | 原版任务的实际行为 |
 |---|---|
@@ -60,13 +60,13 @@ Tracker 停止任务的退出码、`boot-complete` 和启动信号来源仍未�
 
 [主机检查](pr13_layer.py)会拒绝原盘或客体绑定意外引入上述七个程序。
 
-| 第二批恢复 | 离线客体中的行为 |
+| 第二批恢复 | 当批离线客体中的行为 |
 |---|---|
 | `aegis`、`no-bme`、`xsession/group-actd-daemons` | 原样保留。客体缺少 securityfs 目录和审计程序。充电任务缺失时原版回退逻辑发出 `BME_OK`，其两个接收方会擦除数据或开启交换，仍受屏蔽。关机充电组等待对应模式。 |
 | `sysconfig-early`、`group-console` | 保留内存启动计数和首次启动标记，跳过板级挂载和 sysctl 写入。早期配置成功后由原版控制台组启动 Tracker 准备任务，核心关停时该组退出。 |
 | `pvrsrv-watch` | 缺少 debugfs 时原脚本会在挂载或转储前退出。仅将退出码 0 视为正常，避免反复重启。 |
 
-| 第三批恢复 | 离线客体中的行为 |
+| 第三批恢复 | 当批离线客体中的行为 |
 |---|---|
 | `sysconfig-middle`、`sysconfig-late` | 保留机型提示、用户目录更新和每次启动的 `uniq_id`。只有取得有效产品键才设置隔离的主机名和 hosts 文件。跳过蓝牙写入、设备和 FIFO 设置、重复启动 DSME 及软件包更新。 |
 | `ttyS0` | 客体缺少串口标志和串口设备。查询失败或缺少字符设备时沿用正常退出码 99，不开放串口登录。 |
@@ -74,16 +74,25 @@ Tracker 停止任务的退出码、`boot-complete` 和启动信号来源仍未�
 
 原有的 `xsession/init-done` 保留启动条件和计数逻辑，只去掉无法读取的 N9 发布号查询和 CPU 调频策略写入。
 
-| 仍屏蔽的 37 项 | 原版行为及复核条件 |
+| 第四批恢复 | 离线客体中的行为 |
 |---|---|
-| `timeconfig` | 原任务可能设置系统时钟和硬件时钟。客体无 RTC，需先隔离校时操作。 |
-| `aegis-session`、`aegisfs` | 会话适配器缺少原版清空与设置操作，凭据文件系统依赖 FUSE 和 Nokia 服务。 |
+| `timeconfig` | 按原阈值检查板级提供的 UTC 时间并回读时区。无效时返回失败，不访问 RTC 或设置时钟。 |
+| `aegis-session` | 保留六条原版清空和设置命令。会话助手在 RAM 中保存环境和资源限制，不授予 Nokia 内核权限。 |
+| `xsession/act-dead-charging-indicator` | 原版程序和声明均保留。只在关机充电模式触发。客体没有 N9 低功耗显示接口，仍屏蔽模式切换。 |
+
+`sysconfig-early` 恢复调用经适配的 `rcS`，后者保留原权限 `0740`。脚本核对挂载后初始化 `utmp`，同步发出原有 `BASE_OK`。设备、内核和网络配置仍由板级管理。`group-system` 据此启动 `aegis`、`aegis-session` 和 `timeconfig`。四项均随核心关停退出。
+
+| 仍屏蔽的 34 项 | 原版行为及复核条件 |
+|---|---|
+| `aegisfs` | 内核将 FUSE 编译为模块。客体缺少 `/dev/fuse` 和受保护的凭据存储。 |
 | `bme`、`dsme-thermal` | 控制充电或改写温控设置。6T 板级负责电池和热管理。 |
-| `xsession/act-dead-charging-indicator` | 关机充电模式需要兼容的电源和低功耗显示接口。 |
-| `hal`、`udev`、`udevtrigger`、`infoserver`、`stserver`、`stserver-normal` | 设备探测和事件重放需要隔离。工厂信息服务依赖 PhoNet 和 CAL，自检服务依赖 N9 设备节点。 |
-| `sgx`、`xsession/extra-modules`、`xsession/mxt-configure` | 使用 PowerVR 驱动、OMAP 模块或 maXTouch 配置，与 6T 硬件不匹配。 |
+| `hal`、`udev`、`udevtrigger` | 设备探测和事件重放需要隔离。HAL 使用 `--retain-privileges`，默认 FDI 规则会启动 BME 插件。 |
+| `infoserver`、`stserver`、`stserver-normal` | 三者都先要使用 PhoNet，[6T 内核配置](kernel739/fajita.config)未启用该协议。信息服务还依赖 CAL。自检服务使用 `-z` 时会在预期的 `SIGSTOP` 前退出。 |
+| `sgx`、`xsession/extra-modules` | N9 的 PowerVR 驱动和 OMAP 模块与 6T 硬件不匹配。 |
+| `xsession/mxt-configure` | `mxt_configure.sh` 固定访问 I²C 设备 `2-004b`。配置不同时可能写入控制器的非易失设置并复位控制器。 |
 | `select-usb-module`、`xsession/usb_moded`、`xsession/wl1271-cal` | 会切换 USB 功能或校准 TI 无线芯片。须保留配对 USB 和离线无线隔离。 |
-| `xsession/pkgm-timed-checks`、`dnsmasq`、`xsession/immvbsd` | 分别安排软件包缓存刷新、在回环地址提供可经 D-Bus 配置上游的 DNS 服务、接收 UDP 广播并连接主机。各自需要网络边界复核。本机触觉任务是 `immvibed`。 |
+| `dnsmasq` | 客体与板级共享网络命名空间。检查是否仅有 `lo` 的独立诊断未在当前叠加层执行，也无法证明 `127.0.0.1` 可用。原配置读取五个 `resolv.conf*` 文件，并接受经 D-Bus 设置的上游服务器。 |
+| `xsession/pkgm-timed-checks`、`xsession/immvbsd` | 定时刷新软件包缓存和接收 UDP 广播后连接主机的桥接服务均需复核网络边界。本机触觉使用 `immvibed`。 |
 | `group-local-test-mode`、`testserver`、`ttyUSB0`、`rich-core-pattern` | 工厂模式和 USB 串口登录需要隔离。即使缺少转储辅助脚本，证书检查通过后仍可改写内核的 `suid_dumpable`。 |
 | `check_malf`、`check_wipe`、`flash-check`、`mount-home`、`enable-swap` | 故障处理可切换 USB 并重启，其余路径可能擦除、刷写、修复分区或启用交换。存储和恢复操作留在客体外。 |
 | `rc-default`、`runlevel-switch`、`boot-watchdog`、`reboot`、`reboot-failsafe`、`shutdown`、`shutdown-failsafe` | 启动状态处理、超时和关机路径均可能强制重启或断电。配对返回仍由外层监督器管理。 |
@@ -104,6 +113,20 @@ Tracker 停止任务的退出码、`boot-complete` 和启动信号来源仍未�
 
 9 份清单各 110 项。`sysconfig-middle` 和 `sysconfig-late` 分别从 `system` 和 `devices` 快照起处于运行状态。`ttyS0` 保持等待，`group-system` 仍在等 `BASE_OK`。首次审计拒绝了 `group-networks` 处于 `post-start` 时的 `session` 快照。按原版启动顺序，此时 `bluetoothd` 已运行，`icd2` 仍在等待。修正审计后重放同一份报告，确认末次检查时蓝牙进程 PID 未变、控制器未开启，9 份清单、36 个受监督进程和两条总线各 14 个名称均通过复核。最终 72 项运行，45 项有主进程，40 个持续运行的进程 PID 均未变。关停后全部任务停止，A/B 状态未变。旧 `--capture` 仍未通过，未做 L4。
 
+**第四批第二十三版（`8f30b586b57a`）未通过。** 461 项主机测试通过。6T 首份快照中，`group-system`、`aegis`、`aegis-session` 和 `timeconfig` 均已运行，关机充电指示器保持等待。叠加层有 59 个屏蔽路径，10 份清单各 113 项。
+
+观察器拒绝了提前运行的 `feedengine`。该进程在 `missing`、`stalled` 和 `final` 三份快照中的 PID 一致。缺少 `session` 快照后，观察器跳过了后续进程检查。总线查询返回 0，但总线归属、PulseAudio 客户端身份、播放器交接和反馈仍缺少完整证据。另有独立的光线探针异常，0 勒克斯时 Qt 再次缺少读数，探针以 7 退出。
+
+报告记录了 `boot-complete=1`、桌面就绪，以及加载 Nokia Swipe 后的 `swaps=10`。最终 76 项运行，45 项有主进程。关停后 113 项全部停止，A/B 状态未变。旧 `--capture` 仍未通过，未做 L4。
+
+**第二十四版（`6a6818583d90`）。** 462 项主机测试通过，9,834 个文件已对照原盘核验。配对 6T 离线运行 120 秒，挂载 345 页，核实 59 个屏蔽路径。实测 `first_boot=1`、`boot-complete=1`、`MODE desktop=ready`，加载 Nokia Swipe 后采到 `swaps=10`。四项系统任务和充电指示器的状态与第二十三版一致。尚未核实所有使用方是否都继承了 `aegis-session` 的五项设置。
+
+设备端观察器允许原版任务并发推进，在最终快照复核先前已看到的服务身份。首次主机审计拒绝了 `group-networks` 处于 `post-start` 时的快照。此时 BlueZ 已运行，`icd2` 在 `start/pre-start` 阶段显示的是准备 PID 文件的临时脚本进程，守护进程身份须以后续主进程为准。
+
+修正主机审计后（`79fbcd79dba4`），166 项定向复测通过。离线重放同一份报告，核实了 9 份各 113 项的清单、36 个受监督进程和两条总线各 14 个名称。最终 76 项运行，45 项有主进程，40 个持续运行的进程 PID 均未变。全部任务停止，返回后 A/B 状态未变。21 项定向组件检查均通过，涵盖传感器、PulseAudio、反馈和合成器。
+
+旧 `--capture` 仍因缺少 `CELL` 而失败，原版动画的退出时长、纹理数和停止顺序仍未满足判据。Tracker 停止返回码和动画信号尚未核实。未做目视、触摸或 L4 验收。
+
 ### 构建离线面板镜像
 
 ```sh
@@ -112,7 +135,7 @@ python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/reta
 
 按[6T 离线构建说明](README.zh-CN.md#离线构建)准备配对面板镜像，附加 `--offline --pr13-layer "$PRIVATE/retail-trimmed.z" --pr13-overlay`。用锁定的内核和 `--bluetooth --overlay` 构建，单独锁定原内核包旁的额外模块。此路径仅用于已配置的离线 RAM，不给无线硬件或控制器上电。每次使用新的构建目录和一次性配对配置。
 
-原版 init 直接读取合并后的 `/etc/init`。镜像不生成合成的 `etc/board-jobs` 任务树，也不打包按动作选取的文件集。原版 147 项任务中，[登记表](../../core/pr13/exclusions.py)排除 37 项。保留的 110 项中，63 项逐字节保留，47 项有[登记改动](../../core/pr13/overlay_jobs.py)。单独的 `/etc/init.conf` 保留所有未屏蔽路径的强制检查。硬件访问沿用已有的 6T 适配组件，仅绑定指定运行目录和经过核验的板级文件。
+原版 init 直接读取合并后的 `/etc/init`。镜像不生成合成的 `etc/board-jobs` 任务树，也不打包按动作选取的文件集。原版 147 项任务中，[登记表](../../core/pr13/exclusions.py)排除 34 项。保留的 113 项中，62 项逐字节保留，51 项有[登记改动](../../core/pr13/overlay_jobs.py)。单独的 `/etc/init.conf` 保留所有未屏蔽路径的强制检查。硬件访问沿用已有的 6T 适配组件，仅绑定指定运行目录和经过核验的板级文件。
 
 会话助手核对原版总线任务发布的地址和 PID 后才导出，不模拟 Nokia LSM。电量插件可发布来自 6T 提供方的只读状态，仍屏蔽 N9 充电守护进程。校验时传入锁定的原盘，重新生成板级文件并检查每个目标路径。构建、挂载、进入桌面三项分别记录证据。
 

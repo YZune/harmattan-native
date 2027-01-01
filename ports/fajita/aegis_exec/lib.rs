@@ -9,6 +9,8 @@
 mod activation;
 #[path = "../upstart/session_address.rs"]
 mod session_address;
+#[cfg(any(test, pr13_overlay))]
+mod settings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Publication<'a> {
@@ -48,8 +50,7 @@ enum Action {
 
 fn session(args: &[&[u8]], published: Option<Publication>, env: Option<Publication>) -> Action {
     match args {
-        // Callers before session startup have no bus to export. The board
-        // inherits its limits from the supervisor, without the Nokia LSM.
+        // The retail settings can be present before there is a bus to export.
         [b"--sh-syntax"] | [b"--sh-syntax", b"--with-ulimit"] => {
             if published.is_some() {
                 Action::Print
@@ -244,7 +245,15 @@ mod ffi {
                     .zip(c_bytes(getenv(c"DBUS_SESSION_BUS_PID".as_ptr())))
                     .map(|(address, pid)| Publication { address, pid })
             };
-            match session(&args[..argc as usize], state, env) {
+            let args = &args[..argc as usize];
+            #[cfg(pr13_overlay)]
+            {
+                let job = unsafe { c_bytes(getenv(c"UPSTART_JOB".as_ptr())) };
+                if let Some(rc) = settings::apply(args, job, state.is_some()) {
+                    return rc;
+                }
+            }
+            match session(args, state, env) {
                 Action::Done => return 0,
                 Action::Reject => return 126,
                 Action::Print => {}

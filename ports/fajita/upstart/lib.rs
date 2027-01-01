@@ -1049,12 +1049,24 @@ impl Snapshot {
     }
 
     fn rebind_ready(&self, services: usize) -> bool {
-        // The initial snapshot precedes both late groups. A rebind may
-        // straddle MSTARTUP_DONE, but may never lose an existing owner.
-        self.ready(services) || (cfg!(pr13_setup) && self.matches_feed(services, false, true, true))
+        // A rebind can straddle either late group. replacement() also
+        // requires that no existing owner is lost.
+        #[cfg(pr13_overlay)]
+        {
+            self.owners[PLAYER as usize] == Owner::default() && self.matches(services, true)
+        }
+        #[cfg(not(pr13_overlay))]
+        {
+            self.ready(services)
+                || (cfg!(pr13_setup) && self.matches_feed(services, false, true, true))
+        }
     }
 
     fn matches(&self, services: usize, allow_player: bool) -> bool {
+        #[cfg(pr13_overlay)]
+        if allow_player {
+            return self.session_blocker(services).is_none();
+        }
         self.matches_feed(services, allow_player, cfg!(pr13_setup), cfg!(pr13_fresh))
     }
 
@@ -1073,25 +1085,47 @@ impl Snapshot {
         if !scanned {
             return self.issue;
         }
+        self.session_blocker(services)
+            .unwrap_or_else(|| DeviceIssue::new(INIT + 1, c"session-state"))
+    }
+
+    #[cfg(pr13_overlay)]
+    fn session_blocker(&self, services: usize) -> Option<DeviceIssue> {
+        if services <= CELL || services > PLAYER as usize {
+            return Some(DeviceIssue::new(INIT + 1, c"session-state"));
+        }
         if self.owners[INIT].inner != 1 {
-            return self.missing_issue(INIT);
+            return Some(self.missing_issue(INIT));
         }
-        // During the session poll the player may still be running. Preserve
-        // the setup feed exception and report only the first unresolved job.
-        if let Some(slot) = self.pending_owner(services, cfg!(pr13_setup)) {
-            return if cfg!(pr13_setup) && slot == FEED {
-                DeviceIssue::new(slot, c"unexpected")
-            } else {
-                self.missing_issue(slot)
-            };
+        if let Some(slot) = self.pending_owner(services, self.owners[FEED] == Owner::default()) {
+            return Some(self.missing_issue(slot));
         }
-        if let Some(slot) = (services..PLAYER as usize)
-            .chain(NETWORKS..INIT)
-            .find(|&slot| self.owners[slot].outer != 0)
+        if let Some(slot) =
+            (services..PLAYER as usize).find(|&slot| self.owners[slot] != Owner::default())
         {
-            return DeviceIssue::new(slot, c"unexpected");
+            return Some(DeviceIssue::new(slot, c"unexpected"));
         }
-        DeviceIssue::new(INIT + 1, c"session-state")
+        // group-networks starts BlueZ then ICD synchronously. Only its
+        // completion releases group-nw-apps and hence FeedEngine. Their
+        // progress is independent of the last load-queue handoff.
+        let mut gap = false;
+        for slot in [NETWORKS, NETWORKS + 1, FEED] {
+            let row = self.owners[slot];
+            if row == Owner::default() {
+                gap = true;
+            } else if gap || row.outer <= 1 || row.inner <= 1 {
+                return Some(DeviceIssue::new(slot, c"unexpected"));
+            }
+        }
+        None
+    }
+
+    #[cfg(pr13_overlay)]
+    fn keeps_session(&self, live: &Snapshot) -> bool {
+        live.owners
+            .iter()
+            .zip(&self.owners)
+            .all(|(old, current)| *old == Owner::default() || old == current)
     }
 
     fn matches_feed(&self, services: usize, allow_player: bool, setup: bool, fresh: bool) -> bool {
@@ -1589,6 +1623,8 @@ mod native {
         #[cfg(pr13_overlay)]
         fn up_owner_issue(phase: *const c_char, issue: DeviceIssue);
         fn up_report(label: *const c_char, rows: &Snapshot, count: usize);
+        #[cfg(pr13_overlay)]
+        fn up_session_previous() -> Snapshot;
         fn up_wait(ms: u32);
         #[cfg(pr13_overlay)]
         fn up_first_boot_ms() -> u32;
@@ -1966,6 +2002,15 @@ mod native {
                 scanned
             },
             |rows| {
+                #[cfg(pr13_overlay)]
+                if label == c"final" {
+                    // SAFETY: a by-value copy from this worker, including
+                    // any supervised rebinds and excluding the one-shot player.
+                    let live = unsafe { up_session_previous() };
+                    if !rows.keeps_session(&live) {
+                        return false;
+                    }
+                }
                 // The load queue can finish before the introductory movie does.
                 (label != c"devices" || MIX.load(Relaxed) == rows.owners[PULSE].inner)
                     && rows.matches(count, label == c"session")
@@ -3411,14 +3456,71 @@ mod tests {
         s.owners[*FEEDBACK.start() as usize] = imm;
         s.owners[count] = Owner::default();
         assert!(s.matches(count, true));
-        s.owners[NETWORKS] = Owner {
+        s.owners[NETWORKS + 1] = Owner {
             outer: 200,
             inner: 78,
         };
         assert!(!s.matches(count, true));
-        assert_eq!(s.session_issue(true, count).slot, NETWORKS);
+        assert_eq!(s.session_issue(true, count).slot, NETWORKS + 1);
         s.issue = DeviceIssue::new(2, c"bus-child-parent");
         assert_eq!(s.session_issue(false, count).slot, 2);
+    }
+
+    #[cfg(pr13_overlay)]
+    #[test]
+    fn parallel_groups_allow_only_ordered_owners_that_survive_until_final() {
+        let count = PLAYER as usize;
+        let mut end = Snapshot::default();
+        assert!(end.insert(INIT, 34, 34, INIT_STATUS));
+        for i in (0..count).chain(NETWORKS..INIT) {
+            end.owners[i] = Owner {
+                outer: 100 + i as i32,
+                inner: 10 + i as i32,
+            };
+        }
+        assert!(end.ready(count));
+        for mask in 0..8 {
+            let mut live = Snapshot {
+                owners: end.owners,
+                ..Snapshot::default()
+            };
+            for (bit, slot) in [NETWORKS, NETWORKS + 1, FEED].into_iter().enumerate() {
+                if mask & (1 << bit) == 0 {
+                    live.owners[slot] = Owner::default();
+                }
+            }
+            let legal = matches!(mask, 0 | 1 | 3 | 7);
+            assert_eq!(live.matches(count, true), legal, "{mask}");
+            assert_eq!(live.rebind_ready(count), legal, "{mask}");
+            assert_eq!(
+                live.ready(count) && live.owners[NETWORKS].inner > 1,
+                mask == 7
+            );
+            if !legal {
+                continue;
+            }
+            assert!(end.keeps_session(&live));
+            for slot in [INIT, CELL, count - 1, NETWORKS, NETWORKS + 1, FEED] {
+                let old = live.owners[slot];
+                if old != Owner::default() {
+                    live.owners[slot].outer += 1;
+                    assert!(!end.keeps_session(&live));
+                    live.owners[slot] = old;
+                    live.owners[slot].inner += 1;
+                    assert!(!end.keeps_session(&live));
+                    live.owners[slot] = old;
+                }
+            }
+            live.owners[count] = Owner {
+                outer: 300,
+                inner: 200,
+            };
+            assert!(live.matches(count, true));
+            assert!(!live.rebind_ready(count));
+            live.owners[count - 1] = Owner::default();
+            assert!(!live.matches(count, true));
+            assert_eq!(live.session_issue(true, count).slot, count - 1);
+        }
     }
 
     #[cfg(pr13_overlay)]
@@ -3511,7 +3613,7 @@ mod tests {
         }
         let feed = s.owners[FEED];
         assert!(!s.matches_feed(count, true, true, false));
-        assert_eq!(s.rebind_ready(count), !cfg!(pr13_fresh));
+        assert_eq!(s.rebind_ready(count), !cfg!(any(pr13_fresh, pr13_overlay)));
         assert!(s.matches_feed(count, true, false, false));
         s.owners[FEED] = Owner::default();
         assert!(s.matches_feed(count, true, true, true));
@@ -3673,7 +3775,8 @@ mod tests {
             inner: 92,
             outer: 205,
         };
-        assert!(!s.matches(count, true) && !s.ready(count));
+        assert_eq!(s.matches(count, true), cfg!(pr13_overlay));
+        assert!(!s.ready(count));
         s.owners[NETWORKS + 1] = Owner {
             inner: 93,
             outer: 206,

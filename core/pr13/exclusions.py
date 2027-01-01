@@ -67,7 +67,7 @@ OPTIONAL_GAMES: tuple[Exclusion, ...] = (
 )
 
 EXCLUDED_JOBS: dict[str, Exclusion] = _entries((
-    # hardware-incompatible (13)
+    # hardware-incompatible (12)
     ('etc/init/bme.conf', 'hardware-incompatible',
      'Nokia N9 BME battery/charging daemon talks to OMAP3/TWL4030 hardware; 6T uses bq27xxx gauge.',
      'Never enable N9 charging control on 6T; replace via 6T battery socket adapter only.'),
@@ -92,9 +92,6 @@ EXCLUDED_JOBS: dict[str, Exclusion] = _entries((
     ('etc/init/udevtrigger.conf', 'hardware-incompatible',
      'Replays kernel uevents into retail udev rules written for N9 hardware.',
      'Depends on reopening udev.conf with 6T-safe rules.'),
-    ('etc/init/xsession/act-dead-charging-indicator.conf', 'hardware-incompatible',
-     'N9 acting-dead charging mode UI relies on BME and N9 charger path.',
-     'Reopen only when an isolated 6T offline-charging UX is designed and reviewed.'),
     ('etc/init/xsession/extra-modules.conf', 'hardware-incompatible',
      'Loads OMAP3/N9 extra kernel modules not present on Linux 7.3.9 SDM845.',
      'Never applicable on 6T.'),
@@ -143,10 +140,7 @@ EXCLUDED_JOBS: dict[str, Exclusion] = _entries((
      'The installed timedtasker registers a package cache refresh with the alarm service.',
      'Revisit after package sources and scheduled operations are safe for the selected network profile.'),
 
-    # aegis-security (2)
-    ('etc/init/aegis-session.conf', 'aegis-security',
-     'The board session helper does not implement the retail clear/set operations for environment and limits.',
-     'Revisit when the original session settings can be applied without privileged Nokia credentials.'),
+    # aegis-security (1)
     ('etc/init/aegisfs.conf', 'aegis-security',
      'The retail credential filesystem requires FUSE and Nokia services absent from the offline guest.',
      'Revisit when credential storage can operate with the available guest interfaces.'),
@@ -171,10 +165,7 @@ EXCLUDED_JOBS: dict[str, Exclusion] = _entries((
      'Serial getty on USB serial port conflicting with paired USB transport.',
      'Excluded from paired USB sessions.'),
 
-    # board-superseded-early (5)
-    ('etc/init/timeconfig.conf', 'board-superseded-early',
-     'Reads the hardware clock and can set system and RTC time. The RAM kernel has no RTC and uses a host sample.',
-     'Revisit with an isolated clock source that preserves the board time policy.'),
+    # board-superseded-early (4)
     ('etc/init/rc-default.conf', 'board-superseded-early',
      'Reads N9 boot state and calls telinit; outer 6T supervisor emits runlevel 2 directly.',
      'Reopen only when full retail runlevel selection is ported without reboot risk.'),
@@ -230,6 +221,9 @@ EXEC_HANDOFFS = {
 }
 
 SCRIPT_ADAPTATIONS: dict[str, Exclusion] = _entries((
+    ('etc/init.d/rcS', 'board-superseded-early',
+     'Keep the retail utmp setup and BASE_OK. The board owns mounts, devices, kernel settings and networking.',
+     'Restore the omitted actions only if the guest can own them without affecting the board or rescue path.'),
     ('usr/lib/csd/csd.sh', 'radio-policy',
      'Remove N9 cmt-reset on a stale PID and the OOM write already owned by Upstart.',
      'Revisit only with an approved modem recovery path and a single OOM policy owner.'),
@@ -254,8 +248,18 @@ UPSTART_ADAPTATIONS: dict[str, Exclusion] = _entries((
      'Mandatory checks cannot resolve whiteouts. All other checks remain in their original order.',
      'Restore each check automatically when its exact path leaves the exclusion registry.'),
     ('etc/init/sysconfig-early.conf', 'board-superseded-early',
-     'Record the retail boot count in RAM. The outer supervisor already owns the mounts and kernel settings.',
-     'Restore rcS and sysctl only if their mounts and writes can be isolated from the board and session.'),
+     'Run the retail rcS and boot counter without applying N9 sysctl settings to the shared kernel.',
+     'Revisit when the guest has isolated kernel settings.'),
+    ('etc/init/group-system.conf', 'board-superseded-early',
+     'Retain the original BASE_OK trigger, skip masked jobs and stop the group at core shutdown.',
+     'Restore skipped starts with their jobs. Revisit the stop condition when guest init owns shutdown.'),
+    *(('etc/init/'+name+'.conf', 'aegis-security',
+       'Run the retail setup unchanged and stop this group when the RAM supervisor ends the session.',
+       'Remove the stop condition when guest init owns the full shutdown sequence.')
+      for name in ('aegis', 'aegis-session')),
+    ('etc/init/timeconfig.conf', 'board-superseded-early',
+     'Check the board-supplied time. The RAM kernel has no RTC and the guest must not set the shared clock.',
+     'Revisit RTC access and clock changes only with an independent guest clock and safe time source.'),
     ('etc/init/group-console.conf', 'board-superseded-early',
      'Require successful early setup, skip masked jobs and stop this group on core shutdown.',
      'Restore each skipped start with its job. Revisit the guards when guest init owns shutdown and recovery.'),

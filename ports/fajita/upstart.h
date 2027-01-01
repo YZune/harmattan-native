@@ -325,6 +325,7 @@ _Static_assert(UP_COUNT == 37 && UP_ICD+1 == UP_COUNT, "Upstart PID table size")
 static pid_t up_owners[UP_COUNT];
 static struct up_snapshot up_live;
 #ifdef PR13_OVERLAY
+struct up_snapshot up_session_previous(void) { return up_live; }
 #include "upstart_bus.h"
 #endif
 extern int up_boot(void), up_desktop(void), up_mode(void), up_sensors(void), up_session(void), up_shutdown(int);
@@ -767,16 +768,20 @@ static void up_setup_report(void) {
 #endif
 
 void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
+    int session = !strcmp(phase, "session");
+    int final = !strcmp(phase, "final");
+    size_t limit = final && s->rows[UP_ICD].inner > 1 ? UP_COUNT : count;
 #ifdef PR13_OVERLAY
     if (!strcmp(phase, "buses") && !up_bus_first.outer)
         up_bus_first = s->rows[2];
+    if (session)
+        limit = UP_COUNT;
 #endif
-    if (!strcmp(phase, "session")) {
+    if (session) {
         up_live = *s;
         /* The one-shot player has left by the time a desktop can reattach. */
         up_live.rows[UP_PLAYER] = (struct up_owner){0};
     }
-    int final = !strcmp(phase, "final");
     if (final) {
         char cell[48], lock[48], done[24];
         if (!get("/run/start-celluid", cell, sizeof cell) &&
@@ -800,14 +805,19 @@ void up_report(const char *phase, const struct up_snapshot *s, size_t count) {
 #endif
     }
     say("UP init=%s outer=%d inner=%d parent=1\n", phase, s->rows[UP_COUNT].outer, s->rows[UP_COUNT].inner);
-    for (size_t i = 0; i < (final && s->rows[UP_ICD].inner > 1 ? UP_COUNT : count); ++i) {
+    for (size_t i = 0; i < limit; ++i) {
         if (!up_names[i][0] || (i >= count && i < UP_BLUEZ))
             continue;
+#ifdef PR13_OVERLAY
+        if (i >= UP_BLUEZ && !s->rows[i].inner)
+            continue;
+#endif
 #ifdef PR13_SETUP
         if (i == UP_FIFO-1) {
             if (!s->rows[i].inner)
                 continue;
-            process_report(s->rows[i].inner, "FeedEngine", "libFeedsCore.so.1");
+            if (final)
+                process_report(s->rows[i].inner, "FeedEngine", "libFeedsCore.so.1");
         }
 #endif
 #ifdef WCN739_RESIDENT

@@ -13,6 +13,10 @@ _PINS = (upstart.INPUTS | upstart.SYSTEM_INPUTS | upstart.DESKTOP_INPUTS | upsta
              'etc/init/sysconfig-late.conf': desktop_boot.INPUTS['etc/init/sysconfig-late.conf'][2],
              'etc/init/xsession/init-done.conf': desktop_boot.INPUTS['etc/init/xsession/init-done.conf'][2],
              'etc/init/ttyS0.conf': 'f9b4dcd4e51ec33379a98791e1f07554f5167ebe60a3d612f94c18e90cbe9e06',
+             'etc/init/group-system.conf': 'e943162a7ef4bc9cddee799508b43ffa6c553e50362d279e859efc89387091e1',
+             'etc/init/aegis.conf': '74d0339e40f85e5bcbf9e4fab8b8be3f378ae40b2c1502a75d4cfa3fac426dd8',
+             'etc/init/aegis-session.conf': 'acf7a77e588d83f38451d8860ecaf23324eab14903c54cc4da6dae267c98be0a',
+             'etc/init/timeconfig.conf': '963dff4a806aea38b7f395365e8eeebc0ab394337f4c9a14f9a9524bcf155727',
              'etc/init/group-console.conf': '478f86905154bbd7fdef9876281f0b321576751a3324083011f3d790850b420d',
              'etc/init/pvrsrv-watch.conf': '0e679fd19f7a2cab3c62fdbc2d084ae3dd2d54cc24952752e31ae3459f9d6442',
              'etc/init/xsession/contactsd.conf': '75bdfebed9a2542722f4939acf9d416c67509cf2fdb7f217729677f7d8e00025',
@@ -89,6 +93,41 @@ def _bus(text, request=None):
         changes[wait] = ('if [ ! -s "$DBUS_DIR/$DBUS_ADDR" ] || [ ! -s "$DBUS_DIR/$DBUS_PID" ]; then\n'
                          '        '+wait+'\n    fi')
     return _edit(text, changes).replace(' -- WILL REBOOT DEVICE', '')
+
+
+def rcs(data: bytes) -> bytes:
+    # The supervisor prepares these mounts before exec of the guest init.
+    # Keep utmp and the blocking BASE_OK publication from the locked script.
+    text = _omit(data.decode(), 'if [ -L /var/run ]', ': > /var/run/utmp')
+    text = _omit(text, '# Finalize SSU in case it has been interrupted by power failure',
+                 '/sbin/initctl --quiet emit BASE_OK')
+    text = _omit(text, 'mount_devpts', 'exit 0')
+    return _edit(text, {': > /var/run/utmp': (
+        'set -e\n'
+        'grep -q " / overlay rw," /proc/self/mounts\n'
+        'grep -q " /tmp tmpfs rw," /proc/self/mounts\n'
+        'grep -q " /dev tmpfs rw," /proc/self/mounts\n'
+        'grep -q " /dev/shm " /proc/self/mounts\n'
+        'test -d /var/run\n'
+        'test ! -L /var/run\n'
+        'test -f /var/run/utmp\n'
+        'test ! -L /var/run/utmp\n'
+        ': > /var/run/utmp')}).encode()
+
+
+def _timeconfig(text):
+    # The 6T already sampled UTC. Apply the same threshold without changing
+    # the clock or consulting an RTC, a keyring or a fixed fallback date.
+    text = _omit(text, '# RTC to system time', '# system time value and threshold')
+    text = _omit(text, '# Take fallback date from certificates if available', 'echo "Current time settings:"')
+    return _edit(text, {
+        'console output': 'console output\nstop on core_shutdown',
+        'pre-start exec /sbin/udevadm settle --exit-if-exists=/dev/rtc0': None,
+        '# if the system time is too old, it\'s invalid and LOST_FILE is created': None,
+        'if [ "$syst_value" -le "$thrs_value" ] && [ ! -f "$LOST_FILE" ] ; then':
+            'if [ -f "$LOST_FILE" ] || ! [ "$syst_value" -gt "$thrs_value" ]; then',
+        'echo "System time not valid !"': 'echo "System time not valid !"\n      exit 1\n    fi',
+        'echo -n " Real time clock (UTC) : " ; TZ= hwclock -u -r': None})
 
 
 def _middle(text):
@@ -248,10 +287,12 @@ def project(files: dict[str, bytes], *, session: str, mode: str, sensors: str, p
     def save(name, text):
         result[upstart.PREFIX+name+'.conf'] = text
 
-    # The supervisor has already prepared the RAM filesystems and devices.
-    # Keep the original counter and first-boot marker in that disposable root.
     save('sysconfig-early', _edit(job('sysconfig-early'), {
-        '/etc/init.d/rcS': None, '/sbin/sysctl -p /etc/default/sysctl >/dev/null': None}))
+        '/sbin/sysctl -p /etc/default/sysctl >/dev/null': None}))
+    for name in ('group-system', 'aegis', 'aegis-session'):
+        original = _starts(job(name)) if name == 'group-system' else job(name)
+        save(name, _edit(original, {'console output': 'console output\nstop on core_shutdown'}))
+    save('timeconfig', _timeconfig(job('timeconfig')))
     save('group-console', _edit(_starts(job('group-console')), {
         'start on stopped sysconfig-early': 'start on stopped sysconfig-early RESULT=ok\nstop on core_shutdown'}))
     flags = 'RDFLAGS=rd_flags=$(sysinfoclient -p /device/rd-flags 2> /dev/null)'
