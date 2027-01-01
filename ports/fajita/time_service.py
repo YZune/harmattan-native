@@ -11,6 +11,8 @@ PROFILE = 'usr/share/timed/customization.data'
 ORIGINAL = 'etc/timed.original'
 PROGRAM = 'usr/bin/timed'
 DEVICE = 'usr/lib/libfajita-time-device.so'
+ZONE = 'Asia/Shanghai'
+ZONE_FILE = '/usr/share/zoneinfo/'+ZONE
 
 
 def customize(data):
@@ -18,10 +20,22 @@ def customize(data):
     # board. Resolve the same locale defaults as the existing RAM session.
     require(sha(data) == PIN[PROFILE]['sha256'], 'wrong original time profile')
     for key, value in ((b'format24', b'true'), (b'useNitz', b'false'), (b'autoTime', b'false'),
-                       (b'guessTz', b'false'), (b'tz', b'Asia/Shanghai')):
+                       (b'guessTz', b'false'), (b'tz', ZONE.encode())):
         data, n = re.subn(rb'^(' + key + rb' *= *")[^"]*"', rb'\1' + value + b'"', data, flags=re.M)
         require(n == 1, 'unexpected time profile field')
     return data
+
+
+def overlay_profile(retail):
+    """The guest and screen-service must agree on local time before the first Calendar icon."""
+    from core.pr13 import exclusions
+    zone = retail.lookup(ZONE_FILE)
+    profile = retail.lookup('/'+PROFILE)
+    require(set(exclusions.CLOCK_ADAPTATIONS) == {PROFILE, 'etc/localtime'} and
+            not retail.lookup('/etc/localtime') and zone and zone[1] == 0o100644 and
+            profile and profile[1:] == (0o100644, PIN[PROFILE]['size']) and
+            retail.resolve('/bin/ln')[0] == '/bin/busybox', 'unexpected retail time zone inputs')
+    return customize(retail.read(f'cat "/{PROFILE}"').encode())
 
 
 def select(retail):

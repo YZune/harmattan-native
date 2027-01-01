@@ -127,7 +127,7 @@ class CheckGles(unittest.TestCase):
             members = probe_groups.members(name)
             self.assertEqual(detail, '' if len(members) == 1 else ' (' + ', '.join(members) + ')')
             topics.extend(members * int(count))
-        separate = {*probe_groups.OFFLINE_ICD, 'angrybirds', 'terminal', 'camera', 'media'}
+        separate = {*probe_groups.OFFLINE_ICD, 'angrybirds', 'terminal', 'camera', 'media', 'local_actions'}
         self.assertTrue(separate.isdisjoint(topics))
         cases = [k for k in retail_ui.REPLAY_739 if k not in probe_groups.GROUPS and k not in separate]
         self.assertCountEqual(topics, cases + ['desktop'] * 3)
@@ -136,7 +136,8 @@ class CheckGles(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as out:
             checks.main(['--plan-739', 'targeted', '--impact', 'mapper', '--cases', 'history'])
         self.assertEqual(re.findall(r'--replay-739 (\w+)', out.getvalue()), ['desktop', 'apps', 'history'])
-        self.assertIn('618 s', out.getvalue())
+        self.assertIn('694 s', out.getvalue())
+        self.assertIn('OverlayFS', out.getvalue())
         self.assertIn('L4 pending', out.getvalue())
         with redirect_stderr(io.StringIO()):
             for args in (['--cases', 'motion'], ['--plan-739', 'targeted'],

@@ -11,17 +11,26 @@ static void save_motion(void);
  * measuring the translated window. PR1.3 can still be painting the pressed
  * icon and caption when MSGrabber freezes the other X clients. */
 #include "replay_grid.h"
+_Static_assert(BUTTON_X(CALC) >= 0 && BUTTON_X(CALC) + BUTTON_W <= WIDTH &&
+               BUTTON_Y(CALC) >= 36 && BUTTON_Y(CALC) + BUTTON_H <= HEIGHT,
+               "Motion needs the complete Calculator button");
+#ifdef PR13_OVERLAY
+_Static_assert(BUTTON_Y(CALC) + HOME_ROW_PITCH + BUTTON_H <= HEIGHT,
+               "Motion needs the complete button at both scroll limits");
+#endif
 static unsigned char unpressed[BUTTON_H][BUTTON_W*4];
+static int button_top;
 
-static void remember_button(void) {
-    int left = BUTTON_X(CALC), top = BUTTON_Y(CALC);
+static void remember_button(int centre) {
+    int left = BUTTON_X(CALC);
+    button_top = BUTTON_Y(CALC) + centre - SCROLLED_Y(CALC);
     for (int y = 0; y < BUTTON_H; ++y)
-        memcpy(unpressed[y], previous + 4*((y+top)*WIDTH + left), BUTTON_W*4);
+        memcpy(unpressed[y], previous + 4*((y+button_top)*WIDTH + left), BUTTON_W*4);
 }
 
 static void observe_button(void) {
-    int left = BUTTON_X(CALC), top = BUTTON_Y(CALC);
-    XImage *tile = win[DESKTOP] ? XGetImage(screen_reader(), win[DESKTOP], top,
+    int left = BUTTON_X(CALC);
+    XImage *tile = win[DESKTOP] ? XGetImage(screen_reader(), win[DESKTOP], button_top,
         WIDTH-left-BUTTON_W, BUTTON_H, BUTTON_W, AllPlanes, ZPixmap) : NULL;
     if (!tile)
         return;

@@ -14,7 +14,7 @@ import feedback
 import sensors
 import sysuid
 import xsession
-from core.pr13 import audio
+from core.pr13 import audio, local_actions as local, media_actions as media, session_services, upstart as original_jobs
 from image import require, sha
 
 SYSTEM = 'etc/dbus-1/system.conf'
@@ -65,15 +65,34 @@ PHONE = {
 }
 
 
-SMS_NAMES = ('org.freedesktop.Telepathy.Client.Messaging', 'com.nokia.Messaging', 'com.nokia.Messaging.Context')
+LOCAL_NAMES = (local.MESSAGING,)
+SMS_CLIENT = 'org.freedesktop.Telepathy.Client.Messaging'
+SMS_CONTEXT = local.MESSAGING+'.Context'
+SMS_NAMES = (SMS_CLIENT, *LOCAL_NAMES, SMS_CONTEXT)
+SMS_SERVICE = media.BUS+SMS_CLIENT+'.service'
 SMS = {
     'usr/share/telepathy/clients/Messaging.client':
         '36f9fec52f1e5f6fe549c7a9bb9ae38b57b5b49ee66b00a25c8ed3940febbaa3',
-    'usr/share/dbus-1/services/org.freedesktop.Telepathy.Client.Messaging.service':
+    SMS_SERVICE:
         'd28e22b1cab0dcd93f9a1dc4f138ca79a435cdec773eff2f6315c1e6ebf9bc29',
-    'usr/share/dbus-1/services/com.nokia.messaging.service':
-        '5be00009561571437510173fb3511cb38dba5ef01495f336717d436a00928a2c',
+    local.MESSAGING_SERVICE: local.INPUTS[local.MESSAGING_SERVICE],
 }
+
+
+def local_policy(data):
+    # The two names share an owner. Scope the deny to MessagingIf calls so
+    # MApplicationIf, introspection, replies and signals keep their policy.
+    interface, _, member = local.ACTIONS[local.MESSAGE][1].rpartition('.')
+    call = f'send_destination="{local.MESSAGING}" send_type="method_call"'
+    scope = f'{call} send_interface="{interface}"'
+    anchor = b'    <allow send_destination="*"/>'
+    require(data.count(anchor) == 1, 'unexpected session send policy')
+    # The PR1.3 daemon matches an interface deny even if the call omits
+    # its interface. applifed prestarts this service with lowercase ping.
+    rules = (f'\n    <deny {scope}/>'
+             f'\n    <allow {scope} send_path="/" send_member="{member}"/>'
+             f'\n    <allow {call} send_path="/" send_member="ping"/>')
+    return data.replace(anchor, anchor+rules.encode())
 
 
 def select_phone(retail, *, daily=False):
@@ -90,7 +109,7 @@ def select(retail):
         retail.include(PIN[name][0], name)
 
 
-def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None, managed=False, radio_settings=False, sound=False):
+def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station=False, settings=False, mobile=False, phone=False, cell=False, hal=False, networks=False, bluetooth=False, setup=None, managed=False, radio_settings=False, sound=False, startup_signals=True):
     """Keep the original system transport, limits and default-deny policy.
     No Aegis, privileged service helper or unrelated system.d services here."""
     require(not settings or station, 'WLAN settings require a real station')
@@ -232,9 +251,11 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
                       send_path='/com/nokia/mce/request', send_interface='com.nokia.mce.request',
                       send_member='req_radio_states_change')
     if setup:
-        # Only the three original completion jobs publish from UID 0.
-        # Do not inherit the session services' name or method grants.
+        # Only the projected jobs publish on this interface. Do not inherit
+        # session services' name or method grants for the root publishers.
         require(networks, 'startup signals require the network startup chain')
+        if startup_signals:
+            ET.SubElement(policy, 'deny', send_type='signal', send_interface='com.nokia.startup.signal')
         ET.SubElement(policy, 'allow', user='root')
         startup = ET.SubElement(bus, 'policy', user='root')
         ET.SubElement(startup, 'deny', own='*')
@@ -244,7 +265,8 @@ def system_bus(original, *, haptics=False, probe=None, wcn_driver=False, station
         ET.SubElement(startup, 'deny', receive_type='signal')
         ET.SubElement(startup, 'allow', send_type='method_call', send_destination='org.freedesktop.DBus',
                       send_interface='org.freedesktop.DBus', send_member='Hello')
-        for member in ('desktop_visible', 'base_boot_done', 'init_done'):
+        members = original_jobs.STARTUP_SIGNALS if startup_signals else ('desktop_visible', 'base_boot_done', 'init_done')
+        for member in members:
             ET.SubElement(startup, 'allow', send_type='signal', send_path='/com/nokia/startup/signal',
                           send_interface='com.nokia.startup.signal', send_member=member)
     ET.indent(bus, space='  ')
@@ -274,11 +296,7 @@ def verify(tree, meta):
         require((entry in tree.rows) == phone, 'wrong call adapter '+entry)
     require(('usr/lib/libfajita-call-pixmap.so' in tree.rows) ==
             ((meta.get('hardware') or {}).get('wcn739') in ('incoming', 'daily')), 'wrong CallUi raster adapter')
-    for path, pin in SMS.items():
-        require((path in tree.rows) == (mobile and phone), 'wrong Messaging activation '+path)
-        if mobile and phone:
-            require(meta['sources'].get(path) == dict(source='/'+path, sha256=pin) and
-                    sha(tree.resolve(path)) == pin, 'changed original Messaging input '+path)
+    verify_messaging(tree, meta, daily=mobile and phone)
     if phone:
         for path, pin in PHONE.items():
             require(meta['sources'].get(path) == dict(source='/'+path, sha256=pin) and
@@ -302,6 +320,7 @@ def verify(tree, meta):
     require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
                                                station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=meta.get("pr13_setup"),
                                                managed=original.WLAN_JOB in tree.rows, sound=upstart.supervised_audio(meta),
+                                               startup_signals=upstart.signal_inputs(tree, meta),
                                                radio_settings=wcn_station.independent_radios(tree, meta)) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
@@ -314,6 +333,55 @@ def verify(tree, meta):
             all(name.encode() in observer.data for services in ROUTES.values() for name in services) and
             all((name.encode() in observer.data) == haptics for name in feedback.ROUTES),
             'missing dual bus startup or observer')
+    activated = upstart.session_activation(meta)
+    require(all((token in init) == activated for token in (b'SESSION_STARTER ', b'TRACKER_STOP ')) and
+            (b'SESSION_ACTIVATION ' in observer.data) == activated and
+            (b'SESSION_RESOLVE ' in observer.data) == (activated and bool(meta.get('desktop_check'))),
+            'wrong session activation observers')
+    if activated:
+        verify_session_services(tree, meta)
+
+
+def verify_activations(tree, expected, field='Name'):
+    declarations = [path for path in tree.rows if path.startswith(media.BUS) and path.endswith('.service')]
+    for name, service in expected.items():
+        rule = re.compile(rb'(?m)^[ \t]*'+field.encode()+rb'[ \t]*=[ \t]*'+re.escape(name.encode())+rb'[ \t\r]*$')
+        matches = [path for path in declarations if rule.search(tree.resolve(path))]
+        require(matches == ([service] if service else []), 'ambiguous session activation '+name)
+
+
+def verify_messaging(tree, meta, *, daily):
+    packed = meta.get('pr13_local_actions') is True
+    sources = meta.get('sources', {})
+    for path, pin in SMS.items():
+        enabled = daily or (packed and path == local.MESSAGING_SERVICE)
+        require((path in tree.rows) == enabled, 'wrong Messaging activation '+path)
+        if packed:
+            require((path in sources) == enabled and (not enabled or tree.rows[path].mode == 0o100644),
+                    'wrong Messaging source or mode '+path)
+        if enabled:
+            require(sources.get(path) == dict(source='/'+path, sha256=pin) and
+                    sha(tree.resolve(path)) == pin, 'changed original Messaging input '+path)
+    if packed:
+        names = {name: service for name, (_, service) in local.SERVICES.items()}
+        names.update({name: media.BUS+name+'.service' for name in local.APP_NAMES.values()})
+        names.update({SMS_CLIENT: SMS_SERVICE if daily else None, SMS_CONTEXT: None})
+        verify_activations(tree, names)
+        verify_activations(tree, {method.rpartition('.')[0]: names[name]
+                                  for name, method, _, _ in local.ACTIONS.values()}, 'Interface')
+
+
+def verify_session_services(tree, meta):
+    init = tree.resolve('init')
+    require(not any(token in init for token in (b'/tmp/mapper.log', b'/tmp/store.log', b'PR1.3 service mapper')),
+            'manual session launcher remains')
+    for path, digest in session_services.INPUTS.items():
+        require(tree.rows[path].mode == (0o100644 if path.endswith('.service') else 0o100755) and
+                meta['sources'].get(path) == dict(source='/'+path, sha256=digest) and
+                sha(tree.resolve(path)) == digest, 'changed PR1.3 session input '+path)
+    verify_activations(tree, {name: service for name, (service, _) in session_services.SERVICES.items()})
+    for _, program in session_services.SERVICES.values():
+        require(('/'+program+'\0').encode() in init, 'missing session process observer '+program)
 
 
 # Compare the owner reported by each bus to the process and module
@@ -344,18 +412,92 @@ PROCESSES = {
     'SystemBus': ('bin/dbus-daemon', 'libexpat.so'),
     'SessionBus': ('bin/dbus-daemon', 'libexpat.so'),
     'GConf': ('usr/lib/gconf2/gconfd-2', 'libgconf-2.so'),
-    'Mapper': ('usr/bin/mservicemapper', 'libQtDBus.so'),
+    'Mapper': (session_services.MAPPER, 'libQtDBus.so'),
     'TrackerStore': (desktop.STORE, 'libtracker-data.so'),
     'FileMiner': (desktop.MINER, 'libtracker-miner-0.10.so'),
     **xsession.PROCESSES,
 }
 
 
-def check_runtime(text, *, haptics=False, fresh=False, sound=False):
+def check_activation(text, desktop_replay, *, overlay=False):
+    """The miner needs the store. Mapper can remain dormant until a real lookup."""
+    rows = re.findall(r'^SESSION_ACTIVATION (.*)$', text, re.M)
+    order = ['[OK] PR1.3 services rc=0', '[OK] Activation cold rc=0']
+    phases = {}
+    for phase in ('cold', 'ready', 'final'):
+        if phase == 'ready':
+            order += ['PANEL_INPUT setup=1', 'UP end=session', '[OK] PR1.3 bus owners rc=0']
+        elif phase == 'final':
+            if desktop_replay:
+                # A failed Desktop can still reach Activation final. Only
+                # the late /run/ui-inspect step runs these Tracker queries.
+                pictures = ['[OK] PR1.3 pictures rc=0', '[OK] PR1.3 photo metadata rc=0']
+                if overlay:
+                    require(re.findall(r'^\[\w+\] PR1\.3 (?:pictures|photo metadata) .*$', text, re.M) == pictures,
+                            'missing or invalid Desktop photo queries before final activation')
+                order += pictures
+            order += ['[OK] Activation final rc=0']
+        phases[phase] = {}
+        for name in session_services.SERVICES:
+            row = rows.pop(0) if rows else ''
+            match = re.fullmatch(phase+' '+re.escape(name)+r' pid=(0|[1-9]\d*) available=1 other=0', row)
+            require(match and int(match[1]) != 1, 'invalid session activation '+phase+' '+name)
+            phases[phase][ROUTES['session'][name]] = int(match[1])
+            order.append('SESSION_ACTIVATION '+row)
+    require(not rows and not any(phases['cold'].values()) and phases['ready']['TrackerStore'] > 1 and
+            all(not pid or phases['final'][role] == pid for role, pid in phases['ready'].items()),
+            'prestarted, absent or replaced session owner')
+    mapper = phases['final']['Mapper']
+    lookups = [f'com.nokia.maemo.meegotouch.{service} pid={mapper}' for service in ('Contacts', 'ContentSearch')]
+    require((not desktop_replay or mapper > 1) and re.findall(r'^SESSION_RESOLVE (.*)$', text, re.M) ==
+            (lookups if desktop_replay else []), 'wrong mapper lookup or service reuse')
+    if desktop_replay:
+        order[-2:-2] = ['SESSION_RESOLVE '+lookup for lookup in lookups]
+    # The retail overlay has no job writing /run/tracker-result. A zero
+    # records the absence of the legacy "ok" receipt. Only the pinned
+    # descriptor below witnesses TrackerStore exiting, without an exit code.
+    result = 'result=0' if overlay else 'result=1'
+    require(re.findall(r'^TRACKER_STOP (.*)$', text, re.M) == ['waiting=1', result],
+            'unexpected overlay Tracker receipt' if overlay else 'missing or premature Tracker stop')
+    if overlay:
+        require(re.findall(r'^SESSION cleared=(.*)$', text, re.M) == ['1'] and
+                not re.search(r'^UP shutdown=', text, re.M), 'uncleared overlay session')
+    order += ['TRACKER_STOP waiting=1', 'UP init=final ', 'UP end=stopped', 'SESSION cleared=1',
+              'TRACKER_STOP '+result, 'VIEWER_EXIT=finished']
+    positions = [text.find('\n'+line) for line in order]
+    require(positions[0] >= 0 and all(a < b for a, b in zip(positions, positions[1:])),
+            'wrong session activation order')
+    info = dict(resolved=desktop_replay, tracker_stop='unverified' if overlay else 'ok')
+    starters, exits = [], []
+    for role, pid in phases['final'].items():
+        if pid:
+            start = f'{role} pid={pid} session=1 pinned=1'
+            end = f'{role} exited=1'
+            starters.append(start)
+            exits.append(end)
+            pinned = text.find('\nSESSION_STARTER '+start)
+            if overlay:
+                require(text.index('TRACKER_STOP waiting=1') < text.find('\nPROCESS '+role+' ') <
+                        text.find('\nOWNER '+role+' ') < pinned, 'wrong overlay activation observation '+role)
+            require(text.index('TRACKER_STOP waiting=1') < pinned < text.index('UP init=final ') and
+                    text.index('SESSION cleared=1') < text.find('\nSESSION_EXIT '+end) <
+                    text.index('TRACKER_STOP '+result), 'wrong session process lifetime '+role)
+        else:
+            require(not re.search(r'^(?:OWNER|PROCESS) '+role+r' ', text, re.M), 'unowned service '+role)
+        info[role] = dict(pid=pid, state='active' if pid else 'idle', ready=bool(phases['ready'][role]),
+                          exited=bool(pid))
+    require(sorted(re.findall(r'^SESSION_STARTER (.*)$', text, re.M)) == sorted(starters) and
+            re.findall(r'^SESSION_EXIT (.*)$', text, re.M) == exits, 'wrong activation source or surviving process')
+    return info
+
+
+def check_runtime(text, *, haptics=False, fresh=False, sound=False, activation=False, desktop_replay=False,
+                  overlay=False):
     """Also require negative lookups on the opposite bus. An aliased
     connection or service started on both sides cannot satisfy this."""
-    for label in ('PR1.3 system bus', 'PR1.3 qdbus ListNames', 'PR1.3 services',
-                  'PR1.3 service mapper', 'PR1.3 bus owners'):
+    import upstart
+    labels = ('Activation cold', 'Activation final') if activation else ('PR1.3 service mapper',)
+    for label in ('PR1.3 system bus', 'PR1.3 qdbus ListNames', 'PR1.3 services', *labels, 'PR1.3 bus owners'):
         require(re.findall(r'^\[\w+\] '+re.escape(label)+r'.*$', text, re.M) == ['[OK] '+label+' rc=0'],
                 'missing bus check '+label)
     require(re.findall(r'^BUSES (.*)$', text, re.M) == ['distinct=1'] and
@@ -371,19 +513,33 @@ def check_runtime(text, *, haptics=False, fresh=False, sound=False):
     roles = set(PROCESSES).union(*(rows.values() for rows in expected_routes.values()))
     if fresh:
         roles.remove('FeedEngine')
+    if activation:
+        require('PR1.3 service mapper' not in text, 'unexpected manual session launch')
+        info = check_activation(text, desktop_replay, overlay=overlay)
+        expected_routes = expected_routes | {'session': {n: r for n, r in expected_routes['session'].items()
+                                                          if n not in session_services.SERVICES}}
+        if not info['Mapper']['pid']:
+            roles.remove('Mapper')
+    else:
+        require(not re.search(r'^(?:SESSION_(?:ACTIVATION|STARTER|RESOLVE|EXIT)|TRACKER_STOP|\[\w+\] Activation) ',
+                              text, re.M), 'unexpected session activation evidence')
     pids = {}
     for role in roles:
         owners = re.findall(r'^OWNER '+role+r' (.*)$', text, re.M)
-        uid = 1002 if role == 'SoundServer' else 1000
-        m = len(owners) == 1 and re.fullmatch(rf'pid=([1-9]\d*) uid={uid} gid={uid}', owners[0])
+        uid = gid = 1002 if role == 'SoundServer' else 1000
+        if overlay and role == 'SystemBus':
+            uid, gid = upstart.MESSAGEBUS
+        m = len(owners) == 1 and re.fullmatch(rf'pid=([1-9]\d*) uid={uid} gid={gid}', owners[0])
         require(m and int(m[1]) > 1 and m[1] not in pids.values(), 'wrong service owner '+role)
         pids[role] = m[1]
         if role in PROCESSES:
             path, module = PROCESSES[role]
             gui = int(role in ('FileMiner', 'ContactsDaemon', 'History', 'Clipboard', 'FeedEngine'))
-            expected = f'/{path} pid={m[1]} QtGui={gui} {module}=1 emulation=0'
+            program = upstart.OVERLAY_EARLY.get(role, '/'+path) if overlay else '/'+path
+            expected = f'{program} pid={m[1]} QtGui={gui} {module}=1 emulation=0'
             require(re.findall(r'^PROCESS '+role+r' (.*)$', text, re.M) == [expected],
                     'missing original process '+role)
+    upstart.check_bus_sockets(text, overlay, pids['SystemBus'], pids['SessionBus'])
     for label, (role, module) in xsession.MODULES.items():
         path = (PROCESSES | sysuid.CLIENTS)[role][0]
         expected = f'/{path} pid={pids[role]} QtGui={int(role != "Policy")} {module}=1 emulation=0'
@@ -393,4 +549,11 @@ def check_runtime(text, *, haptics=False, fresh=False, sound=False):
     expected = [f'{side} {service} pid={pids[role]} other=0' for side, routes in expected_routes.items()
                 for service, role in routes.items()]
     require(sorted(re.findall(r'^BUS (.*)$', text, re.M)) == sorted(expected), 'wrong D-Bus service placement')
-    return {side: len(routes) for side, routes in expected_routes.items()}
+    counts = {side: len(routes) for side, routes in expected_routes.items()}
+    if activation:
+        for name in session_services.SERVICES:
+            role = ROUTES['session'][name]
+            require(int(pids.get(role, 0)) == info[role]['pid'], 'wrong session owner '+name)
+            counts['session'] += int(role in pids)
+        counts['activation'] = info
+    return counts

@@ -113,9 +113,9 @@ python3.12 -B "$P/check_gles.py" --extended --index
 
 下文的构建和配对命令使用同一场景名。以下命令只列出清单，不操作手机。
 
-22 轮中有 8 轮使用离线、已配置的原版 Upstart。当前顺序为 `motion`、`interaction`、`settings`、`apps` 和连续四次 `desktop`。按离线桌面的要求提供核验过的蓝牙包，并在私有配置中锁定 `"upstart": "networks"`。无线保持关闭。除原有手势、时序、像素检查外，还须核对原版任务、双总线、服务归属、启动器放行、`INIT_DONE` 和正常收尾。其余 14 轮列为专项诊断，Power 单独执行。旧启动方式的离线复验不能签收新启动链。仅这五项在显示桥、外层看门狗和配对接收器中为启动额外预留 30 秒，其中 Settings 预留 45 秒。Settings 还要等原版启动器派发最后一项预启动请求，仍在脚本第 8,650 毫秒点击图标，第 11,300 毫秒采集设置页。保留 150 秒的脚本配置、Home 看门狗、手势间隔和帧时阈值。
+22 轮中有 8 轮使用离线、已配置的原版 Upstart。当前顺序为 `motion`、`interaction`、`settings`、`apps` 和连续四次 `desktop`。这八轮与普通离线桌面共用 [OverlayFS 根目录](pr13-layer.zh-CN.md)、`bluetooth/` 和 `overlay.ko`。每轮在私有配置中锁定 `upstart="networks"` 和已核验的 `retail.z` 摘要 `pr13_sha256`。无线保持关闭。除原有手势、时序、像素检查外，还须核对原版任务、双总线、服务归属、启动器放行、`INIT_DONE` 和正常收尾。其余 14 轮列为专项诊断，Power 单独执行。旧启动方式的离线复验不能签收新启动链。仅这五项在显示桥、外层看门狗和配对接收器中为启动额外预留 30 秒，其中 Settings 预留 45 秒。Settings 还要等原版启动器派发最后一项预启动请求，仍在脚本第 8,650 毫秒点击图标，第 11,300 毫秒采集设置页。保留 150 秒的脚本配置、Home 看门狗、手势间隔和帧时阈值。
 
-Motion、Desktop 和 Apps 的时钟首次取样仍限 60 秒，只扣除面板 Home 到 `INIT_DONE` 实测等待的整秒数，等待上限 30 秒。两次启动器取样须间隔 90 至 150 秒，且与设备轨迹的间隔相差不超过一秒。两张图都要核对时钟像素。对照客体 `INIT_DONE` 检查首次输入和读回时间。原版启动器先启动两个网络应用和五个预启动应用。Motion 复用联系人，冷启动计算器和时钟。
+Motion、Desktop 和 Apps 的时钟首次取样仍限 60 秒，只扣除已核验的下层传输及挂载时间和面板 Home 到 `INIT_DONE` 实测等待时间的整秒数，后者上限 30 秒。两次启动器取样须间隔 90 至 150 秒，且与设备轨迹的间隔相差不超过一秒。两张图都要核对时钟像素。对照客体 `INIT_DONE` 检查首次输入和读回时间。原版启动器先启动两个网络应用和五个预启动应用。Motion 复用联系人，冷启动计算器和时钟。
 
 在有光、接近传感器无遮挡的环境下回放。暗场单列，缺失带时间戳的传感器样本仍判失败。启动前区分无人值守观察和交互。静置观察不计入交互，不能事后把失败的面板或回放改判通过。普通面板与回放的 GLES 下限分别保留为 10 和 100。
 
@@ -134,7 +134,7 @@ python3.12 -B ports/fajita/check_gles.py --plan-739
 | `core` | 按清单顺序单跑已配置的核心 RAM 回放 | 8 |
 | `full`（默认） | 完成全部 25 个专项和七轮完整回放，其中 Desktop 连续四轮 | 22 |
 
-减法式适配优先[专项验收](#专项验收)。按需选一份计划即可。`quick` 和 `graphics` 是完整清单的开头。里程碑冻结候选，执行一次完整清单并单独[演练 Power](#单独演练-power)。第 2 版把 Apps、Wallpaper 和 History 前移到第 11–13 轮，让相关问题在连续四轮 Desktop（第 14–17 轮）之前暴露。下文 12 月 31 日的结果及其他无版本号的存档仍按原顺序复核。每轮使用独立的镜像、配对配置、一次性请求和采集目录。手机执行上一轮时，可在新目录构建并离线核验下一份镜像。遇到失败即停。运行代码、输入、采集或场景变化后，按[分级验证要求](README.zh-CN.md#分级验证与证据复用)重新执行受影响的项目。开发对照不能替代正式 AppGL 专项。
+减法式适配优先[专项验收](#专项验收)。按需选一份计划即可。`quick` 和 `graphics` 是完整清单的开头。里程碑冻结候选，执行一次完整清单并单独[演练 Power](#单独演练-power)。第 3 版沿用第 2 版顺序，第 11–13 轮 Apps、Wallpaper 和 History 后连续四轮 Desktop。八轮核心回放均须使用 `configured-overlay` 和同一下层摘要。按裁剪盘面板实测，每次传输额外估算 38 秒。第 2 版仍按原会话和预算复核。下文 12 月 31 日的结果及其他无版本号的存档仍按原顺序复核。每轮使用独立的镜像、配对配置、一次性请求和采集目录。手机执行上一轮时，可在新目录构建并离线核验下一份镜像。遇到失败即停。运行代码、输入、采集或场景变化后，按[分级验证要求](README.zh-CN.md#分级验证与证据复用)重新执行受影响的项目。开发对照不能替代正式 AppGL 专项。
 
 完整清单中的五套[固定组合](probe_groups.py)各自复用开场桌面、解锁和横滑记录，每项仍单独核对画面、进程和状态切换。
 
@@ -218,7 +218,11 @@ python3.12 -B ports/fajita/acceptance.py plan --stage targeted --cases desktop i
 python3.12 -B ports/fajita/acceptance.py plan --stage targeted --impact tracker --cases history --out "$BATCH"
 ```
 
-[影响范围建议](replay_plan.py)用于选择首批场景。`session` 选 Desktop、Interaction、Apps，`phone` 选 Desktop、History、Navigation/Comms。可在 `--impact` 后列出多个范围，另用 `--cases` 追加具名场景。建议项在前，同名场景只保留首次出现的位置。组合专项与单项冷启动视为不同场景。特殊包另走 [Power](#单独演练-power)、[相机](desktop.zh-CN.md)及[只读层媒体](pr13-layer.zh-CN.md)流程。
+[影响范围建议](replay_plan.py)用于选择首批场景。`session` 选 Desktop、Interaction、Apps，`phone` 选 Desktop、History、Navigation/Comms。可在 `--impact` 后列出多个范围，另用 `--cases` 追加具名场景。建议项在前，同名场景只保留首次出现的位置。组合专项与单项冷启动视为不同场景。
+
+`--impact media` 在已配置的离线 RAM 桌面上选取 Media 和 Apps。Media 通过原版内容动作打开两张照片、单曲和相对路径 M3U，最后再次打开单曲。Apps 独立检查启动器与播放器。里程碑批次单列 `--cases media`，再跑同一候选的 `full`，其中已含 Apps 和四轮连续 Desktop，最后单独演练 Power。Media 不占原有 22 轮中的任何一轮。特殊包另走 [Power](#单独演练-power)、[相机](desktop.zh-CN.md)及[只读层实验](pr13-layer.zh-CN.md)流程。
+
+`--impact local-actions` 依次选择 Local Actions、Desktop 和 History。Local Actions 在已配置的离线桌面内由普通用户使用原版 `lca-tool`，用 `--string` 传入固定的 `tel:` 文本打开已有联系人，回到桌面，再按事件 ID 打开一条本地未读消息。检查两组总线名、进程、窗口、消息发送者标识、Tracker 读回和画面。数据只在临时用户目录生成。Desktop 检查预启动和普通入口。History 保留独立的来电、联系人改名和消息生命周期场景。两批一起验证时用 `--impact local-actions media`，五个专项各运行一次。完整验收另行安排，专项不会启动其他场景。
 
 对照 `runs`、`sessions` 和 `topics`，确认共享服务有已配置 RAM 下的消费者。场景清单无法证明首次请求者身份和客户端恢复情况。`estimated_device_seconds` 按 12 月 31 日的配对返回耗时估算，不含构建、主机检查和额外轮次。有未测时长的场景时总计为 null。估时不影响任何超时阈值。
 
@@ -258,7 +262,7 @@ python3.12 -B scripts/scratch.py usage
 python3.12 -B "$P/acceptance.py" review --out "$BATCH" --rootfs "$ROOTFS" > "$BATCH/review.json"
 ```
 
-每轮为镜像和采集记录预留 384 MiB，另计一次构建的 512 MiB 和缓存预算，卷上还要留出 8 GiB。完整 23 轮的证据预算为 8.625 GiB。`artifacts/` 或 `local/` 同一一级任务目录下的重试也累计计入 12 GiB 上限。串行子任务可使用管理器已预约的额度。脚本退出后，管理器核算实际留存量。超出计划时在 `exit.json` 记录超额情况，保留证据并报告失败。复核结果、登记留存理由后执行 `scripts/scratch.py check`。
+每轮为镜像和采集记录预留 384 MiB，另计一次构建的 512 MiB 和缓存预算。含核心回放的计划为共享下层留存一次 1.25 GiB，暂存另计 1.25 GiB。完整 23 轮的证据预算为 9.875 GiB。卷上还要留出 8 GiB。首次裁剪另需 9.25 GiB 工作空间。可向 `replay_driver.py` 传入 `--pr13-layer FILE` 复用已核验的下层，也可用 `--overlay-module PATH` 指定核心回放使用的模块。`artifacts/` 或 `local/` 同一一级任务目录下的重试也累计计入 12 GiB 上限。串行子任务可使用管理器已预约的额度。脚本退出后，管理器核算实际留存量。超出计划时在 `exit.json` 记录超额情况，保留证据并报告失败。复核结果、登记留存理由后执行 `scripts/scratch.py check`。
 
 管理器只执行一次脚本。脚本读取 `$HARMATTAN_BATCH/plan.json`，把每份新建的 `RUN`、配对配置和日志放在 `$HARMATTAN_BATCH` 下。使用缓存分块压缩的具名回放传入 `--build-cache "$HARMATTAN_CACHE"`。一次性文件放入 `$HARMATTAN_SCRATCH`。发生失败或手机状态异常时停止。管理器本身不会请求或重试启动。缺少 `exit.json` 表示批次未完整结束。脚本退出码不能单独证明验收通过。
 
@@ -272,7 +276,7 @@ python3.12 -B "$P/acceptance.py" review --out "$BATCH" --rootfs "$ROOTFS" > "$BA
 
 所有留存的 6T 构建都使用私有 SHA-256 镜像库，包括普通桌面、无线电诊断、具名回放、常驻演练、生成的独立启动候选和使用 `--run-id` 的离线副本。同卷的 `artifacts/` 和 `local/` 共用 `artifacts/.harmattan-images/`。若 `local/` 位于另一个卷，使用 `local/.harmattan-images/`。恢复时仍会查找原先的分批镜像库。其他位置默认使用输出目录旁的 `.harmattan-images/`，快速入门使用工作目录下的同名库。用 `--image-store DIR` 指定同一卷上的私有库时，恢复命令也要加上 `--store DIR`。将各轮的 `image-set.json`、对象库及独立备份和证据一起保留。核对批次后[登记留存理由](../../docs/development.zh-CN.md#登记构建留存理由)。
 
-构建器先核对新生成的内容，再复用已封存的启动镜像或硬件包。运行目录中的文件使用只读硬链接，禁止修改权限或原地编辑。单独移除运行目录仍会保留库内对象。配对资料、密钥文件、采集记录和真实分区备份独立于镜像库。受管临时会话中的构建共用单独的临时库，随会话一并回收。`--compare-with` 冷重建跳过两种对象库。匹配时可使用独立克隆，并与新数据逐字节核对。差异副本保留供排查。
+构建器先核对新生成的内容，再复用已封存的启动镜像、硬件包或零售下层。核心回放的冷重建对比包含 `retail.z`。运行目录中的文件使用只读硬链接，禁止修改权限或原地编辑。单独移除运行目录仍会保留库内对象。配对资料、密钥文件、采集记录和真实分区备份独立于镜像库。受管临时会话中的构建共用单独的临时库，随会话一并回收。`--compare-with` 冷重建跳过两种对象库。匹配时可使用独立克隆，并与新数据逐字节核对。差异副本保留供排查。
 
 用 [image_store.py](image_store.py) 核对对象和运行目录。文件缺失时在原目录执行 `restore`，随后重新执行原有验证，包括采集检查。恢复前会核对所有摘要，遇到已有文件冲突就停止。它无法补回票据、配置或采集，也不授权再次启动。库中的 Power 包只供 USB 演练。真实分区备份应独立保存。
 
@@ -302,7 +306,7 @@ python3.12 -B "$P/build.py" --linux-739 "$D/k739/bundle" --offline --replay-739 
 
 ## 配对真机单次回放与验收
 
-遵守[真机边界](README.zh-CN.md#真机边界)和[隔离界面测试](retail-ui.zh-CN.md#隔离界面测试)要求。将 `PROFILE` 设为本轮新的私有配置，独立锁定配对手机、双槽状态、USB 身份、镜像和硬件包。回放 Settings 时，建议在启动前将手机屏幕朝上放置，避免遮挡接近传感器影响[待机时钟检查](linux739.zh-CN.md#mce-触摸活动)。保持 USB 连接，回放期间不要操作手机。以下命令会请求一次临时 RAM 启动。
+遵守[真机边界](README.zh-CN.md#真机边界)和[隔离界面测试](retail-ui.zh-CN.md#隔离界面测试)要求。将 `PROFILE` 设为本轮新的私有配置，独立锁定配对手机、双槽状态、USB 身份、镜像和硬件包。核心回放还要按[上文](#739-合并专项)锁定零售下层和已配置的 Upstart。回放 Settings 时，建议在启动前将手机屏幕朝上放置，避免遮挡接近传感器影响[待机时钟检查](linux739.zh-CN.md#mce-触摸活动)。保持 USB 连接，回放期间不要操作手机。以下命令会请求一次临时 RAM 启动。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$RUN" --profile "$PROFILE" --fastboot "$FASTBOOT" \

@@ -18,6 +18,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <limits.h>
@@ -114,6 +115,33 @@ static long msec(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
+
+#if defined(PR13_OVERLAY) && (defined(PR13_FIRST_BOOT_EXTRA_MS) || defined(PR13_CELL_WAIT_MS))
+static int cell_first_boot;
+#endif
+#if defined(PR13_OVERLAY) && defined(PR13_CELL_WAIT_MS)
+/* The guest cannot see this private RAM directory. */
+extern int scanout_cell_wait(int *, int64_t, int64_t, int64_t (*)(void),
+                             void (*)(int64_t, int64_t, int64_t, int));
+static void report_cell_wait(int64_t start, int64_t deadline, int64_t stamp, int allowed) {
+    /* Negative stamps are open errors or rejected metadata. Never expose
+     * file contents or credentials beyond the fixed monotonic clock fields. */
+    printf("CELL_WAIT first_boot=%d start=%ld deadline=%ld check=%ld stamp=%ld root=%d allowed=%d\n",
+           cell_first_boot, (long)start, (long)deadline, msec(), (long)stamp, geteuid() == 0, allowed);
+}
+static int64_t observed_cell_wait(void) {
+    int fd = open("/run/pr13/cell-wait", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+    struct stat st;
+    int64_t stamp;
+    int valid = !fstat(fd, &st) && S_ISREG(st.st_mode) && !st.st_uid && st.st_nlink == 1 &&
+                (st.st_mode & 07777) == 0600 && st.st_size == sizeof stamp &&
+                read(fd, &stamp, sizeof stamp) == sizeof stamp;
+    close(fd);
+    return valid ? stamp : -EBADMSG;
+}
+#endif
 
 #include "sysread.h"
 #ifndef WITH_RETAIL_UI
@@ -548,6 +576,12 @@ static int render_frame(const char *refresh, int snapshot, int input) {
     /* Include any wait in the measured age. A forced capture or active
      * touch must never wait for a client repaint. */
     pace_ime(!refresh && !snapshot && finger.state == IDLE && panel.primary < 0);
+#endif
+#if defined(FAJITA_LINUX_739) && defined(MOTION_CHECK)
+    /* Match the pending entry screenshot to the latest swap after
+     * waiting for its regular FIFO slot. Keep the original tag check. */
+    if (!refresh && !snapshot && motion_label && motion_role != DESKTOP)
+        pending_swaps();
 #endif
 #ifdef TRACE_SCANOUT
     if (motion.name)
@@ -1128,11 +1162,22 @@ int main(int argc, char **argv) {
     close(marker);
     long start = msec(), next = 0, inspect_at = 0;
     long home_start = start;
+#if defined(PR13_OVERLAY) && defined(PR13_CELL_WAIT_MS)
+    int cell_wait = 0;
+#endif
 #ifdef PR13_FIRST_BOOT_EXTRA_MS
     /* Interactive panels wait for Home or the setup window. Charge
      * the extra first-boot sleep to group-desktop, before init-done clears
      * the marker. Keep the normal watchdog and session clocks unchanged. */
+#ifdef PR13_OVERLAY
+    /* xbridge shares the guest PID view but keeps the outer /var/run. */
+    struct stat first_boot_marker;
+    cell_first_boot = !lstat("/proc/1/root/var/run/first-boot", &first_boot_marker) &&
+                      S_ISREG(first_boot_marker.st_mode) && !first_boot_marker.st_uid;
+    if (cell_first_boot)
+#else
     if (!access("/var/run/first-boot", F_OK))
+#endif
         home_start += PR13_FIRST_BOOT_EXTRA_MS;
 #endif
     int status = 0, pending_read = 0;
@@ -1380,6 +1425,10 @@ int main(int argc, char **argv) {
                     budget = delay / 1000;
             }
 #endif
+#if defined(PR13_OVERLAY) && defined(DESKTOP_CHECK)
+            if (ringer_release_us)
+                budget = scanout_ringer_wait(ringer_release_us, frame_us(), budget);
+#endif
             if (poll_redraw(input, budget, listen)) {
                 next = msec();
                 phase = 0;
@@ -1504,7 +1553,12 @@ int main(int argc, char **argv) {
             /* Only a real VIDEO_END -> start-celluid can add the stock
              * no-modem wait. Never extend the session or replay clock. */
             && (now - home_start > home_timeout + PR13_CELL_WAIT_MS ||
+#ifdef PR13_OVERLAY
+                !scanout_cell_wait(&cell_wait, start, home_start + home_timeout,
+                                   observed_cell_wait, report_cell_wait))
+#else
                 access("/run/start-celluid", F_OK))
+#endif
 #endif
         ) {
             printf("Home timeout\n");
@@ -1621,5 +1675,11 @@ int main(int argc, char **argv) {
     close(fb);
     close(input);
     close(vt);
+#ifdef SCREEN_REPLAY_DRAIN
+    /* Publish the complete display report before the peer can exit.
+     * PID 1 collects both statuses independently during the USB drain. */
+    if (!status && !lock_finish(msec))
+        return 14;
+#endif
     return status;
 }

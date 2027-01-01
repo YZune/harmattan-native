@@ -49,6 +49,13 @@ static void start_loaded_hardware(pid_t *service) {
     int fd = open("/run/loaded", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
     if (fd >= 0) {
         close(fd);
+#ifdef PR13_OVERLAY
+        /* Both ABI probes need the mounted Qt closure and its gconv tables. */
+        int overlay_bus = check_qt() && start_buses();
+        say("SESSION_BUS=%s\n", overlay_bus ? "PASS" : "FAIL");
+        if (!overlay_bus)
+            return;
+#endif
 #if defined(BT_PROTOCOL_MODULES) || (defined(PR13_NETWORKS) && !defined(PR13_BLUETOOTH))
         bluetooth_modules(1);
 #endif
@@ -56,7 +63,7 @@ static void start_loaded_hardware(pid_t *service) {
     }
 }
 
-static void read_hardware_events(void) {
+static int read_hardware_events(void) {
     if (events[0] > 0) {
         static struct event_reader input;
         unsigned char data[1024];
@@ -71,7 +78,9 @@ static void read_hardware_events(void) {
                 say("%s\n", line);
             }
         }
+        return n > 0 || (n < 0 && errno == EINTR);
     }
+    return 0;
 }
 
 #ifdef PR13_UPSTART
@@ -225,6 +234,12 @@ static void monitor_hardware(void) {
             loader = -1;
             int rc = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
             say("PACK result=%d\n", rc);
+#ifdef PR13_OVERLAY
+            /* The loader has exited and the hardware writer has not started.
+             * Drain its finite nonblocking backlog before start_buses(). */
+            while (read_hardware_events()) {
+            }
+#endif
 #ifdef LIVE_TRANSPORT
             /* Preserve the verified load boundary even if probing the
              * replacement transport or starting the desktop stalls. */

@@ -66,13 +66,13 @@ jobs:
         run: |
           rustup default stable
           rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-gnueabihf
-          for formula in pkgconf glib curl xz zstd lld; do
+          for formula in pkgconf glib curl xz zstd lld e2fsprogs; do
             brew list --versions "$formula" >/dev/null 2>&1 || brew install "$formula"
           done
       - name: Test a clean export without device inputs
         shell: bash
         run: |
-          export PATH="$(brew --prefix lld)/bin:$PATH"
+          export PATH="$(brew --prefix lld)/bin:$(brew --prefix e2fsprogs)/sbin:$PATH"
           export PKG_CONFIG_PATH="$(brew --prefix curl)/lib/pkgconfig:$(brew --prefix xz)/lib/pkgconfig:$(brew --prefix glib)/lib/pkgconfig"
           python -B scripts/scratch.py run -- bash -e -o pipefail -c '
             mkdir "$HARMATTAN_SCRATCH/src"

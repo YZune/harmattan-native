@@ -48,9 +48,15 @@ def allowed(name):
         return False
     if name in ROOT_FILES or name in GITHUB_FILES or name in PAGES or name in LOCKS or name in PHOTOS or name in (
             'docs/mirrors.json',
-            'core/pr13/audio.py', 'core/pr13/upstart.py', 'core/pr13/first_use.py', 'core/pr13/desktop_boot.py', 'ports/fajita/upstart/lib.rs', 'ports/fajita/upstart/bluetooth.rs',
-            'ports/fajita/qmkeys/lib.rs', 'ports/fajita/player_pcm/lib.rs',
-            'core/pr13/media_actions.py', 'tools/host/retail_layer.py', 'ports/fajita/retail_layer/lib.rs',
+            'core/pr13/audio.py', 'core/pr13/upstart.py', 'core/pr13/first_use.py', 'core/pr13/desktop_boot.py',
+            'core/pr13/session_services.py', 'ports/fajita/upstart/lib.rs', 'ports/fajita/upstart/bluetooth.rs',
+            'ports/fajita/gallery_order/lib.rs',
+            'ports/fajita/qmkeys/lib.rs', 'ports/fajita/player_pcm/lib.rs', 'ports/fajita/local_actions/lib.rs',
+            'core/pr13/media_actions.py', 'core/pr13/action_routes.py', 'core/pr13/local_actions.py',
+            'core/pr13/exclusions.py', 'core/pr13/dbus_subtractive.py', 'core/pr13/identities.py',
+            'core/pr13/overlay_jobs.py', 'ports/fajita/aegis_exec/lib.rs', 'ports/fajita/aegis_exec/activation.rs',
+            'ports/fajita/aegis_exec/settings.rs', 'ports/fajita/upstart/session_address.rs',
+            'tools/host/retail_layer.py', 'ports/fajita/retail_layer/lib.rs',
             'core/pr13/retail.py', 'tools/host/checks.py', 'tools/host/elf.py',
             'tools/host/host_resources.py', 'tools/host/host_work.py', 'tools/host/artifacts.py', 'tools/host/fdt.py',
             'tools/host/kgzip.py', 'tools/host/newc.py', 'tools/tests/test_layers.py',

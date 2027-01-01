@@ -1,10 +1,14 @@
 """Offline PR1.3 desktop clients and their session-local Tracker store."""
 from pathlib import Path
+from urllib.parse import quote
 import json
 import re
 import stat
 
 from image import require, sha
+from core.pr13 import local_actions as local, media_actions, session_services
+import local_actions
+import media_pack
 import video
 import accounts
 import mail
@@ -18,7 +22,7 @@ import probe_groups
 CONTACTS = 'usr/bin/contacts'
 GALLERY = 'usr/bin/gallery'
 GUIDE = 'usr/bin/userguide'
-STORE = 'usr/lib/tracker/tracker-store'
+STORE = session_services.STORE
 MINER = 'usr/lib/tracker/tracker-miner-fs'
 EXTRACT = 'usr/lib/tracker/tracker-extract'
 ACTION_DATA = {
@@ -26,15 +30,15 @@ ACTION_DATA = {
         '730f4369e9eb35a04db02186e8b8884e8dab934712b7965a6ce8365cd2039125',
     'usr/share/office-tools/data/link.pdf':
         'ffae9b69bd8dacdb8168f032356291a1734c8ba7aced23d26bf0fec474f34cf7',
-    'usr/lib/maemo-meegotouch-services/com.nokia.maemo.meegotouch.Contacts.xml':
+    local.XML:
         '0bb426bf446d1b367c16118f6e788c2005e159b2950c965be036d22375366aa0',
     'usr/lib/maemo-meegotouch-services/com.nokia.maemo.meegotouch.ContentSearch.xml':
         '70e89d60f56a2f06f9155cdc7586afd8c56fdd099fd678dd60df468ca29255a4',
-    'usr/share/contentaction/tracker1.xml':
+    local.TRACKER:
         'b9acfa4e7cd8505d35b6bf548e74e89fa41cfec53e91ebafb4c3c704d8062bd2',
-    'usr/share/applications/defaults.list':
+    media_actions.DEFAULTS:
         '526a6e5d257574ab0e3b580df995d56a1fd63fb92b481552d1b3a9f6ee5d3e7d',
-    'usr/share/applications/mimeinfo.cache':
+    media_actions.CACHE:
         'a9b0197e04da54f96c997f42040d19c17dfc60dca4b6e328fa7900b50005aa09',
     'usr/share/applications/opencontactcard.desktop':
         'db1070d2487052a0beb18495a0b168222fd1ef930956935ca76b083be7d6d599',
@@ -55,8 +59,7 @@ TRACKER_DATA = {
         '852aa3a66b631d81b370e5b6d219ffb497331da5a3d13e3d667f9c7bd8a051c1',
     'usr/share/dbus-1/services/org.freedesktop.Tracker1.Miner.Files.service':
         '098fe39a468e84cc144e47711614952647510bfe600e31ef3fae80866b2edd27',
-    'usr/share/dbus-1/services/org.freedesktop.Tracker1.service':
-        '4191c603b3815bfb461478ac9ba9155b5908cfa7d46941a84719b99b0f70f799',
+    session_services.STORE_SERVICE: session_services.INPUTS[session_services.STORE_SERVICE],
 }
 TRACKER_LIBS = {
     'lib/libtracker-miner-0.10.so.0': 'a6088d7ab84a4effeee1f76139d1f0d008d48ea2973ced412b72525d1efe81f3',
@@ -115,6 +118,7 @@ SERVICES = (*APPS.values(), 'com.nokia.accounts-ui', 'com.nokia.syncui', 'com.no
             'com.nokia.mafw.renderer.MafwGstRendererPlugin.mafw_gst_internal_video_renderer',
             *PLAYLISTS)
 MEDIA_LIST = b'#EXTM3U\n#EXTINF:10,Calendar 1\ntone3.mp3\n#EXTINF:30,Clock 1\ntone4.mp3\n'
+RING_TONES = '/usr/share/sounds/ring-tones/'
 # Only the Music replay inserts a fixed album.
 # Durations are rounded to whole seconds. Dates are factory file mtimes.
 TRACKS = (
@@ -155,7 +159,7 @@ PINS = {
         '3492caa33c6d82ea14dfb90b2c2dbcd3357a6574c8d62a416247a78e783ee8d9',
     'usr/bin/feedreader':
         '565e19f73fa9f45f082d2832e5cd4aef8bf4127ee8276b9922ba0695417fac0d',
-    'usr/lib/maemo-meegotouch-services/libcom.nokia.maemo.meegotouch.Contacts.so':
+    local.PLUGIN:
         'd507b881fd24a35f6490eadf2b7941c0479cfe6abab43fd5d9b11d7d35e5fcb2',
     'usr/lib/maemo-meegotouch-services/libcom.nokia.maemo.meegotouch.ContentSearch.so':
         '2d05fb3ce708ca7b2f1d5ab73af114acc9ce4d0522d43d45c6c78e57aa61e035',
@@ -170,7 +174,7 @@ PINS = {
         '61512e6f4a620cce1a0fa5fd571302e4f0c0b85aa27a23b48fa53243ba096afb',
     'usr/lib/tracker-0.10/extract-modules/libextract-mp3.so':
         'c97edca0f03371d4574d1a8359ea5500f0061d0791cd6591ac6396fc3d654743',
-    STORE: 'fa51d39ca10302af9998d548062674565fd8155b254a4ef3caab2b46cb0000cb',
+    STORE: session_services.INPUTS[STORE],
     QUERY: 'b17696495d400f32e0d1e48ebd3774144ce34770e2b224037141b8408872f633',
     'usr/lib/qt4/plugins/sparqldrivers/libqsparqltracker.so':
         '1d461f8c88074a008ed2685d53753ec1efc38dd349156d0c2bc81271cb29e804',
@@ -181,15 +185,17 @@ PINS = {
 }
 
 
-def songs():
+def songs(*, overlay=False):
     rows = ['  <urn:artist:nokia> a nmm:Artist ; nmm:artistName "Nokia" .',
             '  <urn:album:tones> a nmm:MusicAlbum ; nie:title "Nokia N9" ; nmm:albumArtist <urn:artist:nokia> .']
     for i, (title, seconds, created) in enumerate(TRACKS, 1):
-        url = f'file:///etc/tone{i}.mp3'
+        # The original renderer and Music Suite both open this URL in the guest.
+        name = title+'.mp3' if overlay else f'tone{i}.mp3'
+        url = 'file://'+quote((RING_TONES if overlay else '/etc/')+name)
         rows.append(f'  <{url}> a nfo:FileDataObject, nmm:MusicPiece, nfo:Audio ; nie:url "{url}" ; '
                     f'nie:contentCreated "{created}" ; nie:title "{title}" ; '
                     f'nmm:performer <urn:artist:nokia> ; nmm:musicAlbum <urn:album:tones> ; '
-                    f'nfo:duration {seconds} ; nmm:trackNumber {i} ; nfo:fileName "tone{i}.mp3" ; '
+                    f'nfo:duration {seconds} ; nmm:trackNumber {i} ; nfo:fileName "{name}" ; '
                     f'nie:mimeType "audio/mpeg" ; tracker:available true .')
     return rows
 
@@ -332,15 +338,17 @@ def check_index(text, meta):
     rows = re.search(r'^\[OK\] PR1.3 photo metadata rc=0\nResults:\n((?:  [^\n]+\n)+)\n', text, re.M)
     require(rows, 'missing Gallery metadata')
     names = [line[2:] for line in rows[1].splitlines()]
-    require(set(names) == gallery_files(meta['sources']) and
+    import overlay_boot
+    files = meta['pr13_overlay']['board_inputs'] if overlay_boot.compact(meta) else meta['sources']
+    require(set(names) == gallery_files(files) and
             sha(('\n'.join(names)+'\n').encode()) == PHOTO_ORDER, 'wrong Gallery files or date order')
     return len(names)
 
 
-def music_index():
+def music_index(*, overlay=False):
     # The Music replay uses a fixed test album. Gallery uses the stock
     # file miner and extractor against actual, writable PR1.3 JPEGs.
-    return ('INSERT {\n'+'\n'.join(songs())+'\n}\n').encode()
+    return ('INSERT {\n'+'\n'.join(songs(overlay=overlay))+'\n}\n').encode()
 
 
 def info_service(original):
@@ -395,6 +403,15 @@ SEARCH_LIBS = {
 
 
 def verify(tree, meta):
+    import overlay_boot
+    if overlay_boot.compact(meta):
+        require(tree.resolve(MODEL) == MODEL_VALUE, 'unexpected system information cache')
+        require(('etc/media.rq' in tree.rows) == bool(meta.get('apps_check')) and
+                (not meta.get('apps_check') or tree.resolve('etc/media.rq') == music_index(overlay=True)),
+                'unexpected desktop content')
+        return verify_clients(tree, meta, overlay=True)
+    media_pack.verify(tree, meta)
+    local_actions.verify(tree, meta)
     enabled = (meta.get('hardware') or {}).get('desktop', False)
     for_desktop = (*PINS, INDICATOR, PLAYBACK, MODEL, INFO_ORIGINAL, INFO_SERVICE, *SHORTCUTS)
     require(all((name in tree.rows) == enabled for name in for_desktop),
@@ -403,7 +420,8 @@ def verify(tree, meta):
         return
     media = meta.get('probe') == 'media'
     require(('etc/MediaTest.m3u' in tree.rows) == media and
-            (not media or (tree.resolve('etc/MediaTest.m3u') == MEDIA_LIST and 'pr13_layer' in meta)),
+            (not media or (tree.resolve('etc/MediaTest.m3u') == MEDIA_LIST and
+                           ('pr13_layer' in meta or 'pr13_media' in meta))),
             'unexpected local media fixtures')
     music = bool(meta.get('apps_check'))
     require(tree.resolve(MODEL) == MODEL_VALUE, 'unexpected system information cache')
@@ -435,10 +453,13 @@ def verify(tree, meta):
         origin = '/usr/'+name+'.1037.0' if name in TRACKER_LIBS else '/'+name
         require(meta['sources'].get(name) == dict(source=origin, sha256=digest) and
                 sha(tree.resolve(name)) == digest, 'changed original desktop input '+name)
+    tracker = PINS.keys() | TRACKER_DATA.keys()
+    if 'pr13_media' in meta:
+        tracker.add(media_actions.EXTRACTOR)
     for prefix in ('usr/share/dbus-1/services/org.freedesktop.Tracker1',
                    'usr/lib/tracker-0.10/extract-modules/', 'usr/share/tracker/miners/'):
         require({n for n in tree.rows if n.startswith(prefix)} ==
-                {n for n in PINS | TRACKER_DATA if n.startswith(prefix)}, 'unexpected Tracker component')
+                {n for n in tracker if n.startswith(prefix)}, 'unexpected Tracker component')
     if meta['chinese']:
         recipients = 'usr/share/l10n/meegotouch/recipientedit_zh.qm'
         require(recipients in meta['sources'] and sha(tree.resolve(recipients)) ==
@@ -459,13 +480,18 @@ def verify(tree, meta):
     for i, (title, _, _) in enumerate(TRACKS, 1):
         require(meta['sources'][f'etc/tone{i}.mp3']['source'] == '/usr/share/sounds/ring-tones/'+title+'.mp3',
                 'wrong decoder test input')
+    verify_clients(tree, meta)
+
+
+def verify_clients(tree, meta, *, overlay=False):
+    music = bool(meta.get('apps_check'))
     init = tree.resolve('init')
     require(all(item in init for item in (b'/home\0', b'mode=0755,size=96m', b'@/tmp/smartsearch-p2p',
                                           b'/home/user/.smartsearch/search_basic.ln', b'/proc/net/unix',
                                           b'/home/user/.cache/tracker/first-index.txt',
-                                          b'/home/user/.cache/tracker/miner-applications-locale.txt',
-                                          b'/usr/share/applications/defaults.list',
-                                          b'/usr/share/applications/mimeinfo.cache')),
+                                          b'/home/user/.cache/tracker/miner-applications-locale.txt')) and
+            all((name in init) != overlay for name in (b'/usr/share/applications/defaults.list',
+                                                       b'/usr/share/applications/mimeinfo.cache')),
             'missing session home or SmartSearch startup checks')
     require(b'GST_REGISTRY_FORK' in init and b'/home/user/.cache/registry.arm.bin' in init,
             'missing local GStreamer registry')
@@ -501,5 +527,5 @@ def verify(tree, meta):
             b'TrackerReadAccess' in adapter and b'TrackerWriteAccess' in adapter and
             'usr/lib/libfajita-contacts.so' not in tree.rows and
             'home/user/.local/share/contacts.ram' not in tree.rows and
-            b'Extension=libstatusindicatormenu-volume-nokia.so' in tree.resolve(INDICATOR),
+            (overlay or b'Extension=libstatusindicatormenu-volume-nokia.so' in tree.resolve(INDICATOR)),
             'incomplete desktop services')

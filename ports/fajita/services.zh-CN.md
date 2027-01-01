@@ -25,7 +25,16 @@
 
 两条总线都以 UID 1000 运行。系统总线还接受 PulseAudio 专用账号，它只能持有 `org.pulseaudio.Server`。6T 的 RAM 环境运行选定的 PR1.3 任务，未启用 Aegis 和特权激活助手。[系统配置](message_bus.py)保留原版监听地址、EXTERNAL 认证、限制和默认拒绝规则，只开放已移植的名称和回调。系统服务目录只有 GConf 和按需激活的 SystemInfo，两者均不提权。应用仍从[会话目录](build.py)激活。按键注入、系统电源请求和蜂窝授时仍受限。
 
-[只读检查程序](bus-check.cpp)核对两个总线实例的 ID 不同，逐项查询唯一连接、UID、PID，并检查另一条总线上没有同名服务。它直接向文件索引器的唯一连接请求状态。主机将系统总线的 11 个基础名称、会话总线的 14 个名称与 PID 1 从进程和模块取得的记录交叉核对。启用 Upstart 时另核对系统总线上 Tones 服务的属主。sysuid 和 ohmd 各自跨两条总线，四个索引名称属于同一个进程。交互桌面和两种[触觉专项](#触觉反馈)还会核对通知策略与后端的两个系统总线名称。
+[总线检查程序](bus-check.cpp)核对两个总线实例的 ID 不同，逐项查询唯一连接、UID、PID，并检查另一条总线上没有同名服务。它直接向文件索引器的唯一连接请求状态。主机将系统总线的 11 个基础名称和会话总线最多 14 个属主与独立采集的进程和模块记录交叉核对。FeedEngine 等待首启设置完成，Mapper 可保持休眠。启用 Upstart 时另核对系统总线上 Tones 服务的属主。sysuid 和 ohmd 各自跨两条总线，四个索引名称属于同一个进程。交互桌面和两种[触觉专项](#触觉反馈)还会核对通知策略与后端的两个系统总线名称。
+
+### 按需激活的会话服务
+
+新构建的所有 PR1.3 首启配置都使用[原版服务声明](../../core/pr13/session_services.py)。会话总线按需为 `com.nokia.MServiceFw` 启动 `mservicemapper`，为 `org.freedesktop.Tracker1` 启动 `tracker-store`。两项服务都已撤掉板级手工启动和固定等待。未加载首启任务的隔离构建及历史手工启动镜像保留各自的检查。
+
+* 启动 X 前，两个名称都必须可激活且尚无属主。加载队列拉起文件索引器和联系人服务后，存储服务必须已有属主。常规检查仅向总线守护进程查询这两个名称。始终未触发的 Mapper 无需提供 PID。
+* 仅离线 Desktop 回放在界面检查结束后发出两次解析请求。通过 `MServiceFwIf.serviceName` 解析 `ContactsInterface` 和 `ContentSearchInterface`，逐项核对完整服务名，两次回复必须来自同一个 Mapper 进程。原有图库查询继续核对 30 张照片的索引及元数据。
+* [验收工具](message_bus.py)逐一核对已激活名称与原版程序、模块、UID 和 GID 1000、会话总线设置的激活环境是否吻合。报告不保留环境内容。原版 `stopped xsession` 事件触发会话总线停止，Mapper 在断开连接后退出。同一事件触发[投影后的 tracker-stop 任务](upstart.py)，在来宾 PID 命名空间内以 `user` 身份运行原版 `tracker-control -t`。板级只替代 Aegis 用户切换。
+* 验收要求停止任务恰好成功一次，会话地址已清理，并通过预先打开的 PID 描述符确认进程实际退出。Desktop 的重复解析验证进程复用。异常退出后的恢复需要另行专项验证。
 
 ## 离线连接服务
 
@@ -80,6 +89,18 @@ N9 的 `csd` 插件依赖 Nokia ISI，6T 离线镜像没有这条传输链路。
 
 ### 语音服务接口
 
+离线 OverlayFS 桌面保留原版 `/etc/prestart/nokia.conf` 里优先级为 1 的 CallUi。两个原版 D-Bus 激活文件都请求 `/usr/bin/invoker --type=m /usr/bin/call-ui -prestart`，由原版 M booster 以会话用户身份运行。回放核对预启动顺序、程序和 booster 映射及进程身份。这只验证应用启动，离线蜂窝策略仍拒绝通话。
+
+日常 RAM 仍由[语音适配器](baseband/mobile.rs)在电话账户就绪后独自启动 CallUi，进程使用电话组。会话 booster 不能再启动第二个实例。
+
+日常 OverlayFS 上，桌面客户端可能在 IMS 注册前激活 Mission Control。硬件确认语音信道空闲后，系统总线才有实际的 Call 和 SMS 持有者。过早请求 Ring 可能使账户保持断开，管理器也可能在 CallUi 启动前退出。
+
+Mission Control 仍可独立激活。仅日常版 Ring 服务通过[电话适配器](cellular/phone.rs)的激活入口启动。适配器先在系统总线上订阅最后发布的 SMS 的持有者变更，再检查当前归属。它在核对 UID 1000 和 `/bin/telephony` 可执行文件前后，均要求 Call 和 SMS 由同一个进程持有。若缺少任一名称、进程号改变或超时，则停止激活。激活进程沿用原有 24 秒电话启动时限，在原进程内执行原版 `/usr/lib/telepathy/telepathy-ring`，自身不申请任何服务名。无卡时硬件保持被动观察，桌面启动任务无需等待 Ring。
+
+电话服务持有 Call 和 SMS 后，请求同一会话总线启动或复用 `org.freedesktop.Telepathy.ConnectionManager.ring`。它核对 UID 1000 和可执行文件，随后持续检查管理器的进程号。只有该进程持有 `ring/tel/ring` 连接且已确认的 Mission Control 进程持有 AccountManager 后，才启动 CallUi。
+
+电话错误码 61、62 和 35 分别表示首次激活或查询持有者失败、首次服务身份核验失败，以及管理器退出或更换。持有者丢失后，适配器不会重试激活。加法构建的日常版、常驻版和独立电话诊断没有 Ring 激活文件，仍由适配器启动和监控子进程。
+
 PR1.3 通过 org.freedesktop.Telepathy.Client.CallUi 启动 /usr/bin/call-ui。原版 ring 连接管理器调用 com.nokia.csd.Call，路径为 /com/nokia/csd/call。CreateWith 接受字符串和无符号标志，返回对象路径。Coming 和 Created 携带路径及字符串。com.nokia.csd.Call.Instance 上的 CallStatus 携带三个无符号整数。Answer 和 Release 不带参数，作用于指定通话实例。[单次试拨](hardware.zh-CN.md#中国移动试拨) 在这些接口下层执行，不能证明原版电话操作和双向音频已可用。
 
 Ring 预先创建 1 到 7 号通话对象。[来电适配器](baseband/voice.rs) 为每次单路语音来电分配一个新的实例。主机测试覆盖明确接听、拒接、挂断以及基带编号和对象槽位复用后旧请求失效。只有基带另行报告通话已激活，才认定接通。专用电话镜像已把原版客户端接到此适配器。无人操作时不会接听来电。
@@ -91,6 +112,8 @@ Ring 预先创建 1 到 7 号通话对象。[来电适配器](baseband/voice.rs)
 CallUi 使用 `QMeeGoLivePixmap` 绘制来电状态栏。6T 的离线来电复现中，原版图形插件报告缺少 `EGL_KHR_lock_surface2`，进程在接听请求发出前中止。来电镜像的启动器只在 CallUi 中加载[本地图像适配器](cellular/call_pixmap.rs)。四个接口使用 PR1.3 Qt 的 QPixmap 和 QImage，仍由原版程序绘制。该实现不导出 PowerVR 共享句柄，锁屏客户端暂时无法导入这块通话状态栏。其他应用沿用原有图形库。
 
 6T 内核没有 N9 的 Aegis 服务。[本地权限适配器](cellular/permission.rs)在配对通话镜像中为 CallUi 分配独立主组。会话总线通过 Unix 套接字读取真实 UID 和 GID。Mission Control 的适配器把 Cellular 标签解析到这个组，通道创建和分发仍由原版访问控制策略判定。在隔离的 ARM 环境中，原版客户端请求能到达 Ring，普通用户进程独立发起的请求则被拒绝。系统总线、离线桌面和已安装系统均不使用这一映射。
+
+日常 OverlayFS 运行原版 `xsession/dbus` 任务。除总线上的名称与消息权限外，Mission Control 还会单独调用 `GetConnectionCredentials` 查询对端身份。来宾没有 N9 的 `/sys/kernel/security/creds/read` 接口。[登录适配器](aegis_exec/lib.rs)仅为完全匹配的会话总线命令加载 `libfajita-call-peer.so`，该库加载后立即清除预加载变量。采集验收在会话发布前核对持有套接字的进程确实映射了该库的可执行段。此项检查仅覆盖适配器交接，实际通话与短信收发仍须另测。
 
 [听筒和麦克风适配器](baseband/handset.rs)采用 [6T 通话路由](https://gitlab.com/sdm845-mainline/alsa-ucm-conf/-/blob/45cb4c634e534ddfb255e85162fe705f94a23015/ucm2/OnePlus/fajita/VoiceCall.conf)。适配器打开声卡 0、设备 6 的 VoiceMMode1 双向音频流，将无主机播放流的应用指针前移一个周期，启动两个流并分别确认 ALSA 返回 `RUNNING`。启动动作会启用 WCD934x 编解码器的 SLIMbus 通路。DSP 将下行送到 RX0 听筒，上行从 ADC4 经 DEC7 传送。听筒使用 WCD934x RX0 数字音量 84（0 dB），扬声器音量和上行增益保持不变。适配器在结束时恢复改过的控制项，不录制语音。仍需通话双方分别确认能否听清语音。
 
@@ -572,7 +595,9 @@ Home 读取原版 `X-Maemo-Service`，会话总线按 `-graphicssystem meego` �
 
 2026 年 12 月 18 日 `v367 --probe drive` 与 `v369 --probe drive_clean` 通过硬件与镜像核验，包括重开后的进程、窗口、Ovi 账户与 D-Bus 身份及两次取消退出检查。
 
-驾驶位于第四行地图之后。第六行依次为用户指南、Angry Birds 和 Terminal。常驻版在第四列增加「电源管理」。点击坐标来自[共用网格](launcher_grid.py)。回放单独校验新增图标，其余 Home 和下拉菜单区域沿用原有像素基准。日历仍在第二行，临时滚动条仍位于第 471–474 列。
+驾驶位于第四行地图之后。完整 OverlayFS 桌面的第四行还有乐随享和应用商店。第五行依次为账户、Facebook、Twitter 和设置。计算器和便签移到第六行，用户指南移到第七行。[共用网格](launcher_grid.py)只提供回放坐标，保留 Home 的原版入口。Apps 和 Interaction 点击第六行可见的图标区域。Desktop 滚动到用户指南，Motion 滚动到完整显示计算器图标和文字的位置。
+
+旧版按文件选取的桌面在第六行依次显示用户指南、Angry Birds 和 Terminal，常驻版在第四列增加「电源管理」。这些镜像沿用各自的 Home 和下拉菜单像素基准。两种布局的日历都在第二行，临时滚动条仍位于第 471–474 列。
 
 2026 年 12 月 18 日，两轮干净的配对 RAM 回放通过了驾驶专项和 `verify.py --capture --require-hardware --probe drive`。每轮收到 7 张截图，分别在 103 和 105 秒后到达 fastboot，仍使用 A 槽且 A/B 状态未变。原版 Home 启动、首次条款对话框、「继续」触点、导航页面和 `com.nokia.Drive` 所有者均匹配；脚本触控和显示回读不能确认实际屏幕可见性或手指触控。
 

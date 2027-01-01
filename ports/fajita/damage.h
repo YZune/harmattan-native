@@ -126,6 +126,48 @@ static void observe_swap(const XClientMessageEvent *event) {
         motion_path = NULL;
 }
 #endif
+
+static Bool swap_notice(Display *display, XEvent *event, XPointer data) {
+    /* Never let a new owner overtake a pending root handoff. */
+    if (data) {
+        Bool *blocked = (Bool *)data;
+        if (*blocked || root_handoff(display, event, NULL)) {
+            *blocked = True;
+            return False;
+        }
+    }
+    return event->type == ClientMessage && event->xclient.window == swap_listener &&
+           event->xclient.message_type == swap_message && event->xclient.format == 32;
+}
+
+static void record_swap(const XClientMessageEvent *event) {
+    (void)event;
+#ifdef FAJITA_LINUX_739
+    scanout_root_owner(&withdrawal, None);
+#endif
+#ifdef UI_TRACE
+    trace_event(TRACE_SWAP, event->data.l[2], event->data.l[0],
+                event->data.l[3], event->data.l[4]);
+#endif
+#ifdef MOTION_CHECK
+    observe_swap(event);
+#elif defined(SETTINGS_CHECK)
+    sheet_serial = (unsigned)event->data.l[0];
+    if (sheet)
+        printf("WM sheet=%s swap=%u us=%u tag=%u sum=%u\n", sheet,
+               sheet_serial, (unsigned)event->data.l[2],
+               (unsigned)event->data.l[3], (unsigned)event->data.l[4]);
+#endif
+}
+
+/* The FIFO wait can span a swap. Keep pending handoffs and root damage
+ * on watch for overlay_ready/need_frame, without issuing another read. */
+static inline void pending_swaps(void) {
+    XEvent event;
+    Bool blocked = False;
+    while (watch && XCheckIfEvent(watch, &event, swap_notice, (XPointer)&blocked))
+        record_swap(&event.xclient);
+}
 #endif
 
 static void stop_damage(void) {
@@ -237,25 +279,9 @@ static int need_frame(long now, int forced) {
                 dirty = 1;
                 continue;
             }
-            if (e.type == ClientMessage && e.xclient.window == swap_listener &&
-                e.xclient.message_type == swap_message && e.xclient.format == 32) {
-#ifdef FAJITA_LINUX_739
-                scanout_root_owner(&withdrawal, None);
-#endif
+            if (swap_notice(watch, &e, NULL)) {
                 dirty = 1;
-#ifdef UI_TRACE
-                trace_event(TRACE_SWAP, e.xclient.data.l[2], e.xclient.data.l[0],
-                            e.xclient.data.l[3], e.xclient.data.l[4]);
-#endif
-#ifdef MOTION_CHECK
-                observe_swap(&e.xclient);
-#elif defined(SETTINGS_CHECK)
-                sheet_serial = (unsigned)e.xclient.data.l[0];
-                if (sheet)
-                    printf("WM sheet=%s swap=%u us=%u tag=%u sum=%u\n", sheet,
-                           sheet_serial, (unsigned)e.xclient.data.l[2],
-                           (unsigned)e.xclient.data.l[3], (unsigned)e.xclient.data.l[4]);
-#endif
+                record_swap(&e.xclient);
                 continue;
             }
 #endif

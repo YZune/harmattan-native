@@ -36,6 +36,7 @@ import resident
 import linux739
 import llvm739
 import wcn739
+from core.pr13 import session_services
 
 from image import PAGE, check_dtb, require, sha, verified_tree
 from receiver import check_ui_report_space, decode, interactive_report, modem_report, report_limit, wide_ui_report
@@ -189,7 +190,12 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                 meta.get('charge_to', 9))
     init = tree.resolve('init')
     import pr13_layer
-    pr13_layer.verify(folder, tree, meta)
+    import overlay_boot
+    samples = pr13_layer.verify(folder, tree, meta)
+    compact = overlay_boot.compact(meta)
+    if compact:
+        overlay_boot.verify(tree, meta)
+    originals = samples if compact else tree
     import upstart
     appgles.verify_reference(tree, meta)
     import hot_time
@@ -207,7 +213,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     require((b'CYCLE original pid=' in tree.resolve('bin/xbridge')) == bool(meta.get('app_cycle'))
             and (not meta.get('app_cycle') or meta['mode'] == 'diagnostic'),
             'application lifetime check mode mismatch')
-    if b'mode=0755,size=96m' in init or b'mode=0700,size=96m' in init:
+    if not compact and (b'mode=0755,size=96m' in init or b'mode=0700,size=96m' in init):
         require(len(tree.resolve('home/user/.calendar/db')) == 2315264, 'missing calendar seed')
     touch_lib = 'usr/lib/qt4/plugins/inputmethods/libfajitatouch.so'
     touch = bool(meta.get('touch_context'))
@@ -216,10 +222,10 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     if touch:
         require(meta['keyboard'] and b'qt_translateRawTouchEvent' in tree.resolve(touch_lib),
                 'missing Qt contact translator')
-    require(('usr/bin/sysuid' in tree.rows) == bool(meta.get('system_ui')) and
+    require(('usr/bin/sysuid' in tree.rows) == (bool(meta.get('system_ui')) and not compact) and
             (b'HARMATTAN_UTC=' in init) == (bool(meta.get('system_ui')) and not standalone),
             'System UI mode mismatch')
-    if meta.get('system_ui'):
+    if meta.get('system_ui') and not compact:
         require(sha(tree.resolve('usr/bin/sysuid')) ==
                 '6f80aef6204815ba235ab1336d0f2ef86891f32202275129dc583903159c0465',
                 'changed PR1.3 System UI')
@@ -230,13 +236,13 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             (b'/lib/dsme/iphb.so' in init) == native_timer and
             (b'/lib/dsme/heartbeat.so' in init) == native_timer and
             (b'MODE pulse=' in init) == native_timer, 'wrong heartbeat mode')
-    if meta.get('heartbeat'):
+    if meta.get('heartbeat') and not compact:
         timer = 'lib/dsme/iphb.so' if native_timer else 'bin/heartbeat'
         require(meta.get('system_ui') and b'/dev/shm/iphb' in tree.resolve(timer),
                 'heartbeat service missing')
     require(('bin/power-context' in tree.rows) == bool(meta.get('power_context')),
             'power context mode mismatch')
-    if meta.get('power_context'):
+    if meta.get('power_context') and not compact:
         require(meta.get('system_ui'), 'ContextKit without System UI')
         for path, digest in {
               'lib/libcontextprovider.so.0': '2a410dac7435db5e79351a959087f6ead56d51ebba5c350bb70151a3270ca3bd',
@@ -308,19 +314,19 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                             live_display=meta.get('live_session', {}).get('mode') == 'display',
                             panel_driver=meta.get('panel_driver', False), haptics=retail_ui.feedback.enabled(meta),
                             nl80211=meta.get('probe') == 'wlancond', bt_stack=bt_stack, bluetooth=bluetooth,
-                            daily_board=daily_board)
+                            daily_board=daily_board, overlay='pr13_overlay' in meta)
     require(not standalone or (extra and meta['usb_id'] is None), 'incomplete standalone image')
     resources = meta.get('system_files')
     game = meta.get('angry_birds', False)
     board_check = dict(
-        release=release, bt_stack=bt_stack, bluetooth=bluetooth,
+        release=release, bt_stack=bt_stack, bluetooth=bluetooth, overlay='pr13_overlay' in meta,
         dtb=dtb, image=unpacked, ams=ams, panel_state=state,
         haptics=retail_ui.feedback.enabled(meta),
         kernel_power=bool(meta.get('kernel_power')), nl80211=meta.get('probe') == 'wlancond')
     late = hardware.verify(tree, folder, extra, lock.get('hardware'), standalone=standalone,
                            resources=resources, sources=meta['sources'], game=game,
                            upstart_feedback=upstart.feedback_pack(meta), live_icd=upstart.live_icd(meta), setup=meta.get("pr13_setup"),
-                           board_check=board_check, archived_graphics=not llvm739.active(meta)) or {}
+                           board_check=board_check, archived_graphics=not llvm739.active(meta), overlay=compact) or {}
     if resources is not None:
         # Existing application checks inspect the filesystem seen by Home.
         # Reconstruct it only after checking the boot tree and entire pack.
@@ -328,12 +334,15 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             tree.file(name, late[name])
         require(resources == hardware.desktop_resources(tree, meta['sources'], game=game, setup=meta.get('pr13_setup')),
                 'incomplete system resources')
-    if 'pr13_setup' in meta:
+    if 'pr13_setup' in meta and not compact:
         from core.pr13 import first_use
         require(bt_stack and first_use.LATE.keys() <= late.keys(), 'missing first-use extension')
         for name in first_use.LATE:
             tree.file(name, late[name], 0o755)
     upstart.verify(tree, meta)
+    if 'pr13_overlay' in meta:
+        upstart.verify_overlay_bindings(tree, late, daily=upstart.daily_desktop(meta),
+                                        slide=meta.get('keyboard_slide', False))
     for name in (*angrybirds.LATE, *retail_ui.RESIDENT_LATE, CHINESE_IME):
         if name in late:
             tree.file(name, late[name], 0o755)
@@ -351,14 +360,18 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                  and tree.rows['etc/rescue'].mode == 0o100600)), 'unexpected rescue copy')
     import commission
     commission.verify_tool(tree, meta)
-    retail_ui.verify(tree, meta)
-    if extra and extra.get('desktop'):
+    retail_ui.verify(tree, meta, samples=samples)
+    if extra and extra.get('desktop') and not compact:
         verify_accents(tree, late, meta['sources'])
     if meta.get('desktop_check'):
-        pixels.verify_guide(tree, late)
+        pixels.verify_guide(originals, late)
     require((b'Observed creation dates' in init) ==
             (release == linux739.RELEASE and bool(meta.get('desktop_check'))),
             'unexpected Gallery creation date check')
+    if compact:
+        reader = retail_ui.xsession.CHECK
+        linux739.check_gallery_fixture(init, tree.resolve(reader) if reader in tree.rows else b'',
+                                       ordered=bool(meta.get('desktop_check')), historical=True)
     import compositor
     compositor.verify(tree, meta)
     if retail_ui.mode(meta):
@@ -371,7 +384,9 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         from build import context_provider, session_bus
         import message_bus
         ui = retail_ui.mode(meta)
-        if ui:
+        if ui and compact:
+            retail_ui.xsession.verify_clients(tree, meta, late)
+        elif ui:
             message_bus.verify(tree, meta)
             retail_ui.xsession.verify(tree, meta, late)
             retail_ui.xsession.verify_history(tree, meta, late)
@@ -387,6 +402,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             appgles.verify(tree, meta, late)
             maps.verify(tree, meta, late)
             drive.verify(tree, meta, late)
+        if ui:
             sensors.verify(tree, meta, late)
             retail_ui.pulse_service.verify(tree, meta, late)
             retail_ui.feedback.verify(tree, meta)
@@ -394,7 +410,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         require(tree.resolve(message_bus.SESSION if ui else 'etc/bus.conf') ==
                 session_bus(True, ui, extended=extra.get('desktop'), settings=extra.get('wcn_settings') or extra.get('wcn739') in ('mobile', 'daily'),
                             game=game, terminal='meego_terminal' in meta, phone=extra.get('wcn739') in wcn739.HANDSET,
-                            cell=meta.get('upstart') in upstart.CELL_MODES, setup=meta.get('pr13_setup')) and
+                            cell=meta.get('upstart') in upstart.CELL_MODES, setup=meta.get('pr13_setup'),
+                            local_actions=meta.get('pr13_local_actions', False)) and
                 (tree.resolve(provider) if provider in tree.rows else None) ==
                 context_provider(extra['wifi'] and not (hardware.scan_mode(extra) or hardware.driver_mode(extra)
                                                         or hardware.connection_mode(extra)),
@@ -408,7 +425,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                         b'/run/fajita' in tree.resolve(diagnostic))),
                 'diagnostic UI in desktop or missing diagnostic client')
         if ui:
-            startup_audio.verify(tree, late)
+            startup_audio.verify(tree, late, overlay=compact)
             if startup_audio.stop_dispatch(init, tree.resolve('usr/lib/libfajita-mpi.so')):
                 meta = meta | {'mpi_stop_dispatch': True}
             require((b'handle-expose' in tree.resolve('usr/lib/libfajita-mpi.so')) ==
@@ -423,7 +440,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel,
                 standalone=standalone, ui_check=ui_check, companion_id=meta.get('companion_id'),
                 web=(meta.get('hardware') or {}).get('wcn_web', False),
-                settings_check=(meta.get('hardware') or {}).get('wcn_settings_check', False))
+                settings_check=(meta.get('hardware') or {}).get('wcn_settings_check', False), overlay=compact)
     bridge = tree.resolve('bin/xbridge')
     require((b'WM KS ' in bridge) == meta.get('keyboard_bands', False),
             'wrong keyboard band observer')
@@ -473,17 +490,16 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     require((b'HOME flick dir=' in bridge) == bool(meta.get('shell_views')), 'view replay mismatch')
     if meta.get('composite'):
         native = bool(extra and extra.get('mcompositor'))
-        if native:
+        if native and not compact:
             owner = tree.resolve(compositor.LIBRARY)
             require(b'XCompositeRedirectSubwindows' in owner and b'_NET_CLIENT_LIST_STACKING' in owner,
                     'wrong original window manager')
         require('xl/lib/libXcomposite.so.1' in tree.rows, 'missing XComposite library')
-    if meta.get('service_mapper') or 'usr/bin/mservicemapper' in tree.rows:
-        require(sha(tree.resolve('usr/bin/mservicemapper')) ==
-                '449ce8905eee2760c7cdec6383cb7e34e210dadd2b76b7c30fedbf666bf61e43',
+    if not compact and (meta.get('service_mapper') or session_services.MAPPER in tree.rows):
+        require(sha(tree.resolve(session_services.MAPPER)) == session_services.INPUTS[session_services.MAPPER],
                 'changed PR1.3 service mapper')
-        require(b'Name=com.nokia.MServiceFw\n' in
-                tree.resolve('usr/share/dbus-1/services/com.nokia.mservicefw.service'),
+        require(sha(tree.resolve(session_services.MAPPER_SERVICE)) ==
+                session_services.INPUTS[session_services.MAPPER_SERVICE],
                 'unexpected service mapper configuration')
     required = RETAIL | (IME if meta['keyboard'] else {})
     if meta.get('qt_im_switcher'):
@@ -491,22 +507,23 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         required['usr/lib/qt4/plugins/inputmethods/libqimsw-multi.so'] = (
             'b7e1b0622b1669bb3e82e6fde9a6564271661acd8c324d11f5f14859db0fec86')
     require(not embedded, 'retired desktop target')
-    require(all((name in tree.rows) == bool(meta.get('organiser')) for name in ORGANISER),
+    require(all((name in tree.rows) == (bool(meta.get('organiser')) and not compact) for name in ORGANISER),
             'organiser mode mismatch')
     if meta.get('organiser'):
         require(meta.get('system_ui'), 'clock without time sample support')
         required.update(ORGANISER)
     zh = bool(meta.get('chinese'))
-    require(all((name in tree.rows) == zh for name in CHINESE) and
+    require(all((name in tree.rows) == (zh and not compact) for name in CHINESE) and
             (b'zh_CN' in init) == zh and (b'zh_cn_pinyin.xml' in init) == zh,
             'Chinese mode mismatch')
     if zh:
         require(meta['keyboard'] and b'MHeiGB18030C-Medium' in tree.resolve('etc/fonts/fonts.conf')
                 and b'zh_CN' in init, 'incomplete Chinese locale')
         required.update(CHINESE)
-    require(set(required) <= meta['sources'].keys(), 'missing factory source records')
-    for name, digest in required.items():
-        require(sha(tree.resolve(name)) == digest, 'original content changed '+name)
+    if not compact:
+        require(set(required) <= meta['sources'].keys(), 'missing factory source records')
+        for name, digest in required.items():
+            require(sha(tree.resolve(name)) == digest, 'original content changed '+name)
     for name, info in meta['sources'].items():
         require(sha(late[name] if name in late else tree.resolve(name)) == info['sha256'],
                 'source mismatch '+name)
@@ -520,7 +537,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         return meta, {name: tree.resolve('lib/'+name) for name in hot_time.LIBS}
     references = ()
     if meta.get('motion_check'):
-        references = tree.resolve(compositor.SWIPE), tree.resolve(pixels.CLOSE_ICON), pixels.menu_masks(tree)
+        references = (originals.resolve(compositor.SWIPE), originals.resolve(pixels.CLOSE_ICON),
+                      pixels.menu_masks(originals), b'WM clock_target=' in bridge)
     return meta, references
 
 
@@ -548,7 +566,8 @@ def compare_retail(meta, rootfs):
     rows = sorted(meta['sources'].items())
     require(rows, 'empty factory source list')
     late = {}
-    if retail_ui.mode(meta):
+    import overlay_boot
+    if retail_ui.mode(meta) and not overlay_boot.compact(meta):
         import upstart
         late = (retail_ui.desktop_files(station_rom=wcn739.legacy_station(meta['hardware']),
                                         daily_zh=(upstart.live_icd(meta) or (upstart.wireless_desktop(meta) and
@@ -566,6 +585,9 @@ def compare_retail(meta, rootfs):
     digests = read_originals(rootfs, requests, hashes=True)
     for (name, info), digest in zip(rows, digests, strict=True):
         require(digest == info['sha256'], 'factory contents mismatch '+name)
+    if 'pr13_overlay' in meta:
+        import pr13_layer
+        pr13_layer.verify_original(rootfs, meta)
     return len(rows)
 
 
@@ -675,9 +697,21 @@ def check_power(meta, text):
                        r'temp_dC=(-?\d+) status=(.+)$', text, re.M)
     require(len(stats) >= 2, 'insufficient real battery samples')
     target = meta.get('charge_to', 9)
-    active = text.split('SESSION_BUS=PASS\n', 1)[-1]
+    if 'pr13_overlay' in meta:
+        # The overlay starts its buses *after* both transfers. The board
+        # already samples and enforces power from CORE through bridge exit.
+        require(text.count('\nCORE=PASS\n') == 1, 'missing overlay power boundary')
+        active = text.split('\nCORE=PASS', 1)[1]
+        require(0 <= active.find('\nPOWER bq27411-') < active.find('\nPACK ready\n') <
+                active.find('\nSESSION_BUS=PASS\n') < active.find('\nMODE desktop=ready\n') <
+                active.rfind('\nPOWER bq27411-') and 'POWER no valid battery reading' not in active,
+                'missing bracketing overlay battery samples')
+    else:
+        active = text.split('SESSION_BUS=PASS\n', 1)[-1]
     samples = re.findall(r'^POWER bq27411-\d+ capacity=(\d+) voltage_uV=(\d+) current_uA=-?\d+ '
                          r'temp_dC=(-?\d+) status=.+$', active, re.M)
+    if 'pr13_overlay' in meta:
+        require(len(samples) == active.count('\nPOWER bq27411-'), 'malformed overlay battery sample')
     require(len(samples) >= 2 and int(samples[0][0]) >= target and
             all(9 <= int(capacity) <= 100 and 3500000 <= int(volts) <= 4500000 and
                 50 <= int(temp) < 420 for capacity,volts,temp in samples), 'unsafe session reading')
@@ -1004,7 +1038,7 @@ def check_crash_review(text):
     return dict(records=records, unreadable=int(summary[2]))
 
 
-def check_timeline(session, info=None, *, early_cell=False):
+def check_timeline(session, info=None, *, early_cell=False, transfer_ms=0):
     """Verify host arrival times against the exact successive USB prefixes."""
     data = (session/'report.txt').read_bytes()
     elapsed, end = 0, 0
@@ -1154,10 +1188,15 @@ def check_timeline(session, info=None, *, early_cell=False):
         if early_cell:
             import baseband
             origin = baseband.desktop_origin(data)
+        # The listener starts before the layer transfer. Its measured
+        # duration precedes the entire protected radio observation window.
+        require(type(transfer_ms) is int and transfer_ms >= 0 and
+                (not transfer_ms or (stage == 'daily' and samples and transfer_ms < samples[0][0])),
+                'unexpected radio transfer interval')
         require(samples and samples[0][1] == 0 and
                 minimum <= samples[-1][1]-origin <= seconds*1000 and
                 0 <= elapsed-samples[-1][0] <= 15000 and
-                seconds*1000 <= elapsed <= (seconds+38)*1000 and
+                seconds*1000 <= elapsed-transfer_ms <= (seconds+38)*1000 and
                 all(abs(host-samples[0][0]-device) <= 5000 for host, device in samples) and
                 all(a[0] < b[0] for a, b in zip(samples, samples[1:])),
                 'missing live coverage in radio timeline')
@@ -1275,7 +1314,10 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
     require(len(report) < limit and b'\0' not in report, 'invalid panel report')
     text = report.decode(errors='replace')
     import pr13_layer
-    pr13_layer.receipt(text, meta)
+    transfer_ms = pr13_layer.receipt(text, meta) or 0
+    import overlay_boot
+    if overlay_boot.compact(meta):
+        overlay_boot.check_qt(text)
     import upstart
     require(text.startswith('HARMATTAN-RAM '+meta['run_id']+'\n'), 'wrong panel run')
     if meta['mode'] == 'ui-check':
@@ -1383,6 +1425,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         if meta['mode'] == 'ui-check':
             game = meta.get('angry_birds', False)
             terminal = 'meego_terminal' in meta
+            overlay = overlay_boot.compact(meta)
+            if overlay:
+                retail_ui.check_lock_decoder(text)
             if 'probe' in meta:
                 import probes
                 result['retail_ui'] = probes.check_session(session, text, meta, phone_trace=phone_trace)
@@ -1394,24 +1439,25 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                 require(motion is not None, 'missing verified Swipe reference')
                 result['retail_ui'] = motion_replay.check_session(
                     session, text, motion, game=game, terminal=terminal, bilinear=filtered,
-                    configured=upstart_info is not None)
+                    configured=upstart_info is not None, transfer_ms=transfer_ms, overlay=overlay)
             elif meta.get('apps_check'):
                 import apps_replay
                 result['retail_ui'] = apps_replay.check_session(
                     session, text, game=game, terminal=terminal, bilinear=filtered,
-                    configured=upstart_info is not None)
+                    configured=upstart_info is not None, transfer_ms=transfer_ms, overlay=overlay)
             elif meta.get('desktop_check'):
                 import desktop_replay
                 require(text.count('WM KS ') == (3 if meta.get('keyboard_bands') else 0),
                         'wrong number of keyboard bands')
                 result['retail_ui'] = desktop_replay.check_session(
                     session, text, game=game, terminal=terminal, bilinear=filtered,
-                    configured=upstart_info is not None, phone_trace=phone_trace, slide=meta.get('keyboard_slide', False))
+                    configured=upstart_info is not None, transfer_ms=transfer_ms, overlay=overlay,
+                    phone_trace=phone_trace, slide=meta.get('keyboard_slide', False))
                 if release == linux739.RELEASE and not meta.get('keyboard_slide'):
                     linux739.check_keyboard_clock(text)
             else:
                 result['retail_ui'] = retail_ui.check_session(
-                    session, text, bilinear=filtered, configured=upstart_info is not None)
+                    session, text, bilinear=filtered, configured=upstart_info is not None, overlay=overlay)
         else:
             require('UI_TEST ' not in text and 'UI_CHECK ' not in text, 'unexpected UI replay')
             result['retail_ui'] = retail_ui.check_locks(text)
@@ -1423,11 +1469,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             text, meta['mode'] == 'ui-check', recovery=meta.get('upstart') in upstart.GRAPHICS_RECOVERY)
         result['retail_ui']['launcher'] = launcher.check_runtime(text, meta)
         result['retail_ui']['battery'] = retail_ui.check_battery(text)
-        result['retail_ui']['audio'] = retail_ui.pulse_service.check_runtime(text)
+        result['retail_ui']['audio'] = retail_ui.pulse_service.check_runtime(text, overlay='pr13_overlay' in meta)
         result['retail_ui']['audio']['startup_frames'] = startup_audio.check_playback(text)
         if release == linux739.RELEASE:
             if meta['mode'] == 'ui-check' and not meta['hardware'].get('resident'):
-                linux739.check_ram_transfer(text, desktop=bool(meta.get('desktop_check')))
+                linux739.check_ram_transfer(text, desktop=bool(meta.get('desktop_check')), overlay='pr13_overlay' in meta)
             linux739.check_playback(text)
             linux739.check_sensor_order(text)
             linux739.check_movie_sink(text)
@@ -1435,27 +1481,37 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             linux739.check_launch_metrics(text)
             linux739.check_boost(text, replay=(meta['mode'] == 'ui-check'),
                                  standby_only=meta.get('power_check') and meta.get('pr13_setup') == 'configured')
-        result['retail_ui']['startup_animation'] = startup_audio.check_animation(
-            text, dispatched=meta.get('mpi_stop_dispatch', False), supervised=meta.get('upstart') in upstart.SHELL_MODES,
-            first_boot=bool(meta.get('pr13_setup')))
+        if 'pr13_overlay' in meta:
+            animation = startup_audio.check_overlay_animation(
+                text, replay=meta['mode'] == 'ui-check', panel_lifecycle=upstart.offline_panel_lifecycle(meta))
+        else:
+            animation = startup_audio.check_animation(
+                text, dispatched=meta.get('mpi_stop_dispatch', False), supervised=meta.get('upstart') in upstart.SHELL_MODES,
+                first_boot=bool(meta.get('pr13_setup')))
+        result['retail_ui']['startup_animation'] = animation
         result['retail_ui']['system_info'] = retail_ui.check_system_info(text)
         haptics = retail_ui.feedback.enabled(meta)
-        result['retail_ui']['buses'] = message_bus.check_runtime(text, sound=upstart.supervised_audio(meta), haptics=haptics, fresh=meta.get('pr13_setup') == 'fresh')
+        result['retail_ui']['buses'] = message_bus.check_runtime(
+            text, sound=upstart.supervised_audio(meta), haptics=haptics, fresh=meta.get('pr13_setup') == 'fresh',
+            overlay='pr13_overlay' in meta,
+            activation=upstart.session_activation(meta), desktop_replay=bool(meta.get('desktop_check')))
         if upstart_info is not None:
             result['retail_ui']['upstart'] = upstart_info
         retail_ui.xsession.check_search_peer(text, query=meta.get('probe') == 'search')
         result['retail_ui']['xsession'] = retail_ui.xsession.check_runtime(
-            text, replay=bool(meta.get('desktop_check')), history=meta.get('probe') == 'history')
+            text, replay=bool(meta.get('desktop_check')), history=meta.get('probe') == 'history',
+            local_actions=meta.get('probe') == 'local_actions')
         if haptics:
             result['retail_ui']['feedback'] = retail_ui.feedback.check_runtime(
                 text, sound=upstart.supervised_audio(meta), manual=meta.get('feedback_test', False), desktop=meta.get('feedback', False),
+                overlay='pr13_overlay' in meta,
                 upstart_owner=upstart_info['feedback_owner'] if upstart_info is not None else None)
         result['retail_ui']['sensors'] = sensors.check_runtime(
             text, lock_probe='lock' in probe_groups.interactions(meta.get('probe')))
         photos = desktop.check_index(text, meta)
         if photos is not None:
             if release == linux739.RELEASE:
-                linux739.check_photo_dates(text)
+                linux739.check_photo_dates(text, ordered=overlay_boot.compact(meta))
             result['retail_ui']['indexed_photos'] = photos
     if 'hot_time' in meta:
         import hot_time
@@ -1469,8 +1525,12 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         if phone_trace is None:
             result['ui_trace'] = replay_trace.check(session, text, version=meta['trace_version'], retain=events,
                                                     restart=restart)
+        if meta.get('motion_check'):
+            motion_replay.check_clock_target(text, events, required=motion.clock_target)
         if retail_ui.configured_replay(meta):
             upstart.check_replay_start(text, events)
+            if overlay_boot.compact(meta) and retail_ui.replay_case(meta) == 'settings':
+                retail_ui.check_scroll_intervals(text, events)
         if meta.get('upstart') in ('policy', 'ohm', 'fifo', 'cell', 'hal', 'networks') and meta.get('probe') == 'history':
             upstart.check_phone_handoff(text, events)
         if meta.get('upstart') in ('fifo', 'cell', 'hal', 'networks') and meta.get('probe') == 'media':
@@ -1520,12 +1580,13 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         if expired_scan:
             result['radio_reports'] = check_expired_timeline(session, text)
         else:
-            radio_times = check_timeline(session, info, early_cell=meta.get('upstart') in upstart.EARLY_CELL)
+            radio_times = check_timeline(session, info, early_cell=meta.get('upstart') in upstart.EARLY_CELL,
+                                         transfer_ms=transfer_ms)
             result['radio_reports'] = len(radio_times)
             if info.get('wcn739') == 'daily':
                 import baseband
                 result['daily_startup_ms'] = baseband.daily_startup_ms(report, radio_times)
-                if ('usr/share/telepathy/clients/Messaging.client' in meta.get('sources', {}) and
+                if (('pr13_overlay' in meta or 'usr/share/telepathy/clients/Messaging.client' in meta.get('sources', {})) and
                         b'\nBASEBAND cellular=' not in report):
                     result['sms'] = baseband.check_sms(text)
             if info.get('wcn_settings_check'):
@@ -1564,6 +1625,13 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             require(hardware_ending(text.encode()) == 'completed', 'unfinished hardware session')
             result['hardware'] = hardware.observations(text, meta['hardware'], updates, expired_scan=expired_scan,
                                                        early_cell=meta.get('upstart') in upstart.EARLY_CELL)
+            if 'pr13_overlay' in meta:
+                # The old worker wrote AUDIO arm32 on child exit. The
+                # retail job instead supplies the player's loaded Pulse
+                # plugin, the first PCM drain and the kernel exit status.
+                startup = result['retail_ui']['startup_animation']
+                result['hardware'].update(arm32_client=0 < startup['pcm_frames'] <= result['hardware']['pcm_active_frames'],
+                                          arm32_evidence='MProgressIndicator')
             if session_mode == 'desk':
                 require(result['hardware']['presentation']['checks'] >= 4 + 2*len(result['live_session']),
                         'missing interactive page checks')

@@ -41,6 +41,9 @@ int main(void) {
         for (int i = 0, j = 0; i < 30; ++i)
             assert(!strcmp(files[i], (i%4 == 1 && i < 28) ? ties[i/4] : items[j++]));
     }
+    input[32] = ties[0];
+    assert(!order(input, files));
+    input[32] = ties[6];
     input[33] = items[23];
     assert(!order(input, files));
     input[33] = NULL;

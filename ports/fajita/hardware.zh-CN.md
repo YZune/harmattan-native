@@ -32,7 +32,7 @@ USB ROM 演练无法发放上电许可，电源回放使用离线配置。只有
 
 配对 6T 的常规构建指定 `--mcompositor`、`--hardware` 和 `--panel-usb` 时，统一生成 **一个日常 RAM 版本**，默认运行 600 秒。有卡和无卡使用同一镜像，均包含蓝牙、WLAN 和蜂窝适配。缺少驱动时构建直接报错。用 `--session-seconds` 指定 300 至 1800 秒。无线关闭的回归使用 `--offline`。短时检查、回放、性能和存储工具保持隔离。[常驻版](#常驻版联网)和显式专项诊断继续使用各自的配对和授权流程。
 
-先准备 [`daily` 输入](../../docs/guest-inputs.zh-CN.md#按构建模式准备输入)，再用 `--wcn-739 --wcn-settings --rmnet --bluetooth` 构建[无线内核包](linux739.zh-CN.md#独立的-739-无线内核包)。将 `rmnet.ko` 和 `bluetooth/` 留在 `bundle/` 同级。使用[硬件构建函数](#构建和核对)、日常版硬件缓存和新的输出目录。基带可能自动注册蜂窝网络，崩溃后可能需要手动恢复。请保持 USB 连接，遇到失败即停止。
+先准备 [`daily` 输入](../../docs/guest-inputs.zh-CN.md#按构建模式准备输入)，再用 `--wcn-739 --wcn-settings --rmnet --bluetooth --overlay` 构建[无线内核包](linux739.zh-CN.md#独立的-739-无线内核包)。将 `rmnet.ko`、`bluetooth/` 和 `overlay.ko` 留在 `bundle/` 同级。使用[硬件构建函数](#构建和核对)、日常版硬件缓存和新的输出目录。基带可能自动注册蜂窝网络，崩溃后可能需要手动恢复。请保持 USB 连接，遇到失败即停止。
 
 ```sh
 export HARMATTAN_WCN_739="$D/wcn739/bundle"
@@ -43,10 +43,10 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
 
 ### Wi-Fi、中国移动蜂窝数据和 VoLTE
 
-[硬件缓存](#中国移动-ipv4)可提供锁定的 RMNET 模块。日常版沿用传输文件名 `hardware.gz`，内容改为单帧 Zstandard。启动镜像内的锁定解码器在写文件前检查摘要、帧长和解包长度。将新镜像和硬件包摘要与 `upstart="networks"`、`wcn739="daily"`、`wifi_calibration_readonly=true` 一并写入私有配对文件。该请求允许蜂窝注册和 IMS。用户或 ICD2 选择蜂窝数据时可能产生费用。无需单独启动预检镜像或按音量键。
+[硬件缓存](#中国移动-ipv4)可提供锁定的 RMNET 模块。日常版沿用传输文件名 `hardware.gz`，内容改为单帧 Zstandard。启动镜像内的锁定解码器在写文件前检查摘要、帧长和解包长度。将新镜像、硬件包和 [`retail.z`](pr13-layer.zh-CN.md) 的摘要（下层字段为 `pr13_sha256`）与 `upstart="networks"`、`wcn739="daily"`、`wifi_calibration_readonly=true` 一并写入私有配对文件。该请求允许蜂窝注册和 IMS。用户或 ICD2 选择蜂窝数据时可能产生费用。使用匹配的日常 OverlayFS 配置时，`--boot` 自动选择无线模式。一次性请求、电量、身份和 A/B 检查继续生效。旧镜像仍可使用 `--wcn-daily-once`。
 
 ```sh
-python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot --wcn-daily-once \
+python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \
   --fastboot "$FASTBOOT" --panel-status "$D/daily/status" --rootfs "$D/retail/retail-rootfs.ext4"
 python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" \
   --check-shader --capture "$D/daily/status" --require-hardware
@@ -174,7 +174,7 @@ python3.12 -B scripts/scratch.py check
 | `ims` | 300 | `--wcn-ims-once` | 经授权[观察 IMS 数据请求](#ims-数据请求观察)。仅响应一次符合条件的 IMS IPv6 请求，无需单独预检，不拨号。 |
 | `voice` | 300 | `--wcn-voice-once` | 仅在明确要求时[试拨一次 10086](#中国移动试拨)。无需单独的预检镜像。 |
 | `phone` | 300 | `--wcn-phone-once` | 通过原版 CallUi 试拨一次。在私密提示下输入事先约好的 11 位手机号码。无默认号码。 |
-| `daily` | 300–1800 | `--wcn-daily-once` | [Wi-Fi、中国移动蜂窝数据和 VoLTE](#wi-fi中国移动蜂窝数据和-volte)，桌面出现即可操作。 |
+| `daily` | 300–1800 | `--boot` | [Wi-Fi、中国移动蜂窝数据和 VoLTE](#wi-fi中国移动蜂窝数据和-volte)，桌面出现即可操作。 |
 | `incoming` | 480 | `--wcn-incoming-once` | 等待一通来电。在原版 CallUi 接听，或通过配对 USB 明确请求接听。 |
 | `data` | 300 | `--wcn-data-once` | 经授权建立一次[中国移动 IPv4 数据连接](#中国移动-ipv4)，发出两次小型 HTTPS 请求。无需单独的预检镜像。 |
 | `mobile` | 420–1800 | `--wcn-mobile-once` | [中国移动交互桌面](#中国移动交互桌面)，不回读画面。 |
@@ -454,19 +454,19 @@ python3.12 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4
 - `--mcompositor PREFIX` 一并启用 Home、时钟、日历、键盘、设置和原版窗口管理器。
 - 离线桌面默认 120 秒，日常联网桌面默认 600 秒，`--session-seconds` 最长均为 1800 秒。独立启动和演练另见[方案](rom.zh-CN.md)。
 - 基础镜像包含早期 GPU 固件、程序和固定的文件清单。一般增强版把额外资源放在 `hardware.gz`。主机核对镜像、清单和载荷后，待手机的配对 USB 标识、运行编号、时钟和接收请求匹配，再经同一串口发送一次。手机先用内核 AF_ALG 核对 SHA-256，再按内置清单解压到 RAM。只接受指定文件、权限和长度。不得手工拼接或由通用接收器发送。
-- 在原有[私有配对文件](README.zh-CN.md)中独立核对 `image_sha256` 和 `panel_usb_id`，另加 `hardware_sha256`（`manifest.json` 的 `hardware.sha256`）和布尔值 `wifi_calibration_readonly`。本离线示例设为 `false` 并省略 `manual_wifi` 和 `usb_network`。旧版无线禁令继续生效。不要从未检查的清单自动生成可信配对记录。
+- 在原有[私有配对文件](README.zh-CN.md)中独立核对 `image_sha256` 和 `panel_usb_id`，另加 `hardware_sha256`（`manifest.json` 的 `hardware.sha256`）和布尔值 `wifi_calibration_readonly`。本离线示例设为 `false` 并省略 `manual_wifi` 和 `usb_network`。本例的 OverlayFS 桌面还要指定 `upstart="networks"`，将 `pr13_sha256` 设为 `retail.z` 摘要。不要从未检查的清单自动生成可信配对记录。
 
 下面仅做本地核对。`OFFLINE_PROFILE` 指向本机私有文件。
 
 ```sh
-python3.12 -B "$P/paired_boot.py" "$D/offline" --profile "$OFFLINE_PROFILE" --panel-status "$D/offline-status"
+python3.12 -B "$P/paired_boot.py" "$D/offline" --profile "$OFFLINE_PROFILE" --panel-status "$D/offline/status"
 ```
 
 在[已配对的手机](README.zh-CN.md#真机边界)上启动离线交互版时，直接追加 `--fastboot "$FASTBOOT" --boot`。只读核对设备时将 `--boot` 换成 `--check-phone`。每次启动给 `--panel-status` 指定新目录。全程保持连接。配对启动器会再次检查电量、机型、解锁和 A/B 状态，返回后复核。重启、断线或收到启动应答本身均不足以通过整轮验收。
 
 ```sh
 python3.12 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" \
-  --capture "$D/offline-status" --require-hardware
+  --capture "$D/offline/status" --require-hardware
 ```
 
 纯离线版和专项测试使用 `--require-hardware`。历史无线采集仍可离线分析，包括原有的 `--require-connection` 检查。检查通过不会解除无线限制。

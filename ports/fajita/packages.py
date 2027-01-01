@@ -7,6 +7,7 @@ import tarfile
 from image import change_property, require, sha
 from tools.host.apk import payload
 import linux739
+import llvm739
 import moduleinfo
 
 
@@ -39,6 +40,17 @@ POWER_MODULES = {
     'qcom_smbx': ('4cd7c01a4d5bec846589a38a875d6af04dfc0c8d61947ec1090ed5f3b7dc423e',
                   b'alias=of:N*T*Cqcom,pmi8998-charger\x00'),
 }
+
+# Exported alongside the locked offline bundle, outside kernel.tar.
+OVERLAY_SIZE = 248936
+OVERLAY_SHA256 = '534b74ecb642e597fe427311ee74883ef47b9fc22672f5e6f5841a180629738c'
+
+
+def overlay_module(path):
+    require(path.is_file() and path.stat().st_size == OVERLAY_SIZE, 'missing or wrong 7.3.9 overlay.ko')
+    data = path.read_bytes()
+    require(sha(data) == OVERLAY_SHA256, 'unexpected 7.3.9 overlay.ko')
+    return data
 
 
 def _power_pins(pin):
@@ -74,13 +86,20 @@ def mic_clock(dtb, lock, *, undo=False):
 def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams=False,
                    hardware=False, acoustic=False, *, embedded=False, resident=False, desktop=False,
                    trials=None, live_display=False, panel_driver=False, haptics=False, nl80211=False,
-                   bt_stack=False, bluetooth=False, daily_board=False):
+                   bt_stack=False, bluetooth=False, daily_board=False, overlay=False):
     """Use the source lock independently of the output manifest."""
     require(sha(kernel) == lock['vmlinuz'], 'wrong kernel or DTB')
     if acoustic:
         require(hardware, 'microphone test requires hardware')
         dtb = mic_clock(dtb, lock, undo=True)
     modules = dict(lock['modules'])
+    if overlay:
+        from pr13_layer import OVERLAY_MODULE
+        kernel_pin = llvm739.STATION if bluetooth else llvm739.OFFLINE
+        require(lock['vmlinuz'] == kernel_pin['vmlinuz'] and bt_stack and haptics and
+                not (resident or daily_board or trials is not None),
+                'unexpected OverlayFS kernel or desktop mode')
+        modules[OVERLAY_MODULE] = OVERLAY_SHA256
     if daily_board:
         import bluetooth739
         require(not (bt_stack or bluetooth or resident or nl80211), 'radio payload in storage check')

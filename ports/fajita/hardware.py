@@ -475,7 +475,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
          modem_check=None, scan_only=False, driver_only=False, connection_only=False, retail=False,
          resident=False, mcompositor=False, cache=None, resources=None, wcn=None, nl80211=False, web=False,
          interactive=False, upstart_feedback=False, live_icd=False, setup=None, bt_stack=False, bluetooth=False,
-         write_product=image_store.write_product):
+         write_product=image_store.write_product, overlay=False):
     require(bool(mcompositor) == bool(retail), 'invalid compositor pack')
     require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
     if retail:
@@ -509,9 +509,10 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
         if bt_stack:
             selected.extend(bluetooth739.files(bluetooth, wlan=wcn == 'daily'))
         selected.extend(sensors.PACK)
-        selected.extend(retail_ui.desktop_files(station_rom=resident and wcn == 'station',
-                                                daily_zh=daily_zh(wcn, resources, upstart_feedback, live_icd),
-                                                upstart_feedback=upstart_feedback, setup=setup))
+        if not overlay:
+            selected.extend(retail_ui.desktop_files(station_rom=resident and wcn == 'station',
+                                                    daily_zh=daily_zh(wcn, resources, upstart_feedback, live_icd),
+                                                    upstart_feedback=upstart_feedback, setup=setup))
         selected.extend(startup_audio.DECODER)
     if mcompositor:
         import compositor
@@ -522,7 +523,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
     records = [(name, tree.rows.pop(name).data) for name in selected]
     raw = b''.join(data for _, data in records)
     limit = rom.MAX_WIRE if resident else RAM_DESKTOP_WIRE if retail else MAX_WIRE
-    maximum = raw_limit(wcn, retail, setup, resources, upstart_feedback, live_icd=live_icd)
+    maximum = DESKTOP_RAW if overlay else raw_limit(wcn, retail, setup, resources, upstart_feedback, live_icd=live_icd)
     require(0 < len(raw) <= maximum, f'hardware pack too large: {len(raw)} bytes, limit {maximum}')
     if wcn == 'daily' and setup:
         wire = daily_pack(raw, rom.MAX_WIRE)
@@ -690,7 +691,10 @@ def launch_mode(meta):
 
 
 def verify(tree, folder, info, pins, *, standalone=False, resources=None, sources=None,
-           board_check=None, game=False, archived_graphics=False, upstart_feedback=False, live_icd=False, setup=None):
+           board_check=None, game=False, archived_graphics=False, upstart_feedback=False, live_icd=False, setup=None,
+           overlay=False):
+    require(not overlay or (board_check and board_check.get('overlay') and resources is None and not game),
+            'unnecessary retail payload in the OverlayFS hardware pack')
     if resources is not None:
         require(info and info.get('mcompositor') and sources, 'resources require the original desktop')
         check_resources(tree, resources, sources, game=game, setup=setup)
@@ -741,8 +745,9 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
         require(tree.resolve('etc/nsswitch.conf') == b'passwd: files\ngroup: files\nhosts: files dns\n',
                 'missing cellular DNS lookup policy')
     from core.pr13.upstart import WLAN_JOB
-    probes = stage in wcn739.DATA and not on_device and WLAN_JOB not in tree.rows
-    if WLAN_JOB in tree.rows:
+    managed = WLAN_JOB in tree.rows or (overlay and stage == 'daily')
+    probes = stage in wcn739.DATA and not on_device and not managed
+    if managed:
         require(stage == 'daily' and b'/bin/cmnet-web' not in service and
                 b'/run/icd-wlan-only' not in service, 'unexpected daily probe or SIM startup gate')
     if probes:
@@ -1001,7 +1006,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
                 'wireless input in a radio-free image')
     if not embedded:
         wire = wire_bytes(folder, info)
-        limit = raw_limit(stage, info.get('desktop'), setup, resources, upstart_feedback, live_icd=live_icd)
+        limit = DESKTOP_RAW if overlay else raw_limit(stage, info.get('desktop'), setup, resources, upstart_feedback, live_icd=live_icd)
         if wcn739.legacy_station(info):
             raw = resident_xz.decompress(wire, limit)
         elif combined:
@@ -1079,7 +1084,9 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
                 ('rom' in info) == info.get('resident', False) and (not standalone or 'rom' in info),
                 'mixed retail UI extension')
         files = retail_ui.LATE
-        if info.get('desktop'):
+        if overlay:
+            files = startup_audio.DECODER
+        elif info.get('desktop'):
             # Earlier captures either omitted the game or carried its code
             # in the boot archive. Their pack order remains verifiable.
             files = (retail_ui.desktop_files(station_rom=wcn739.legacy_station(info), upstart_feedback=upstart_feedback,

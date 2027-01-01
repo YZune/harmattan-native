@@ -479,13 +479,57 @@ class FirstUse(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 board.check_mode(valid | change)
 
+    def test_overlay_preserves_retail_activation_and_seeds_the_merged_root(self):
+        from unittest.mock import patch
+        valid = dict(mode='panel', upstart='networks', pr13_setup='configured', feedback=True,
+                     kernel_release=meta()['kernel_release'], hardware=meta()['hardware'],
+                     pr13_layer={}, pr13_overlay=dict(offline=True))
+        board.check_mode(valid)
+        for change in (dict(upstart='hal'), dict(pr13_setup='tutorial'), dict(pr13_overlay=None),
+                       dict(pr13_overlay=dict(offline=False)), dict(pr13_layer=None), dict(pr13_layer=dict(media=[])),
+                       dict(pr13_media=True), dict(pr13_local_actions=True), dict(probe='media', mode='ui-check'),
+                       dict(hardware=valid['hardware'] | dict(resident=True)),
+                       dict(hardware=valid['hardware'] | dict(wcn739='daily'))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                board.check_mode(valid | change)
+
+        tree = Tree()
+        with patch.object(board, 'projection', side_effect=AssertionError('legacy job projection')):
+            board.install(tree, setup='configured', networks=True, overlay=True)
+        self.assertFalse({board.PRESTART_RAM, board.BROWSER_RAM, board.MESSAGING_RAM}.intersection(tree.rows))
+        self.assertFalse(any(path.startswith('etc/board-') for path in tree.rows))
+        for path, data in board.setup_files('configured').items():
+            self.assertEqual(tree.resolve('pr13-board/'+path), data)
+        init = b'/run/pr13/merged\0/modules/overlay.ko\0'
+        tree.file('init', init)
+        shim = 'pr13-board/usr/bin/aegis-exec'
+        tree.file(shim, b'\x7fELF\x01', 0o755)
+        board.verify_overlay(tree, True)
+        for path in ('etc/board-init.conf', board.ROOT+'dbus.conf'):
+            with self.subTest(path=path), patch.dict(tree.rows, {path: tree.rows['init']}), self.assertRaises(ValueError):
+                board.verify_overlay(tree, True)
+        with self.assertRaises(ValueError):
+            board.verify_overlay(tree, False)
+        for path in (shim, 'pr13-board/'+board.ACCEPTED):
+            item = tree.rows.pop(path)
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                board.verify_overlay(tree, True)
+            tree.rows[path] = item
+        for data in (b'/modules/overlay.ko\0', b'/run/pr13/merged\0',
+                     init+b'/etc/board-jobs\0', init+b'/etc/board-init.conf\0'):
+            del tree.rows['init']
+            tree.file('init', data)
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                board.verify_overlay(tree, True)
+
     def test_configured_replay_excludes_other_probes_and_power(self):
         import retail_ui
         base = dict(upstart='networks', pr13_setup='configured', trace_version=2, mode='ui-check',
                     kernel_release='7.3.9-sdm845', feedback=True, chinese=True,
                     hardware=dict(wifi=False, desktop=True, mcompositor=True, retail_ui=True, seconds=150))
         for fields in ({}, dict(motion_check=True), dict(desktop_check=True), dict(apps_check=True),
-                       dict(probe='interaction')):
+                       dict(probe='interaction'), dict(probe='media', pr13_media=True),
+                       dict(probe='local_actions', pr13_media=True, pr13_local_actions=True)):
             valid = base | fields
             board.check_mode(valid)
             self.assertTrue(board.offline_desktop(valid))
@@ -495,10 +539,76 @@ class FirstUse(unittest.TestCase):
                            dict(pr13_layer={}), dict(performance=True), dict(power_check=True), dict(retina=True)):
                 with self.subTest(fields=fields, change=change), self.assertRaises(ValueError):
                     board.check_mode(valid | change)
-        for probe in ('keyboard', 'history', 'raster', 'services'):
+        for probe in ('keyboard', 'history', 'raster', 'services', 'media', 'local_actions'):
             self.assertFalse(retail_ui.core_replay(base | dict(probe=probe)))
             with self.assertRaises(ValueError):
                 board.check_mode(base | dict(probe=probe))
+
+    def test_messaging_standby_is_only_bound_with_packed_actions(self):
+        from dataclasses import replace
+        from unittest.mock import patch
+        from core.pr13 import local_actions as local
+        path = local.MESSAGING_SERVICE
+        ram = board.MESSAGING_RAM
+        service = (b'Name=com.nokia.Messaging\nInterface=com.nokia.MessagingIf\n'
+                   b'Exec=/usr/bin/invoker --type=m /usr/bin/messaging-ui -prestart\n')
+        self.enterContext(patch.dict(local.INPUTS, {path: board.sha(service)}))
+        tree = Tree()
+        tree.file(path, service)
+        tree.file('init', b'init', 0o755)
+        archive = dict(upstart='networks', mode='panel', pr13_setup='configured', feedback=True,
+                       kernel_release=meta()['kernel_release'], hardware=meta()['hardware'])
+        daily = archive | dict(hardware=archive['hardware'] | dict(wcn739='daily'))
+        # A historical daily image already had the activation, without a bind.
+        board.verify_messaging_standby(tree, daily)
+        packed = archive | dict(pr13_media=True, pr13_local_actions=True)
+        board.check_mode(packed)
+        with self.assertRaises(ValueError):
+            board.verify_messaging_standby(tree, packed)
+        for setup in (None, 'fresh', 'tutorial', 'cherry'):
+            self.assertRaises(ValueError, board.messaging_standby, tree, setup)
+        flag = board.messaging_standby(tree, 'configured')
+        self.assertEqual(flag, f'-DPR13_MESSAGING_BIND="/{ram}","/{path}"')
+        self.assertEqual(tree.resolve(path), service)
+        self.assertEqual(tree.resolve(ram), service.replace(b'--type=m', b'--type=m --respawn 0'))
+        for missing in (ram, path):
+            tree.rows['init'] = replace(tree.rows['init'], data=('/'+missing+'\0').encode())
+            self.assertRaises(ValueError, board.verify_messaging_standby, tree, packed)
+        tree.rows['init'] = replace(tree.rows['init'], data=f'/{ram}\0/{path}\0'.encode())
+        board.verify_messaging_standby(tree, packed)
+        board.verify_messaging_standby(tree, packed | dict(hardware=daily['hardware']))
+        for wrong in (daily, archive, packed | dict(pr13_local_actions=1), packed | dict(pr13_media=False),
+                      packed | dict(upstart=board.NETWORK_MODEM), packed | dict(pr13_setup='tutorial'),
+                      packed | dict(hardware=dict(wcn739='station')), packed | dict(pr13_layer={})):
+            with self.subTest(wrong=wrong), self.assertRaises(ValueError):
+                board.verify_messaging_standby(tree, wrong)
+        for name in (path, ram):
+            entry = tree.rows.pop(name)
+            self.assertRaises(ValueError, board.verify_messaging_standby, tree, packed)
+            for changed in (replace(entry, mode=0o100755),
+                            replace(entry, data=entry.data.replace(b'MessagingIf', b'MApplicationIf')),
+                            replace(entry, data=entry.data.replace(b'-prestart', b'--delay 0'))):
+                tree.rows[name] = changed
+                self.assertRaises(ValueError, board.verify_messaging_standby, tree, packed)
+            tree.rows[name] = entry
+
+    def test_media_mount_receipts_are_specific_to_the_retail_layer(self):
+        import retail_ui
+        packed = meta() | dict(upstart='networks', probe='media', pr13_setup='configured',
+                               pr13_media=True, trace_version=2, feedback=True, chinese=True)
+        packed['hardware'].update(seconds=150, retail_ui=True)
+        layered = meta() | dict(upstart='hal', probe='media', pr13_layer={})
+        for image, binds, allowance in ((packed, False, 30), (layered, True, 0)):
+            board.check_mode(image)
+            self.assertIs(board.media_binds(image), binds)
+            self.assertEqual(retail_ui.boot_allowance(image), allowance)
+        for change in (dict(pr13_media=False), dict(pr13_media=1), dict(trace_version=1),
+                       dict(feedback=False), dict(pr13_layer={}), dict(upstart='hal')):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                board.check_mode(packed | change)
+        # The archived isolated lifecycle still needs the explicit ro=1 receipt.
+        with self.assertRaises(ValueError):
+            board.receipt(example(False, media=False), meta() | dict(probe='media', pr13_layer={}))
 
     def test_replay_uses_the_guest_clock_and_separate_startup_budget(self):
         import retail_ui
@@ -521,6 +631,12 @@ class FirstUse(unittest.TestCase):
         text = 'SETUP INIT_DONE=62.98 INIT_DONE\n'
         steps = [dict(kind='page', us=30443766), dict(kind='step', us=64598963), dict(kind='image', us=64751492)]
         board.check_replay_start(text, steps)
+        stock = 'WM overlay_init_ms=62980\n'
+        board.check_replay_start(stock, steps)
+        for log in (stock*2, stock+text, stock.replace('62980', '62983'), stock.replace('62980', '0'),
+                    stock.replace('62980', '64600')):
+            with self.assertRaisesRegex(ValueError, 'INIT_DONE'):
+                board.check_replay_start(log, steps)
         for log, events in (('', steps), (text*2, steps), (text, []),
                             (text, steps+[dict(kind='image', us=62979999)]),
                             (text, steps+[dict(kind='step', us=62970000)])):
@@ -557,7 +673,7 @@ class FirstUse(unittest.TestCase):
         import re
         from core.pr13.first_use import APPLICATIONS, FEED
 
-        def read(text, branch='configured', acl_pid=None):
+        def read(text, branch='configured', acl_pid=None, overlay=False):
             def once(prefix, pattern):
                 lines = re.findall('^'+re.escape(prefix)+r'(.*)$', text, re.M)
                 match = len(lines) == 1 and re.fullmatch(pattern, lines[0])
@@ -569,7 +685,7 @@ class FirstUse(unittest.TestCase):
                 return dict(Sync=80, Dialogs=120, Mission=130, MissionACL=acl_pid, Wizard=66, ApplicationLife=125,
                             MissionLauncher=82)[name]
             return board.setup_receipt(text, branch, {FEED: (160, 83)}, process, once,
-                                       mission_acl=acl_pid is not None)
+                                       mission_acl=acl_pid is not None, overlay=overlay)
 
         def sample(fresh):
             peers = {'com.nokia.icd_ui': 120, 'com.nokia.mstartup': 0, 'com.meego.msyncd': 80,
@@ -598,6 +714,12 @@ class FirstUse(unittest.TestCase):
 
         configured, fresh = sample(False), sample(True)
         self.assertTrue(read(configured)['completed'])
+        merged = configured.replace('libc.so.6=1', board.OVERLAY_FIFO_LIBC+'=1')
+        self.assertEqual(read(merged, overlay=True), read(configured))
+        for sample_text, overlay in ((configured, True), (merged, False),
+                                     (merged.replace(board.OVERLAY_FIFO_LIBC+'=1', board.OVERLAY_FIFO_LIBC+'=0', 1), True)):
+            with self.assertRaisesRegex(ValueError, 'Invoker'):
+                read(sample_text, overlay=overlay)
         self.assertTrue(read(configured, acl_pid=130)['completed'])
         with self.assertRaisesRegex(ValueError, 'adapter owner'):
             read(configured, acl_pid=131)
@@ -651,10 +773,51 @@ class FirstUse(unittest.TestCase):
         with self.assertRaises(ValueError):
             board.bluetooth_prestart(states, owners | {board.WLAN: (120, 51)})
 
+    def test_startup_signals_require_each_job_and_each_wire_message_once(self):
+        import re
+
+        def read(log, setup='configured'):
+            def once(prefix, pattern):
+                rows = re.findall('^'+re.escape(prefix)+'(.*)$', log, re.M)
+                row = len(rows) == 1 and re.fullmatch(pattern, rows[0])
+                if not row:
+                    raise ValueError(prefix)
+                return row
+            return board.startup_receipt(setup, 17, once)
+
+        early = ('SETUP session-published=xsession/dbus 17\nSETUP runlevel-published=xsession 2\n'
+                 'SETUP startup-signals=pid=16 session_started=:1.5/- runlevel_switch_done=:1.120/2')
+        completed = early+' desktop_visible=:1.142/- base_boot_done=:1.143/- init_done=:1.155/2'
+        self.assertEqual(read(completed), (16, stock.STARTUP_SIGNALS))
+        # The desktop job queues the event before sending the signal.
+        overlap = completed.replace(' desktop_visible=:1.142/-', '').replace(
+            ' init_done=', ' desktop_visible=:1.142/- init_done=')
+        self.assertEqual(read(overlap), (16, stock.STARTUP_SIGNALS))
+        for mode in ('fresh', 'cherry', 'tutorial'):
+            self.assertEqual(read(early, mode)[1], {'session_started': 'xsession/dbus',
+                                                    'runlevel_switch_done': 'xsession'})
+            with self.assertRaises(ValueError):
+                read(completed, mode)
+        for before, after in (('=xsession/dbus', '=screen-service'), ('=xsession 2', '=xsession 5'),
+                              ('dbus 17', 'dbus 16'), ('pid=16', 'pid=18'), (':1.5/-', ':1.5/2'),
+                              (':1.120/2', ':1.5/2'), (':1.120/2', ':1.120/-'), (':1.155/2', ':1.155/5'),
+                              ('runlevel_switch_done', 'session_started'),
+                              ('session_started=:1.5/- runlevel_switch_done=:1.120/2',
+                               'runlevel_switch_done=:1.120/2 session_started=:1.5/-'),
+                              ('base_boot_done=:1.143/- init_done=:1.155/2',
+                               'init_done=:1.155/2 base_boot_done=:1.143/-')):
+            with self.subTest(before=before, after=after), self.assertRaises(ValueError):
+                read(completed.replace(before, after))
+        for field in completed.splitlines()[:2] + completed.splitlines()[2].split()[2:]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                read(completed.replace(field, '').replace('  ', ' ').rstrip())
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                read(completed.replace(field, field+('\n' if field.startswith('SETUP') else ' ')+field))
+
     def test_base_boot_requires_events_real_home_and_matching_launcher(self):
         from core.pr13 import desktop_boot as boot
 
-        def read(log, mode='configured'):
+        def read(log, mode='configured', *, monitored=False):
             def once(prefix, pattern):
                 import re
                 rows = re.findall('^'+re.escape(prefix)+'(.*)$', log, re.M)
@@ -666,7 +829,8 @@ class FirstUse(unittest.TestCase):
             def process(name, *args):
                 return {'Tutorial': 31, 'Cherry': 32}[name]
 
-            return board.boot_receipt('\n'+log, mode, {board.APP_LAUNCHER: (88, 12)}, process, once)
+            return board.boot_receipt('\n'+log, mode, {board.APP_LAUNCHER: (88, 12)}, process, once,
+                                      startup_signals=monitored)
 
         def event(name, stamp):
             return f'SETUP {name}={stamp} {name}\n'
@@ -684,6 +848,9 @@ class FirstUse(unittest.TestCase):
         completed = (start+apps+skip+finish+
                      'SETUP boot desktop=1 tutorial=1 cherry=0 operator=0 launcher=12\n')
         self.assertEqual(read(completed)['launcher_ms'], 110)
+        self.assertEqual(read(completed.replace('SETUP init-signal=2\n', ''), monitored=True), read(completed))
+        with self.assertRaises(ValueError):
+            read(completed, monitored=True)
         self.assertEqual(read(completed)['init_ms'], 3030)
         self.assertEqual(read(completed)['ext_ms'], 3020)
         for key in (*board.BOOT_EVENTS.values(), 'start-desktop', 'launcher-normal', 'fajita-result-swipe-tutorial',
@@ -822,6 +989,8 @@ class FirstUse(unittest.TestCase):
                 if not mode:
                     continue
                 self.assertIsNotNone(root.find('deny[@own="*"]'))
+                self.assertIsNotNone(doc.find('policy[@context="default"]/deny[@send_type="signal"]'
+                                               '[@send_interface="com.nokia.startup.signal"]'))
                 self.assertEqual({n.get('send_type') for n in root.findall('deny[@send_type]')},
                                  {'method_call', 'signal', 'error', 'method_return'})
                 self.assertEqual([r.attrib for r in root.findall('allow')], [
@@ -829,7 +998,13 @@ class FirstUse(unittest.TestCase):
                          send_interface='org.freedesktop.DBus', send_member='Hello'),
                     *(dict(send_type='signal', send_path='/com/nokia/startup/signal',
                            send_interface='com.nokia.startup.signal', send_member=name)
-                      for name in ('desktop_visible', 'base_boot_done', 'init_done'))])
+                      for name in ('session_started', 'runlevel_switch_done', 'desktop_visible',
+                                   'base_boot_done', 'init_done'))])
+                legacy = ET.fromstring(bus.system_bus(data, cell=True, hal=True, networks=True, setup=mode,
+                                                       startup_signals=False))
+                self.assertIsNone(legacy.find('policy[@context="default"]/deny[@send_interface="com.nokia.startup.signal"]'))
+                self.assertEqual([r.get('send_member') for r in legacy.findall('policy[@user="root"]/allow')],
+                                 ['Hello', 'desktop_visible', 'base_boot_done', 'init_done'])
 
     def test_first_use_input_locks_and_jobs(self):
         from core.pr13 import first_use as fu
@@ -847,12 +1022,16 @@ class FirstUse(unittest.TestCase):
     @unittest.skipUnless(os.environ.get('HARMATTAN_TEST_ROOTFS'), 'original PR1.3 ext4 is not available')
     def test_retail_first_use_jobs(self):
         import json
-        from core.pr13 import first_use as fu
+        import message_bus
+        from core.pr13 import first_use as fu, session_services
         from core.pr13.retail import Retail
         lock = json.loads((Path(board.__file__).parent/'inputs.json').read_bytes())
         retail = Retail(Path(os.environ['HARMATTAN_TEST_ROOTFS']), lock['retail_rootfs'])
         for dest, (src, _, _) in fu.INPUTS.items():
             retail.include(src, dest, executable=dest in fu.LATE)
+        pins = session_services.INPUTS | stock.TRACKER_STOP_INPUTS
+        for path in pins:
+            retail.include('/'+path, executable=not path.endswith(('.service', '.conf')))
         contents = {}
         retail.extract(contents)
         service = contents[retail.index[fu.ACTIVATION][1]]
@@ -860,11 +1039,42 @@ class FirstUse(unittest.TestCase):
             b'Exec=/usr/lib/telepathy/', b'Exec=/bin/busybox env LD_PRELOAD=/usr/lib/libfajita-call-mc.so /usr/lib/telepathy/'))
         with self.assertRaises(ValueError):
             board.mission_activation(service + b'Exec=/bin/sh\n')
-        for name, (src, ino, size, executable) in retail.index.items():
+        self.assertEqual(retail.index.keys(), fu.INPUTS.keys() | pins.keys())
+        for name in fu.INPUTS:
+            src, ino, size, executable = retail.index[name]
             self.assertEqual(fu.INPUTS[name], (src, size, board.sha(contents[ino])))
             self.assertEqual(executable, name in fu.LATE)
+        tree = Tree()
+        for path, digest in pins.items():
+            source, inode, size, executable = retail.index[path]
+            self.assertEqual(source, '/'+path)
+            self.assertEqual((len(contents[inode]), board.sha(contents[inode])), (size, digest))
+            self.assertEqual(executable, not path.endswith(('.service', '.conf')))
+            tree.file(path, contents[inode], 0o755 if executable else 0o644)
+        tree.file('init', b''.join(('/'+program+'\0').encode()
+                                    for _, program in session_services.SERVICES.values()), 0o755)
+        sources = {n: dict(source='/'+n, sha256=d) for n, d in pins.items()}
+        message_bus.verify_session_services(tree, dict(sources=sources))
+        jobs, scripts = {}, {}
+        board.tracker_jobs(jobs, lambda name: tree.resolve('etc/init/'+name+'.conf').decode(), scripts)
+        self.assertIn('start on stopped xsession\n', jobs[stock.TRACKER_STOP])
+
         def job(n):
             return retail.read('cat /etc/init/'+n+'.conf')
+        session, runlevel = stock.startup_publications(job)
+        projected = {n: 'start on started xsession\n' for n in (board.LOAD, board.NETWORK)}
+        board.system_jobs(projected, job, False, publication=session)
+        board.desktop_jobs(projected, job, publication=runlevel)
+        dbus = projected['xsession/dbus']
+        self.assertIn('start on fajita-session-requested', dbus)
+        self.assertLess(dbus.index(' > /tmp/session_bus_address.user'), dbus.index(session))
+        self.assertIn('signal.session_started\n', dbus)
+        self.assertIn('RUNLEVEL=2\n  XEVENT="XSESSION_DEFAULT_STARTING"\n  initctl emit "$XEVENT"\n  dbus-send',
+                      projected['xsession'])
+        self.assertIn('signal.runlevel_switch_done "int32:$RUNLEVEL"', projected['xsession'])
+        for old in ('RUNLEVEL=2', 'initctl emit "$XEVENT"', 'session_bus_address.user', 'signal.session_started'):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                stock.startup_publications(lambda n: job(n).replace(old, 'missing'))
         result = {fu.FEED: 'exec /init /usr/bin/feedengine\n'}
         scripts = {}
         for mode, event in ((None, 'GROUP_DESKTOP_DONE'), ('fresh', 'BASE_BOOT_DONE'),
@@ -879,6 +1089,13 @@ class FirstUse(unittest.TestCase):
         boot = board.boot
         self.assertNotIn('aegis-exec', ''.join(result.values()))
         board.completion_jobs(result, job, scripts, 'env RUNLEVEL=2\nenv PREVLEVEL=N\n')
+        self.assertNotIn(board.INIT_SIGNAL, result)
+        self.assertIn('start on starting xsession/dbus', result[board.STARTUP_MONITOR])
+        self.assertIn('expect stop', result[board.STARTUP_MONITOR])
+        self.assertEqual(scripts[board.ROOT+board.STARTUP_MONITOR+'.sh'], b'exec /bin/bus-check startup-signals\n')
+        for member, name in stock.STARTUP_SIGNALS.items():
+            self.assertEqual([k for k, v in (projected | result).items()
+                              for _ in range(v.count('com.nokia.startup.signal.'+member))], [name])
         self.assertTrue(set(boot.JOBS).issubset(result))
         self.assertEqual(retail.listing('/'+boot.APPS_DIR), {})
         self.assertEqual(result[boot.EXT_APPS], 'env RUNLEVEL=2\nenv PREVLEVEL=N\n'+job(boot.EXT_APPS))
@@ -953,10 +1170,15 @@ class FirstUse(unittest.TestCase):
         self.assertEqual(board.browser_activation(browser).replace(b' --respawn 0', b''), browser)
         with self.assertRaises(ValueError):
             board.browser_activation(browser.replace(b'-prestart', b''))
-        stock = retail.read('cat /'+board.PRESTART).encode()
-        trimmed = board.standby_entries(stock)
-        self.assertEqual(trimmed.splitlines(), [s for s in stock.splitlines() if b'name="camera-ui"' not in s])
-        for bad in (trimmed, stock+stock, stock.replace(b'CameraService', b'Other')):
+        from core.pr13.local_actions import MESSAGING_SERVICE
+        messaging = retail.read('cat /'+MESSAGING_SERVICE).encode()
+        self.assertEqual(board.messaging_activation(messaging), messaging.replace(b'--type=m', b'--type=m --respawn 0'))
+        with self.assertRaises(ValueError):
+            board.messaging_activation(retail.read('cat /usr/share/dbus-1/services/com.nokia.messaging-ui.service').encode())
+        prestart = retail.read('cat /'+board.PRESTART).encode()
+        trimmed = board.standby_entries(prestart)
+        self.assertEqual(trimmed.splitlines(), [s for s in prestart.splitlines() if b'name="camera-ui"' not in s])
+        for bad in (trimmed, prestart+prestart, prestart.replace(b'CameraService', b'Other')):
             with self.assertRaises(ValueError):
                 board.standby_entries(bad)
         self.assertEqual(len(fu.APPLICATIONS), 8)
@@ -964,6 +1186,35 @@ class FirstUse(unittest.TestCase):
 
 
 class Upstart(unittest.TestCase):
+    def test_original_tracker_stop_runs_once_as_user_only_after_xsession(self):
+        from unittest.mock import patch
+        name = stock.TRACKER_STOP
+        task = ('start on stopped xsession\n\nconsole output\ntask\n\n'
+                'exec /usr/bin/aegis-exec -s -u user /usr/bin/tracker-control -t > /dev/null\n')
+        jobs, scripts = {}, {}
+        with patch.dict(stock.TRACKER_STOP_INPUTS, {stock.PREFIX+name+'.conf': board.sha(task.encode())}):
+            board.tracker_jobs(jobs, {name: task}.__getitem__, scripts)
+            self.assertEqual(jobs[name], task.split('exec /usr/bin/')[0]+'exec /init --launch\n')
+            self.assertEqual(scripts, {board.ROOT+name+'.sh': b'exec /usr/bin/tracker-control -t > /dev/null\n'})
+            receipt = jobs[board.TRACKER_RESULT]
+            self.assertIn('start on stopped xsession/tracker-stop\ntask\n', receipt)
+            self.assertIn('echo "$RESULT" >> /run/tracker-result\n', receipt)
+            for change in (task.replace('stopped', 'stopping'), task.replace('-u user', '-u root'),
+                           task.replace('-t ', '-k '), task.replace('task\n', 'respawn\n')):
+                self.assertRaises(ValueError, board.tracker_jobs, {}, {name: change}.__getitem__, {})
+
+    def test_tracker_stop_cannot_be_dropped_independently_of_startup_signals(self):
+        entries = {board.STARTUP_CONF, *stock.TRACKER_STOP_INPUTS,
+                   board.ROOT+stock.TRACKER_STOP+'.conf', board.ROOT+stock.TRACKER_STOP+'.sh',
+                   board.ROOT+board.TRACKER_RESULT+'.conf'}
+        for setup in board.SETUP_MODES:
+            self.assertFalse(board.session_activation(dict(pr13_setup=setup, entries={})))
+            self.assertTrue(board.session_activation(dict(pr13_setup=setup, entries=entries)))
+            for missing in entries:
+                self.assertRaises(ValueError, board.session_activation,
+                                  dict(pr13_setup=setup, entries=entries-{missing}))
+        self.assertRaises(ValueError, board.session_activation, dict(entries=entries))
+
     def test_audio_jobs_are_paired_and_bound_to_hal(self):
         jobs = board.audio.JOBS
         self.assertTrue(board.supervised_audio(dict(upstart='networks', sources=jobs)))
@@ -1129,11 +1380,108 @@ class Upstart(unittest.TestCase):
 
     def test_volume_replay_targets_only_the_private_reader(self):
         with tempfile.TemporaryDirectory() as folder:
-            for flags in ([], ['-DPR13_UPSTART=1']):
+            up = ['-DPR13_UPSTART']
+            overlay = [*up, '-DPR13_OVERLAY']
+            for flags in ([], up, overlay, [*up, '-DDESKTOP_CHECK'], [*overlay, '-DPROBE_INTERACTION'],
+                          [*overlay, '-DDESKTOP_CHECK', '-DEXPECT_PRIVATE_KEYS'],
+                          [*overlay, '-DAPPS_CHECK', '-DEXPECT_PRIVATE_KEYS']):
                 binary = Path(folder)/'volume-keys'
                 subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2', *flags,
                                 Path(__file__).with_name('volume_keys.c'), '-o', binary], check=True)
                 subprocess.run([binary], check=True)
+
+    def test_replay_key_namespace_rejects_mixed_writers(self):
+        shared = b'/proc/1/root/dev/input/gpio-keys\0'
+        private = b'/proc/1/root/dev/.qmkeyd/gpio-keys\0'
+        reader = shared + private + b'REPLAY_KEYS /proc/%d/root/dev/input/gpio-keys\0'
+        board.verify_replay_keys(reader, private, compact=True, keys=True)
+        board.verify_replay_keys(shared, shared, compact=True, keys=True, historical=True)
+        with self.assertRaises(ValueError):
+            board.verify_replay_keys(shared, shared, compact=True, keys=True)
+        board.verify_replay_keys(shared, b'', compact=True, keys=False)
+        for init, bridge in ((reader, shared), (reader, shared+private), (reader, b''),
+                             (shared, private), (private, private), (shared+private, private)):
+            with self.assertRaises(ValueError):
+                board.verify_replay_keys(init, bridge, compact=True, keys=True, historical=True)
+        for compact, keys in ((False, True), (True, False)):
+            with self.assertRaises(ValueError):
+                board.verify_replay_keys(reader, private, compact=compact, keys=keys, historical=True)
+
+    def test_replay_key_bind_is_private_and_checked_after_mount(self):
+        folder = Path(board.__file__).parent
+        source = (folder/'sysuid.h').read_text()
+        namespace = source[source.index('static int replay_key_namespace'):].split('#endif')[0]
+        code = r"""
+#include <assert.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define EV_KEY 1
+#define EV_SYN 0
+#define SYN_REPORT 0
+#include "volume_keys.h"
+
+enum { CLONE_NEWNS = 4, MS_PRIVATE = 8, MS_REC = 16, MS_BIND = 32 };
+static int calls, fault;
+static int fake_unshare(int flags) {
+    assert(!calls && flags == CLONE_NEWNS);
+    ++calls;
+    return fault == 1;
+}
+static int fake_mount(const char *src, const char *dst, void *type, int flags, void *data) {
+    assert(!type && !data && (calls == 1 || calls == 2));
+    if (calls == 1)
+        assert(!src && !strcmp(dst, "/") && flags == (MS_PRIVATE | MS_REC));
+    else
+        assert(!strcmp(src, "/dev/.qmkeyd/gpio-keys") && !strcmp(dst, "/dev/input/gpio-keys") &&
+               flags == MS_BIND);
+    return fault == ++calls;
+}
+static int fake_stat(const char *path, struct stat *st) {
+    *st = (struct stat){.st_mode=S_IFDIR | 0700, .st_ino=1};
+    if (!strcmp(path, "/proc/1/root"))
+        st->st_ino += fault == 4;
+    else if (!strcmp(path, REPLAY_KEY_DIR))
+        st->st_mode |= fault == 5 ? 0050 : 0;
+    else if (strcmp(path, "/")) {
+        st->st_mode = S_IFIFO | 0640;
+        st->st_gid = 1000;
+        if (!strcmp(path, REPLAY_PAD)) {
+            st->st_ino = fault == 6 ? 2 : 3;
+            if (fault == 7)
+                st->st_mode = S_IFCHR | 0640;
+        } else if (!strcmp(path, GPIO_KEYS_SOURCE)) {
+            st->st_ino = fault == 11 ? 2 : 3;
+        } else if (!strcmp(path, VOLUME_PAD)) {
+            st->st_ino = calls == 3 && fault != 8 ? 3 : 2;
+            if (fault == 9)
+                st->st_mode |= 0020;
+        } else {
+            assert(!strcmp(path, GPIO_KEYS));
+            st->st_ino = fault == 10 ? 3 : 2;
+        }
+    }
+    return 0;
+}
+#define unshare fake_unshare
+#define mount fake_mount
+#define stat(path, st) fake_stat(path, st)
+#define lstat(path, st) fake_stat(path, st)
+""" + namespace + r"""
+int main(void) {
+    for (fault = 0; fault <= 11; ++fault) {
+        calls = 0;
+        assert(replay_key_namespace() == (fault == 0));
+        assert(calls == (fault == 0 || fault == 8 || fault == 10 ? 3 : fault <= 3 ? fault : 0));
+    }
+}
+"""
+        with tempfile.TemporaryDirectory() as root:
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-DPR13_UPSTART', '-DPR13_OVERLAY',
+                            '-DUI_CHECK', '-DAPPS_CHECK', '-I', folder, '-x', 'c', '-', '-o', 'mount-test'],
+                           cwd=root, text=True, input=code, check=True)
+            subprocess.run(['./mount-test'], cwd=root, check=True)
 
     def test_lock_orientation_abi(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1155,11 +1503,135 @@ class Upstart(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder)/'roles'
             for crate, flags in [('upstart/lib.rs', []), ('upstart/lib.rs', ['--cfg', 'pr13_wireless']),
+                                 ('upstart/lib.rs', ['--cfg', 'pr13_networks', '--cfg', 'pr13_setup']),
+                                 ('upstart/lib.rs', ['--cfg', 'pr13_networks', '--cfg', 'pr13_setup',
+                                                    '--cfg', 'pr13_overlay']),
+                                 ('upstart/lib.rs', ['--cfg', 'pr13_networks', '--cfg', 'pr13_setup',
+                                                    '--cfg', 'pr13_overlay', '--cfg', 'daily', '--cfg', 'pr13_bluetooth']),
                                  ('upstart/lib.rs', ['--cfg', 'pr13_networks', '--cfg', 'daily']),
                                  ('player_pcm/lib.rs', []), ('qmkeys/lib.rs', []), ('uim/lib.rs', []), ('memnotify.rs', [])]:
                 subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', '--test', *flags,
                                 Path(board.__file__).parent/crate, '-o', binary], check=True)
                 subprocess.run([binary], check=True, capture_output=True)
+
+    @unittest.skipIf(sys.platform == 'win32', 'requires Unix descriptor APIs')
+    def test_launcher_signal_and_exit_are_bound_to_the_first_handoff(self):
+        jobs = (Path(board.__file__).parent/'desktop_jobs.h').read_text()
+        start = jobs.index('#define LAUNCHER_OWNER')
+        identity = jobs[start:jobs.index('static void jobs_launcher_loss', start)]
+        signal = jobs[jobs.index('static int jobs_signal'):jobs.index('static int jobs_exec')]
+        # Simulate pidfd opens with distinct files. Exercise the real identity,
+        # signal reservation and exit bindings without signalling any process.
+        code = r"""
+#define _GNU_SOURCE
+#include <assert.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define PR13_OVERLAY 1
+#define UP_LAUNCHER 0
+#define LAUNCHER "/usr/bin/applauncherd.bin"
+#define MPI_PROGRAM "unused"
+#define SIGUSR1 10
+enum { SYS_pidfd_open = 1, SYS_pidfd_send_signal };
+struct mpi_exit { int code, signal; };
+static int jobs_handle[1], next, reads, sends, parent = 1, caught = 512, fail;
+static const char *program = LAUNCHER;
+static int up_owned_log(const char *path, unsigned uid, struct stat *st) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    assert(!uid && fd >= 0 && !fstat(fd, st));
+    return fd;
+}
+static int pidfd_exit(int fd, struct mpi_exit *result) {
+    assert(fd == jobs_handle[0] && result);
+    return ++reads;
+}
+static int up_signal(const char *job, const char *value, int *pid) {
+    assert(job && value);
+    *pid = 41;
+    return SIGUSR1;
+}
+static int kernel(int op, int fd, int sig, ...) {
+    if (op == SYS_pidfd_open) {
+        assert(fd == 41 && sig == 0);
+        return dup(next);
+    }
+    assert(op == SYS_pidfd_send_signal && fd >= 0 && sig == SIGUSR1);
+    ++sends;
+    return fail;
+}
+static FILE *status_file(void) {
+    FILE *f = tmpfile();
+    assert(f && fprintf(f, "PPid: %d\nSigCgt: %x\n", parent, caught) > 0);
+    rewind(f);
+    return f;
+}
+#define syscall kernel
+#define readlink(path, exe, n) snprintf(exe, n, "%s", program)
+#define fopen(path, mode) status_file()
+""" + (identity+signal).replace('/run/', '') + r"""
+#undef PR13_OVERLAY
+#define jobs_signal legacy_signal
+""" + signal.replace('/run/', '') + r"""
+#undef jobs_signal
+int main(void) {
+    launcher_peer = 41;
+    jobs_handle[0] = open("pinned", O_RDWR | O_CREAT | O_EXCL, 0600);
+    next = open("reused", O_RDWR | O_CREAT | O_EXCL, 0600);
+    assert(jobs_launcher_owner(jobs_handle[0], launcher_peer, 1));
+    assert(!jobs_launcher_owner(next, 41, 1));
+    assert(!jobs_launcher_owner(jobs_handle[0], 42, 0));
+    assert(jobs_signal("job", "41") == 125);
+    struct mpi_exit result;
+    assert(!jobs_launcher_exit(42, &result) && !reads);
+    assert(jobs_launcher_exit(41, &result) == 1 && reads == 1);
+    next = jobs_handle[0];
+    parent = 3;
+    assert(jobs_signal("job", "41") == 125);
+    parent = 1;
+    caught = 0;
+    assert(jobs_signal("job", "41") == 125);
+    caught = 512;
+    program = "other";
+    assert(jobs_signal("job", "41") == 125 && !sends);
+    program = LAUNCHER;
+    assert(jobs_signal("job", "41") == 0 && sends == 1);
+    assert(jobs_signal("job", "41") == 125 && sends == 1);
+    assert(!unlink("up-signal-10"));
+    fail = -1;
+    assert(jobs_signal("job", "41") == 125 && sends == 2);
+    assert(jobs_signal("job", "41") == 125 && sends == 2);
+    struct stat st;
+    assert(!stat("up-signal-10", &st) && !st.st_size);
+    /* Historical builds sent first and only then tried the receipt. */
+    fail = 0;
+    assert(legacy_signal("job", "41") == 125 && sends == 3);
+}
+"""
+        with tempfile.TemporaryDirectory() as folder:
+            exe = Path(folder)/'launcher'
+            subprocess.run(['cc', '-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', exe],
+                           input=code, text=True, check=True)
+            subprocess.run([exe], cwd=folder, check=True, timeout=5)
+
+    def test_overlay_launcher_accepts_only_the_signalled_original_owner(self):
+        from audit_pr13 import _OverlayReceipt
+
+        sent = 'LAUNCHER_SIGNAL pid=19 sent=1\n'
+        before, after = '\nUP end=session\n', 'UP init=final outer=2 inner=1 parent=1\n'
+        good = before+sent+after
+        board._overlay_launcher(_OverlayReceipt(good), 19, True)
+        board._overlay_launcher(_OverlayReceipt(''), 19, False)
+        for report, current in (('', True), (good, False), (good.replace(sent, sent*2), True),
+                                ('\n'+sent+before+after, True), (before+after+sent, True),
+                                (good.replace('sent=1', 'sent=0'), True), (good.replace('19', '191'), True),
+                                (good+'EXIT applauncherd=19 status=0 signal=0\n', True),
+                                (good+'REJOIN job=xsession/applauncherd pid=55 group=apps channels=0\n', True)):
+            with self.subTest(report=report), self.assertRaises(ValueError):
+                board._overlay_launcher(_OverlayReceipt(report), 19, current)
 
     def test_ohm_is_between_mce_and_sensors(self):
         options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True)
@@ -1290,6 +1762,18 @@ class Upstart(unittest.TestCase):
             with self.assertRaises(ValueError):
                 board.receipt(text.replace(board.DIALOGS_READY+' stop/waiting', 'icd2 start/running'), candidate)
 
+    def test_overlay_rejects_old_projected_cell_and_fifo_handoff(self):
+        candidate = dict(mode='panel', upstart='networks', pr13_setup='configured', feedback=True,
+                         kernel_release=meta()['kernel_release'], hardware=meta()['hardware'],
+                         pr13_layer={}, pr13_overlay=dict(offline=True),
+                         entries=dict.fromkeys((*stock.TRACKER_STOP_INPUTS, 'pr13-board/etc/init/xsession/dbus.conf')))
+        text = example(False, system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True,
+                       cell=True, hal=True, haptics=True, media=False)+'SETUP marker=0\n'
+        with self.assertRaisesRegex(ValueError, 'wrong UI startup trace'):
+            board.receipt(text, candidate)
+        with self.assertRaisesRegex(ValueError, 'unexpected FIFO trace'):
+            board.receipt('\n'.join(line for line in text.splitlines() if not line.startswith('CELL ')), candidate)
+
     def test_fifo_lifecycle_and_handoff(self):
         options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True)
         tree = source(**options)
@@ -1306,6 +1790,8 @@ class Upstart(unittest.TestCase):
             result = board.receipt(text, candidate)
             self.assertEqual(len(result['services']), 28 if haptics else 25)
             self.assertEqual(result['jobs_stopped'], 43 if haptics else 40)
+            with self.assertRaisesRegex(ValueError, 'PROCESS StartupFifo'):
+                board.receipt(text.replace('libc.so.6=1', board.OVERLAY_FIFO_LIBC+'=1'), candidate)
             for noise in ('FIFO early=1', 'GALLERY watch=2 ms=42', 'EXIT GalleryWatch=0'):
                 with self.assertRaises(ValueError):
                     board.receipt(text+noise+'\n', candidate)
@@ -1391,6 +1877,47 @@ class Upstart(unittest.TestCase):
             bus = build.session_bus(True, True, extended=True, cell=cell)
             for name in ('celluid', 'devicelockd'):
                 self.assertEqual(bus.count(f'<allow own="com.nokia.{name}"/>'.encode()), int(cell))
+
+    @unittest.skipIf(sys.platform == 'win32', 'requires Unix descriptors')
+    def test_overlay_qmkeys_reads_only_new_fixed_events_from_the_owned_log(self):
+        src = Path(__file__).resolve().parents[1]
+        startup = (src/'startup_session.h').read_text()
+        start = startup.index('static int up_owned_log(')
+        owned = startup[start:startup.index('#elif', start)].replace('st->st_uid != uid', 'st->st_uid != getuid()+uid')
+        jobs = (src/'upstart.h').read_text()
+        start = jobs.index('int up_key_receipt(')
+        reader = jobs[start:jobs.index('\n}', start)+2].replace('"/tmp/', '"')
+        code = r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define say printf
+static int system_ui = 13, key_pid = 17;
+static int key_reader_ready(void) { return 1; }
+''' + owned + reader + r'''
+int main(void) {
+    assert(!up_key_receipt(0));
+    FILE *log = fopen("sysuid.log", "w");
+    assert(log);
+    fputs("KEYLINK unrelated client=13 token=1 peer=17\n", log);
+    fputs("KEYLINK connected client=13 token=1 peer=17\n", log);
+    assert(!fflush(log) && !chmod("sysuid.log", 0666) && !up_key_receipt(0));
+    assert(!chmod("sysuid.log", 0600) && up_key_receipt(0));
+    fputs("KEYLINK delivery client=13 token=1 peer=17\n", log);
+    assert(!fclose(log) && up_key_receipt(1));
+}
+'''
+        with tempfile.TemporaryDirectory() as root:
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-DPR13_OVERLAY', '-DDESKTOP_CHECK',
+                            '-x', 'c', '-', '-o', 'keys'], cwd=root, text=True, input=code, check=True)
+            out = subprocess.check_output(['./keys'], cwd=root, text=True)
+        self.assertEqual(out.splitlines(), [
+            'REPLAY_KEYS sample=0 client=13 peer=17 input=1', 'REPLAY_KEYS connected client=13 token=1 peer=17',
+            'REPLAY_KEYS sample=1 client=13 peer=17 input=1', 'REPLAY_KEYS delivery client=13 token=1 peer=17'])
 
     def test_original_subscribers_must_receive_both_presses(self):
         def sample(phase, peer):

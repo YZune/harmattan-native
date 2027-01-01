@@ -16,6 +16,36 @@ const SCREEN_AWAKE: u8 = 6;
 const SCREEN_LOW: u8 = 8;
 const SCREEN_BRIGHT: u8 = 9;
 
+// Once the final display report is complete, the peer can still be
+// dispatching MCE messages or waiting for the board settings socket.
+// Accept only recurring notifications. Nothing here changes lock state.
+pub fn drain(
+    mut now: impl FnMut() -> i64,
+    mut read: impl FnMut(i32) -> i32,
+    delay: impl Fn(i32) -> bool,
+) -> bool {
+    let mut previous = now();
+    let Some(deadline) = previous.checked_add(500) else {
+        return false;
+    };
+    loop {
+        let event = read((deadline - previous) as i32);
+        let stamp = now();
+        if stamp < previous || stamp >= deadline {
+            return false;
+        }
+        previous = stamp;
+        match u8::try_from(event) {
+            Ok(0) => return true,
+            Ok(
+                SCREEN_ON | SCREEN_OFF | SCREEN_DIMMED | SCREEN_AWAKE | SCREEN_LOW | SCREEN_BRIGHT,
+            ) => (),
+            Ok(_) if delay(event) => (),
+            _ => return false,
+        }
+    }
+}
+
 const UNLOCKED: u32 = 0;
 const OPENING: u32 = 1;
 const LOCKED: u32 = 2;
@@ -189,6 +219,30 @@ impl Lock {
 mod tests {
     use super::*;
     use crate::input::touch::{DOWN, IDLE, NONE, TOP, UP};
+
+    #[test]
+    fn replay_finish_requires_eof_inside_one_deadline() {
+        let mut time = [100, 140, 220, 223].into_iter();
+        let mut packets = [(500, 8), (460, 30), (380, 0)].into_iter();
+        assert!(drain(
+            || time.next().unwrap(),
+            |left| {
+                let (expected, event) = packets.next().unwrap();
+                assert_eq!(left, expected);
+                event
+            },
+            |delay| delay == 30,
+        ));
+        for event in [-1, 1, 4, 7, 10, 256] {
+            assert!(!drain(|| 10, |_| event, |_| false));
+        }
+        for stamps in [[100, 99], [100, 600]] {
+            let mut stamps = stamps.into_iter();
+            assert!(!drain(|| stamps.next().unwrap(), |_| 0, |_| false));
+        }
+        let mut stamps = [100, 550, 601].into_iter();
+        assert!(!drain(|| stamps.next().unwrap(), |_| 9, |_| false));
+    }
 
     #[test]
     fn request_and_surface_must_agree_before_clients_get_input() {

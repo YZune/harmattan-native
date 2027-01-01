@@ -44,8 +44,9 @@ def select(retail):
         retail.include('/'+name, executable=True)
 
 
-def install(tree, prefix, scratch):
-    tree.link(FORMATS, '/'+PLUGINS)
+def install(tree, prefix, scratch, *, overlay=False):
+    if not overlay:
+        tree.link(FORMATS, '/'+PLUGINS)
     assets = read_freedreno(prefix)
     for name in DRIVERS:
         file = Path(name).name
@@ -109,7 +110,11 @@ def verify(tree, meta):
                                                  b'/usr/lib/fajita-gl', b'/usr/lib/fajita-app-gl',
                                                  b'WM gl_log lines=')),
             'incomplete compositor startup')
-    for name in (*ORIGINALS, ADAPTER, EGL, WORKER, FORMATS, HUB, APP_ADAPTER, APP_EGL):
+    import overlay_boot
+    compact = overlay_boot.compact(meta)
+    for name in (*ORIGINALS, FORMATS):
+        require((name in tree.rows) == (enabled and not compact), 'unexpected compositor file '+name)
+    for name in (ADAPTER, EGL, WORKER, HUB, APP_ADAPTER, APP_EGL):
         require((name in tree.rows) == enabled, 'unexpected compositor file '+name)
     raster = 'usr/lib/libfajita-raster.so'
     require((raster in tree.rows) == enabled and (raster.encode() in init) == enabled,
@@ -119,12 +124,13 @@ def verify(tree, meta):
     verify_raster(tree.resolve(raster))
     require(info['mcompositor'] is True and meta.get('page_flip') and info.get('desktop')
             and not info['wifi'], 'invalid compositor profile')
-    require(stat.S_ISLNK(tree.rows[FORMATS].mode) and tree.rows[FORMATS].data == ('/'+PLUGINS).encode() and
-            stat.S_ISDIR(tree.rows[PLUGINS].mode) and sha(tree.resolve(JPEG)) == JPEG_HASH,
-            'missing mcompositor image plugins or wrong PR1.3 JPEG decoder')
-    for name, digest in ORIGINALS.items():
-        require(meta['sources'].get(name, {}).get('sha256') == digest and sha(tree.resolve(name)) == digest,
-                'wrong original compositor file '+name)
+    if not compact:
+        require(stat.S_ISLNK(tree.rows[FORMATS].mode) and tree.rows[FORMATS].data == ('/'+PLUGINS).encode() and
+                stat.S_ISDIR(tree.rows[PLUGINS].mode) and sha(tree.resolve(JPEG)) == JPEG_HASH,
+                'missing mcompositor image plugins or wrong PR1.3 JPEG decoder')
+        for name, digest in ORIGINALS.items():
+            require(meta['sources'].get(name, {}).get('sha256') == digest and sha(tree.resolve(name)) == digest,
+                    'wrong original compositor file '+name)
     require(tree.resolve(EGL) == tree.resolve(ADAPTER) and tree.resolve(ADAPTER).startswith(b'\x7fELF\x01')
             and b'EGL live_pixmap=1' in tree.resolve(ADAPTER)
             and b'glEGLImageTargetTexture2DOES' in tree.resolve(ADAPTER)

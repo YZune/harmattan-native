@@ -1,8 +1,14 @@
 /* Offline subset of group-load-launcher, after the Home launch.
  * Keep PR1.3 job order and the session user's environment. */
+#if defined(PROBE_LOCAL_ACTIONS) && (!defined(PR13_UPSTART) || !defined(PR13_OFFLINE_DESKTOP) || \
+    !defined(UI_CHECK) || defined(PROBE_HISTORY) || defined(WITH_RADIO_GUARD))
+#error Local actions require their own configured offline Upstart replay
+#endif
 static pid_t miner, session_agent, contactsd, history, clipboard, smartsearch, feedengine;
 #ifdef PROBE_HISTORY
 static pid_t history_check;
+#elif defined(PROBE_LOCAL_ACTIONS)
+static pid_t local_actions;
 #endif
 #ifdef DESKTOP_CHECK
 static pid_t clipboard_put, clipboard_get, birthday_check;
@@ -122,6 +128,10 @@ static void poll_session_jobs(void) {
 #endif
 #ifdef PROBE_HISTORY
     child_status(&history_check, "history-check");
+#elif defined(PROBE_LOCAL_ACTIONS)
+    if (!local_actions && !unlink("/run/local-contact"))
+        local_actions = launch("/dev/null", (char *[]){"/bin/local-actions", NULL});
+    child_status(&local_actions, "local-actions");
 #endif
 #ifdef DESKTOP_CHECK
     /* The source client must have exited before a second Qt client

@@ -76,9 +76,125 @@ fn restore(
     Ok(total)
 }
 
+#[cfg(any(test, pr13_overlay))]
+mod masks {
+    use core::ffi::CStr;
+
+    const ENOENT: i32 = 2;
+    const EEXIST: i32 = 17;
+    const PATH_MAX: usize = 255;
+
+    pub trait Directory: Sized {
+        fn mkdir(&self, name: &CStr) -> i32;
+        fn child(&self, name: &CStr) -> Option<Self>;
+        fn whiteout(&self, name: &CStr) -> bool;
+        fn lstat(&self, name: &CStr) -> i32;
+    }
+
+    /// The boot image supplies sorted, newline-terminated relative paths.
+    /// Validate every component before changing the board layer. Check the
+    /// same list after mount, accepting ENOENT only for the final component.
+    pub fn apply(root: &impl Directory, data: &[u8], verify: bool) -> Option<usize> {
+        let lines = data.strip_suffix(b"\n")?.split(|&c| c == b'\n');
+        let mut previous: &[u8] = b"";
+        for path in lines.clone() {
+            if path <= previous
+                || path.len() > PATH_MAX
+                || path.split(|&c| c == b'/').any(|part| {
+                    matches!(part, b"" | b"." | b"..")
+                        || !part.iter().all(|&c| {
+                            c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.' | b'+')
+                        })
+                })
+            {
+                return None;
+            }
+            previous = path;
+        }
+        let mut count = 0;
+        let mut buffer = [0; PATH_MAX + 1];
+        for path in lines {
+            let mut parent = None;
+            let mut parts = path.split(|&c| c == b'/').peekable();
+            while let Some(part) = parts.next() {
+                buffer[..part.len()].copy_from_slice(part);
+                buffer[part.len()] = 0;
+                let name = CStr::from_bytes_with_nul(&buffer[..=part.len()]).ok()?;
+                let dir = parent.as_ref().unwrap_or(root);
+                if parts.peek().is_some() {
+                    if !verify && !matches!(dir.mkdir(name), 0 | EEXIST) {
+                        return None;
+                    }
+                    parent = Some(dir.child(name)?);
+                } else if (verify && dir.lstat(name) != ENOENT) || (!verify && !dir.whiteout(name)) {
+                    return None;
+                }
+            }
+            count += 1;
+        }
+        Some(count)
+    }
+}
+
 #[cfg(not(test))]
 mod linux {
     use super::*;
+
+    #[cfg(pr13_overlay)]
+    mod overlay {
+        use super::*;
+        use core::ffi::{CStr, c_char};
+
+        unsafe extern "C" {
+            fn layer_mkdir(parent: i32, name: *const c_char) -> i32;
+            fn layer_child(parent: i32, name: *const c_char) -> i32;
+            fn layer_whiteout(parent: i32, name: *const c_char) -> bool;
+            fn layer_lstat(parent: i32, name: *const c_char) -> i32;
+            fn close(fd: i32) -> i32;
+        }
+
+        struct Dir(i32);
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                unsafe { close(self.0) };
+            }
+        }
+
+        impl masks::Directory for Dir {
+            fn mkdir(&self, name: &CStr) -> i32 {
+                unsafe { layer_mkdir(self.0, name.as_ptr()) }
+            }
+            fn child(&self, name: &CStr) -> Option<Self> {
+                let fd = unsafe { layer_child(self.0, name.as_ptr()) };
+                (fd >= 0).then(|| Self(fd))
+            }
+            fn whiteout(&self, name: &CStr) -> bool {
+                unsafe { layer_whiteout(self.0, name.as_ptr()) }
+            }
+            fn lstat(&self, name: &CStr) -> i32 {
+                unsafe { layer_lstat(self.0, name.as_ptr()) }
+            }
+        }
+
+        #[unsafe(no_mangle)]
+        pub unsafe extern "C" fn pr13_whiteouts(
+            fd: i32,
+            data: *const u8,
+            len: usize,
+            verify: bool,
+        ) -> usize {
+            if fd < 0 {
+                return 0;
+            }
+            let root = Dir(fd);
+            if data.is_null() || len == 0 || len > PAGE {
+                return 0;
+            }
+            // SAFETY: C transfers the root fd and borrows the decoded page buffer for this call.
+            let list = unsafe { core::slice::from_raw_parts(data, len) };
+            masks::apply(&root, list, verify).unwrap_or(0)
+        }
+    }
 
     unsafe extern "C" {
         fn layer_read(ptr: *mut u8, n: usize) -> bool;
@@ -109,14 +225,20 @@ mod linux {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn restore_pr13(
+    pub unsafe extern "C" fn restore_pr13(
         fd: i32,
-        plan: &[u8; HEADER * COUNT],
+        plan: *const u8,
+        count: usize,
         wire: &mut [u8; MAX],
         raw: &mut [u8; PAGE],
         total: &mut usize,
     ) -> i32 {
-        match restore(&mut Disk(fd), plan, wire, raw, COUNT) {
+        if plan.is_null() || count == 0 || count > COUNT {
+            return 21;
+        }
+        // SAFETY: Caller passes a valid boot-owned plan buffer of count * HEADER bytes.
+        let plan_slice = unsafe { core::slice::from_raw_parts(plan, count * HEADER) };
+        match restore(&mut Disk(fd), plan_slice, wire, raw, count) {
             Ok(n) => {
                 *total = n;
                 0
@@ -138,6 +260,74 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::{cell::RefCell, ffi::CStr};
+
+    struct Parent<'a> {
+        path: String,
+        leaves: &'a RefCell<Vec<String>>,
+        last_status: i32,
+    }
+
+    impl masks::Directory for Parent<'_> {
+        fn mkdir(&self, name: &CStr) -> i32 {
+            match name.to_bytes() {
+                b"etc" => 17, // Existing board directory
+                b"denied" => 13,
+                _ => 0,
+            }
+        }
+        fn child(&self, name: &CStr) -> Option<Self> {
+            (name != c"link").then(|| Self {
+                path: format!("{}/{}/", self.path.trim_end_matches('/'), name.to_str().unwrap()),
+                ..*self
+            })
+        }
+        fn whiteout(&self, name: &CStr) -> bool {
+            self.leaves.borrow_mut().push(format!("mask {}{}", self.path, name.to_str().unwrap()));
+            name != c"failed"
+        }
+        fn lstat(&self, name: &CStr) -> i32 {
+            self.leaves.borrow_mut().push(format!("stat {}{}", self.path, name.to_str().unwrap()));
+            if name == c"last" { self.last_status } else { 2 }
+        }
+    }
+
+    #[test]
+    fn confirm_every_mask_including_the_last_on_the_merged_root() {
+        let leaves = RefCell::new(vec![]);
+        let data = b"etc/init/early.conf\netc/init/xsession/late.conf\nusr/sbin/last\n";
+        for status in [2, 0, 1, 13, 20, 40] {
+            let root = Parent { path: String::new(), leaves: &leaves, last_status: status };
+            assert_eq!(masks::apply(&root, data, false), Some(3));
+            assert_eq!(masks::apply(&root, data, true), (status == 2).then_some(3));
+            assert_eq!(leaves.take(), [
+                "mask /etc/init/early.conf",
+                "mask /etc/init/xsession/late.conf",
+                "mask /usr/sbin/last",
+                "stat /etc/init/early.conf",
+                "stat /etc/init/xsession/late.conf",
+                "stat /usr/sbin/last",
+            ]);
+        }
+    }
+
+    #[test]
+    fn invalid_mask_plans_and_unsafe_parents_fail_closed() {
+        let leaves = RefCell::new(vec![]);
+        let root = Parent { path: String::new(), leaves: &leaves, last_status: 2 };
+        for plan in [
+            &b""[..], b"\n", b"a\na\n", b"b\na\n", b"/a\n", b"a//b\n", b"a/\n",
+            b"a\nb/..\n", b"a/./b\n", b"a/../b\n", b"a\nb", b"a\0b\n", b"a\r\n",
+            b"a\n\nb\n", b"a\nb c\n", b"a/\xff\n", b"link/x\n",
+            &[&[b'a'; 256][..], b"\n"].concat(),
+        ] {
+            assert_eq!(masks::apply(&root, plan, false), None, "{plan:?}");
+            assert_eq!(masks::apply(&root, plan, true), None, "{plan:?}");
+        }
+        assert_eq!(masks::apply(&root, b"denied/x\n", false), None);
+        assert!(leaves.borrow().is_empty());
+        assert_eq!(masks::apply(&root, b"etc/failed\n", false), None);
+    }
 
     struct Fake {
         input: std::io::Cursor<Vec<u8>>,
@@ -199,6 +389,44 @@ mod tests {
         let (mut disk, plan) = sample();
         assert_eq!(run(&mut disk, &plan), Ok(9));
         assert_eq!(disk.writes, vec![(PAGE, BLOCK), (2 * PAGE - BLOCK, BLOCK)]);
+    }
+    #[test]
+    fn variable_page_counts_single_and_trimmed() {
+        let mut plan = vec![0; HEADER];
+        plan[0] = 1;
+        plan[4] = 9;
+        plan[36] = 9;
+        let mut disk = Fake {
+            input: std::io::Cursor::new(vec![1, 0, 0, 0, 9]),
+            disk: vec![0; PAGE],
+            writes: vec![],
+            damaged: false,
+            decoded: false,
+        };
+        assert_eq!(restore(&mut disk, &plan, &mut vec![0; MAX], &mut vec![0; PAGE], 1), Ok(5));
+        assert_eq!(disk.writes, vec![(0, BLOCK), (PAGE - BLOCK, BLOCK)]);
+
+        let mut plan3 = vec![0; 3 * HEADER];
+        plan3[HEADER] = 1;
+        plan3[HEADER + 4] = 7;
+        plan3[HEADER + 36] = 7;
+        let mut disk3 = Fake {
+            input: std::io::Cursor::new(vec![0, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 0]),
+            disk: vec![0; 3 * PAGE],
+            writes: vec![],
+            damaged: false,
+            decoded: false,
+        };
+        assert_eq!(restore(&mut disk3, &plan3, &mut vec![0; MAX], &mut vec![0; PAGE], 3), Ok(13));
+    }
+    #[test]
+    fn reject_invalid_page_count() {
+        let (mut disk, plan) = sample();
+        let mut wire = vec![0; MAX];
+        let mut raw = vec![0; PAGE];
+        assert_eq!(restore(&mut disk, &[], &mut wire, &mut raw, 0), Err(21));
+        assert_eq!(restore(&mut disk, &plan, &mut wire, &mut raw, COUNT + 1), Err(21));
+        assert_eq!(restore(&mut disk, &plan[..HEADER], &mut wire, &mut raw, 2), Err(21));
     }
     #[test]
     fn reject_untrusted_input_before_decode() {

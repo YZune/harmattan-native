@@ -21,7 +21,9 @@ pub extern "C" fn baseband_link_up() -> i32 {
 
 const CLOEXEC: i32 = 0x80000;
 #[cfg(data)]
-const DNS: &CStr = if cfg!(daily) {
+const DNS: &CStr = if cfg!(pr13_overlay) {
+    c"/run/resolv.conf.rmnet0"
+} else if cfg!(daily) {
     c"/var/run/resolv.conf.rmnet0"
 } else {
     c"/etc/resolv.conf"
@@ -332,13 +334,19 @@ impl Link {
         } else {
             DNS
         };
-        let tmp = c"/etc/.fajita-resolv";
+        // Only /run is shared between the board worker and the retail chroot.
+        // Swap one root-owned link so clients in both roots see the same bearer.
+        let (tmp, published) = if cfg!(pr13_overlay) {
+            (c"/run/.fajita-resolv", c"/run/fajita-resolv")
+        } else {
+            (c"/etc/.fajita-resolv", c"/etc/resolv.conf")
+        };
         // SAFETY: root-owned directory and fixed private links.
         unsafe {
             if symlink(target.as_ptr(), tmp.as_ptr()) != 0 {
                 return Err("resolver-link");
             }
-            if rename(tmp.as_ptr(), c"/etc/resolv.conf".as_ptr()) != 0 {
+            if rename(tmp.as_ptr(), published.as_ptr()) != 0 {
                 unlink(tmp.as_ptr());
                 return Err("resolver-swap");
             }

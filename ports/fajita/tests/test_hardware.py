@@ -541,6 +541,54 @@ class Hardware(unittest.TestCase):
         self.assertEqual(output, data)
         self.assertFalse(sender.pending(ready))
 
+    def test_ui_pack_backpressure_does_not_starve_reports(self):
+        import retail_ui
+        payload = b'paired pack'
+        info = dict(seconds=retail_ui.CHECK_SECONDS, wifi=False, sha256=image.sha(payload),
+                    bytes=len(payload), retail_ui=True, desktop=True, mcompositor=True)
+        meta = dict(run_id='HT6111100000A', usb_id='HT6222200000B', mode='ui-check', hardware=info,
+                    page_flip=True, card_cache=True, card_filter=True, card_worker=True,
+                    ams641rw=True, organiser=True, keyboard=True, system_ui=True, chinese=True)
+        rid = meta['run_id'].encode()
+        begin, end = b'---BEGIN '+rid+b'---\n', b'---END '+rid+b'---\n'
+        ready = (b'HARMATTAN-RAM '+rid+b'\nCLOCK source=host sample=123 realtime=456\n'
+                 + f'HARDWARE session={info["seconds"]} wifi=0\n'.encode()
+                 + b'PACK ready\nUI_CHECK isolated=1\n')
+        sampled = ready.ljust(5060, b'x') + b'\nDEVICES_SAMPLED\n'
+        final = sampled + b'PACK result=0\nEarly return: power key\n'
+        middle = begin + sampled + end
+        for tail in (b'', begin+ready, b'---PNG '+rid+b' 0 100---\n'+bytes(20)):
+            parts = iter([begin+ready+end, middle[:4096], middle[4096:]+begin, final+end+tail, b''])
+            writes = iter([BlockingIOError(), 2, len(payload)-2])
+            events = []
+            def read(fd, length):
+                events.append('read')
+                return next(parts)
+            def write(fd, data):
+                events.append('write')
+                count = next(writes)
+                if isinstance(count, BlockingIOError):
+                    raise count
+                self.assertEqual(bytes(data), payload if count == 2 else payload[2:])
+                return count
+            with self.subTest(trailing=len(tail)), evidence_directory() as tmp, \
+                    patch.object(receiver.subprocess, 'check_output', return_value=''), \
+                    patch.object(receiver, 'ports', return_value=['test-port']), \
+                    patch.object(receiver.tty, 'setraw'), patch.object(receiver.os, 'open', return_value=91), \
+                    patch.object(receiver.os, 'close'), patch.object(receiver.os, 'read', side_effect=read), \
+                    patch.object(receiver.os, 'write', side_effect=write), \
+                    patch.object(receiver.select, 'select', side_effect=lambda r, w, x, t: (r, w, x)):
+                def listen():
+                    receiver.listen(meta, Path(tmp), expected_utc=123, wire=payload, host_mode='ui-check',
+                                    progress=lambda line: None)
+                if tail:
+                    with self.assertRaisesRegex(receiver.CaptureError, 'partial record'):
+                        listen()
+                else:
+                    listen()
+                self.assertEqual((Path(tmp)/'report.txt').read_bytes(), final)
+                self.assertEqual(events, ['read'] + ['write', 'read']*3 + ['read'])
+
     def test_pairing_requires_pack_and_calibration_policy(self):
         ab = dict(**{'current-slot': 'a'})
         for s in 'ab':
@@ -636,6 +684,18 @@ class Hardware(unittest.TestCase):
 
     def test_hardware_event_fragments(self):
         self.run_native('events')
+        self.run_native('events', '-DPR13_LAYER_SECONDS=120')
+        self.run_native('events', '-DPR13_LAYER_SECONDS=120', '-DPR13_OVERLAY=1')
+
+    def test_completed_overlay_loader_is_drained_before_the_session_bus(self):
+        prefix = 'PR13 request=1\nPACK result=0\n'
+        mounted = 'PR13 loader_kib=42\nPR13 ext4=ro pages=300\n'
+        checked = prefix+mounted+'PR13 overlay=1 pages=300\nqt-check\n'
+        self.assertEqual(self.run_native('loader_events', '-DPR13_OVERLAY=1', capture=True),
+                         checked+'bus-start\nSESSION_BUS=PASS\nhardware-start\n')
+        self.assertEqual(self.run_native('loader_events', '-DPR13_OVERLAY=1', '-DTEST_QT_OK=0', capture=True),
+                         checked+'SESSION_BUS=FAIL\n')
+        self.assertEqual(self.run_native('loader_events', capture=True), prefix+'hardware-start\n'+mounted)
 
     def test_manual_station_and_lease_lifecycle(self):
         self.run_native('station')

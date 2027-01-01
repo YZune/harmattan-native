@@ -1,4 +1,4 @@
-"""One pinned, read-only PR1.3 loop filesystem for isolated 6T RAM sessions."""
+"""One pinned, read-only PR1.3 loop filesystem (and optional OverlayFS root) for 6T RAM sessions."""
 import argparse
 import hashlib
 import json
@@ -7,84 +7,695 @@ from pathlib import Path
 import re
 import shutil
 
-from image import require
+from image import require, sha
 import linux739
-from tools.host import retail_layer
+import time_service
+from core.pr13 import dbus_subtractive, exclusions, first_use, identities, overlay_jobs
+from tools.host import host_resources, host_work, retail_layer
+from tools.host.newc import Tree
 
 NAME = 'retail.z'
 PLAN = 'etc/pr13.pages'
+WHITEOUTS = 'etc/pr13.whiteouts'
+BOARD_DIR = 'pr13-board'
+OVERLAY_MODULE = 'modules/overlay.ko'
 PIN = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_rootfs']
 SECONDS = 120
 SPACE_GIB = retail_layer.WIRE_LIMIT / (1 << 30)
+GAME_DIRS = tuple(item.path for item in exclusions.OPTIONAL_GAMES)
+# Reproduced from PIN with e2fsprogs 1.47.4, independent of the descriptor
+# and transport compression. Untrimmed images retain the original lock.
+TRIMMED = dict(trimmed_sha256='3a5cac89f1a52721ab229e536a159579d0f4fe0b0fc2693e88874d790731807e',
+               raw_bytes=1_447_034_880, excluded_files=2607, excluded_bytes=780_185_999)
+LEGACY_TRIMMED = dict(trimmed_sha256='a4b3a792802849124926418adbb1b2ac0a5dcedab9ed7d738d14dcf4a0b689d1',
+                      raw_bytes=1_447_034_880, excluded_files=2607, excluded_bytes=780_185_999)
+MACHINE_ID = 'var/lib/dbus/machine-id'
+MOUNTPOINTS = ('proc', 'sys', 'dev', 'dev/shm', 'run', 'tmp', 'home/user', 'bin', 'var/run/pulse',
+               'usr/lib/fajita-gl', 'usr/lib/fajita-app-gl', 'usr/lib/fajita-mpi')
+CSD_SCRIPT = 'usr/lib/csd/csd.sh'
+RING_ACTIVATION = f'usr/share/dbus-1/services/{dbus_subtractive.RING_MANAGER}.service'
+RCS = 'etc/init.d/rcS'
+RCS_SHA256 = '5a65b71f945ec9f6296525fbcae41453ab7996e3bc0e25ca1fad92f28d7b370a'
+ACTD_INDICATOR = 'usr/bin/act-dead-charging-indicator'
+ACTD_SHA256 = 'b3902e5a1d3073c13a5bd72665ca9aa207b637a0ef8a619644f84e666fb3599c'
+AEGIS_STATE = 'var/run/aegis-session'
+ACTD_MARKER = 'tmp/ACT_DEAD'
+CSD_GPRS = 'etc/default/csd-gprs'
+CSD_GPRS_SHA256 = '4aff01f5a75779aeac0b49cacef29fb2b22fe96812bfb905e400b8a708ebdc91'
+CSD_VARIANTS = 'usr/lib/csd/variant-settings/'
+CSD_CALL = CSD_VARIANTS+'csd-call'
+DAILY_CSD = {
+    CSD_CALL: 'aca58e9fc01d721f15aed9a0b402cd8bd92464a870fe0ce5c2b37c99ce2f2584',
+    'etc/default/csd-sms': '145ba975538d95aad13a2e7b85c09585a744ccb8c86d9cbec1d751d68579b8a7',
+}
+BOARD_EVENTS = dict(session='fajita-session-requested', mode='fajita-mode-ready',
+                    sensors='fajita-sensors-ready', panel='fajita-x-ready',
+                    desktop='fajita-desktop-ready')
+# A paired check may only have the private image. Pin paths, modes and
+# contents of the deterministic output, including unchanged parent directories.
+LEGACY_POLICY_SHA256 = '8df72bebf6efc5223f13455b1a23e3b0426773a875ff6136c863010a76bfc408'
+PREVIOUS_POLICY_SHA256 = '88ea71dfb70aa86eb391095356b4f1e761d849eb6120ee7172fc17bcff350aeb'
+PREVIOUS_DAILY_POLICY_SHA256 = 'c94dd60b11b318594514dae521c846194eeace0392dcde0c0d155358a908e071'
+POLICY_SHA256 = 'e4c711bb6c07c71d43ad219e47e52c6f93f280e03d09fa6b20e30e61d63e2651'
+DAILY_POLICY_SHA256 = '4ab2c8d59f78e0dace0de997cea0d86ec0aea8045a1345283e39ad46ce4ee1b9'
+DBUS_TRANSLATED = 43
+HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
 
-def stage(source, folder, tree):
+def _read_dbus_tree(retail) -> dict[str, bytes]:
+    """Read all original retail D-Bus policies directly from the locked ext4."""
+    files: dict[str, bytes] = {}
+    for base in (dbus_subtractive.SYSTEM_CONF, dbus_subtractive.SESSION_CONF):
+        files[base] = retail.read(f'cat "/{base}"').encode('utf-8')
+    for directory in (dbus_subtractive.SYSTEM_D, dbus_subtractive.SESSION_D):
+        listing = retail.listing('/' + directory.rstrip('/'))
+        for name in sorted(listing):
+            if name.endswith('.conf'):
+                rel = directory + name
+                files[rel] = retail.read(f'cat "/{rel}"').encode('utf-8')
+    return files
+
+
+def _system_info_inputs(retail):
+    """The dispatcher must see the unmodified declaration and both original executables."""
+    import desktop
+    from core.pr13.retail import read_originals
+    require(retail.lookup(dbus_subtractive.SYSTEM_INFO_HELPER) is None,
+            'SystemInfo adapter would hide a retail file')
+    service = retail.lookup(desktop.INFO_SOURCE)
+    require(service and service[1] == 0o100644, 'missing original SystemInfo declaration')
+    declaration = retail.read(f'cat "{desktop.INFO_SOURCE}"').encode()
+    require(sha(declaration) == desktop.INFO_DIGEST and declaration.splitlines() ==
+            [b'[D-BUS Service]', ('Name='+desktop.INFO_BUS).encode(), ('Exec=/'+desktop.SYSINFO).encode(),
+             b'User=root'], 'unexpected original SystemInfo declaration')
+    programs = {'/'+desktop.SYSINFO: desktop.PINS[desktop.SYSINFO], dbus_subtractive.RETAIL_HELPER: HELPER_SHA256}
+    requests = []
+    for path in programs:
+        entry = retail.lookup(path)
+        require(entry and entry[1] == 0o100755, 'missing original SystemInfo executable '+path)
+        requests.append((path, entry[2]))
+    require(read_originals(retail.fs, requests, hashes=True) == list(programs.values()),
+            'changed retail SystemInfo service or launch helper')
+
+
+def _touchsense_input(retail):
+    """Verify the original parameter link used when no product key is available."""
+    import feedback
+    from core.pr13.retail import read_originals
+    link = '/'+feedback.PARAM
+    target = feedback.PINS[feedback.LINKS[feedback.PARAM]]
+    original = retail.lookup(link)
+    parameter = retail.lookup(target['source'])
+    require(original and original[1:] == (0o120777, len(Path(target['source']).name)) and
+            parameter and parameter[1:] == (0o100644, target['size']) and
+            retail.resolve(link) == (target['source'], parameter[0], target['size']),
+            'unexpected retail TouchSense parameter link or target')
+    require(read_originals(retail.fs, [(parameter[0], target['size'])], hashes=True) == [target['sha256']],
+            'changed retail TouchSense parameter file')
+
+
+def _csd_switch(retail, path):
+    """Change the last ENABLE assignment read by the locked CSD launcher."""
+    if path == CSD_GPRS:
+        pin, registry = CSD_GPRS_SHA256, exclusions.SCRIPT_ADAPTATIONS
+    else:
+        pin, registry = DAILY_CSD.get(path), exclusions.DAILY_ADAPTATIONS
+    entry = retail.lookup('/'+path)
+    variant = CSD_VARIANTS+path.rsplit('/', 1)[-1]
+    require(pin and path in registry and entry and entry[1] == 0o100644 and
+            (path == variant or retail.lookup('/'+variant) is None),
+            'unexpected retail CSD defaults or variant '+path)
+    data = retail.read(f'cat "/{path}"').encode()
+    require(sha(data) == pin and data.count(b'\nENABLE=1\n') == 1, 'changed retail CSD switch '+path)
+    return data.replace(b'\nENABLE=1\n', b'\nENABLE=0\n', 1)
+
+
+def _offline_mce(retail):
+    import wcn_station
+    config = wcn_station.RADIOS
+    store = 'var/lib/mce'
+    original = retail.lookup('/'+config)
+    directory = retail.lookup('/'+store)
+    require({config, store} == exclusions.MCE_ADAPTATIONS.keys() and
+            original and original[1] == 0o100644 and directory and directory[1] == 0o40755 and
+            not retail.listing('/'+store),
+            'unexpected retail MCE defaults or state directory')
+    return {config: wcn_station.ram_radios(retail.read(f'cat "/{config}"').encode())}
+
+
+def _check_offline_mce(tree, *, compact=False):
+    import wcn_station
+    if compact:
+        require(wcn_station.ORIGINAL not in tree.rows and wcn_station.RADIOS not in tree.rows,
+                'unexpected outer MCE defaults')
+        # The board policy digest authenticates the guest's exact defaults.
+        expected = tree.resolve(BOARD_DIR+'/'+wcn_station.RADIOS)
+    else:
+        expected = wcn_station.ram_radios(tree.resolve(wcn_station.ORIGINAL))
+    for prefix in ('', BOARD_DIR+'/'):
+        name = prefix+wcn_station.RADIOS
+        if prefix or not compact:
+            require(name in tree.rows and tree.rows[name].mode == 0o100644 and tree.rows[name].data == expected,
+                    'wrong offline MCE defaults in '+name)
+        store = prefix+'var/lib/mce'
+        require(not any(p == store or p.startswith(store+'/') for p in tree.rows),
+                'unexpected preloaded MCE state')
+
+
+def _policy_mode(path):
+    return {CSD_SCRIPT: 0o755, RCS: 0o740}.get(path, 0o644)
+
+
+def _offline_rcs(retail):
+    entry = retail.lookup('/'+RCS)
+    require(RCS in exclusions.SCRIPT_ADAPTATIONS and entry and entry[1] == 0o100000 | _policy_mode(RCS),
+            'missing or unsafe original rcS')
+    data = retail.read(f'cat "/{RCS}"').encode()
+    require(sha(data) == RCS_SHA256, 'changed original rcS')
+    return overlay_jobs.rcs(data)
+
+
+def _session_inputs(retail):
+    from core.pr13.retail import read_originals
+    for path, mode in (('/var/run', 0o40755), ('/var/tmp', 0o41777), ('/var/lib/upstart', 0o40755)):
+        entry = retail.lookup(path)
+        require(entry and entry[1] == mode, 'unsafe original session directory '+path)
+    require(all(retail.lookup('/var/lib/upstart/'+name) is None for name in ('events.log', 'log_to_file')),
+            'preloaded retail Upstart log')
+    require(retail.lookup('/'+AEGIS_STATE) is None, 'preloaded retail session settings')
+    entry = retail.lookup('/'+ACTD_INDICATOR)
+    require(entry and entry[1] == 0o100755 and
+            read_originals(retail.fs, [(entry[0], entry[2])], hashes=True) == [ACTD_SHA256],
+            'unexpected original charging indicator')
+
+
+def _check_job_guards(retail=None, *, daily=False):
+    """Keep each original offline guard effective in the merged guest."""
+    import desktop
+    import upstart
+    # The original no-bme fallback emits BME_OK. Its only consumers can
+    # wipe data or enable swap. runlevel-switch could start charging mode.
+    require({'etc/init/check_wipe.conf', 'etc/init/enable-swap.conf', 'etc/init/bme.conf',
+             'etc/init/runlevel-switch.conf'}
+            <= exclusions.EXCLUDED_JOBS.keys(), 'missing PR1.3 offline job isolation')
+    # Runtime /dev and /sys are isolated tmpfs mounts. Neither a bound
+    # console nor the serial flag may reach the retail ttyS0 job.
+    mounts = {'dev', 'tmp', 'sys', 'sys/class', 'sys/class/backlight'}
+    targets = (upstart.OVERLAY_RUNTIME - mounts) | {dst for _, dst in upstart.overlay_bindings(daily=daily)}
+    require('dev' in upstart.OVERLAY_RUNTIME and b'/device/rd-flags' not in desktop.MODEL_VALUE and
+            not any(dst in ('dev', 'dev/ttyS0', desktop.MODEL) or desktop.MODEL.startswith(dst+'/')
+                    for dst in targets), 'unexpected PR1.3 serial console access')
+    for branch, kind in (('security', 'securityfs'), ('debug', 'debugfs')):
+        path = 'sys/kernel/'+branch
+        require(not any(dst in ('sys', 'sys/kernel', path) or dst.startswith(path+'/') for dst in targets),
+                f'unexpected PR1.3 {kind} mount')
+    # /tmp is volatile. The private /sys exposes no N9 LPM device.
+    require({'tmp', 'sys'} <= upstart.OVERLAY_RUNTIME, 'missing PR1.3 guest mounts')
+    for path in (ACTD_MARKER, 'sys/class/backlight/display0/device/lpm', ACTD_INDICATOR, AEGIS_STATE, 'var/tmp', RCS):
+        require(not any(dst == path or path.startswith(dst+'/') or dst.startswith(path+'/') for dst in targets),
+                'conflicting PR1.3 session mount '+path)
+    for path in ('usr/bin/libcreds-audit', 'sbin/klogd', 'sbin/syslogd', 'usr/sbin/sshd', 'usr/sbin/sim-snitch',
+                 'etc/init.d/rich-core-dumps', 'usr/bin/crash-reporter-daemon', 'usr/bin/bugreporter-daemon'):
+        require((retail is None or retail.lookup('/'+path) is None) and
+                not any(path == dst or path.startswith(dst+'/') for dst in targets),
+                'unexpected optional PR1.3 program '+path)
+
+
+def _check_ring_activation(retail):
+    """The full root supplies the ring manager and its session activation."""
+    from core.pr13.retail import read_originals
+    import message_bus
+    name = dbus_subtractive.RING_MANAGER
+    service = '/'+RING_ACTIVATION
+    entry = retail.lookup(service)
+    command = retail.read(f'cat "{service}"')
+    require(RING_ACTIVATION in exclusions.DAILY_ADAPTATIONS and entry and entry[1] == 0o100644 and command ==
+            f'[D-BUS Service]\nName={name}\nExec=/usr/lib/telepathy/telepathy-ring\n\n',
+            'wrong retail Telepathy ring activation')
+    for path, mode in (('usr/lib/telepathy/telepathy-ring', 0o100755),
+                       ('usr/lib/mission-control-plugins.0/mcp-ring-tel-ring.so', 0o100644),
+                       ('usr/share/telepathy/managers/ring.manager', 0o100644)):
+        entry = retail.lookup('/'+path)
+        require(entry and entry[1] == mode and
+                read_originals(retail.fs, [(entry[0], entry[2])], hashes=True) == [message_bus.PHONE[path]],
+                'wrong retail Telepathy account input '+path)
+    return command.replace('Exec=', 'Exec=/bin/telephony --activate-ring ', 1).encode()
+
+
+def _ohm_policy(retail):
+    """Keep the same retail decision rules and console isolation as the board desktop."""
+    import sysuid
+    path = sysuid.DRES
+    entry = retail.lookup('/'+path)
+    require(path in exclusions.OHM_ADAPTATIONS and entry and entry[1] == 0o100644,
+            'unexpected OHM decision policy')
+    return {path: sysuid.rules(retail.read(f'cat "/{path}"').encode())}
+
+
+def _standby_policy(retail, *, daily):
+    """Keep the retail priority order, invoker and D-Bus activation files."""
+    from core.pr13 import first_use
+    import upstart
+
+    path = upstart.PRESTART
+    source, size, digest = first_use.INPUTS[path]
+    entry = retail.lookup(source)
+    require(path in exclusions.STANDBY_ADAPTATIONS and entry and entry[1:] == (0o100644, size),
+            'missing retail standby declaration')
+    data = retail.read(f'cat "{source}"').encode()
+    call = b'    <application name="call-ui" service="Com.Nokia.Telephony.CallUi" priority="1"/>\n'
+    require(sha(data) == digest and data.count(call) == 1, 'unexpected retail standby applications')
+    entries = upstart.standby_entries(data)
+    if daily:
+        # The daily voice client starts CallUi itself after its account
+        # handoff, using the separate telephone group and raster adapter.
+        entries = entries.replace(call, b'')
+    else:
+        # Both retail names select the same prestarted M-booster client.
+        # Neither the activation files nor the client need a board copy.
+        for name in ('Com.Nokia.Telephony.CallUi', 'org.freedesktop.Telepathy.Client.CallUi'):
+            service = '/usr/share/dbus-1/services/'+name+'.service'
+            command = f'[D-BUS Service]\nName={name}\nExec=/usr/bin/invoker --type=m /usr/bin/call-ui -prestart\n'
+            require(retail.read(f'cat "{service}"') == command, 'wrong CallUi standby activation')
+    return {path: entries}
+
+
+def _policy_files(retail, *, standby=True, daily=False):
+    """Project the registered 6T overrides onto the retail layer."""
+    _check_job_guards(retail, daily=daily)
+    _session_inputs(retail)
+    for path in exclusions.whiteout_paths():
+        parent, name = path.rsplit('/', 1)
+        require(name in retail.listing('/'+parent), 'missing retail exclusion '+path)
+    import upstart
+    names = (*(overlay_jobs.DAILY_INPUTS if daily else overlay_jobs.INPUTS), 'etc/passwd', 'etc/group', CSD_SCRIPT)
+    retail.prefetch(f'cat "/{path}"' for path in names)
+    files = {path: retail.read(f'cat "/{path}"').encode() for path in names}
+    # The merged root already has all retail modules in their original location.
+    command = upstart.OVERLAY_PULSE_COMMAND
+    jobs = overlay_jobs.project(files, pulse_command=command, daily=daily,
+                                zone_file=time_service.ZONE_FILE if standby else None, **BOARD_EVENTS)
+    accounts = identities.project_accounts(files['etc/passwd'], files['etc/group'])
+    _system_info_inputs(retail)
+    _touchsense_input(retail)
+    bus = dbus_subtractive.project_dbus_tree(_read_dbus_tree(retail), jobs=jobs, offline=not daily,
+                                             daily=daily, system_info=True, volume_keys=standby)
+    require(dbus_subtractive.NETWORK_MANAGER_POLICY in bus and
+            dbus_subtractive.NETWORK_MANAGER_POLICY in exclusions.DBUS_ADAPTATIONS,
+            'missing offline ICD2 NetworkManager owner handoff')
+    # Keep retail plugin discovery and every other plugin's defaults.
+    scripts = {CSD_SCRIPT: upstart.csd_script(files[CSD_SCRIPT], modem=daily), CSD_GPRS: _csd_switch(retail, CSD_GPRS),
+               RCS: _offline_rcs(retail)}
+    if standby:
+        scripts[time_service.PROFILE] = time_service.overlay_profile(retail)
+        scripts.update(_ohm_policy(retail))
+    if daily:
+        scripts.update({path: _csd_switch(retail, path) for path in DAILY_CSD})
+        grants = dbus_subtractive.DAILY_CELLULAR | {dbus_subtractive.SYSTEM_D+'aegis.mce.conf'}
+        require(grants <= bus.keys() and grants <= exclusions.DAILY_ADAPTATIONS.keys(),
+                'missing radio policy handoff')
+        path = first_use.ACTIVATION
+        scripts[RING_ACTIVATION] = _check_ring_activation(retail)
+        require(path in exclusions.DAILY_ADAPTATIONS, 'unregistered Mission Control handoff')
+        scripts[path] = upstart.mission_activation(retail.read(f'cat "/{path}"').encode())
+    standby_files = _standby_policy(retail, daily=daily) if standby else {}
+    return jobs | accounts | bus | scripts | _offline_mce(retail) | standby_files
+
+
+def _whiteouts():
+    return ('\n'.join(exclusions.whiteout_paths())+'\n').encode('ascii')
+
+
+def overlay_counts(*, daily=False, lifecycle=True):
+    """The manifest cannot select its own policy inventory."""
+    return dict(whiteouts=len(exclusions.whiteout_paths()), whiteouts_sha256=sha(_whiteouts()),
+                dbus_translated=DBUS_TRANSLATED, dbus_overrides=DBUS_TRANSLATED + 4,
+                upstart_overrides=len(overlay_jobs.DAILY_INPUTS if daily else overlay_jobs.INPUTS)-int(not lifecycle))
+
+
+def verify_original(rootfs, meta):
+    """Rebuild the file decisions from the locked ext4, independent of the boot archive."""
+    from core.pr13.retail import Retail
+    import upstart
+    retail = Retail(rootfs, PIN)
+    daily = upstart.daily_desktop(meta)
+    upstart.check_overlay_targets(retail, daily=daily, slide=meta.get('keyboard_slide', False))
+    files = _policy_files(retail, daily=daily, standby=meta['pr13_overlay'].get('boot_files') == 1)
+    if not lifecycle(meta):
+        files = {path: data for path, data in files.items() if path != overlay_jobs.LAUNCHER_SIGNAL}
+    entries = meta['entries']
+    for path, data in files.items():
+        require(entries.get(f'{BOARD_DIR}/{path}') ==
+                dict(mode=oct(0o100000 | _policy_mode(path)), size=len(data), sha256=sha(data)),
+                'unexpected PR1.3 board projection '+path)
+    return len(files)
+
+
+def _pulse_files(tree, reference, *, adapted=False):
+    import pulse_service as pulse
+    prefix = BOARD_DIR+'/'
+    tree.file(prefix+pulse.PROFILE, pulse.profile(True))
+    tree.file(prefix+pulse.SPEAKER, reference if adapted else pulse.steps(reference))
+    tree.link(prefix+pulse.ROUTE, '/'+prefix+pulse.SPEAKER, relative=True)
+
+
+def _credential_links(tree):
+    for path in ('/usr/bin/aegis-session', dbus_subtractive.SYSTEM_INFO_HELPER):
+        tree.link(BOARD_DIR+path, '/'+BOARD_DIR+'/usr/bin/aegis-exec', relative=True)
+
+
+def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, current=True):
+    """Reject extra overrides, links, devices and unexpected directory modes."""
+    import desktop
+    import pulse_service
+    import upstart
+    _check_job_guards(daily=daily)
+    require(ACTD_MARKER not in tree.rows and AEGIS_STATE not in tree.rows, 'preloaded PR1.3 session state')
+    _check_offline_mce(tree, compact=compact)
+    policy = Tree()
+    expected = Tree()
+    prefix = BOARD_DIR+'/'
+    for name, entry in tree.rows.items():
+        if entry.mode == 0o40755 or name.startswith(prefix+'etc/pulse/'):
+            continue
+        if name.startswith(prefix+'etc/') or name in (prefix+CSD_SCRIPT, prefix+first_use.ACTIVATION, prefix+RING_ACTIVATION,
+                                                      prefix+time_service.PROFILE, prefix+CSD_CALL):
+            mode = _policy_mode(name[len(prefix):])
+            require(entry.mode == 0o100000 | mode, 'invalid PR1.3 board policy type '+name)
+            policy.file(name[len(prefix):], entry.data, mode)
+            expected.file(name, entry.data, mode)
+    if current:
+        pin = DAILY_POLICY_SHA256 if daily else POLICY_SHA256
+    else:
+        pin = PREVIOUS_DAILY_POLICY_SHA256 if daily else PREVIOUS_POLICY_SHA256 if standby else LEGACY_POLICY_SHA256
+    require(sha(json.dumps(policy.manifest(), sort_keys=True).encode()) == pin,
+            'wrong PR1.3 board policy files')
+    for path in MOUNTPOINTS:
+        expected.directory(prefix+path)
+    for path, data in upstart.setup_files('configured').items():
+        expected.file(prefix+path, data)
+    expected.file(prefix+MACHINE_ID, (sha(run_id.encode())[:32]+'\n').encode())
+    expected.file(prefix+desktop.MODEL, desktop.MODEL_VALUE)
+    if compact:
+        speaker = tree.resolve(prefix+pulse_service.SPEAKER)
+        require(pulse_service.REFERENCE not in tree.rows and sha(speaker) == pulse_service.SPEAKER_SHA256,
+                'wrong OverlayFS speaker profile')
+        _pulse_files(expected, speaker, adapted=True)
+    else:
+        _pulse_files(expected, tree.resolve(pulse_service.REFERENCE))
+    _credential_links(expected)
+    # The ARM ABI and executable header are checked in upstart.verify_overlay.
+    shim = prefix+'usr/bin/aegis-exec'
+    require(shim in tree.rows and all(value.encode() in tree.rows[shim].data for value in (
+        desktop.INFO_SOURCE, '/'+desktop.SYSINFO, dbus_subtractive.RETAIL_HELPER,
+        Path(dbus_subtractive.SYSTEM_INFO_HELPER).name, 'DBUS_STARTER_BUS_TYPE=system',
+        '/'+AEGIS_STATE, 'MALLOC_TRIM_THRESHOLD_', 'ulimit.stack_size')),
+        'missing PR1.3 SystemInfo dispatch, retail fallback or session settings')
+    expected.file(shim, tree.rows[shim].data, 0o755)
+    actual = {name: row for name, row in tree.rows.items() if name == BOARD_DIR or name.startswith(prefix)}
+    require(actual == expected.rows, 'unexpected PR1.3 board overrides')
+
+
+def _layer_meta_path(source: Path) -> Path:
+    return source.with_suffix(source.suffix + '.json')
+
+
+def overlay_input(args):
+    """Prefer explicitly selected inputs. Never write to the package or source directory."""
+    source = getattr(args, 'pr13_layer', None) or os.environ.get('HARMATTAN_PR13_LAYER')
+    if source:
+        require(Path(source).is_file(), 'missing selected PR1.3 layer')
+        return Path(source), None
+    packaged = args.packages/NAME
+    if os.path.lexists(packaged) or os.path.lexists(_layer_meta_path(packaged)):
+        require(packaged.is_file(), 'incomplete packaged PR1.3 layer')
+        return packaged, None
+    base = getattr(args, 'compare_with', None) or args.out
+    cache = Path(os.environ.get('HARMATTAN_PR13_CACHE') or base.resolve().parent/'.harmattan-pr13')
+    if os.path.lexists(cache):
+        host_work.private(cache, directory=True)
+        source = cache/NAME
+        descriptor = _layer_meta_path(source)
+        if os.path.lexists(source) or os.path.lexists(descriptor):
+            require(source.is_file() and not source.is_symlink() and
+                    descriptor.is_file() and not descriptor.is_symlink(), 'incomplete cached PR1.3 layer')
+            return source, None
+    require(not cache.resolve().is_relative_to(args.out.resolve()) and
+            not cache.resolve().is_relative_to(args.packages.resolve()) and
+            host_resources.volume(cache).stat().st_dev == host_resources.volume(args.out).stat().st_dev,
+            'use a private PR1.3 cache outside the output and packages on the output volume')
+    return None, cache
+
+
+def cache_trim(cache, published, prepared):
+    """Share the sealed, verified image-store object. Keep the trim descriptor beside it."""
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    host_work.private(cache, directory=True)
+    descriptor = _layer_meta_path(cache/NAME)
+    os.link(_layer_meta_path(prepared), descriptor)
+    try:
+        os.link(published, cache/NAME)
+    except BaseException:
+        descriptor.unlink()
+        raise
+
+
+def pack_layer(rootfs: Path, out: Path, *, full: bool) -> dict:
+    companion = _layer_meta_path(out)
+    require(not os.path.lexists(out) and not os.path.lexists(companion),
+            'expected a fresh layer and descriptor path')
+    # A private clone and a cleaned sparse image may each need up to 4 GiB.
+    scratch = 0 if full else 2 * retail_layer.SIZE / host_resources.GIB
+    with host_resources.reserve_space(out, SPACE_GIB + scratch, retained=SPACE_GIB):
+        if full:
+            return retail_layer.pack(rootfs, out, PIN, size=retail_layer.SIZE) | dict(retail_sha256=PIN)
+        with host_work.session(out.parent) as work:
+            pending = work/NAME
+            info = retail_layer.pack_trimmed(rootfs, pending, PIN, exclude=GAME_DIRS)
+            _check_trimmed(info)
+            descriptor = work/'layer.json'
+            descriptor.write_text(json.dumps(info, indent=2, sort_keys=True) + '\n')
+            descriptor.chmod(0o600)
+            os.link(descriptor, companion)
+            try:
+                os.link(pending, out)
+            except BaseException:
+                companion.unlink()
+                raise
+            return info
+
+
+def _check_trimmed(info, *, existing=False):
+    """Only an existing image may match the pre-timestamp-repair lock."""
+    locks = (TRIMMED, LEGACY_TRIMMED) if existing else (TRIMMED,)
+    for lock in locks:
+        expected = lock | dict(retail_sha256=PIN, excluded_games=sorted(GAME_DIRS),
+                               page_count=lock['raw_bytes'] // retail_layer.PAGE)
+        if isinstance(info, dict) and all(type(info.get(k)) is type(v) and info[k] == v
+                                          for k, v in expected.items()):
+            return lock
+    raise ValueError('unexpected PR1.3 trim identity or exclusions. Rebuild with e2fsprogs 1.47.4 or --full')
+
+
+def _inspect_layer(source: Path, *, lock: dict | None, observe=None):
+    with source.open('rb') as stream:
+        if lock is None:
+            return retail_layer.inspect(stream, PIN, size=retail_layer.SIZE, observe=observe)
+        require(lock is TRIMMED or lock is LEGACY_TRIMMED, 'untrusted PR1.3 trim lock')
+        plan, info = retail_layer.inspect(stream, PIN, size=lock['raw_bytes'],
+                                          expected_raw_sha256=lock['trimmed_sha256'], observe=observe)
+        return plan, info | lock | dict(excluded_games=sorted(GAME_DIRS))
+
+
+def stage(source, folder, tree, *, meta_path: Path | None = None, observe=None):
     target = folder/NAME
     require(source.is_file() and 0 < source.stat().st_size <= retail_layer.WIRE_LIMIT, 'wrong retail input')
+    descriptor = None
+    lock = None
+    companion = meta_path or _layer_meta_path(source)
+    if meta_path is not None or os.path.lexists(companion):
+        require(companion.is_file() and companion.stat().st_size < 4096, 'invalid retail layer descriptor')
+        descriptor = json.loads(companion.read_bytes())
+        require(isinstance(descriptor, dict), 'invalid retail layer descriptor')
+        if 'trimmed_sha256' in descriptor:
+            lock = _check_trimmed(descriptor)
+        else:
+            # --full prints a page count. Older full manifests omit it.
+            require(descriptor.get('retail_sha256') == PIN and descriptor.get('raw_bytes') == retail_layer.SIZE and
+                    descriptor.pop('page_count', retail_layer.MAX_PAGES) == retail_layer.MAX_PAGES,
+                    'invalid full retail layer descriptor')
     import image_store
-    # Private independent inode even if the source is replaced for the next trial.
-    if not image_store.clone_private(source, target):
-        with source.open('rb') as stream, target.open('xb') as output:
-            shutil.copyfileobj(stream, output)
-    with target.open('rb') as stream:
-        plan, info = retail_layer.inspect(stream, PIN)
-    tree.file(PLAN, plan, 0o400)
-    return info
+    # Inspect a private copy. Publish only after transport and plan agree.
+    with host_work.session(folder) as work:
+        pending = work/NAME
+        if not image_store.clone_private(source, pending):
+            with source.open('rb') as stream, pending.open('xb') as output:
+                os.fchmod(output.fileno(), 0o600)
+                shutil.copyfileobj(stream, output)
+        plan, info = _inspect_layer(pending, lock=lock, observe=observe)
+        require(descriptor is None or descriptor == info, 'PR1.3 layer descriptor does not match transport')
+        tree.file(PLAN, plan, 0o400)
+        os.link(pending, target)
+        return info
+
+
+def stage_overlay(source, folder, tree, retail, *, overlay_module: Path, offline: bool = True, observe=None):
+    """Stage a subtractive OverlayFS RAM root over the trimmed (or full) PR1.3 layer."""
+    import desktop
+    import moduleinfo
+    import packages
+    import pulse_service
+    require(type(offline) is bool and (offline or {'bin/mobile', 'usr/lib/libfajita-uim.so',
+            'usr/lib/libfajita-ssc.so'} <= tree.rows.keys()), 'expected offline RAM or daily radio adapters')
+    ko_bytes = packages.overlay_module(overlay_module)
+    ko_info = moduleinfo.validate(OVERLAY_MODULE, ko_bytes, linux739.RELEASE)
+    require(not ko_info.depends, f'overlay.ko must have no dependencies, found {ko_info.depends}')
+    tree.file(OVERLAY_MODULE, ko_bytes, 0o644)
+
+    layer_info = stage(source, folder, tree, observe=observe)
+    whiteouts = _whiteouts()
+    tree.file(WHITEOUTS, whiteouts, 0o400)
+
+    overrides = _policy_files(retail, daily=not offline)
+    tree.directory(BOARD_DIR, 0o755)
+    for rel, content in sorted(overrides.items()):
+        tree.file(f'{BOARD_DIR}/{rel}', content, _policy_mode(rel))
+    _check_offline_mce(tree, compact=True)
+    _pulse_files(tree, retail.read(f'cat "/{pulse_service.REFERENCE}"').encode())
+    _credential_links(tree)
+    tree.file(f'{BOARD_DIR}/{MACHINE_ID}', tree.resolve(MACHINE_ID))
+    # The retail SystemInfo process reads this one public key in its own
+    # /var. Neither the N9 CAL partition nor the board's /var is mounted.
+    require(desktop.MODEL in tree.rows and tree.rows[desktop.MODEL].mode == 0o100644 and
+            tree.resolve(desktop.MODEL) == desktop.MODEL_VALUE, 'wrong 6T SystemInfo cache')
+    tree.file(f'{BOARD_DIR}/{desktop.MODEL}', tree.resolve(desktop.MODEL))
+
+    # Ensure standard runtime mountpoints exist inside the board lowerdir.
+    for d in MOUNTPOINTS:
+        tree.directory(f'{BOARD_DIR}/{d}', 0o755)
+
+    overlay_meta = {
+        'boot_files': 1,
+        'lifecycle': 1,
+        'overlay_module_sha256': sha(ko_bytes),
+        'whiteouts': whiteouts.count(b'\n'),
+        'whiteouts_sha256': sha(whiteouts),
+        'dbus_translated': sum(1 for k in overrides if k.startswith(('etc/dbus-1/system.d/', 'etc/dbus-1/session.d/'))),
+        'dbus_overrides': sum(path.startswith('etc/dbus-1/') for path in overrides),
+        'upstart_overrides': len(overlay_jobs.INPUTS if offline else overlay_jobs.DAILY_INPUTS),
+        'excluded_games': layer_info.get('excluded_games', []),
+        'offline': offline,
+    }
+    return layer_info, overlay_meta
 
 
 def bindings(tree, retail, probe):
-    from core.pr13 import media_actions as actions
-
-    class Descriptors(dict):
-        def __missing__(self, key):
-            self[key] = retail.read('cat /'+key)
-            return self[key]
-
-    paths = actions.projection(Descriptors(), lambda p: p in retail.origins or p in tree.rows, probe=probe)
-    require(paths == actions.mounts(probe), 'media selection differs from compile-time binds')
+    import media_pack
+    from core.pr13.media_actions import ALIAS
+    paths = media_pack.paths(retail, lambda p: p in retail.origins or p in tree.rows, probe=probe)
     for path in paths:
-        require(path not in tree.rows and retail.resolve('/'+path)[0] == '/'+path, 'unexpected media collision')
-    require(retail.resolve('/'+actions.ALIAS)[0] == '/'+actions.MAGIC and
-            actions.ALIAS not in tree.rows, 'unexpected magic database link')
+        require(path not in tree.rows, 'unexpected media collision')
+    require(ALIAS not in tree.rows, 'unexpected magic database link')
     tree.directory('usr/share/file')
     tree.directory('usr/share/misc')
     return list(paths)
 
 
-def check_mode(meta):
+def lifecycle(meta):
+    """The projected launcher and synchronous session stop were introduced together."""
+    overlay = meta['pr13_overlay']
+    if 'lifecycle' not in overlay:
+        return False
+    require(type(overlay['lifecycle']) is int and overlay['lifecycle'] == 1 and
+            type(overlay.get('boot_files')) is int and overlay['boot_files'] == 1,
+            'invalid PR1.3 OverlayFS lifecycle')
+    return True
+
+
+def _validated_layer(meta):
     layer = meta['pr13_layer']
     hw = meta.get('hardware') or {}
     from core.pr13.media_actions import mounts
     probe = meta.get('probe') == 'media'
-    require(isinstance(layer, dict) and (not probe or 'media' in layer) and
+    overlay = meta.get('pr13_overlay')
+    daily = hw.get('wcn739') == 'daily'
+    if 'pr13_overlay' in meta:
+        import upstart
+        upstart.check_mode(meta)
+        require(isinstance(overlay, dict) and not probe, 'invalid PR1.3 OverlayFS session')
+    else:
+        require(not daily and meta.get('mode') == ('ui-check' if probe else 'panel') and
+                (probe or 'probe' not in meta), 'invalid read-only layer session')
+    require('pr13_media' not in meta and isinstance(layer, dict) and (not probe or 'media' in layer) and
             ('media' not in layer or layer['media'] == list(mounts(probe))) and
-            meta.get('mode') == ('ui-check' if probe else 'panel') and
-            (probe or 'probe' not in meta) and meta.get('kernel_release') == linux739.RELEASE and
+            meta.get('kernel_release') == linux739.RELEASE and
             meta.get('retail_sha256') == PIN and hw.get('desktop') and hw.get('mcompositor') and
-            hw.get('wifi') is False and set(hw) <= linux739.DESKTOP_INFO | {'startup_muted'} and
+            hw.get('wifi') is False and (daily or set(hw) <= linux739.DESKTOP_INFO | {'startup_muted'}) and
             not any(key in meta for key in ('companion', 'live_session', 'hot_time',
                                             'maintenance', 'rescue_copy', 'performance', 'camera')) and
             layer.get('retail_sha256') == PIN and
-            layer.get('raw_bytes') == retail_layer.SIZE and layer.get('page_bytes') == retail_layer.PAGE and
+            layer.get('page_bytes') == retail_layer.PAGE and
+            type(layer.get('raw_bytes')) is int and
+            0 < layer['raw_bytes'] <= retail_layer.SIZE and
+            layer['raw_bytes'] % retail_layer.PAGE == 0 and
             type(layer.get('nonempty_page_bytes')) is int and
-            0 < layer['nonempty_page_bytes'] <= retail_layer.SIZE and
+            0 < layer['nonempty_page_bytes'] <= layer['raw_bytes'] and
             layer['nonempty_page_bytes'] % retail_layer.PAGE == 0 and
             type(layer.get('bytes')) is int and 0 < layer['bytes'] <= retail_layer.WIRE_LIMIT and
             all(re.fullmatch('[0-9a-f]{64}', layer.get(k, '')) for k in ('sha256', 'plan_sha256')),
-            'expected an isolated offline PR1.3 RAM desktop')
-    return layer
+            'expected a paired PR1.3 RAM desktop')
+    lock = None
+    if 'trimmed_sha256' in layer:
+        lock = _check_trimmed(layer, existing=True)
+    else:
+        require(layer['raw_bytes'] == retail_layer.SIZE and
+                not {'page_count', 'excluded_games', 'excluded_files', 'excluded_bytes'}.intersection(layer),
+                'unexpected PR1.3 full layer metadata')
+    if overlay is not None:
+        import packages
+        counts = overlay_counts(daily=daily, lifecycle=lifecycle(meta))
+        slim = 'boot_files' in overlay
+        # Earlier overlay images paired only a radio-free panel. The five UI
+        # scripts and the daily panel require the current outer file layout.
+        require(set(overlay) <= set(counts) | {'overlay_module_sha256', 'offline', 'excluded_games'} |
+                ({'boot_files', 'references', 'board_inputs', 'lifecycle'} if slim else set()) and
+                (slim or (not daily and meta['mode'] == 'panel')) and
+                (not slim or (type(overlay['boot_files']) is int and overlay['boot_files'] == 1 and
+                              not {'angry_birds', 'meego_terminal'}.intersection(meta))) and
+                all(type(overlay.get(k)) is type(v) and overlay[k] == v for k, v in counts.items()) and
+                overlay.get('overlay_module_sha256') == packages.OVERLAY_SHA256 and
+                overlay.get('offline') is (not daily) and
+                overlay.get('excluded_games') == layer.get('excluded_games', []),
+                'invalid PR1.3 OverlayFS metadata')
+    return layer, lock
+
+
+def check_mode(meta):
+    return _validated_layer(meta)[0]
 
 
 def verify(folder, tree, meta):
     present = 'pr13_layer' in meta
+    overlay = 'pr13_overlay' in meta
     require((PLAN in tree.rows) == present and
             ('bin/load-pack' in tree.rows and b'/etc/pr13.pages' in tree.resolve('bin/load-pack')) == present,
             'inconsistent PR1.3 layer loader')
-    require(present or meta.get('probe') != 'media', 'media replay needs the retail layer')
+    require((not overlay or present) and (WHITEOUTS in tree.rows) == overlay and
+            (BOARD_DIR in tree.rows) == overlay and (OVERLAY_MODULE in tree.rows) == overlay,
+            'inconsistent PR1.3 OverlayFS artifacts')
+    require(present or meta.get('probe') != 'media' or meta.get('pr13_media') is True,
+            'media replay needs the original actions')
     if present:
-        layer = check_mode(meta)
-        with (folder/NAME).open('rb') as stream:
-            plan, info = retail_layer.inspect(stream, PIN)
+        layer, lock = _validated_layer(meta)
+        if overlay and meta['pr13_overlay'].get('boot_files') == 1:
+            import overlay_references as refs
+            expected = refs.pins(motion=meta.get('motion_check'), desktop=meta.get('desktop_check'),
+                                 lifecycle=lifecycle(meta))
+            reader = refs.Read(meta['pr13_overlay'].get('references'), expected, layer['raw_bytes'])
+            plan, info = _inspect_layer(folder/NAME, lock=lock, observe=reader.page)
+        else:
+            reader = None
+            plan, info = _inspect_layer(folder/NAME, lock=lock)
         if 'media' in layer:
             from core.pr13.media_actions import ALIAS
             loader = tree.resolve('bin/load-pack')
@@ -92,12 +703,24 @@ def verify(folder, tree, meta):
                     b'../file/magic.mgc\0' in loader, 'wrong libmagic path')
             info['media'] = layer['media']
             for path in info['media']:
-                require(path not in tree.rows and ('/'+path+'\0').encode() in tree.resolve('bin/load-pack'),
+                require(path not in tree.rows and ('/'+path+'\0').encode() in loader,
                         'missing or conflicting retail mount '+path)
         require((b'/usr/share/applications/galleryserviceaction.desktop' in tree.resolve('bin/load-pack'))
                 == ('media' in layer), 'unexpected media mount table')
         require(info == layer and tree.resolve(PLAN) == plan and tree.rows[PLAN].mode == 0o100400,
                 'PR1.3 layer plan or transport changed')
+    if overlay:
+        ov = meta['pr13_overlay']
+        require(sha(tree.resolve(OVERLAY_MODULE)) == ov['overlay_module_sha256'] and
+                tree.rows[WHITEOUTS].mode == 0o100400 and tree.resolve(WHITEOUTS) == _whiteouts() and
+                b'/usr/lib/csd/csd.sh\0' in tree.resolve('init') and
+                b'PR13 overlay=1 ' in tree.resolve('bin/load-pack'),
+                'PR1.3 OverlayFS files or loader mismatch')
+        _check_board(tree, meta['run_id'], standby=ov.get('boot_files') == 1, daily=not ov['offline'],
+                     compact=ov.get('boot_files') == 1, current=lifecycle(meta))
+
+        if reader:
+            return reader.finish()
 
 
 class Sender:
@@ -128,23 +751,53 @@ class Sender:
 def receipt(text, meta):
     rows = re.findall(r'^PR13 (.*)$', text, re.M)
     if 'pr13_layer' not in meta:
-        require(not rows and meta.get('probe') != 'media', 'unexpected retail layer')
+        require(not rows and (meta.get('probe') != 'media' or meta.get('pr13_media') is True),
+                'unexpected retail layer')
         return
     info = check_mode(meta)
-    require(len(rows) > 1 and re.fullmatch(r'loader_kib=[1-9]\d*', rows[1]), 'missing loader memory reading')
-    rows.pop(1)
+    expected_pages = info['raw_bytes'] // retail_layer.PAGE
+    overlay = meta.get('pr13_overlay')
     expected = ['mounted='+str(len(info['media']))] if 'media' in info else []
-    require(len(rows) >= 2 and rows[0] == 'request=1' and rows[2:] == expected, 'incomplete PR1.3 mount receipt')
-    match = re.fullmatch(r'ext4=ro pages=1024 wire=(\d+) allocated=(\d+) ms=(\d+) first_us=(\d+)', rows[1])
-    require(match and int(match[1]) == info['bytes'] and
-            0 < int(match[2]) <= info['nonempty_page_bytes'] and 0 < int(match[3]) <= SECONDS*1000 and
-            text.count('\nPACK result=0\n') == 1 and
-            text.index('\nPACK ready\n') < text.index('\nPR13 request=1\n') < text.index('\nPR13 loader_kib=') <
-            text.index('\nPR13 ext4=ro ') < text.index('\nMODE desktop=ready\n'),
-            'unverified PR1.3 RAM filesystem')
+
+    def position(marker):
+        # Only quote the fixed marker in errors, never a supplied report line.
+        token = '\n'+marker
+        first = text.find(token)
+        require(first >= 0, 'missing PR1.3 receipt marker '+marker.rstrip())
+        require(text.find(token, first+1) < 0, 'duplicate PR1.3 receipt marker '+marker.rstrip())
+        return first
+
+    finished = position('PACK result=0\n')
+    sequence = ['PACK ready\n', 'PR13 request=1\n', 'PR13 loader_kib=', 'PR13 ext4=ro ']
+    if overlay is not None:
+        sequence.extend(('PR13 overlay=1 ', 'SESSION_BUS=PASS\n'))
     if expected:
-        require(text.index('\nPR13 mounted=') < text.index('\nMODE desktop=ready\n'), 'late action mounts')
-    return int(match[3])
+        sequence.append('PR13 mounted=')
+    sequence.append('MODE desktop=ready\n')
+    previous = -1
+    for marker in sequence:
+        current = position(marker)
+        require(current > previous, 'out-of-order PR1.3 receipt marker '+marker.rstrip())
+        previous = current
+
+    require(len(rows) > 1 and re.fullmatch(r'loader_kib=[1-9]\d*', rows[1]), 'invalid loader memory reading')
+    rows.pop(1)
+    if overlay is not None:
+        require(len(rows) == 3 and rows[0] == 'request=1', 'incomplete PR1.3 overlay receipt')
+        ov_match = re.fullmatch(r'overlay=1 pages=(\d+) whiteouts=(\d+) merged=1 ms=(\d+) first_us=(\d+)', rows[2])
+        require(ov_match and int(ov_match[1]) == expected_pages and int(ov_match[2]) == overlay['whiteouts'],
+                'invalid PR1.3 overlay mount receipt')
+    else:
+        require(len(rows) >= 2 and rows[0] == 'request=1' and rows[2:] == expected, 'incomplete PR1.3 mount receipt')
+    match = re.fullmatch(r'ext4=ro pages=(\d+) wire=(\d+) allocated=(\d+) ms=(\d+) first_us=(\d+)', rows[1])
+    require(match and int(match[1]) == expected_pages and int(match[2]) == info['bytes'] and
+            0 < int(match[3]) <= info['nonempty_page_bytes'] and 0 < int(match[4]) <= SECONDS*1000,
+            'unverified PR1.3 RAM filesystem')
+    if overlay is not None:
+        require(ov_match.groups()[2:] == match.groups()[3:] and
+                position('PR13 request=1\n') < finished < position('SESSION_BUS=PASS\n'),
+                'inconsistent PR1.3 OverlayFS timing or pack result')
+    return int(match[4])
 
 
 def gallery_dispatch(text, *, traced):
@@ -286,10 +939,12 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--rootfs', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--trim-games', action='store_true', default=True,
+                      help='prune the 3 optional /opt game directories on a cloned ext4 (default)')
+    mode.add_argument('--full', action='store_true',
+                      help='keep the full 4 GiB locked retail ext4 including the 3 /opt games')
     args = parser.parse_args()
     os.umask(0o077)
-    from shared import host_resources
-    with host_resources.reserve_space(args.out, SPACE_GIB):
-        retail_layer.pack(args.rootfs, args.out, PIN)
-    with args.out.open('rb') as stream:
-        print(json.dumps(retail_layer.inspect(stream, PIN)[1], indent=2))
+    info = pack_layer(args.rootfs, args.out, full=args.full)
+    print(json.dumps(info, indent=2, sort_keys=True))

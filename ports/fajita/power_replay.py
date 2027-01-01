@@ -26,7 +26,7 @@ SCROLL_OFFSET = 64
 SCROLLED_STRIP = '513502973629220b9118028f9b0e4c6693b672908b40bef897906e2f56950085'
 LEGACY_SCROLLED_STRIP = 'ed1d2b2b471c78eca671d0baff5c0f4dc0f2abe44d5ff2222ec6412b7d3c3d13'
 # Fixed status-bar shade blending content rows 36..45 after a launcher scroll.
-TOP_SHADE = (157, 166, 177, 188, 198, 208, 218, 229, 239, 249)
+TOP_SHADE = ui.TOP_SHADE
 
 
 def power_cell(game, terminal):
@@ -93,14 +93,7 @@ def check_scrolled(rgb, text, home, *, game=True, terminal=False):
     actual = blank_calendar(clean_scroll(mask_power(rgb, top, visible, cell)), SCROLL_OFFSET)
     reference = blank_calendar(clean_scroll(
         mask_power(home, y, min(height, 854 - y), cell)), 0)
-    for row in range(36, 854 - SCROLL_OFFSET):
-        src = row + SCROLL_OFFSET
-        expected = reference[src*1440:(src+1)*1440]
-        if row < 36 + len(TOP_SHADE):
-            factor = TOP_SHADE[row - 36]
-            expected = bytes((value*factor + 127)//255 for value in expected)
-        require(actual[row*1440:(row+1)*1440] == expected,
-                'scrolled launcher does not match original Home')
+    ui.check_scroll_overlap(actual, reference, SCROLL_OFFSET)
     # The revealed strip below the old viewport must be the pinned original
     # content outside the Power tile.
     require(sha(actual[(854-SCROLL_OFFSET)*1440:]) == (SCROLLED_STRIP if game else LEGACY_SCROLLED_STRIP),

@@ -7,6 +7,19 @@ PREFIX = 'etc/init/'
 LAUNCHER = PREFIX+'xsession/load-launcher.sh'
 FIFO = PREFIX+'xsession/fifo-to-initctl.sh'
 RC = 'etc/init.d/rcS'
+STARTUP_SIGNALS = {
+    'session_started': 'xsession/dbus',
+    'runlevel_switch_done': 'xsession',
+    'desktop_visible': 'xsession/ui-startup/start-desktop',
+    'base_boot_done': 'xsession/base-boot-done',
+    'init_done': 'xsession/init-done',
+}
+TRACKER_STOP = 'xsession/tracker-stop'
+TRACKER_CONTROL = 'usr/bin/tracker-control'
+TRACKER_STOP_INPUTS = {
+    PREFIX+TRACKER_STOP+'.conf': '8a18761f8330b81fe1516af483f9bf7cba13b79da904a9646518e3d28a529cb9',
+    TRACKER_CONTROL: '49c4683efca526853b840b3e894592a2c5e6db3c4d7e8c17d3b05df2aea02e7e',
+}
 
 
 EXECUTABLES = {
@@ -131,6 +144,31 @@ def lines(text):
         line = re.split(r'(?:^|\s)#', line, maxsplit=1)[0].strip()
         if line:
             yield ' '.join(line.split())
+
+
+def startup_publications(job):
+    """Select the original USER post-start commands after their prerequisites."""
+    send = 'dbus-send --system --type=signal /com/nokia/startup/signal com.nokia.startup.signal.'
+
+    def post_start(member, suffix):
+        source = list(lines(job(STARTUP_SIGNALS[member])))
+        require(source.count('post-start script') == 1 and source.count(send+member+suffix) == 1,
+                'changed startup publisher '+member)
+        begin = source.index('post-start script')+1
+        body = source[begin:source.index('end script', begin)]
+        require(body and body[-1] == send+member+suffix, 'wrong post-start signal '+member)
+        return body
+
+    bus = post_start('session_started', ' || true')
+    require(bus[-3:-1] == ['echo "export DBUS_SESSION_BUS_ADDRESS=$address" > /tmp/session_bus_address.user',
+                           '/usr/bin/aegis-session --set-dbus'], 'missing session publication')
+    session = post_start('runlevel_switch_done', ' "int32:$RUNLEVEL"')
+    require(session[-7:-1] == ['else', 'RUNLEVEL=2', 'XEVENT="XSESSION_DEFAULT_STARTING"', 'fi',
+                              'initctl emit "$XEVENT"', 'echo "runlevel switched to $RUNLEVEL"'],
+            'changed USER runlevel switch')
+    # Keep the actual producers and propagate failures on this board.
+    runlevel, event, _, emit, _, signal = session[-6:]
+    return bus[-1].removesuffix(' || true'), (runlevel, event, emit, signal)
 
 
 def load_order(text):

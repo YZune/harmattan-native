@@ -2,13 +2,79 @@
 
 [English](pr13-audit.md) · [后续移植方案](../../docs/pr13-port-plan.zh-CN.md) · [原版服务](services.zh-CN.md) · [主机审计程序](audit_pr13.py)
 
-**当前审计。** 下列五份样本保留为历史基线。对每份核验过的镜像，在 `effective-jobs.tsv` 中对照原版任务与实包的 `etc/board-jobs`，分列字节相同、已适配、板级新增及无同名实现的声明。记录启动模式与首启状态，在 `activation-overrides.tsv` 核对浏览器与 Mission Control 激活覆盖，在 `association-changes.tsv` 查改写的关联，在 `summary.json` 查各配置缺失的键。单凭打包文件不能确认运行结果。
+**RAM 审计。** 对于离线、日常或核心回放的 [OverlayFS 镜像](pr13-layer.zh-CN.md)，把锁定原盘与运行时临时挂载前的合并根比较。审计从原盘扣除已登记的游戏目录，按[排除表](../../core/pr13/exclusions.py)核对实包白化清单，再叠加 `pr13-board/`。`coverage-<profile>.tsv` 逐路径区分原版保留、游戏剥离、白化、板级覆盖和新增。`effective-jobs.tsv` 读取合并后的 `/etc/init`，加法镜像仍读取 `etc/board-jobs`。即使板级客户端也从下层读取同一个文件，仍按合并目录中的路径只计一次。
+
+在 `overlay-job-gaps.tsv` 查看必需路径缺失、事件来源丢失和指向不存在任务的启动命令。`summary.json` 的 `overlay_coverage` 按调用方列出首个必需依赖缺口。允许失败的启动、备选条件及 load-launcher 尝试单列。外层监督进程里的字符串可提示板级事件来源，实际发射和服务归属须在手机上核实。D-Bus 引入的策略文件与通配声明只作静态证据。
+
+原版会话总线需核对守护进程参数、两个文件描述符、停止条件与原版 post-start 发布顺序。信号静态检查覆盖主配置中的直接规则。声明匹配后，仍须有运行证据确认发送者与实际使用者。旧版注入的信号观察任务不在原版任务树中。
+
+下列五份样本保留为历史基线。比较启动模式与首启状态，在 `activation-overrides.tsv` 核对服务激活覆盖，在 `association-changes.tsv` 查改写的关联，在 `summary.json` 查各配置缺失的键。
 
 逐键核对默认关联和目标。媒体投影须补齐获准的键，其他项不得丢失或改写。允许其他缺失目标独立补齐。历史总数仅作观察记录。每项例外记录原触发、板级条件、提供方、消费者、原因、适用配置、复查条件与正反例。
 
 验证变更时，选择配置可比、核验过的基线，在同一条命令中加入 `--image before="$BEFORE" --image after="$AFTER" --baseline before`。`defaults-delta.tsv` 逐键列出已补齐与新增的目标缺失、映射删除和增加。只要有新缺口，即使总数不变，也会在保存报告后返回失败。省略基线可并排查看有意不同的配置。
 
 核对核心回放与同一源码的普通离线桌面时，在基线命令中加 `--same-startup`。监督方式、首启分支、无线配置、板级任务及辅助文件、预启动配置、总线激活文件和双总线策略出现差异时也会失败。先看 `startup-delta.tsv` 再判断两份构建能否互相对照。对有意不同的配置省略 `--same-startup`，保留启动差异供分析。运行时归属另验。
+
+### 从默认动作追到提供方
+
+[原版声明](../../core/pr13/action_routes.py)给出 108 个去重键、18 个目标的预期路径。即使镜像缺少入口，`action-routes.tsv` 仍按配置列出方法、显式服务名、XML 接口与插件、会话总线激活候选、程序以及 `first_gap` 和全部 `gaps`。方法前缀不一定是总线名。例如日历有两个总线候选，只有 Calendar 的 XML 声明了对应接口。候选列表不能证明实际接收方。
+
+`projected` 表示已核对该路径上可识别的声明、文件字节、会话策略、以 1000:1000 且无补充组访问文件的模式位和标准目录中的直接 ELF 库。缺项记为 `gap`。原件自身缺失、命令无法解析或候选不唯一时查 `retail_unresolved`，无其他缺口时状态为 `unresolved`。这项检查不模拟目录权限、ACL、动态加载、运行时挂载或应用选路。
+
+带 `--baseline` 时，已通过的路径退回缺失或待判定会写入 `summary.json` 的 `action_regressions` 并返回失败。带 `pr13_media=true` 的镜像必须通过三个媒体入口，含原版关联表、客户端、播放列表提取器、libmagic 数据及相对链接。可加 `--require-media` 把要求扩展至基线以外的所有镜像，含只读层实验。
+
+**[第 15、16 版离线叠加镜像](pr13-layer.zh-CN.md)。** 两版均保留了 67/67 份应用 `.desktop` 文件、125/125 份会话总线和 15/15 份系统总线 `.service` 声明。`defaults.list` 的 108 个默认键和 `mimeinfo.cache` 的 159 个候选键均沿用原版映射，18 个默认目标和 34 个候选目标全部找到。
+
+18 条默认路径中，3 条通过静态核对（`projected`）。14 条待判定（`unresolved`），因为原版会话总线用 `own="*"` 通配授权，超出审计器逐名核对的范围。唯一的 `gap` 是 `showmessage`，它保留了 Telepathy 声明，未沿用旧离线版的窄白名单。叠加镜像明确拒绝 `MessagingIf.sendSMS`。这些文件与策略记录无法证实实际调用、界面表现或消息收发。两版的 `--capture` 复核均失败，`observations` 只记录分项结果，不能据此通过验收。
+
+**第一批媒体接入后的普通离线镜像。** 12 个目标通过静态核对。剩余 6 个目标涉及 12 个键，按下一次验证所需的证据分组。
+
+| 目标 | 键数 | 除入口文件外的发现和下一步 |
+|---|---:|---|
+| opencontactcardforphonenumber | 4 | 已找到 Contacts 提供方。用合成联系人检查指定号码、复用与返回，分别核查四种触发，禁止真实拨号和发送 |
+| showmessage | 1 | 同一个 messaging-ui 程序还需 `com.nokia.Messaging` 的激活文件及持名权限。用本地消息 ID 核对 `MessagingIf.showMessage` |
+| videosheetplayerinterface | 4 | 独立的 VideoSheetPlayer 程序和进程内播放后端需另验 |
+| morpheus、ovistoreclient | 2 | 缺两个程序，商店另缺激活与权限。区分本地处理和远端可用性 |
+| web-search-generic | 1 | 缺入口文件。原版先选声明的浏览器服务，再考虑 Exec |
+
+### 本地号码和指定消息
+
+从[原版声明](../../core/pr13/local_actions.py)和 `action-routes.tsv` 的 `mime_keys`、`app_service`、`rule`、`clients` 复核入口。带 `pr13_local_actions=true` 的构建强制检查两项，加 `--require-local-actions` 可覆盖具名基线以外的所有构建。两项共有 5 个默认键和 9 个候选 MIME 键。额外的两个 WTAI 键、即时消息和 MMS 只出现在候选中。
+
+| 原版入口 | 原版客户端的选路 | 需要区分的证据 |
+|---|---|---|
+| `opencontactcardforphonenumber` | `lca-tool --string` 识别合成号码。Contacts XML 对应 `ContactsInterface.openContactCardForPhoneNumber` | 已预启动的通讯录属主、服务属主与名片窗口须一致。核对唯一合成记录及画面 |
+| `showmessage` | `lca-tool --tracker` 按 `message:<id>` 识别一条合成入站短信，经 `MessagingIf.showMessage` 打开 | 触发前核对未读事件 ID。对照应用名、服务名、窗口和 `groupsUpdatedFull` 或 `groupsUpdated` 的精确会话 ID 与发送者，独立回读同一事件的已读状态 |
+
+[打包](local_actions.py)保留两个隐藏入口和完整 `highlight1.xml`。后者同时声明邮件、HTTP、FTP、Feed、SIP 和 Ovi Music 高亮，未实测的触发类型单列。原件已有 `tracker1.xml` 和通讯录插件。离线版还需原版 `com.nokia.messaging.service`。日常版已含此文件，保持既有总线规则。两个名称都可启动 messaging-ui，只有 `com.nokia.Messaging` 声明 `MessagingIf`。离线会话把该接口的方法限制在根路径的 `showMessage`，同时允许 applifed 在根路径发送不带接口的小写 `ping`。原版总线的接口拒绝规则也会匹配省略接口的调用。保留应用原有的 `MApplicationIf` 和日常版策略，不引入 Telepathy 短信客户端、系统总线发送权限或无线授权。
+
+**查询与激活。** 首次配对诊断中，纯数字打开了原版的未知联系人临时名片。原版通讯录方法先判断前缀，再按号码查找。通过 `--string` 传入固定的合成 `tel:` 文本，确认唯一默认入口后才触发，不派发 URI。补回第二份服务声明还恢复了 `nokia.conf` 中优先级为 2 的信息预启动。交接前后都应检查两个名称由同一进程持有，任何额外派发单列。
+
+**2027 年 1 月 1 日，再接入两个目标。** 源码指纹 `035f4d8e170b` 的 18 个目标中，14 个通过静态检查，仍有 7 个默认键缺少 4 个目标。中文离线、日常 RAM、日常常驻 USB 演练启动包依次为 60,321,792、59,789,312、59,928,576 字节。三份均通过原件核对，没有改写默认键，也没有丢失已能解析的路径。离线启动包只剩 178,208 字节余量。下一批接入前先实测压缩后的启动包与扩展包。
+
+配对离线回放按未读事件 ID 打开含两条消息的会话。此前诊断确认，会话页已显示时该事件仍可能未读。原版收件箱按钮会调用 `GroupModel::markAsReadGroup`。回放沿用 History 的按钮位置与时机，核对更新后的列表，将通知与预启动进程对应，再从 Tracker 读回同一事件，最后清理。本批日常和常驻包仅在主机验证。
+
+**网页搜索。** 五份原版搜索描述都声明了 `com.nokia.browser`，Exec 命令列出的 `/usr/bin/browser` 在零售原件中也不存在。显式声明服务且未指定方法时，原版 libcontentaction 优先选择服务，在 `/org/maemo/m` 上调用 `MApplicationIf.launch`。审计保留 `desktop_exec`，实际检查服务启动 grob 的命令。浏览器会从引擎列表排除通用入口，离线验证还需百度、必应、Google 和 Yandex 四个原版提供方入口及图标。先停在选择页，未验证任何提供方的联网请求。
+
+**视频链接。** 四个 RTSP 和 MMS 流媒体键都选中同一隐藏入口，经 invoker 直接执行。入口文件、videosheetplayer 和样式表共 187,237 字节，未计压缩。24 个直接库依赖均已打包。启用前还需核对启动许可、应用名 `com.nokia.maemo.videosheetplayer` 和进程内的 `mafw_in_process_gst_renderer`。本地 AVI 默认交给 Video Suite。本批还缺 MMS 源及 ASF 解封装插件，共 173,220 字节。候选 RTSP/RTP 插件和库未压缩约 608 KB。这些依赖清单仍不完整。文本与协议分类应和流媒体播放分别验证。
+
+### 启动信号和会话服务激活
+
+按镜像及首启分支查 `handoffs.tsv` 或 `summary.json` 的 `handoffs`。加 `--require-handoffs` 后，除具名基线外，每份镜像的四项都须达到 `projected`，只核对实包文件。`gap` 列出未通过的检查，`legacy` 代表旧启动路径，`partial-upstart` 代表没有首启链的会话，`isolated` 代表未启用 Upstart 的隔离诊断。分别记录这些配置。`--same-startup` 也会比较旧版二进制标记。
+
+| 项目 | 静态核对内容 | 原版客户端样例 |
+|---|---|---|
+| `session_started` | `xsession/dbus` 写好会话地址后发布 | `timed` |
+| `runlevel_switch_done` | `xsession` 发出 USER 会话事件，再以整数发送运行级别 2 | DSME 的 `state.so` |
+| `Mapper` | `com.nokia.MServiceFw` 在会话总线上激活 `mservicemapper`，随总线关闭核对退出 | `libcontentaction.so.0` |
+| `TrackerStore` | `org.freedesktop.Tracker1` 激活 `tracker-store`。`stopped xsession` 触发 `xsession/tracker-stop` 和 `tracker-control -t` | `tracker-miner-fs` |
+
+逐项核对原版声明、投影命令、信号唯一发布方、会话总线启动前的观察器、仅限 root 的发送权限、会话服务名唯一性、名称持有授权和程序字节。`client_input` 列出预期的原版文件，缺失或改写都会记为缺口。文件存在不能证明客户端已调用服务或收到信号。`manual` 列出 `screen-service` 中的旧信号名、PID 1 中的旧启动日志路径或匹配的板级命令。PID 1 还要用程序路径核对进程身份，单有路径字符串不足以判定手工启动。
+
+离线复核时，给基线对比命令加 `--capture after="$AFTER/status"`。每份记录须对应一个镜像标签。审计重新核验清单、适用的单次凭据、写入主机时间的启动请求、返回后的 A/B 状态和[硬件验证](verify.py)。缺文件（`missing`）、证据不匹配（`rejected`）或复核失败（`failed`）都会在保存报告后报错。只查静态文件时省略 `--capture`。历史记录通过核验仍可标为 `runtime=unobserved`。新回执可区分已发布（`published`）、Mapper 空闲、就绪检查时已有属主（`ready`）、之后才观察到属主（`later`）、进程已退出、Desktop 两次解析成功（`resolved`）及 Tracker 停止结果（`stop`）。这些检查无法确定哪个应用最先发出请求，也不能替代真机验收。
+
+### 历史测量
 
 **2026 年 12 月 31 日，已核验的中文构建。** 普通离线桌面、五类已配置核心回放和一份 USB Power 演练存档各含 9,832 个已核验原版输入和 98 个任务文件。以普通离线桌面为基线，其余六份样本的启动文件与配置、默认目标和关联映射均无差异。147 个原版任务中，3 个字节一致，70 个有同名适配，74 个没有同名文件。另有 25 个板级新增文件。日常 RAM 样本另含 `xsession/wlancond` 同名适配。Mission Control 的激活覆盖单独改变了启动命令。实际服务数须以运行记录为准。较早的普通离线版同样有 60 个缺少目标的默认键，启动文件却有六处差异。隔离媒体专项补齐获准的 48 个键，余下 12 个，能否打开内容仍需客户端实测。
 
@@ -172,6 +238,7 @@ python3.12 -B -m unittest discover -s ports/fajita/tests -p test_audit_pr13.py
 | `summary.json` | 最后生成。含样本参数、输入摘要、各项总数和找不到的默认目标 |
 | `files.tsv`、`packed.tsv` | 从原路径查 inode、摘要、模式、属主、链接、归属包、各镜像状态与另址取用。反向查每份镜像实际安装位置和来源 |
 | `effective-jobs.tsv`、`activation-overrides.tsv` | 将原版声明与实包的板级任务、两项可能的激活覆盖对照 |
+| `handoffs.tsv` | 每份镜像四行，分列启动触发条件、提供方、预期客户端、授权、停机、缺口和独立的运行记录 |
 | `association-changes.tsv` | 每个改写键的原版目标与包内目标 |
 | `defaults-delta.tsv`、`startup-delta.tsv` | 各镜像对选定基线的差异，仅在指定 `--baseline` 时生成 |
 | `packages.tsv`、`directories.tsv` | 查各包的已选普通文件数。目录表只计直接子文件，汇总子树需累加下级目录 |

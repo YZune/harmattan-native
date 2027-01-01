@@ -151,12 +151,30 @@ _STATUS_TIME = (
 )
 
 
-def status_time(rgb):
+# The original Nokia Pure Text Regular 20 px face with the factory
+# fontconfig light hinting. Pins cover the same 36 rows as above.
+_RETAIL_STATUS_TIME = (
+    'db9627177d333d3255d1e3982b06909c5e7acece10e92a960780a7f9544c86c1',
+    '581ea99255b353c56de05da1376c54ddf46fe9f7a83221b4c3cca27dc50fc731',
+    '0febd294cb64aade2209138c41a65f8a7b29ea5d0f932c43daed60a19f3c97ec',
+    'bbde788e5e41579904cb2924ef02c29e468e7a2f4cbc9cc38663799bf63350b2',
+    '90aa7dae14e14c8644300d60304fc7eec079a0d0cdeb589b8ba9f9b3d27758ab',
+    '54894d91904ffbfb9b50a7158de7eb89ba7ec536ff4b983d1510d3f18c475123',
+    '71cec3a305f22ef52210d52ca1aa63e2f08a720e573cc83333f808ba7c3a332e',
+    '0b5464eaf465cfd3e6630a29e7f7f073d6c15d3719924c5aebd69a3a195aaabb',
+    '96a6c8a657fbfc73e22685234b3798ec6f697c7080833219b99c13567f9a2bd4',
+    '0c21b732e0c156daae210b65021ef96f5047df0832a9ca92dd13f5ed0948a096',
+    'dc63b83496c15f78c9345153886bdb348d21f182b7b97179bff9b055e743dea0',
+)
+
+
+def status_time(rgb, *, overlay=False):
     """Read sysuid's 24-hour clock on the black launcher status bar.
 
     Hash each complete 36-row glyph. The stock font is proportional and
     sysuid leaves off a leading zero in the hour.
     """
+    pins = _RETAIL_STATUS_TIME if overlay else _STATUS_TIME
     text = ''
 
     def ink(x):
@@ -173,8 +191,8 @@ def status_time(rgb):
             for end in range(stop, start, -1):
                 glyph = b''.join(rgb[y*1440+start*3:y*1440+end*3] for y in range(36))
                 digest = sha(glyph)
-                if digest in _STATUS_TIME:
-                    text += '0123456789:'[_STATUS_TIME.index(digest)]
+                if digest in pins:
+                    text += '0123456789:'[pins.index(digest)]
                     start = end
                     break
             else:

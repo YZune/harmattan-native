@@ -152,6 +152,34 @@ static void monitor_panel(long start) {
             if (!strchr(buf, '\n') && feof(f))
                 break;
             offset = ftell(f);
+#if defined(PR13_OVERLAY) && defined(UI_CHECK)
+            if (gl_log_matches(buf, "WM jpeg_window=lock pid=#")) {
+                process_report(system_ui, "LockDecoder", "libsysuid-screenlock-nokia.so");
+                jpeg_modules(system_ui, "LockAmJpeg", "LockQtJpeg");
+            }
+#ifdef MOTION_CHECK
+            if (!strncmp(buf, "UI_TEST image=", 14) && strstr(buf, " label=clock front=clock "))
+                jpeg_modules(compositor_pid, "MotionAmJpeg", "MotionQtJpeg");
+#endif
+#ifdef DESKTOP_CHECK
+            if (gl_log_matches(buf, "WM jpeg_window=gallery pid=#")) {
+                int gallery = boosted("/usr/bin/gallery", "GalleryDecoder", "libgallerycore.so");
+                jpeg_modules(gallery, "GalleryAmJpeg", "GalleryQtJpeg");
+            }
+#endif
+#endif
+#if defined(PR13_OVERLAY) && (defined(DESKTOP_CHECK) || defined(APPS_CHECK))
+            if (!strncmp(buf, "UI_TEST image=", 14) && strstr(buf, " label=key_down "))
+                up_key_receipt(0);
+            if (!strncmp(buf, "UI_TEST image=", 14) &&
+                (strstr(buf, " label=key_up ") || strstr(buf, " label=playing "))) {
+                up_key_receipt(strstr(buf, " label=key_up ") != NULL);
+                process_report(system_ui, "KeyProbeVolume", "libsysuid-volume-nokia.so");
+                process_report(system_ui, "KeyProbeTransport", "libfajita-qmkeys.so");
+                process_report(system_ui, "KeyProbeResource", "libresourceqt.so.1");
+                process_report(policy_pid, "KeyProbePolicy", "libohm_resource.so");
+            }
+#endif
 #ifdef WITH_PERFORMANCE
             performance_screen(buf);
 #endif
@@ -171,6 +199,9 @@ static void monitor_panel(long start) {
                 !strncmp(buf, "DRIVER_PAGE ", 12) || !strncmp(buf, "DRIVER_END ", 11) ||
 #endif
 #ifdef WITH_RETAIL_UI
+#if defined(PR13_OVERLAY) && defined(PR13_CELL_WAIT_MS)
+                gl_log_matches(buf, "CELL_WAIT first_boot=# start=# deadline=# check=# stamp=# root=# allowed=#") ||
+#endif
                 !strcmp(buf, "PANEL controls=ready\n") || !strcmp(buf, "MODE desktop=ready\n") ||
                 !strncmp(buf, "XORG release=", 13) || !strcmp(buf, "XORG concurrent_scanout=1\n") ||
                 !strncmp(buf, "WM ", 3) || !strncmp(buf, "LOCK ", 5) || !strncmp(buf, "STANDBY ", 8) ||

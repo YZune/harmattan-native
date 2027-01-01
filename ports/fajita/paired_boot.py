@@ -138,6 +138,8 @@ class PairedPhone:
         require(not self.sent, 'a boot was already attempted')
         require('maintenance' not in meta, 'maintenance images require commission.py and independent evidence')
         check_target(self.profile, meta, panel=panel_out is not None)
+        if host_mode is None and 'pr13_overlay' in meta and upstart.daily_desktop(meta):
+            host_mode = 'wcn-daily'
         require(host_mode == hardware.launch_mode(meta),
                 'need the matching build and launch option; --live-once, --driver-desk-once, '
                 '--host-power-once, --host-wlfw-once, --wlan-driver-once, --passive-scan-once and '
@@ -152,10 +154,12 @@ class PairedPhone:
         connection_receipt = check_connection_source(self.profile, meta, scan, preflight=preflight,
                                                      station_stop=station_stop, connection=connection)
         if 'pr13_layer' in meta:
-            require(panel_out == build/'status' and host_mode in (None, 'ui-check') and not companion,
+            require(panel_out == build/'status' and host_mode in (None, 'ui-check', 'wcn-daily') and not companion,
                     'dedicated PR1.3 RAM session required')
-            receipt = build/('ui-check-requested' if host_mode else 'pr13-requested')
-            require(not receipt.exists(), 'this PR1.3 RAM session has already been requested')
+            # Replays and daily images already consume their matching ticket below.
+            if not host_mode:
+                receipt = build/'pr13-requested'
+                require(not receipt.exists(), 'this PR1.3 RAM session has already been requested')
         if meta.get('feedback_test'):
             receipt = build/'feedback-requested'
             require(not receipt.exists(), 'this manual haptics test has already been requested')
@@ -600,7 +604,8 @@ def check_target(profile, meta, *, panel=False):
                 profile['upstart'] is True and meta['upstart'] is True or
                 profile['upstart'] == meta['upstart'] in upstart.GENERATIONS))),
             'unpaired Upstart experiment')
-    require(('pr13_sha256' in profile) == ('pr13_layer' in meta), 'unpaired PR1.3 layer')
+    require(('pr13_sha256' in profile) == ('pr13_layer' in meta) and
+            ('pr13_overlay' not in meta or 'pr13_layer' in meta), 'unpaired PR1.3 layer')
     if 'pr13_layer' in meta:
         import pr13_layer
         require(panel and pr13_layer.check_mode(meta)['sha256'] == profile['pr13_sha256'],
@@ -761,7 +766,16 @@ def replay_arguments(meta, build, capture, rootfs, expected, *, compare=False):
             'worker comparisons require a separate --compare-gles AppGL run')
     require(expected in retail_ui.REPLAY_739 and retail_ui.replay_case(meta) == expected,
             'different 7.3.9 replay or diagnostic')
-    if expected in retail_ui.CORE_REPLAYS:
+    if expected == 'media':
+        require(('pr13_layer' in meta) != (meta.get('pr13_media') is True), 'expected one media source')
+    if expected == 'local_actions':
+        require(retail_ui.action_inputs(meta), 'expected packaged local actions')
+    if 'pr13_overlay' in meta or 'pr13_layer' in meta:
+        import pr13_layer
+        require('pr13_layer' in meta and (expected == 'media' or expected in retail_ui.CORE_REPLAYS),
+                'unexpected layer replay')
+        pr13_layer.check_mode(meta)
+    if retail_ui.core_replay(meta):
         upstart.check_mode(meta)
     probe = meta.get('probe')
     argv = [str(build), '--capture', str(capture), '--rootfs', str(rootfs),
@@ -777,7 +791,7 @@ def replay_arguments(meta, build, capture, rootfs, expected, *, compare=False):
     return argv
 
 
-def replay_summary(case, result):
+def replay_summary(case, result, *, layer=False):
     """Summarise the offline verifier's completed checks without private IDs."""
     ui = result['retail_ui']
     timing = result['hardware']['presentation']
@@ -786,7 +800,9 @@ def replay_summary(case, result):
     probe = retail_ui.REPLAY_739[case].get('probe')
     require(returned['slots_unchanged'] and ui.get('diagnostic') == probe,
             'missing paired return or mismatched diagnostic')
-    kind = 'diagnostic only' if probe and case not in retail_ui.CORE_REPLAYS else 'replay'
+    require(not layer or case == 'media' or case in retail_ui.CORE_REPLAYS, 'unexpected layer replay')
+    configured = case in retail_ui.CONFIGURED_REPLAYS and not (layer and case == 'media')
+    kind = 'diagnostic only' if probe and not configured else 'replay'
     if probe == 'appgl' and 'trial_ms' in ui.get('appgl', {}):
         kind = 'development comparison only (current/reference/current ms ' + str(ui['appgl']['trial_ms']) + ')'
     members = probe_groups.GROUPS.get(probe)
@@ -794,13 +810,16 @@ def replay_summary(case, result):
             'missing or mismatched diagnostic members')
     if members:
         kind += ' (' + ', '.join(members) + ')'
-    if case in retail_ui.CORE_REPLAYS:
+    if configured:
         chain = ui.get('upstart', {})
-        require(chain.get('setup', {}).get('branch') == 'configured' and
+        require(chain.get('overlay', False) is layer and
+                chain.get('setup', {}).get('branch') == 'configured' and
                 chain.get('setup', {}).get('completed') is True and
                 chain.get('boot', {}).get('init_done') is True and
                 chain.get('replay_after') == 'INIT_DONE', 'missing configured Upstart replay evidence')
         kind += ', configured Upstart through INIT_DONE'
+        if layer:
+            kind += ' on OverlayFS'
     metrics = ''
     home = timing.get('motion', {}).get('home')
     queue = timing.get('queue', {}).get('home')
@@ -828,7 +847,7 @@ def main(argv=None):
                         help='new status directory for --boot, completed survey for --check-layout')
     parser.add_argument('--replay-739', metavar='CASE', choices=retail_ui.REPLAY_739,
                         help='verify a single named 7.3.9 RAM replay before and after --boot --ui-check-once')
-    parser.add_argument('--rootfs', type=Path, help='original PR1.3 ext4 for --replay-739')
+    parser.add_argument('--rootfs', type=Path, help='original PR1.3 ext4 for a replay or wireless session')
     parser.add_argument('--compare-gles', action='store_true', help='run a development-only AppGL worker comparison')
     # Retired radio and live launch options stay accepted for historical record
     # verification but are not advertised as current actions.
@@ -865,7 +884,7 @@ def main(argv=None):
     host.add_argument('--wcn-activation-once', action='store_const', const='wcn-activation',
                       dest='host_mode', help='one MSS/IPA start with a single primary GW activation attempt')
     host.add_argument('--wcn-daily-once', action='store_const', const='wcn-daily',
-                      dest='host_mode', help='daily RAM with Bluetooth, WLAN and optional China Mobile data and IMS. Carrier charges may apply')
+                      dest='host_mode', help='legacy daily switch. Paired daily OverlayFS builds select this automatically')
     host.add_argument('--wcn-mobile-once', action='store_const', const='wcn-mobile',
                       dest='host_mode', help='one RAM boot with PR1.3 ICD2 and China Mobile data')
     host.add_argument('--wcn-data-once', action='store_const', const='wcn-data',
@@ -910,6 +929,9 @@ def main(argv=None):
     if (args.boot and args.host_mode is None and profile.get('wcn_interactive') is True
             and profile.get('wcn739') == 'station'):
         args.host_mode = 'wcn-station'
+    if (args.boot and args.host_mode is None and profile.get('wcn739') == 'daily'
+            and 'pr13_sha256' in profile):
+        args.host_mode = 'wcn-daily'
     wcn = args.host_mode in wcn739.LAUNCHES
     if wcn and not (args.boot and args.fastboot and args.panel_status == args.build/'status' and
                     args.rootfs and not args.live_once and not args.replay_739):
@@ -999,7 +1021,7 @@ def main(argv=None):
             if args.replay_739:
                 # Reopen the image and capture using exactly the offline CLI's
                 # hardware, rendering, original-file and paired-return gates.
-                print(replay_summary(args.replay_739, verify.main(verification)))
+                print(replay_summary(args.replay_739, verify.main(verification), layer='pr13_layer' in meta))
 
 
 if __name__ == '__main__':

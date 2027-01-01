@@ -80,6 +80,9 @@ CONNECTIONS = 'e8c1e66f4ef92c6f283f8e3f90245ea661fff7e60186daa6338f74bb0753239d'
 SCROLLED = 'a10f8106ed55a9b1f17716d6f1782a938de5fdc563d836410870b5608972a0dd'
 SHADED_HOME = 'a80095bc26b538ac56504facbad3b0c3829611eb5d090cf50c3bce72de73994c'
 LEGACY_SHADED_HOME = '4fa9d57c734880bde5e4ab25391eec0fb4a28c1ad64db07c244beca2f6b19e67'
+# Same full launcher as ui.RETAIL_HOME under the stock Blanco dimmer and
+# 12-row menu shadow. The menu content above it is checked independently.
+RETAIL_SHADED_HOME = '9ab64397d5cabca6b640f282387fa7d605b21c7f1bf547b7586d59d0379e7cbc'
 RINGER = {
     'key_down': '1406fdeec9681b192343f16c60cbd1c5a824a7b5f579804760880ff75ed55e7d',
     'key_up': '9252f3a8cb3087140850bdf92f33080388ad4801f7b847c599df84a3d114c7e5',
@@ -93,13 +96,13 @@ def check_scrolled(rgb, text, *, terminal):
     require(sha(ui.home_clean(rgb, scroll=64)[36*1440:]) == SCROLLED, 'wrong scrolled Home')
 
 
-def check_menu(label, rgb, *, game=True, terminal=False, configured=False):
+def check_menu(label, rgb, *, game=True, terminal=False, configured=False, overlay=False):
     require(sha(rgb[36*1440:202*1440]) == SLIDERS[label], 'wrong profile or media slider '+label)
     rows = DISCONNECTED if configured else CONNECTIONS
     require(sha(rgb[202*1440:382*1440]) == rows, 'wrong offline connection or Bluetooth row')
-    if terminal:
+    if terminal and not overlay:
         rgb = terminal_app.check_tile(rgb, shaded=True)
-    expected = SHADED_HOME if game else LEGACY_SHADED_HOME
+    expected = RETAIL_SHADED_HOME if overlay else SHADED_HOME if game else LEGACY_SHADED_HOME
     require(sha(rgb[382*1440:]) == expected, 'wrong shade or extra controls below the status menu')
 
 
@@ -128,34 +131,77 @@ COMPOSITED_KEYS = {
 }
 
 
-def check_region(label, rgb):
+# Same original regions. The full image uses factory fontconfig and the
+# ARM JPEG plugin, verified below in the process owning Gallery.
+RETAIL_REGIONS = {
+    'faces': '46fcc69228a99f16aa196062aa015ea1a590648c845a294c95afbf40ebf1dd33',
+    'grid': 'e2e23ccd039e1d988b4a3926bd5ddb0c4bc73a36e3839f31eabb553c2d672a50',
+    'picture': 'e7058cf624aad5780b0be8528df58f16a9e5ba96f783e87a9299900f7a772637',
+    'next': '580d27fc150f9fe7893f51f0c24d02c4139207c8bcb0c77fff9f8ea10616dbd4',
+    'tools': '320329f8af18e43c7ce2998a68e321f9828a59dda938b13e350fc0ec6dfe29aa',
+    'favorite': '0eaafb053e29731f7c65f0bcf574e9a7c8b47d45d15dbbd7ed377299610bcf2c',
+    'phone': '65a2a22bad53586551fed36460eb85aa725cc4cd280161d46afc47d2a655ba2d',
+    'book_intro': 'c437f548471ac1d2050014f179a62749917c4a06debeeb9386a4dc3488c870af',
+    'name': 'e4d909b34b5c94058a0889892a865925645985ccc37bc698751167e046982de4',
+    'saved': 'b6b8442e787eb630d715624a5911858179ab8d08bf8dfe1611d54a4015d631ed',
+    'chapter': 'e910953698fc177feed73fba2d015ed7611435b0d5d836868253b4edc5e785bf',
+}
+RETAIL_KEYS = {
+    'form': '753aed008035b9d94f1d715b6d8bb3c181228d114a8299652e3288bb7c341278',
+    'name': 'bc707f32c30127da6e5dfe58cc10042df24de203de63ef7dc2db8dd0c3005b75',
+}
+
+
+def check_gallery_decoder(text):
+    """Bind the decoder sample to the first photo and the live Gallery booster."""
+    ui.client_owners(text, {'Gallery': CLIENTS['Gallery'], 'GalleryDecoder': CLIENTS['Gallery']})
+    pid = re.search(r'^OWNER GalleryDecoder pid=(\d+) ', text, re.M)[1]
+    prefix = '/usr/lib/qt4/plugins/imageformats/'
+    for role, mapping in (('GalleryAmJpeg', 'libamjpegplugin.so=1'), ('GalleryQtJpeg', 'libqjpeg.so=0')):
+        require(re.findall(rf'^OWNER {role} (.*)$', text, re.M) == [f'pid={pid} uid=1000 gid=1000'] and
+                re.findall(rf'^PROCESS {role} (.*)$', text, re.M) ==
+                [f'/{launcher.DAEMON} pid={pid} QtGui=1 {prefix}{mapping} emulation=0'],
+                'wrong retail Gallery decoder '+role)
+    require(re.findall(r'^WM jpeg_window=gallery (.*)$', text, re.M) == ['pid='+pid] and
+            0 <= text.find('UI_TEST image=21 label=picture ') < text.find('PROCESS GalleryDecoder ') <
+            text.find('PROCESS GalleryAmJpeg ') < text.find('PROCESS GalleryQtJpeg ') <
+            text.find('WM jpeg_window=gallery ') < text.find('UI_TEST image=22 label=next '),
+            'wrong Gallery owner or decoder sample outside the first photo')
+
+
+def check_region(label, rgb, *, overlay=False):
     box, digest = REGIONS[label]
+    if overlay:
+        digest = RETAIL_REGIONS.get(label, digest)
     require(sha(crop(rgb, *box)) == digest, 'wrong PR1.3 desktop content '+label)
 
 
-def check_render(label, rgb, *, game=True, terminal=False, configured=False):
+def check_render(label, rgb, *, game=True, terminal=False, configured=False, overlay=False):
     require(len(rgb) == 480*854*3, 'wrong portrait size')
+    if label == 'home' and overlay:
+        return ui.check_render(label, rgb, overlay=True)
     if label == 'home' and terminal:
         rgb = terminal_app.check_tile(rgb)
     if label == 'home' and not game:
         require(sha(ui.home_clean(rgb)[36*1440:]) == LEGACY_HOME, 'wrong PR1.3 desktop content home')
     elif label in REGIONS:
-        check_region(label, ui.home_clean(rgb) if label == 'home' else rgb)
+        check_region(label, ui.home_clean(rgb) if label == 'home' else rgb, overlay=overlay)
     if label == 'guide':
         for name, (x, y, _, expected) in pixels.GUIDE.items():
             require(sha(crop(rgb, x, y, x+216, y+121)) == expected, 'wrong guide tile '+name)
     elif label == 'home':
         ui.check_render(label, rgb)
     elif label in COMPOSITED_KEYS:
+        keys = RETAIL_KEYS if overlay else COMPOSITED_KEYS
         require(rgb[523*1440:536*1440] == pixels.keyboard_shadow((224, 225, 226)) and
                 sha(rgb[536*1440:537*1440]) == pixels.CONTACT_EDGE and
-                sha(rgb[537*1440:]) == COMPOSITED_KEYS[label], 'wrong keyboard or stale keycap '+label)
+                sha(rgb[537*1440:]) == keys[label], 'wrong keyboard or stale keycap '+label)
     elif label in ('lock', 'locked_again'):
-        ui.check_render('lock', rgb)
+        ui.check_render('lock', rgb, overlay=overlay)
     elif label in MENU:
-        check_menu(label, rgb, game=game, terminal=terminal, configured=configured)
+        check_menu(label, rgb, game=game, terminal=terminal, configured=configured, overlay=overlay)
     elif label in ('tools', 'favorite'):
-        check_region('next', rgb)
+        check_region('next', rgb, overlay=overlay)
     elif label in ('switcher', 'after_switch'):
         # Opening Contacts from its card moves it ahead of Guide and Gallery.
         cards = [(30, 100), (268, 100), (30, 500)]
@@ -1018,7 +1064,7 @@ def check_keyboard_sources(text, *, slide=False):
 
 
 def check_session(session, text, *, game=True, terminal=False, bilinear=False, configured=False, phone_trace=None,
-                  slide=False):
+                  slide=False, transfer_ms=0, overlay=False):
     pixels.check_shadow_sources(text, (('form', 523), ('name', 523)))
     timing = check_keyboard_sources(text, slide=slide)
     locks = check_desktop(text)
@@ -1029,18 +1075,23 @@ def check_session(session, text, *, game=True, terminal=False, bilinear=False, c
     clients = ui.client_owners(text, roles)
     images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
                               swipes=10, cancelled=0)
+    if overlay:
+        check_gallery_decoder(text)
+        ui.launcher_scroll(text, 'GUIDE_APP', 'userguide', ('gallery_home',))
     require(re.findall(r'^MAIN_VOLUME (.*)$', text, re.M) == ['read=1', 'set=3', 'set=1'],
             'unconfirmed volume changes')
     home_shots = ('home', 'unlocked', 'closed', 'contact_home',
                   'gallery_home', 'guide_home', 'after_pan', 'again')
     windows, bodies, home = {}, {}, None
-    clocks = ui.clock_checks(text, images, 'again', configured_case='desktop' if configured else None)
-    for label, window, _, rgb in ui.verified_frames(session, images, clocks=clocks, bilinear=bilinear):
+    clocks = ui.clock_checks(text, images, 'again', configured_case='desktop' if configured else None,
+                             transfer_ms=transfer_ms)
+    for label, window, _, rgb in ui.verified_frames(session, images, clocks=clocks, bilinear=bilinear,
+                                                    overlay=overlay):
         role = ROLES[label]
         if label == 'contact_reopened':
             check_relaunch(text, windows['contacts'])
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
-        check_render(label, rgb, game=game, terminal=terminal, configured=configured)
+        check_render(label, rgb, game=game, terminal=terminal, configured=configured, overlay=overlay)
         if label == 'unlocked':
             home = rgb
         elif label in RINGER:

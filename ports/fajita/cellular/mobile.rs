@@ -71,7 +71,9 @@ unsafe extern "C" fn mobile_hook(argc: i32, argv: *const Str) -> i32 {
     for (name, token) in [
         (c"/proc/net/route", b"rmnet0\t00000000".as_slice()),
         (
-            if cfg!(daily) {
+            if cfg!(pr13_overlay) {
+                c"/run/resolv.conf.rmnet0"
+            } else if cfg!(daily) {
                 c"/var/run/resolv.conf.rmnet0"
             } else {
                 c"/etc/resolv.conf"

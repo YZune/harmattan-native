@@ -34,6 +34,10 @@ pub const PAGE_WAIT_MS: i64 = if cfg!(all(mobile, not(mobile_live))) {
     0
 };
 
+// The Ring activation wait must also fit the existing phone startup budget.
+#[cfg(phone)]
+pub const PHONE_READY_MS: i64 = 24_000;
+
 #[cfg(any(test, voice))]
 pub fn next_transaction(previous: u16) -> Option<u16> {
     previous

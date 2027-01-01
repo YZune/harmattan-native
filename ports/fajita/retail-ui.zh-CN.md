@@ -86,18 +86,18 @@ python3.12 -B "$P/verify.py" "$D/retail-ui" \
     --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-附加资源随经过校验的 `hardware.gz` 一起传输。基础镜像包含首次锁屏背景。加载器核对新增文件的精确文件名、大小和哈希。为这份镜像和增强包准备独立核对过的[私有配对配置](README.zh-CN.md)。将 `wifi_calibration_readonly` 设为 false，交互版省略 `ui_check` 字段。此构建不能与存储检查、独立启动或其他诊断模式组合。无线、USB 网络和声学模式仍不可用。
+原版桌面文件来自[零售只读层](pr13-layer.zh-CN.md)。使用独立核验的私有[配对配置](README.zh-CN.md)，锁定镜像、硬件包和 `retail.z` 的摘要。交互版将 `wifi_calibration_readonly` 设为 false，省略 `ui_check`。存储检查、常驻和专项诊断单独构建。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/retail-ui" --profile "$RETAIL_PROFILE" \
-    --panel-status "$D/retail-status" --fastboot "$FASTBOOT" --check-phone
+    --panel-status "$D/retail-ui/status" --fastboot "$FASTBOOT" --check-phone
 ```
 
 上面是可选的只读检查。交互版可按[配对流程](README.zh-CN.md#真机边界)直接将 `--check-phone` 换成 `--boot`，传输前会执行相同的设备检查。每次使用新的状态目录。发现设备状态异常时停止。完整运行后核对镜像、驱动记录、锁屏切换和配对返回。
 
 ```sh
 python3.12 -B "$P/verify.py" "$D/retail-ui" --rootfs "$D/retail/retail-rootfs.ext4" \
-    --check-shader --capture "$D/retail-status" --require-hardware
+    --check-shader --capture "$D/retail-ui/status" --require-hardware
 ```
 
 ## 隔离界面测试
@@ -106,7 +106,7 @@ python3.12 -B "$P/verify.py" "$D/retail-ui" --rootfs "$D/retail/retail-rootfs.ex
 
 采集设置首页进程信息时，控制面板可能又启动一个实例。此前分别查找三次进程，曾在采齐 40 张截图时漏记适配库。[观察器](ui_check.h)现在随设置首页截图记录前台窗口及其所属进程。[init](session.h)核对该进程的启动器，并记录同一进程内的控制面板、亮度小程序和 `libfajita-dcp.so` 映射。缺少映射，或画面、窗口与进程对应不上，[检查器](retail_ui.py)都会判为失败。壁纸专项保留独立的窗口检查。
 
-[核心回放](gles.zh-CN.md#739-合并专项)与普通离线桌面使用同一套已配置的 Upstart 任务。两者都要提供核验过的协议模块，并在各自的私有配对配置中设置 `"upstart": "networks"`。`isolated=1` 表示隔离测试输入和 RAM 数据。启动链需另验至 `INIT_DONE`，首个动作按客体时间戳核对。旧核心回放存档仅供离线复核。
+[核心回放](gles.zh-CN.md#739-合并专项)与普通离线桌面使用同一套已配置的 Upstart 任务。两者都要提供 `bluetooth/` 和 `overlay.ko`，并在各自的私有配对配置中锁定 `upstart="networks"` 和 `pr13_sha256`。`isolated=1` 表示隔离测试输入和 RAM 数据。启动链需另验至 `INIT_DONE`，首个动作按客体时间戳核对。旧核心回放存档仅供离线复核。
 
 [主机 X11 测试](README.zh-CN.md)在独立 Xvfb 中创建测试窗口，检查锁屏输入转发、键盘区域变化和合成层交接，并确认显示桥没有取得窗口管理权。
 

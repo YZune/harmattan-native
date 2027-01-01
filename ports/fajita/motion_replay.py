@@ -4,6 +4,7 @@ import re
 import struct
 
 import apps_replay as apps
+import compositor
 import desktop_replay as shell
 import launcher_grid
 import replay_trace
@@ -193,10 +194,14 @@ def menu_readbacks(text, offsets):
     require(re.findall(r'^WM menu=(.*)$', text, re.M) == expected, 'menu source and readback differ')
 
 
-def menu_motion(frames, masks):
+def menu_motion(frames, masks, *, overlay=False):
     offsets = []
     for opened, closing, after in MENU_FRAMES:
         try:
+            # The fourth dismissal is followed by a vertical scroll before
+            # the next snapshot. Use the verified top page just before it.
+            if overlay and after == 'closed':
+                after = 'third_return'
             shift, fractions = menu_offset(frames[opened], frames[closing])
             menu_dimmer(frames[after], frames[opened], 0, masks, [0.])
             menu_dimmer(frames[after], frames[closing], shift, masks, fractions)
@@ -536,7 +541,7 @@ def button_feedback(text, serial):
     return errors.index(0)
 
 
-def backdrop(moving, home, milli, style, pressed=0):
+def backdrop(moving, home, milli, style, pressed=0, *, scroll=0):
     """Check the exposed Home independently of the app's translation."""
     zoom, dim, alpha = style
     width = abs(milli)/1000
@@ -556,7 +561,7 @@ def backdrop(moving, home, milli, style, pressed=0):
     if pressed:
         # Apply the observed opacity inside Calculator's tile using the same
         # PR1.3 grid geometry as the C sampler and replay steps.
-        left, top, width, height = launcher_grid.button_box('CALC')
+        left, top, width, height = launcher_grid.button_box('CALC', overlay=bool(scroll), scroll=scroll)
         caption = pressed == CAPTION_ONLY
         shade_button = bytes(caption_channel(c) if caption else c >> pressed for c in range(256))
         start = top + launcher_grid.BUTTON_CAPTION_Y if caption else top
@@ -609,7 +614,8 @@ def backdrop(moving, home, milli, style, pressed=0):
 class Capture:
     """Keep the verified bytes in memory for private export. Never reopen unverified files."""
 
-    def __init__(self, swipe, button, masks):
+    def __init__(self, swipe, button, masks, clock_target=False):
+        self.clock_target = clock_target
         self.masks = masks
         self.style = swipe_style(swipe)
         self.button = button_rgba(button)
@@ -652,7 +658,7 @@ def splash_handoffs(text, windows):
     return result
 
 
-def entrances(text, frames, capture, handoffs):
+def entrances(text, frames, capture, handoffs, *, scroll=0):
     results = {}
     require(text.count('WM button=') == 2, 'incorrect number of launcher button observations')
     for name, target, direction in (('opening_calc', 'zero', 1), ('raising_calc', 'resumed_calc', -1),
@@ -677,7 +683,7 @@ def entrances(text, frames, capture, handoffs):
         if target != 'from_card':
             home = frames['closed' if direction > 0 else 'calc_home']
             pressed = button_feedback(before[-2], serial)
-            results[name].update(backdrop(frames[name], home, milli, capture.style, pressed))
+            results[name].update(backdrop(frames[name], home, milli, capture.style, pressed, scroll=scroll))
     require(sum(data.get('shadow_channels', 0) for data in results.values()) >= 300,
             'insufficient window shadow detail')
     charging = charging_observed(text)
@@ -730,7 +736,53 @@ def _capture_done_us(session, text, label):
     return None
 
 
-def fade_trace(text, handoffs, frames, *, capture_done_us=None):
+def check_clock_target(text, events, *, required):
+    """Only bridges with the Clock guard may report a settled launcher."""
+    records = re.findall(r'^WM clock_target(.*)$', text, re.M)
+    if not required:
+        require(not records, 'unexpected Motion Clock target')
+        return
+    match = len(records) == 1 and re.fullmatch(
+        r'=(\d+) y=(\d+) page=(\d+) stable_ms=(\d+) wait_ms=(\d+)', records[0])
+    require(match, 'missing or duplicate Motion Clock target')
+    x, y, page, stable, wait = map(int, match.groups())
+    order = re.findall(r'^UI_TEST image=\d+ label=(resumed_calc|clock) |^(WM clock_target)', text, re.M)
+    require(order == [('resumed_calc', ''), ('', 'WM clock_target'), ('clock', '')] and
+            (x, y) == launcher_grid.tile('CLOCK_APP', overlay=True) and 250 <= stable <= wait <= 900,
+            'misplaced, late or moving Motion Clock target')
+    # The validated trace pairs its image indices with these same UI_TEST lines.
+    first, last = SHOTS.index('resumed_calc'), SHOTS.index('clock')
+    bounds = [e['seq'] for e in events if e['kind'] == 'image' and e['index'] in (first, last)]
+    require(len(bounds) == 2, 'missing Motion Clock images')
+    steps = [e for e in events if e['kind'] == 'step' and bounds[0] < e['seq'] < bounds[1]]
+    # RETRACT, MINIMIZE, STROKE, LAUNCH, IMAGE. No second tap or gesture.
+    require([e['action'] for e in steps] == [12, 7, 3, 6, 0], 'wrong Motion Clock gesture order')
+    drag, tap = steps[2:4]
+    home = next((int(w, 16) for _, label, _, w, _ in replay_trace.SHOTS.findall(text) if label == 'home'), 0)
+    pages = [e for e in events if e['kind'] == 'page' and drag['seq'] < e['seq'] < tap['seq']]
+    # These script times are relative to a common origin. A late drag can
+    # overlap the nominal 700 ms gap. Compare the completed page separately,
+    # allowing only one tick of the bridge's integer millisecond clock.
+    require(home and drag['window'] == tap['window'] == home and tap['step'] == drag['step'] + 1 and
+            tap['us'] - drag['us'] >= max(700, wait) * 1000 and pages and pages[-1]['update'] == page and
+            drag['us'] < pages[-1]['us'] <= tap['us'] - max(250, stable - 1) * 1000,
+            'wrong page or unsettled Motion Clock gesture')
+
+
+def check_splash_decoder(text):
+    """Check both mapped plugins. Only the independently sampled pixmap fixes the pixel reference."""
+    program = compositor.PROGRAM
+    ui.client_owners(text, {
+        'Compositor': (program, 'libmcompositor.so.1'),
+        'MotionAmJpeg': (program, '/'+compositor.PLUGINS+'/libamjpegplugin.so'),
+        'MotionQtJpeg': (program, '/'+compositor.JPEG),
+    })
+    require(0 <= text.find('UI_TEST image=19 label=resumed_calc ') < text.find('PROCESS MotionAmJpeg ') <
+            text.find('PROCESS MotionQtJpeg ') < text.find('UI_TEST image=20 label=clock front=clock '),
+            'wrong Clock splash decoder or sample outside Clock launch')
+
+
+def fade_trace(text, handoffs, frames, *, capture_done_us=None, overlay=False):
     """Check the native crossFadeTo after each translation, up to direct scanout."""
     streams = {'opening_calc': [], 'clock': []}
     pages = []
@@ -747,8 +799,9 @@ def fade_trace(text, handoffs, frames, *, capture_done_us=None):
     # Native grid of each pinned PR1.3 JPEG at rest. The Calculator
     # splash decodes to a single black pixel, Clock to an 854 x 480 image.
     previous = 0
+    clock = (232771493, 957618) if overlay else (3411247788, 957723)
     for name, app, target, source in (('opening_calc', 'calc', 'zero', (2228549333, 0)),
-                                      ('clock', 'clock', 'clock', (3411247788, 957723))):
+                                      ('clock', 'clock', 'clock', clock)):
         rows, handoff = streams[name], handoffs[app]
         path = re.findall(rf'^WM (?:path|flow)={name} swap=(\d+) us=(\d+) milli=(-?\d+)(?: tag=\d+)?$', text, re.M)
         require(rows and path and tuple(map(int, path[-1][:2])) == rows[0][:2] and
@@ -933,7 +986,30 @@ def pan_trace(text):
     return dict(frames=count, positions=positions, left=left, right=right, max_jump=jump, pages=pages)
 
 
-def check_session(session, text, capture, *, game=True, terminal=False, bilinear=False, configured=False):
+# Calculator, Office, Feeds and Notes occupied the complete fifth row in
+# the earlier verified launcher. Their icons and captions are unchanged.
+CALC_ROW = '24b6bcf1019a57ebad38630f92630df519b7bf2c9dc5f35927681066c3e9c8dc'
+# PR1.3 icon-l-user-guide.png composited over black at native resolution.
+GUIDE_ICON = '0c3829cdc3911d80ac76a4f0ab5bec08fbf90e957b594b9a3e1266d349901936'
+SCROLLED_HOME = ('closed', 'calc_home')
+
+
+def check_scrolled_launcher(frames, scroll):
+    require(scroll in launcher_grid.SCROLLS, 'invalid Home offset')
+    actual, restored = (ui.home_clean(frames[k], scroll=scroll) for k in SCROLLED_HOME)
+    require(actual[36*1440:] == restored[36*1440:], 'failed to restore the scrolled launcher')
+    ui.check_scroll_overlap(actual, ui.home_clean(frames['home']), scroll)
+    _, y, _, _ = launcher_grid.cell_box('CALC', overlay=True)
+    start = y - scroll
+    require(sha(actual[start*1440:(start+launcher_grid.STEP_Y)*1440]) == CALC_ROW,
+            'wrong scrolled Calculator row')
+    x, y, width, height = launcher_grid.icon_box('GUIDE_APP', overlay=True)
+    require(sha(shell.crop(actual, x, y-scroll, x+width, y-scroll+height)) == GUIDE_ICON,
+            'wrong scrolled Guide icon')
+
+
+def check_session(session, text, capture, *, game=True, terminal=False, bilinear=False, configured=False,
+                  transfer_ms=0, overlay=False):
     locks = shell.check_desktop(text)
     require('EGL status_refresh=1' in text.splitlines(), 'no live status pixmap refresh')
     clients = ui.client_owners(text, CLIENTS)
@@ -943,35 +1019,42 @@ def check_session(session, text, capture, *, game=True, terminal=False, bilinear
     images = ui.replay_images(text, shots=SHOTS, roles=ROLES, locked_shots=('lock', 'locked_again'),
                               swipes=5, cancelled=0)
     windows, frames, bodies = {}, {}, {}
-    clocks = ui.clock_checks(text, images, 'final_home', configured_case='motion' if configured else None)
+    scroll = ui.launcher_scroll(text, 'CALC', 'calc', SCROLLED_HOME) if overlay else 0
+    top = tuple(k for k in LAUNCHER if not overlay or k not in SCROLLED_HOME)
+    clocks = ui.clock_checks(text, images, 'final_home', configured_case='motion' if configured else None,
+                             transfer_ms=transfer_ms)
     for label, window, _, rgb in ui.verified_frames(session, images, originals=capture.pngs,
-                                                   clocks=clocks, bilinear=bilinear):
+                                                   clocks=clocks, bilinear=bilinear, overlay=overlay):
         role = ROLES[label]
         require(windows.setdefault(role, window) == window, 'replaced window '+label)
         if label in MENUS:
-            shell.check_menu('menu', rgb, game=game, terminal=terminal, configured=configured)
+            shell.check_menu('menu', rgb, game=game, terminal=terminal, configured=configured, overlay=overlay)
         if label in ('zero', 'resumed_calc', 'clock'):
-            apps.check_render('clock' if label == 'clock' else 'zero', rgb)
+            apps.check_render('clock' if label == 'clock' else 'zero', rgb, overlay=overlay)
         if label in ('contacts', 'from_card'):
             shell.check_region('contacts', rgb)
         if label in ('home', 'lock', 'locked_again'):
-            shell.check_render(label, rgb, game=game, terminal=terminal)
-        bodies[label] = ui.body_digest(label, rgb, text, LAUNCHER)
+            shell.check_render(label, rgb, game=game, terminal=terminal, overlay=overlay)
+        bodies[label] = ui.body_digest(label, rgb, text, top)
         frames[label] = rgb
-    require(len(set(windows.values())) == 4 and all(bodies[k] == bodies['home'] for k in LAUNCHER),
+    require(len(set(windows.values())) == 4 and all(bodies[k] == bodies['home'] for k in top),
             'failed to restore the entire launcher')
+    if overlay:
+        check_scrolled_launcher(frames, scroll)
     menu_status(frames, charging=charging_observed(text))
-    offsets = menu_motion(frames, capture.masks)
+    offsets = menu_motion(frames, capture.masks, overlay=overlay)
     menu_readbacks(text, offsets)
     pan = [pan_offset(frames['final_home'], frames['pan_left'], -1),
            pan_offset(frames['final_home'], frames['pan_right'], 1)]
     card_edit(capture.button, frames['switcher'], frames['editing_cards'], frames['editing_idle'],
               frames['done_editing'], frames['back_to_cards'])
-    pinch = switcher_replay.check(text, windows['home'], frames, grid_tag)
+    pinch = switcher_replay.check(text, windows['home'], frames, grid_tag, overlay=overlay)
+    if overlay:
+        check_splash_decoder(text)
     handoffs = splash_handoffs(text, windows)
     return dict(**locks, clients=clients, frames=len(images), pan_px=pan, menu_px=offsets, pinch=pinch,
-                entrances=entrances(text, frames, capture, handoffs), pan_trace=pan_trace(text),
-                fades=fade_trace(text, handoffs, frames,
+                entrances=entrances(text, frames, capture, handoffs, scroll=scroll), pan_trace=pan_trace(text),
+                fades=fade_trace(text, handoffs, frames, overlay=overlay,
                                  capture_done_us=_capture_done_us(session, text, 'opening_calc')),
                 edges=edge_traces(text, windows, frames, capture),
                 unlock_drag=unlock_drag(text, capture), continuous=continuous_entries(text, capture, clock=handoffs['clock']))

@@ -40,7 +40,8 @@ extern lzma_ret lzma_stream_buffer_decode(uint64_t *memlimit, uint32_t flags,
                                           const lzma_allocator *allocator,
                                           const uint8_t *in, size_t *in_pos, size_t in_size,
                                           uint8_t *out, size_t *out_pos, size_t out_size);
-#else
+#endif
+#if defined(PR13_LAYER_SECONDS) || (!defined(WCN739_RESIDENT) && !defined(WCN739_DAILY))
 #include <zlib.h>
 #endif
 #include "pack_limits.h"
@@ -90,6 +91,10 @@ static int retail_file(const char *path) {
 }
 
 static int resource_file(const char *path) {
+#ifdef PR13_OVERLAY
+    (void)path;
+    return 0;
+#else
     static const char *const dirs[] = {"/usr/share/fonts/", "/usr/share/l10n/", "/usr/share/mlocale/",
                                        "/usr/share/themes/", "/usr/share/userguide/",
 #ifdef PR13_UPSTART
@@ -103,6 +108,7 @@ static int resource_file(const char *path) {
         if (!strncmp(path, dirs[i], strlen(dirs[i])))
             return 1;
     return 0;
+#endif
 }
 #endif
 
@@ -118,7 +124,9 @@ int main(void) {
 #else
     const unsigned max_wire = RAM_DESKTOP_WIRE;
 #endif
-#ifdef WCN739_MOBILE
+#ifdef PR13_OVERLAY
+    const unsigned max_raw = DESKTOP_RAW;
+#elif defined(WCN739_MOBILE)
     const unsigned max_raw = MOBILE_RAW;
 #elif defined(IME_EXTRA)
     const unsigned max_raw = DESKTOP_RAW + IME_EXTRA;

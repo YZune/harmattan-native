@@ -395,6 +395,10 @@ def wcn3990_disconnect(linux):
 
 
 def build(args):
+    radio = ('wcn_739', 'wcn_settings', 'rmnet')
+    if getattr(args, 'overlay', False) and any(getattr(args, key, False) for key in radio):
+        require(all(getattr(args, key, False) for key in (*radio, 'bluetooth')),
+                'overlay.ko requires the offline kernel or the complete daily radio bundle')
     require(not (getattr(args, 'camera', False) and getattr(args, 'wcn_739', False)),
             'camera requires the offline kernel')
     system = platform.system()
@@ -468,6 +472,13 @@ def build(args):
     if getattr(args, 'camera', False):
         import camera739
         camera739.export(obj, work/'camera')
+    if getattr(args, 'overlay', False):
+        import moduleinfo
+        import packages
+        data = packages.overlay_module(obj/'fs/overlayfs/overlay.ko')
+        info = moduleinfo.validate('modules/overlay.ko', data, linux739.RELEASE)
+        require(not info.depends, f'overlay.ko must be independent, found {info.depends}')
+        (work/'overlay.ko').write_bytes(data)
     print('Verified', linux739.RELEASE, actual['vmlinuz'], len(actual['modules']), 'modules')
 
 
@@ -483,6 +494,7 @@ def main():
     parser.add_argument('--bluetooth', action='store_true',
                         help='export pinned Bluetooth core modules and, with --wcn-739, the UART transport')
     parser.add_argument('--camera', action='store_true', help='also export the pinned offline camera modules')
+    parser.add_argument('--overlay', action='store_true', help='export the pinned overlay.ko for offline or daily RAM desktops')
     parser.add_argument('--wcn-739', action='store_true', help='build only the separate WCN RAM bundle')
     parser.add_argument('--wcn-settings', action='store_true', help='interactive WCN3990 disconnect support')
     parser.add_argument('--jobs', type=int, help='default based on CPU and available RAM')

@@ -48,6 +48,7 @@ EXTENDED = {
     'Launcher caption': ('test_motion.LauncherBackdrop.test_full_and_caption_only',
                          'test_motion.LauncherBackdrop.test_stale_layout'),
     'Launcher dimming': ('test_motion.LauncherBackdrop.test_half_and_quarter',),
+    'Scrolled launcher': ('test_motion.LauncherBackdrop.test_retail_scrolled_button_including_caption',),
     'Original apps': ('test_accounts', 'test_history', 'test_mail', 'test_message_bus',
                       'test_probes', 'test_share', 'test_sync', 'test_terminal', 'test_transfer', 'test_video'),
     'Device services': ('test_display', 'test_feedback', 'test_pulse_service', 'test_sensors',
@@ -124,13 +125,15 @@ def replay_plan(through, *, cases=None, impact=None):
     import probe_groups
     from itertools import groupby
 
-    from retail_ui import CORE_REPLAYS
+    from retail_ui import CONFIGURED_REPLAYS, CORE_REPLAYS
     cases = replay_cases(through, cases=cases, impact=impact)
     print(f'Linux 7.3.9 RAM checklist ({len(cases)} boots). No device access.')
-    core = list(dict.fromkeys(c for c in cases if c in CORE_REPLAYS))
+    core = list(dict.fromkeys(c for c in cases if c in CONFIGURED_REPLAYS))
     if core:
         print('Offline configured Upstart through INIT_DONE: '+', '.join(core)+'.')
-        if set(cases) - CORE_REPLAYS:
+        if set(cases) & CORE_REPLAYS:
+            print('OverlayFS core replays include about 38 s per trimmed layer transfer.')
+        if set(cases) - CONFIGURED_REPLAYS:
             print('Other cases are isolated diagnostics.')
     else:
         print('Isolated diagnostics only.')

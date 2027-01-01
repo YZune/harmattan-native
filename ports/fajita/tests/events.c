@@ -18,6 +18,13 @@ int main(void) {
     assert(!strcmp(feed(&r, " drained=1\n"), "AUDIO pcm=2 rate=48000 frames=8192 drained=1"));
     assert(!feed(&r, "unexpected\n"));
     assert(!feed(&r, "PACK ready\n"));
+    const char *merged = feed(&r, "PR13 overlay=1 pages=300 whiteouts=81 merged=1 ms=900 first_us=24\n");
+#ifdef PR13_OVERLAY
+    assert(merged && !strcmp(merged, "PR13 overlay=1 pages=300 whiteouts=81 merged=1 ms=900 first_us=24"));
+#else
+    assert(!merged);
+#endif
+    assert(!feed(&r, "PR13 unrelated=1\n"));
 #ifdef WCN739_BASEBAND
     assert(feed(&r, "BASEBAND snapshot=1\n"));
 #else

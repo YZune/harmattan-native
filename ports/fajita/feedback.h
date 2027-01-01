@@ -1,6 +1,7 @@
 /* PR1.3 xsession/group-desktop starts the three jobs after Home. */
 #define VIBRA_NODE "/dev/input/vibra"
-#define IMM_RUN "/var/run/immvibed"
+/* The retail job owns this directory inside its private /var/run. */
+#define IMM_RUN UP_GUEST("/var/run/immvibed")
 #define FEEDBACK_RUN "/tmp/mfeedbackd"
 
 static pid_t imm_pid, ngf_pid, feedback_pid;
@@ -104,10 +105,16 @@ static void prepare_feedback(void) {
         goto done;
     say("VIBRA evdev=1\n");
     feedback_checkpoint();
+#ifdef PR13_OVERLAY
+    /* start_feedback exposes only the validated evdev node and translated
+     * touch device in the guest. The worker needs no copy of its FIFOs. */
+    vibra_ready = vibra_idle();
+#else
     /* Reaction maps share Xorg's translated panel, never the raw RMI. */
     vibra_ready = vibra_idle() &&
                   !symlink("/dev/input/pr13-touch", "/dev/input/ts") &&
                   !mkdir(IMM_RUN, 0755) && !chown(IMM_RUN, 0, 1000) && !chmod(IMM_RUN, 0770);
+#endif
 done:
     say("VIBRA device=%d\n", vibra_ready);
     feedback_checkpoint();
@@ -262,6 +269,9 @@ static void report_feedback(void) {
     process_report(feedback_pid, "Feedback", "libmeegofeedback-vibra.so");
     process_report(feedback_pid, "FeedbackImmVibe", "libimmvibe.so.0");
     process_report(feedback_pid, "ReactionMap", "libmeegofeedback-reactionmap.so");
+#ifdef PR13_OVERLAY
+    process_report(feedback_pid, "FeedbackWakeup", "/usr/lib/meegofeedbackd/libmeegofeedback-wakeup.so");
+#endif
     say("FEEDBACK request=%d reply=%d player=%d maps=%d\n",
         feedback_file(IMM_RUN "/tspreq", S_IFIFO), feedback_file(IMM_RUN "/tsprsp", S_IFIFO),
         feedback_file(FEEDBACK_RUN "/player.sock", S_IFSOCK),

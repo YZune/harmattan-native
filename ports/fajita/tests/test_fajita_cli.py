@@ -141,6 +141,7 @@ class Workflow(unittest.TestCase):
         commands = [[str(p) for p in c.args[0]] for c in run.call_args_list]
         packed, = [c for c in commands if any(i.endswith('/build.py') for i in c)]
         self.assertIn('--offline', packed)
+        self.assertIn('--pr13-overlay', packed)
         self.assertIn('--panel-usb', packed)
         self.assertIn('--check-shader', commands[-1])
         self.assertIn('--rootfs', commands[-1])
@@ -155,9 +156,11 @@ class Workflow(unittest.TestCase):
                 if '--jobs' in command:
                     staged = command[command.index('--out')+1]
                     self.assertIn('--bluetooth', command)
+                    self.assertIn('--overlay', command)
                     for name in ('linux', 'obj', 'bundle', 'bluetooth'):
                         (staged/name).mkdir(parents=True)
                     (staged/'build.log').write_text('log')
+                    (staged/'overlay.ko').write_bytes(b'export')
                     (staged/'obj/.config').write_text('config')
                     (Path(env['TMPDIR'])/'transient').touch()
                 if 'bundle-offline' in command and mode == 'failed':
@@ -171,6 +174,7 @@ class Workflow(unittest.TestCase):
                 else:
                     fajita.main(cmd + (['--keep-work'] if mode == 'keep' else []))
             self.assertTrue((work/'bluetooth').is_dir())
+            self.assertEqual((work/'overlay.ko').read_bytes(), b'export')
             self.assertTrue((work/'bundle').is_dir() and (work/'build.log').exists())
             for name in ('linux', 'obj'):
                 self.assertEqual((work/name).exists(), mode == 'keep')
@@ -227,7 +231,7 @@ class Workflow(unittest.TestCase):
         with patch.dict(os.environ, PANEL_USB_ID='HT6'+'A'*10), patch.object(fajita.dep, 'check'), \
                 patch.object(fajita, 'run') as run, patch.dict(original_media.MEDIA, retail_rootfs=pin), \
                 patch('shutil.disk_usage') as disk:
-            disk.return_value.free = (fajita.resources.RESERVE+1) << 30
+            disk.return_value.free = (fajita.resources.RESERVE+fajita.resources.REPEAT) << 30
             fajita.main(argv)
             fajita.main(['verify', str(out), '--reuse-from', str(first)])
             commands = [[str(p) for p in c.args[0]] for c in run.call_args_list]

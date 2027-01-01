@@ -6,15 +6,23 @@ Run commands from the repository root. The [first two tests](../README.md#check-
 
 ## Full host suite
 
-Use Python 3.14 with `compression.zstd` and SQLite serialization for full coverage. Python 3.12 and 3.13 can run the suite with the Zstandard case skipped. The reference host is macOS arm64. For a Linux host, report compiler and distribution versions with any portability issue. The [Linux x86_64 result](../STATUS.md#linux-x86_64-host-verification) records the Ubuntu 26.10 run.
+Use Python 3.14 with `compression.zstd` and SQLite serialization for full coverage. Running `unittest` directly on Python 3.12 or 3.13 skips the Zstandard case, which fails the public check. The reference host is macOS arm64. For a Linux host, report compiler and distribution versions with any portability issue. The [Linux x86_64 result](../STATUS.md#linux-x86_64-host-verification) records the Ubuntu 26.10 run.
 
 | Dependency | Used by |
 | --- | --- |
 | Host C and C++ compilers (`cc`, `c++`), Rust with edition 2024 and its host standard library | Native helpers, graphics models and C ABI tests. The reference Rust version is 1.100.1. Set `FAJITA_RUSTC` to an existing compiler if needed. |
 | `clang`, `ld.lld`, `xz`, host zlib and liblzma | Build cache, parallel compression and the resident XZ decoder test. |
 | `pkg-config`, GLib development files, libcurl ≥ 7.85 | Touch and companion tests, WLAN socket callbacks. |
+| `e2fsprogs` (`mke2fs`, `debugfs`, `e2fsck`, `resize2fs`, `e2image`, `dumpe2fs`) | Six tests build synthetic ext4 images to check trimming and inode timestamps. They must run in public CI. |
 | `cpio` | Initramfs verification in the host tests. |
 | Git | Temporary index tests and checks of staged files. |
+
+Make sure `ld.lld` and the e2fsprogs tools are on `PATH`. On macOS with Homebrew, use the same search order as CI so another `mke2fs` cannot take precedence.
+
+```sh
+brew install lld e2fsprogs
+export PATH="$(brew --prefix lld)/bin:$(brew --prefix e2fsprogs)/sbin:$PATH"
+```
 
 ```sh
 python3.14 -B scripts/doctor.py host
@@ -22,13 +30,17 @@ python3.14 -B scripts/check-host.py
 python3.14 -B scripts/check-public-tree.py
 ```
 
-Make sure `ld.lld` is on `PATH`. On macOS with Homebrew, install `lld` and add `$(brew --prefix lld)/bin` if needed. The [public runner](../scripts/check-host.py) clears `HARMATTAN_TEST_ROOTFS` and `HARMATTAN_DEBUGFS` for its process before discovering tests. It fails on any test error, failure or change in the names, reasons or number of these six expected skips.
+The [public runner](../scripts/check-host.py) clears `HARMATTAN_TEST_ROOTFS` and `HARMATTAN_DEBUGFS` for its process before discovering tests. It requires exactly one skip for each of the 13 tests below, with the recorded reason. Any other skip, test failure or error fails the check.
 
 - [Game](../ports/fajita/tests/test_angrybirds.py) — `test_real_ext4_selection_install_and_verify`.
 - [WLAN settings](../ports/fajita/tests/test_wcn_settings.py) — `test_real_ext4_selection` and `test_status_asset_matches_every_pixel`.
 - [Upstart](../ports/fajita/tests/test_upstart.py) — `test_retail_first_use_jobs`, `test_retail_wireless_group` and `test_retail_job_graph`.
+- [Exclusions](../ports/fajita/tests/test_exclusions.py) — `test_stock_optional_program_checks_and_backup_state`, `test_original_console_counter_and_conditional_jobs` and `test_original_completion_requires_the_real_late_boot_id_and_counts_it_once`.
+- [Overlay boot](../ports/fajita/tests/test_overlay_boot.py) — `test_qt_client_mounts_and_permissions_against_retail`.
+- [Overlay mounts](../ports/fajita/tests/test_overlay_mounts.py) — `test_original_mountpoints`.
+- [Overlay policy](../ports/fajita/tests/test_pr13_layer.py) — `test_policy_lock_keeps_both_original_programs_and_activation_declarations` and `test_daily_policy_binds_original_radio_jobs_and_adapters`.
 
-To run them privately, point `HARMATTAN_TEST_ROOTFS` to the verified [PR1.3 ext4](guest-inputs.md), set `HARMATTAN_DEBUGFS` to the trusted executable and put `llvm-readelf` on `PATH`. Check the input digest and run the suite directly. Keep these paths and inputs out of shared automation.
+To run them privately, point `HARMATTAN_TEST_ROOTFS` to the verified [PR1.3 ext4](guest-inputs.md), set `HARMATTAN_DEBUGFS` to the trusted executable and put `llvm-readelf` on `PATH`. The boot counter test also needs `/bin/bash` and `md5sum`. Check the input digest and run the suite directly. Keep these paths and inputs out of shared automation.
 
 ```sh
 python3.14 -B scripts/doctor.py media

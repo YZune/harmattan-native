@@ -25,18 +25,22 @@ doctor = script('doctor')
 
 
 class PublicRunnerTests(unittest.TestCase):
-    def test_only_the_six_media_skips_with_original_reasons_pass(self):
+    def test_only_the_named_media_skips_with_original_reasons_pass(self):
         def skip(name, reason):
             return SimpleNamespace(id=lambda: name), reason
 
         expected = [skip(*pair) for pair in host.MEDIA_SKIPS.elements()]
-        self.assertEqual(len(expected), 6)
+        self.assertEqual(len(expected), 13)
+        self.assertEqual(len({test.id() for test, _ in expected}), len(expected))
         result = unittest.TestResult()
         self.enterContext(patch('sys.stdout', new=io.StringIO()))
         self.enterContext(patch('sys.stderr', new=io.StringIO()))
         result.skipped = list(reversed(expected))
         self.assertTrue(host.public_result(result))
-        for changed in (expected[1:], expected + expected[:1], expected + [skip('extra', 'dependency')],
+        synthetic = skip('test_pr13_layer.Overlay.test_pack_trimmed_round_trip_with_e2fsprogs',
+                         'e2fsprogs not installed')
+        for changed in (expected[1:], expected + expected[:1], expected + [synthetic],
+                        [skip('renamed', expected[0][1])] + expected[1:],
                         [skip(expected[0][0].id(), 'different')] + expected[1:]):
             result.skipped = changed
             self.assertFalse(host.public_result(result))

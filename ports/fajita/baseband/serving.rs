@@ -12,6 +12,20 @@ const DOWN: [u8; 11] = [0, 21, 0, 0x2e, 0, 4, 0, 1, 1, 0, 1];
 #[cfg(not(daily))]
 const UP: [u8; 11] = [0, 22, 0, 0x2e, 0, 4, 0, 1, 1, 0, 0];
 
+// A malformed or unrelated datagram still stops the session. Only a
+// constant failure class may leave this parser, never the NAS payload.
+pub(super) fn network_status(packet: &[u8]) -> Result<qmi::Status> {
+    Read::Network.response(packet).ok_or_else(|| {
+        let request = Read::Network.packet();
+        match packet {
+            [4, ..] => "serving-nas-indication",
+            [2, _, _, _, _, _, _, ..] if packet[1..5] != request[1..5] => "serving-nas-mismatch",
+            _ if qmi::decode(packet, &request).is_none() => "serving-nas-header",
+            _ => "serving-nas-fields",
+        }
+    })
+}
+
 #[derive(Clone, Copy)]
 enum Request {
     Mode,
@@ -170,7 +184,7 @@ impl Feed {
                 self.packet = false;
             }
             Request::Network => {
-                let status = Read::Network.response(packet).ok_or("serving-nas")?;
+                let status = network_status(packet)?;
                 self.registration = registration(&status, self.mode, self.ready);
                 self.packet = self.registration == 1 && qmi::eligible(&status) == 4;
                 detached = matches!(

@@ -1,6 +1,8 @@
 """Keep the desktop on the original XInput path even across packaging changes."""
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -14,6 +16,30 @@ import xserver as x
 
 
 class DesktopInput(unittest.TestCase):
+    def test_overlay_server_uses_the_original_xomap_logfile(self):
+        # Compile the actual server call for both mount layouts. Replace
+        # exec with an argv capture so the host never launches the server.
+        source = (SRC/'desktop_jobs.h').read_text()
+        start = source.index('execl(', source.index('pass_screen_fds(path);'))
+        command = source[start:source.index(';', start)+1]
+        code = '''
+#include <stdio.h>
+#define execl(file, ...) const char *args[] = {file, __VA_ARGS__}
+int main(void) {
+    const char *path = "/usr/bin/Xorg";
+    '''+command+'''
+    for (int i = 0; args[i]; i++) puts(args[i]);
+}
+'''
+        common = ['/usr/bin/Xorg', '/usr/bin/Xorg', ':0', '-dpi', '254', '+bs', '-noreset', '-nocursor']
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = Path(tmp)/'xorg-argv'
+            for flags, log in (([], []), (['-DPR13_OVERLAY=1'], ['-logfile', '/tmp/Xorg.0.log'])):
+                subprocess.run(['cc', '-Wall', '-Werror', *flags, '-x', 'c', '-', '-o', binary],
+                               input=code, text=True, check=True)
+                output = subprocess.check_output([binary], text=True)
+                self.assertEqual(output.splitlines(), common+log+['-fp', 'built-ins', '-sigstop'])
+
     def setUp(self):
         self.tree = Tree()
         self.late = {x.SERVER: b'PR1.3 Xorg'}

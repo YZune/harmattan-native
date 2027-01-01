@@ -49,6 +49,85 @@ pub extern "C" fn scanout_resume_root(state: &mut Withdrawal, now_ms: i64) -> bo
     handoff::resume_root(state, now_ms)
 }
 
+// Called only after the ordinary Home deadline. Cache both outcomes in
+// the caller's session so a later job cannot retroactively qualify.
+#[cfg(any(test, pr13_upstart))]
+#[unsafe(no_mangle)]
+pub extern "C" fn scanout_cell_wait(
+    decision: &mut i32,
+    start: i64,
+    deadline: i64,
+    read: extern "C" fn() -> i64,
+    report: extern "C" fn(i64, i64, i64, i32),
+) -> i32 {
+    if *decision == 0 {
+        let stamp = read();
+        *decision = if start >= 0 && (start..=deadline).contains(&stamp) {
+            1
+        } else {
+            -1
+        };
+        report(start, deadline, stamp, i32::from(*decision == 1));
+    }
+    i32::from(*decision == 1)
+}
+
+#[test]
+fn cell_wait_samples_only_once_within_the_original_deadline() {
+    use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU32, Ordering::Relaxed};
+
+    static CALLS: AtomicU32 = AtomicU32::new(0);
+    static REPORTS: AtomicU32 = AtomicU32::new(0);
+    static OBSERVED: AtomicI64 = AtomicI64::new(0);
+    static ALLOWED: AtomicI32 = AtomicI32::new(0);
+    extern "C" fn report(_: i64, _: i64, stamp: i64, allowed: i32) {
+        REPORTS.fetch_add(1, Relaxed);
+        OBSERVED.store(stamp, Relaxed);
+        ALLOWED.store(allowed, Relaxed);
+    }
+    extern "C" fn read() -> i64 {
+        CALLS.fetch_add(1, Relaxed);
+        20100
+    }
+    extern "C" fn failed() -> i64 {
+        CALLS.fetch_add(1, Relaxed);
+        -2
+    }
+    for (start, deadline, expected) in [
+        (100, 20100, 1),
+        (101, 20101, 1),
+        (99, 20099, 0),
+        (20100, 40100, 1),
+        (20101, 40101, 0),
+        (30000, 20100, 0),
+        (-1, 20100, 0),
+    ] {
+        let mut current = 0;
+        CALLS.store(0, Relaxed);
+        REPORTS.store(0, Relaxed);
+        assert_eq!(
+            scanout_cell_wait(&mut current, start, deadline, read, report),
+            expected
+        );
+        assert_eq!(
+            scanout_cell_wait(&mut current, 100, 20100, failed, report),
+            expected
+        );
+        assert_eq!(CALLS.load(Relaxed), 1);
+        assert_eq!(REPORTS.load(Relaxed), 1);
+        assert_eq!(OBSERVED.load(Relaxed), 20100);
+        assert_eq!(ALLOWED.load(Relaxed), expected);
+    }
+    let mut current = 0;
+    assert_eq!(
+        scanout_cell_wait(&mut current, 100, 20100, failed, report),
+        0
+    );
+    assert_eq!(scanout_cell_wait(&mut current, 100, 20100, read, report), 0);
+    assert_eq!(OBSERVED.load(Relaxed), -2);
+    assert_eq!(ALLOWED.load(Relaxed), 0);
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn scanout_root_owner(state: &mut Withdrawal, window: u64) {
     handoff::root_owner(state, window);

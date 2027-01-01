@@ -22,7 +22,7 @@ class ReplayDriver(unittest.TestCase):
         self.fail = None
         self.invoke = self.enterContext(patch.object(driver.subprocess, 'Popen', side_effect=self.tool))
         self.source = self.enterContext(patch.object(acceptance, 'candidate', return_value={'source': 'fixed'}))
-        self.profile = self.enterContext(patch.object(driver, 'profile_for', return_value={}))
+        self.profile = self.enterContext(patch.object(driver, 'profile_for', return_value=dict(pr13_sha256='a'*64)))
         self.returned = self.enterContext(patch.object(driver.verify, 'check_paired_return'))
         self.phone = dict(model='oneplus,fajita', serial_sha256='f'*64, panel_usb_id='fixture',
                           ab={'current-slot': 'b'} | {key: ('4' if 'retry' in key else
@@ -49,18 +49,19 @@ class ReplayDriver(unittest.TestCase):
         proc.poll.return_value = None
         folder = self.out/name
         case = name.split('-', 1)[1]
+        payload = driver.rom.NAME if case == 'power' else driver.hardware.NAME
+        files = ('boot.img', 'manifest.json', payload)
+        if case in driver.retail_ui.CORE_REPLAYS:
+            files += ('retail.z',)
         if step == 'build':
             folder.mkdir()
-            payload = driver.rom.NAME if case == 'power' else driver.hardware.NAME
-            for key in ('boot.img', payload, 'manifest.json'):
+            for key in files:
                 (folder/key).write_text('{}')
             acceptance.record(folder/'candidate.json', dict(candidate=self.source(), case=case,
                               manifest=acceptance.file_sha(folder/'manifest.json')))
         if step == 'cold':
             cold = self.out/'cold'/name
             cold.mkdir()
-            payload = driver.rom.NAME if case == 'power' else driver.hardware.NAME
-            files = ('boot.img', 'manifest.json', payload)
             acceptance.record(cold/'matched.json', acceptance.digests(folder, files))
         if step == 'paired':
             (folder/'status').mkdir()
@@ -69,7 +70,7 @@ class ReplayDriver(unittest.TestCase):
 
     def test_one_request_per_preflight_and_serial_lookahead_with_cold_comparison(self):
         self.batch(impact=['contacts'])
-        driver.main(self.args)
+        driver.main([*self.args, '--pr13-layer', 'trim.z', '--overlay-module', 'overlay.ko'])
         self.assertEqual([(n, s) for n, s, _ in self.calls], [
             ('01-desktop', 'build'), ('01-desktop', 'verify'), ('01-desktop', 'preflight'),
             ('01-desktop', 'paired'), ('02-history', 'build'), ('02-history', 'verify'),
@@ -79,6 +80,8 @@ class ReplayDriver(unittest.TestCase):
             if step in ('build', 'cold'):
                 self.assertIn('--offline', command)
                 self.assertIn('--build-cache', command)
+                self.assertEqual('--pr13-layer' in command, name == '01-desktop')
+                self.assertEqual('--overlay-module' in command, name == '01-desktop')
                 self.assertEqual('--compare-with' in command, step == 'cold')
             if step in ('paired', 'build', 'cold'):
                 self.assertEqual(command[command.index('--replay-739')+1], name.split('-', 1)[1])
@@ -87,6 +90,13 @@ class ReplayDriver(unittest.TestCase):
             self.assertEqual('--ui-check-once' in command, step == 'paired')
         self.assertEqual(self.returned.call_count, 2)
         self.assertEqual(self.returned.call_args.kwargs['expected_ab'], self.phone['ab'])
+
+    def test_running_batch_stops_before_pairing_another_root(self):
+        self.batch(cases=['apps', 'desktop'])
+        self.profile.side_effect = [dict(pr13_sha256='a'*64), dict(pr13_sha256='b'*64)]
+        with self.assertRaisesRegex(ValueError, 'changed PR1.3 layer'):
+            driver.main(self.args)
+        self.assertEqual([n for n, s, _ in self.calls if s == 'preflight'], ['01-apps'])
 
     def test_power_is_a_separate_usb_rehearsal(self):
         self.batch('power')

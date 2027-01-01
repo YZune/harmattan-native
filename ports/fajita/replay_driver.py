@@ -45,6 +45,11 @@ def profile_for(phone, run, case, identity, rootfs):
     if 'upstart' in meta:
         paired_boot.upstart.check_mode(meta)
         profile['upstart'] = meta['upstart']
+    if 'pr13_overlay' in meta:
+        import pr13_layer
+        layer = meta['pr13_layer']['sha256']
+        require(file_sha(run/pr13_layer.NAME) == layer, 'wrong paired PR1.3 layer')
+        profile['pr13_sha256'] = layer
     if case == 'power':
         profile['rom_sha256'] = hw['rom']['sha256']
     else:
@@ -76,6 +81,13 @@ class Driver:
         self.common = ['--offline', '--panel-usb', self.phone['panel_usb_id']]
         for key in INPUTS:
             self.common.extend(['--'+key, getattr(args, key.replace('-', '_'))])
+        self.overlay = []
+        self.layer_digest = None
+        for key in ('pr13_layer', 'overlay_module'):
+            if getattr(args, key):
+                self.overlay.extend(['--'+key.replace('_', '-'), getattr(args, key)])
+        require(not self.overlay or 'configured-overlay' in expected['sessions'].values(),
+                'layer options require a core replay')
 
     def guard(self, run=None):
         require(file_sha(self.out/'plan.json') == self.digest and acceptance.candidate() == self.identity,
@@ -101,16 +113,24 @@ class Driver:
         run = self.out/name
         case = name.split('-', 1)[1]
         flags = self.common + build_options(case, self.cache)
+        overlay = case in retail_ui.CORE_REPLAYS
+        if overlay:
+            flags.extend(self.overlay)
         if compare:
             cold = self.out/'cold'/name
             self.invoke(name, 'cold', 'build', *flags, '--out', cold, '--compare-with', run)
             files = ('boot.img', 'manifest.json', rom.NAME if case == 'power' else hardware.NAME)
+            if overlay:
+                files += ('retail.z',)
             require(json.loads((cold/'matched.json').read_bytes()) == acceptance.digests(run, files),
                     'cold comparison mismatch')
         else:
             self.invoke(name, 'build', 'build', *flags, '--out', run)
             self.invoke(name, 'verify', 'verify', run, '--rootfs', self.rootfs, '--check-shader')
             profile = profile_for(self.phone, run, case, self.identity, self.rootfs)
+            if overlay:
+                require(self.layer_digest in (None, profile['pr13_sha256']), 'changed PR1.3 layer during batch')
+                self.layer_digest = profile['pr13_sha256']
             acceptance.record(run/'profile.json', profile)
             self.profiles[run] = profile
 
@@ -162,6 +182,8 @@ def main(argv=None):
                         help='request one temporary offline paired boot per run in this supervised batch')
     for key in ('phone', 'fastboot', *INPUTS):
         parser.add_argument('--'+key, required=True, type=Path)
+    parser.add_argument('--pr13-layer', type=Path, help='verified read-only root for the core scripts')
+    parser.add_argument('--overlay-module', type=Path, help='matching pinned overlay.ko for the core scripts')
     args = parser.parse_args(argv)
     require(all(os.environ.get(k) for k in ('HARMATTAN_BATCH', 'HARMATTAN_CACHE', 'HARMATTAN_PLAN_SHA256')),
             'run only under acceptance.py run')

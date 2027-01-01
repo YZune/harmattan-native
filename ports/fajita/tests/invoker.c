@@ -28,7 +28,7 @@ static void check_volume_peer(void) {
 
 int main(void) {
     check_volume_peer();
-#if defined(WCN739_SETTINGS) || defined(WCN739_MOBILE)
+#if defined(WCN739_SETTINGS) || defined(WCN739_MOBILE) || defined(PR13_SETUP)
     assert(launch_target("/usr/bin/conndlgs") == CONNECTION_DIALOGS);
 #else
     assert(!launch_target("/usr/bin/conndlgs"));
@@ -36,6 +36,13 @@ int main(void) {
     assert(!launch_target("/usr/bin/../bin/conndlgs"));
     assert(launch_target("/usr/bin/calc") == CALC);
     assert(launch_target("/usr/bin/call-history") == PHONE);
+#if defined(PR13_SETUP) && defined(PR13_OVERLAY) && defined(PR13_OFFLINE_DESKTOP) && !defined(WCN739_DAILY)
+    assert(launch_target("/usr/bin/call-ui") == CALL_UI && CALL_UI == 37);
+#else
+    assert(!launch_target("/usr/bin/call-ui"));
+#endif
+    assert(!launch_target("/usr/bin/call-ui -prestart") && !launch_target("/usr/bin/../bin/call-ui"));
+    assert(!launch_target("/usr/bin/location-ui") && !uses_contacts(CALL_UI));
     assert(launch_target("/usr/bin/camera-ui") == CAMERA);
     assert(launch_target("/usr/bin/grob") == BROWSER);
     assert(launch_target("/usr/bin/search") == SEARCH);

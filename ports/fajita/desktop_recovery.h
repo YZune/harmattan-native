@@ -43,6 +43,21 @@ int up_retire_renderer(void) {
     return 1;
 }
 
+#ifdef PR13_OVERLAY
+/* The original supervisor alone decides whether and when to respawn.
+ * No blocking accept until it presents a replacement after a pidfd exit. */
+int up_launcher_pending(void) {
+    struct pollfd request = {.fd = jobs_socket[UP_LAUNCHER], .events = POLLIN};
+    int n = poll(&request, 1, 0);
+    return n == 1 && (request.revents & POLLIN) ? 1 : n == 0 ? 0 : -1;
+}
+
+int up_launcher_resume(void) {
+    jobs_launcher_loss();
+    return jobs_archive("/tmp/launcher.log", launcher_peer) && up_give(UP_LAUNCHER) > 1;
+}
+#endif
+
 int up_reconnect(int slot, int old) {
     if (slot == UP_WM && old == compositor_pid && app_hub_pid > 1 &&
         jobs_archive("/tmp/wm.log", old) && start_renderer(0))

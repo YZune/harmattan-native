@@ -22,6 +22,8 @@ import start_network as network
 import start_phone as phone
 from image import sha
 import linux739
+import pr13_layer
+import packages
 
 
 class QuickStart(unittest.TestCase):
@@ -255,7 +257,7 @@ class QuickStart(unittest.TestCase):
         (self.work/'inputs').mkdir()
         original = bundle/'kernel.tar'
         original.write_bytes(b'original')
-        stacks, exports = [], []
+        stacks, overlays, exports = [], [], []
 
         def run(cmd, env, **kwargs):
             if cmd[4] == 'kernel':
@@ -263,8 +265,11 @@ class QuickStart(unittest.TestCase):
                 path = Path(cmd[cmd.index('--out')+1])/'build/bluetooth'
                 path.mkdir(parents=True)
                 (path/'bluetooth.ko').touch()
+                (path.parent/'overlay.ko').touch()
             if cmd[4] == 'desktop':
                 stacks.append(Path(env['HARMATTAN_BT_739']))
+                overlays.append(Path(env['HARMATTAN_OVERLAY_739']))
+                self.assertEqual(env['HARMATTAN_PR13_CACHE'], str(self.work/'.harmattan-pr13'))
             return 0
 
         with patch.object(start.host_work, 'execute', side_effect=run), patch.object(start, 'add_terminal'), \
@@ -274,12 +279,15 @@ class QuickStart(unittest.TestCase):
                 folder.mkdir()
                 if n == 2:
                     (bundle.parent/'bluetooth').mkdir()
+                    (bundle.parent/'overlay.ko').touch()
                 if n == 3:
                     os.environ['HARMATTAN_BT_739'] = str(self.root/'custom')
+                    os.environ['HARMATTAN_OVERLAY_739'] = str(self.root/'custom.ko')
                 start.build('python', self.work, folder, self.root, 'private', False)
         self.assertEqual(len(exports), 1)
         cached = self.work/'bluetooth-739'
         self.assertEqual(stacks, [cached, cached, bundle.parent/'bluetooth', self.root/'custom'])
+        self.assertEqual(overlays, [self.work/'overlay-739.ko']*2 + [bundle.parent/'overlay.ko', self.root/'custom.ko'])
         self.assertTrue((cached/'bluetooth.ko').exists())
         self.assertEqual(original.read_bytes(), b'original')
         self.assertEqual(list(bundle.iterdir()), [original])
@@ -430,6 +438,16 @@ class Phone(unittest.TestCase):
                          display_recommit=False, heartbeat=True, compression='xz', page_flip=True,
                          card_cache=True, card_filter=True, card_worker=True, keyboard=True,
                          chinese=True, organiser=True, upstart='networks', pr13_setup='configured', feedback=True)
+        whiteouts = pr13_layer.exclusions.whiteout_paths()
+        self.meta.update(retail_sha256=pr13_layer.PIN, pr13_layer=dict(
+            retail_sha256=pr13_layer.PIN, bytes=5, sha256=sha(b'layer'), plan_sha256='a'*64,
+            raw_bytes=pr13_layer.retail_layer.SIZE, page_bytes=pr13_layer.retail_layer.PAGE,
+            nonempty_page_bytes=pr13_layer.retail_layer.PAGE), pr13_overlay=dict(
+                overlay_module_sha256=packages.OVERLAY_SHA256, excluded_games=[], offline=True,
+                whiteouts=len(whiteouts), whiteouts_sha256=sha(pr13_layer._whiteouts()),
+                dbus_translated=pr13_layer.DBUS_TRANSLATED, dbus_overrides=pr13_layer.DBUS_TRANSLATED+4,
+                upstart_overrides=len(pr13_layer.overlay_jobs.INPUTS), boot_files=1, lifecycle=1))
+        (self.image/'retail.z').write_bytes(b'layer')
         (self.image/'boot.img').write_bytes(b'image')
         (self.image/'hardware.gz').write_bytes(b'pack')
         (self.image/'manifest.json').write_text(json.dumps(self.meta))
@@ -490,7 +508,7 @@ class Phone(unittest.TestCase):
             self.assertEqual(run.call_count, 3)
         profile = json.loads((self.image/'profile.json').read_bytes())
         self.assertEqual(profile, self.owner | dict(image_sha256=sha(b'image'), hardware_sha256=sha(b'pack'),
-                                                    wifi_calibration_readonly=False, upstart='networks'))
+                                                    pr13_sha256=sha(b'layer'), wifi_calibration_readonly=False, upstart='networks'))
 
     def test_invalid_payload_radio_or_wrong_mode_stops_before_usb(self):
         with patch.object(phone.fajita, 'run') as run:
@@ -503,6 +521,10 @@ class Phone(unittest.TestCase):
                     (self.image/'manifest.json').write_text(json.dumps(self.meta))
                     self.launch()
             (self.image/'manifest.json').write_text(json.dumps(self.meta))
+            (self.image/'retail.z').write_bytes(b'other')
+            with self.assertRaisesRegex(ValueError, 'changed'):
+                self.launch()
+            (self.image/'retail.z').write_bytes(b'layer')
             (self.image/'boot.img').write_bytes(b'changed')
             with self.assertRaises(ValueError):
                 self.launch()

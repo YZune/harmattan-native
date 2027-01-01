@@ -31,13 +31,13 @@
 
 ## 应使用哪一种内核？
 
-- 首次离线构建选择 `--offline`，核对 `bundle-offline`。若 `LLVM_BIN` 检查失败，对照 `clang --version` 与 `fajita.config` 中的 `CONFIG_CC_VERSION_TEXT`，使用同一份上游 22.1.8 发行包中的 LLVM 和 LLD。
-- 日常 RAM 版使用 `--wcn-739 --wcn-settings --rmnet --bluetooth`，常驻联网版使用 `--wcn-739 --wcn-settings`，均对应内核清单组 `bundle-daily`。仅用 `--wcn-739` 的独立诊断内核对应 `bundle-diagnostic`。三个目录分开保存。详见[无线限制](../ports/fajita/hardware.zh-CN.md)。
+- 首次离线构建选择 `--offline`，核对 `bundle-offline`，并用配套内核导出 `--bluetooth --overlay`。若 `LLVM_BIN` 检查失败，对照 `clang --version` 与 `fajita.config` 中的 `CONFIG_CC_VERSION_TEXT`，使用同一份上游 22.1.8 发行包中的 LLVM 和 LLD。
+- 日常 RAM 版使用 `--wcn-739 --wcn-settings --rmnet --bluetooth --overlay`，新常驻版省略 `--overlay`，均对应内核清单组 `bundle-daily`。仅用 `--wcn-739` 的独立诊断内核对应 `bundle-diagnostic`。三个目录分开保存。详见[无线限制](../ports/fajita/hardware.zh-CN.md)。
 - 若 Kbuild 拒绝路径，另建仅含 ASCII 字母、数字、下划线、点、斜杠和连字符的绝对输出路径。保留之前的目录。
 
 ## 无卡时需要另做日常镜像吗？
 
-直接使用[同一个日常镜像](../ports/fajita/hardware.zh-CN.md#日常-ram-联网)。基带仍在搜网时，ICD2 就可以启动。无卡、锁卡或网络不受支持时都无需更换镜像。这些情况目前只做了软件测试。需要关闭无线设备时，请用[离线体验](start.zh-CN.md)。缺少 RMNET 或蓝牙模块会导致构建失败，请核对 `bundle/` 同级的[内核导出文件](guest-inputs.zh-CN.md#核对本地输入)。
+直接使用[同一个日常镜像](../ports/fajita/hardware.zh-CN.md#日常-ram-联网)。基带仍在搜网时，ICD2 就可以启动。无卡、锁卡或网络不受支持时都无需更换镜像。这些情况目前只做了软件测试。需要关闭无线设备时，请用[离线体验](start.zh-CN.md)。日常 RAM 版缺少 RMNET、蓝牙或 OverlayFS 模块会导致构建失败，请核对 `bundle/` 同级的[内核导出文件](guest-inputs.zh-CN.md#核对本地输入)。
 
 ## 镜像通过验证就能确认手机可用吗？
 

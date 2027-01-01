@@ -175,10 +175,7 @@ class SourceOnly(unittest.TestCase):
 
     def test_unrelated_elf_export_cannot_resolve_import_in_same_batch(self):
         from unittest.mock import patch
-        tree = image.Tree()
         arm = b'\x7fELF\x01\x01' + bytes(12) + b'\x28\x00'
-        tree.file('bin/app', arm)
-        tree.file('lib/other.so', arm)
 
         def symbols(cmd, *, input):
             self.assertEqual(cmd, ['llvm-readelf', '-l', '-d', '--dyn-syms', '-'])
@@ -187,12 +184,16 @@ class SourceOnly(unittest.TestCase):
                     'File: <stdin>(1)\n2: 0 0 FUNC GLOBAL DEFAULT 2 example@@ABI\n').encode()
 
         with patch.object(subprocess, 'check_output', side_effect=symbols):
-            needed = ''
-            with self.assertRaisesRegex(ValueError, 'missing 1 strong symbols'):
-                toolchain.check_elf(tree)
-            needed = '0x1 (NEEDED) Shared library: [other.so]\n'
-            self.assertEqual(toolchain.check_elf(tree)['bin/app'],
-                             dict(bits=32, objects=2, checked_strong_imports=1))
+            for name in ('bin/app', 'pr13-board/usr/bin/aegis-exec'):
+                tree = image.Tree()
+                tree.file(name, arm)
+                tree.file('lib/other.so', arm)
+                needed = ''
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'missing 1 strong symbols'):
+                    toolchain.check_elf(tree)
+                needed = '0x1 (NEEDED) Shared library: [other.so]\n'
+                self.assertEqual(toolchain.check_elf(tree)[name],
+                                 dict(bits=32, objects=2, checked_strong_imports=1))
 
     def test_compare_retail_rejects_invalid_source_and_changed_extraction(self):
         from unittest.mock import patch
@@ -823,6 +824,31 @@ class Transport(unittest.TestCase):
             crc = receiver.CaptureError(ValueError('bad CRC'), capture)
             self.assertIn('bad CRC', str(crc))
 
+    def test_foreign_and_nested_ui_frames_never_publish(self):
+        rid = 'HT6CC00114455'
+        with tempfile.TemporaryDirectory() as tmp:
+            capture = receiver.Capture(rid, Path(tmp), trace=True)
+            ready = capture.head + b'PACK ready\n'
+            record = capture.begin + ready + capture.end
+            png = f'---PNG {rid} 0 {len(self.data)}---\n'.encode()
+            trace = f'---TRACE {rid} 4---\n'.encode()
+            stale = png.replace(rid.encode(), b'HT60011223344')
+            capture.add(stale + self.data + record)
+            self.assertEqual(capture.report, ready)
+            self.assertFalse(capture.files)
+            for forged in (png, trace, capture.begin):
+                capture = receiver.Capture(rid, Path(tmp), trace=True)
+                capture.add(record + capture.begin + ready + forged[:-1])
+                with self.assertRaisesRegex(ValueError, 'nested diagnostic record'):
+                    capture.add(forged[-1:] + capture.end)
+                self.assertEqual(capture.report, ready)
+            mismatch = trace.replace(rid.encode(), b'HT60011223344')
+            with self.assertRaisesRegex(ValueError, 'unexpected UI trace'):
+                receiver.Capture(rid, Path(tmp), trace=True).add(record + mismatch + bytes(4))
+            with self.assertRaisesRegex(ValueError, 'bad CRC'):
+                receiver.Capture(rid, Path(tmp)).add(png + self.data[:-1] + record)
+            self.assertFalse(list(Path(tmp).iterdir()))
+
     def test_full_ui_report_cannot_fit_its_exit_marker(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
@@ -1000,6 +1026,22 @@ class Transport(unittest.TestCase):
                 verify.check_power(meta,text.replace(before,after))
         with self.assertRaises(ValueError):
             verify.check_power(meta,text[:-len(power.format(20))])
+
+    def test_overlay_power_samples_bracket_both_transfers_and_home(self):
+        power = 'POWER bq27411-0 capacity=20 voltage_uV=4000000 current_uA=1200000 temp_dC=270 status=Charging\n'
+        start = 'boot\nCORE=PASS\n'
+        middle = 'PACK ready\nPACK result=0\nSESSION_BUS=PASS\nMODE desktop=ready\n'
+        valid = start+power+middle+power
+        meta = dict(pr13_overlay={}, charge_to=20)
+        verify.check_power(meta, valid)
+        self.assertRaises(ValueError, verify.check_power, {}, valid)
+        for text in (start+power+power+middle, start+middle+power+power,
+                     valid.replace('temp_dC=270', 'temp_dC=420', 1),
+                     valid.replace('capacity=20', 'capacity=19', 1),
+                     valid.replace('PACK ready', 'missing'), valid+'POWER no valid battery reading\n',
+                     valid+'POWER bq27411-0 broken\n'):
+            with self.assertRaises(ValueError):
+                verify.check_power(meta, text)
 
     def test_process_identity(self):
         meta = dict(process_owners=True, keyboard=True)

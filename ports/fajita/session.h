@@ -1,6 +1,12 @@
 #include "locale_mode.h"
 #include "../../adapters/graphics/canvas.h"
-static pid_t xpid, cpid, bridge, mapper;
+static pid_t xpid, cpid, bridge;
+#ifndef PR13_SETUP
+static pid_t mapper;
+#ifdef WITH_RETAIL_UI
+static pid_t store;
+#endif
+#endif
 #ifdef WITH_RETAIL_UI
 #include <sched.h>
 #include <sys/resource.h>
@@ -78,7 +84,7 @@ static void pass_card_socket(int end) {
         close(fd);
 }
 
-static pid_t screen_service, timed_pid, store, renderer;
+static pid_t screen_service, timed_pid, renderer;
 static pid_t system_bus_pid, session_bus_pid, config_pid, sensor_pid;
 #ifdef PROBE_CONNECTIVITY
 static pid_t icd_pid;
@@ -88,7 +94,7 @@ static pid_t cellular_pid;
 #endif
 #if defined(PROBE_LOCK)
 #define SENSOR_WINDOW "--lock"
-#elif defined(PROBE_MEDIA) || defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_CAMERA) || defined(PROBE_TERMINAL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
+#elif defined(PROBE_LOCAL_ACTIONS) || defined(PROBE_MEDIA) || defined(PROBE_OFFICE) || defined(PROBE_FEEDS) || defined(PROBE_VIDEO) || defined(PROBE_ACCOUNTS) || defined(PROBE_MAIL) || defined(PROBE_SYNC) || defined(PROBE_SHARE) || defined(PROBE_TRANSFER) || defined(PROBE_APPGL) || defined(PROBE_ANGRYBIRDS) || defined(PROBE_CAMERA) || defined(PROBE_TERMINAL) || defined(PROBE_MAPS) || defined(PROBE_DRIVE) || defined(PROBE_MAPS_CLEAN) || defined(PROBE_DRIVE_CLEAN) || defined(PROBE_HISTORY) || defined(PROBE_PHONE) || defined(PROBE_DENSITY) || defined(MOTION_CHECK) || defined(POWER_CHECK)
 /* Include the bright application pages after the dark launcher. */
 #define SENSOR_WINDOW "--display"
 /* The ALS channel can stay at its initial zero through startup.
@@ -215,6 +221,8 @@ static void session_client(const char *path) {
     if ((!strcmp(path, "/usr/bin/contactsd")
 #ifdef PROBE_HISTORY
          || !strcmp(path, "/bin/history-check")
+#elif defined(PROBE_LOCAL_ACTIONS)
+         || !strcmp(path, "/bin/local-actions")
 #endif
         ) &&
         (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-contactsd.so", 1)))
@@ -231,11 +239,16 @@ static void session_client(const char *path) {
     if (!strcmp(path, "/usr/lib/tracker/tracker-miner-fs") && !seed_videos())
         _exit(124);
 #endif
-#if defined(DESKTOP_CHECK) || defined(PROBE_SHARE) || defined(PROBE_MEDIA)
+#if (defined(DESKTOP_CHECK) && !defined(PR13_OVERLAY)) || defined(PROBE_SHARE) || defined(PROBE_MEDIA)
     if (!strcmp(path, "/usr/lib/tracker/tracker-miner-fs") && !seed_pictures())
         _exit(124);
 #endif
 }
+#endif
+
+#define QMAFW_PROGRAM "/usr/bin/qmafw-dbus-wrapper"
+#ifdef PR13_OVERLAY
+static int up_guest_root(int base, int pid);
 #endif
 
 static pid_t launch(const char *name, char *const args[]) {
@@ -302,6 +315,13 @@ static pid_t launch(const char *name, char *const args[]) {
             }
         }
 #endif
+#ifdef PR13_OVERLAY
+        /* Join the retail filesystem as seen by PID 1, including its Pulse,
+         * D-Bus and media adapter mounts. Keep the worker as direct parent. */
+        if (!strcmp(args[0], QMAFW_PROGRAM) &&
+            (!up_guest_root(AT_FDCWD, 1) || chroot("/proc/1/root") || chdir("/")))
+            _exit(125);
+#endif
         if (strcmp(args[0], "/bin/xbridge")) {
 #if defined(WCN739_STATION) || defined(WCN739_DAILY)
             station_user(args[0]);
@@ -349,11 +369,11 @@ static pid_t launch(const char *name, char *const args[]) {
             setenv("LD_PRELOAD", "/usr/lib/libfajita-session.so /usr/lib/libfajita-dcp.so" RASTER_EXTRA, 1)))
             _exit(125);
 #if defined(APPS_CHECK) && defined(PR13_UPSTART)
-        if (!strcmp(args[0], "/usr/bin/qmafw-dbus-wrapper") &&
+        if (!strcmp(args[0], QMAFW_PROGRAM) &&
             (dup2(player_pair[1], PLAYER_PCM_FD) < 0 || fcntl(PLAYER_PCM_FD, F_SETFD, 0)))
             _exit(125);
 #endif
-        if (!strcmp(args[0], "/usr/bin/qmafw-dbus-wrapper") &&
+        if (!strcmp(args[0], QMAFW_PROGRAM) &&
             (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-media.so", 1) ||
              setenv("GST_PLUGIN_PATH", "/usr/lib/fajita-mpi", 1) ||
              setenv("GST_REGISTRY", "/tmp/video-registry", 1)))
@@ -423,13 +443,38 @@ static int process_gone(int pid) {
 }
 #endif
 
+#ifdef PR13_OVERLAY
+extern const char *up_guest_program(const char *, int);
+extern int up_guest_mapping(const char *, const char *);
+
+/* The retained outer /proc descriptor and the worker's /proc use different
+ * PID numbers. Compare the actual root directory in the corresponding view. */
+static int up_guest_root(int base, int pid) {
+    char path[64];
+    struct stat observed, merged;
+    snprintf(path, sizeof path, "%s%d/root", base == AT_FDCWD ? "/proc/" : "", pid);
+    return !fstatat(base, path, &observed, 0) && !stat("/run/pr13/merged", &merged) &&
+           observed.st_dev == merged.st_dev && observed.st_ino == merged.st_ino;
+}
+#endif
+
+#define QT_IMAGE_FORMATS "/usr/lib/qt4/plugins/imageformats/"
 static void process_report(int pid, const char *role, const char *library) {
     char buf[140], exe[160] = {0};
     if (pid <= 1)
         return;
     snprintf(buf, sizeof buf, "/proc/%d/exe", pid);
-    if (readlink(buf, exe, sizeof exe - 1) < 0)
+    ssize_t length = readlink(buf, exe, sizeof exe - 1);
+    if (length <= 0 || length >= (ssize_t)sizeof exe - 1)
         return;
+    const char *program = exe;
+#ifdef PR13_OVERLAY
+    const char *guest = up_guest_program(exe, 1);
+    if ((guest || !strcmp(exe, QMAFW_PROGRAM)) && !up_guest_root(AT_FDCWD, pid))
+        return;
+    if (guest)
+        program = guest;
+#endif
     /* /proc/PID/exe is root-owned for a non-dumpable daemon even
      * after it dropped privileges. Check all four credential fields. */
     snprintf(buf, sizeof buf, "/proc/%d/status", pid);
@@ -452,16 +497,35 @@ static void process_report(int pid, const char *role, const char *library) {
     if (!f)
         return;
     int qt = 0, specific = 0, cpu = 0;
+#ifdef PR13_OVERLAY
+    const int exact = !strcmp(library, PR13_OVERLAY_FIFO_LIBC) || !strncmp(library, "/usr/bin/", 9) ||
+                      !strcmp(library, "/usr/lib/applauncherd/libmbooster.so") ||
+                      !strncmp(library, QT_IMAGE_FORMATS, sizeof QT_IMAGE_FORMATS - 1) ||
+                      !strncmp(library, "/usr/lib/gstreamer-0.10/", sizeof "/usr/lib/gstreamer-0.10/" - 1) ||
+                      !strcmp(role, "FeedbackWakeup") || !strcmp(role, "CallPeer");
+#endif
     while (fgets(line, sizeof line, f)) {
         qt |= strstr(line, "libQtGui.so") != NULL;
-        specific |= strstr(line, library) != NULL;
+#ifdef PR13_OVERLAY
+        if (exact)
+            specific |= up_guest_mapping(line, library);
+        else
+#endif
+            specific |= strstr(line, library) != NULL;
         cpu |= strstr(line, "qemu") != NULL;
     }
     fclose(f);
-    say("PROCESS %s %s pid=%d QtGui=%d %s=%d emulation=%d\n", role, exe, pid, qt, library, specific,
+    say("PROCESS %s %s pid=%d QtGui=%d %s=%d emulation=%d\n", role, program, pid, qt, library, specific,
         cpu);
     say("OWNER %s pid=%d uid=%d gid=%d\n", role, pid, uid, gid);
 }
+#if defined(PR13_OVERLAY) && defined(UI_CHECK)
+static void jpeg_modules(int pid, const char *am, const char *qt) {
+    process_report(pid, am, QT_IMAGE_FORMATS "libamjpegplugin.so");
+    process_report(pid, qt, QT_IMAGE_FORMATS "libqjpeg.so");
+}
+#endif
+#undef QT_IMAGE_FORMATS
 #ifdef PROBE_TERMINAL
 #include "terminal_check.h"
 #endif
@@ -478,6 +542,14 @@ static int boosted(const char *app, const char *role, const char *library) {
     if (pid > 1)
         boosted_module(pid, app, role, library);
     return pid;
+}
+#endif
+#if defined(PROBE_HISTORY) || defined(PROBE_LOCAL_ACTIONS)
+static void report_message_store(int messages) {
+    if (messages > 1) {
+        boosted_module(messages, "/usr/bin/messaging-ui", "MessageStore", "libqsparqltrackerdirect.so");
+        boosted_module(messages, "/usr/bin/messaging-ui", "MessageContacts", "libqtcontacts_tracker.so");
+    }
 }
 #endif
 #if defined(DESKTOP_CHECK) || defined(PROBE_PHONE) || defined(PROBE_HISTORY)
@@ -504,10 +576,7 @@ static void report_history_clients(void) {
         boosted_module(phone, "/usr/bin/call-history", "CallStore", "libqsparqltrackerdirect.so");
         boosted_module(phone, "/usr/bin/call-history", "CallContacts", "libqtcontacts_tracker.so");
     }
-    if (messages > 1) {
-        boosted_module(messages, "/usr/bin/messaging-ui", "MessageStore", "libqsparqltrackerdirect.so");
-        boosted_module(messages, "/usr/bin/messaging-ui", "MessageContacts", "libqtcontacts_tracker.so");
-    }
+    report_message_store(messages);
 #elif defined(PROBE_PHONE)
     boosted("/usr/bin/messaging-ui", "Recipients", "librecipients-editor2.so.1");
 #endif
@@ -516,6 +585,13 @@ static void report_history_clients(void) {
 #endif
 #endif
 #include "session_exit.h"
+#ifdef PR13_OVERLAY
+/* Read guest markers only after up_spawn has entered the retail PID view.
+ * The board keeps its own /var/run. Writes use pinned directory fds. */
+#define UP_GUEST(path) "/proc/1/root" path
+#else
+#define UP_GUEST(path) path
+#endif
 #ifdef WITH_MCOMPOSITOR
 #include "startup_session.h"
 #endif
@@ -531,14 +607,43 @@ static void report_history_clients(void) {
 #include "feedback.h"
 #endif
 
+#ifdef PR13_OVERLAY
+extern int up_bus_socket(const char *, unsigned, unsigned, unsigned, int, int, unsigned, unsigned);
+static int bus_listener(pid_t pid, const char *role, const char *path, const struct stat *st) {
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    if (strlen(path) >= sizeof address.sun_path)
+        return 0;
+    strcpy(address.sun_path, path);
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0)
+        return 0;
+    struct ucred peer;
+    socklen_t size = sizeof peer;
+    int ok = !connect(fd, (struct sockaddr *)&address, sizeof address) &&
+             !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) && size == sizeof peer &&
+             up_bus_socket(path, st->st_mode, st->st_uid, st->st_gid, pid, peer.pid, peer.uid, peer.gid);
+    close(fd);
+    if (ok)
+        say("BUS_SOCKET %s %s mode=%o uid=%u gid=%u peer=%d peer_uid=%u peer_gid=%u\n",
+            role, path, st->st_mode, st->st_uid, st->st_gid, peer.pid, peer.uid, peer.gid);
+    return ok;
+}
+#endif
+
 /* Like group-dbus and xsession/dbus, keep both original daemons in the
  * foreground. The system daemon and GConf start before a session exists. */
-static int socket_ready(pid_t *pid, const char *role, const char *path) {
+static int socket_ready(pid_t *pid, const char *role, const char *path, int bus) {
+    (void)bus;
     struct stat st;
     for (int i = 0; i < 100 && *pid > 1; ++i) {
         child_status(pid, role);
-        if (*pid > 1 && !lstat(path, &st) && S_ISSOCK(st.st_mode) && st.st_uid == 1000) {
-            return 1;
+        if (*pid > 1 && !lstat(path, &st) && S_ISSOCK(st.st_mode)) {
+#ifdef PR13_OVERLAY
+            if (bus)
+                return bus_listener(*pid, role, path, &st);
+#endif
+            if (st.st_uid == 1000)
+                return 1;
         }
         usleep(20000);
     }
@@ -546,9 +651,13 @@ static int socket_ready(pid_t *pid, const char *role, const char *path) {
 }
 
 static int bus_ready(pid_t *pid, const char *role, const char *path) {
-    if (!socket_ready(pid, role, path))
+    if (!socket_ready(pid, role, path, 1))
         return 0;
     process_report(*pid, role, "libexpat.so");
+#if defined(PR13_OVERLAY) && defined(WCN739_DAILY)
+    if (pid == &session_bus_pid)
+        process_report(*pid, "CallPeer", "/usr/lib/libfajita-call-peer.so");
+#endif
     return 1;
 }
 
@@ -585,6 +694,24 @@ static int start_buses(void) {
     if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1))
         return 0;
 #ifdef PR13_UPSTART
+#ifdef PR13_OVERLAY
+    /* Copy once from the authenticated layer into the private, writable home. */
+    if (!copy_calendar(open("/run/pr13/lower/etc/skel/.calendar/db", O_RDONLY | O_CLOEXEC | O_NOFOLLOW)))
+        return 0;
+#endif
+#if defined(PR13_OVERLAY) && defined(DESKTOP_CHECK)
+    /* The original tracker-miner job starts directly. Populate MyDocs as
+     * user before the guest can begin discovery, without replacing that job. */
+    int status;
+    pid_t seed = fork();
+    if (!seed) {
+        as_user();
+        alarm(8);
+        _exit(seed_pictures() ? 0 : 124);
+    }
+    if (seed < 0 || waitpid(seed, &status, 0) != seed || !WIFEXITED(status) || WEXITSTATUS(status))
+        return 0;
+#endif
     if (!up_spawn() || !up_boot())
         return 0;
     system_bus_pid = up_owners[0];
@@ -627,20 +754,20 @@ static int start_buses(void) {
 #ifdef UI_CHECK
 #include "launch_check.h"
 #endif
+#include "session_graphics.h"
 /* The session bus inherits these variables for .service activation.
  * The PR1.3 invoker hands its caller's environment to the M booster. */
 static void session_environment(void) {
     setenv("DISPLAY", ":0", 1);
     setenv("PATH", "/usr/bin:/bin", 1);
-    setenv("QT_GRAPHICSSYSTEM", "raster", 1);
-
     setenv("XDG_DATA_DIRS", "/usr/share", 1);
     setenv("XDG_CONFIG_HOME", "/home/user/.config", 1);
     setenv("XDG_CACHE_HOME", "/home/user/.cache", 1);
     setenv("XDG_DATA_HOME", "/home/user/.local/share", 1);
-    setenv("QT_PLUGIN_PATH", "/usr/lib/qt4/plugins", 1);
 #ifdef WITH_MCOMPOSITOR
-    setenv("LD_LIBRARY_PATH", "/usr/lib/fajita-app-gl", 1);
+    session_graphics(1);
+#else
+    session_graphics(0);
 #endif
 #ifndef WITH_RETAIL_UI
     setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/tmp/bus", 1);
@@ -674,7 +801,7 @@ static void prepare_view(void) {
 #else
 static void start_view(void) {
 #endif
-#ifdef WITH_RETAIL_UI
+#if defined(WITH_RETAIL_UI) && !defined(PR13_OVERLAY)
     if (chown("/var/opt/rovio/angrybirdsfreemagic", 1000, 1000))
         reboot_loader();
 #endif
@@ -695,10 +822,10 @@ static void start_view(void) {
     if (cache_ok) {
 #ifdef WITH_RETAIL_UI
         power_provider = launch("/tmp/power.log", (char *[]){"/bin/power-context", 0});
-        if (!socket_ready(&power_provider, "Power context", "/tmp/.bmesrv"))
+        if (!socket_ready(&power_provider, "Power context", "/tmp/.bmesrv", 0))
             return;
         battery_hal = launch(BATTERY_LOG, (char *[]){"/bin/battery-hal", NULL});
-        if (!socket_ready(&battery_hal, "battery-hal", BATTERY_SOCKET))
+        if (!socket_ready(&battery_hal, "battery-hal", BATTERY_SOCKET, 0))
             return;
         battery_addon = launch("/tmp/hald-addon-bme.log", (char *[]){BATTERY_ADDON, NULL});
 #else
@@ -780,6 +907,9 @@ static void start_view(void) {
                    "org.freedesktop.DBus", "/org/freedesktop/DBus",
                    "org.freedesktop.DBus.ListNames", 0},
         "org.gnome.GConf");
+#ifdef PR13_SETUP
+    run("Activation cold", (char *[]){"/bin/bus-check", "activation", "cold", NULL}, NULL);
+#else
     mapper = launch("/tmp/mapper.log", (char *[]){"/usr/bin/mservicemapper", 0});
 #ifdef WITH_RETAIL_UI
     store = launch("/tmp/store.log", (char *[]){"/usr/lib/tracker/tracker-store", 0});
@@ -793,6 +923,7 @@ static void start_view(void) {
         (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus", "/org/freedesktop/DBus",
                    "org.freedesktop.DBus.ListNames", 0},
         "com.nokia.MServiceFw");
+#endif
 #ifdef WITH_RETAIL_UI
     if (mkdir("/var/log", 0700) || chown("/var/log", 1000, 1000) || !panel_input()) {
         say("PANEL_INPUT setup=0 errno=%d\n", errno);
@@ -921,6 +1052,12 @@ static void start_view(void) {
         return;
 #endif
     screen_service = launch("/tmp/lock-peer.log", (char *[]){"/bin/screen-service", 0});
+#ifdef SCREEN_REPLAY_DRAIN
+    /* The observer must be the sole owner of its end so the bridge can
+     * see EOF when the observer consumes the final half-close and exits. */
+    close(screen_pair[0]);
+    screen_pair[0] = -1;
+#endif
     close(mode_status[1]);
     mode_status[1] = -1;
     if (screen_service <= 0)
@@ -934,6 +1071,18 @@ static void start_view(void) {
 #ifdef WITH_MCOMPOSITOR
     /* The M component cache needs the real PR1.3 theme socket before
      * prewarming. Limit write access to this RAM directory to startup. */
+#ifdef PR13_OVERLAY
+    int guest_run = up_open_run();
+    if (guest_run < 0)
+        return;
+    if (fchown(guest_run, 0, 1000) || fchmod(guest_run, 01770)) {
+        fchown(guest_run, 0, 0);
+        close(guest_run);
+        return;
+    }
+    start_indicator(guest_run);
+    theme_pid = mpi_pid > 1 ? up_graphics(UP_THEME) : 0;
+#else
     if (chown("/var/run", 0, 1000) || chmod("/var/run", 01770))
         return;
 #ifdef PR13_UPSTART
@@ -944,6 +1093,7 @@ static void start_view(void) {
 #else
     theme_pid = launch("/tmp/theme.log", (char *[]){"/usr/bin/mthemedaemon", NULL});
 #endif
+#endif
     struct stat service;
     int ready = 0;
     for (int i = 0; i < 60 && theme_pid > 0; ++i) {
@@ -951,13 +1101,19 @@ static void start_view(void) {
 #ifndef PR13_UPSTART
         child_status(&theme_pid, "mthemedaemon");
 #endif
-        if (!lstat("/var/run/m.mthemedaemon", &service) && S_ISSOCK(service.st_mode) &&
+        if (!lstat(UP_GUEST("/var/run/m.mthemedaemon"), &service) && S_ISSOCK(service.st_mode) &&
             service.st_uid == 1000) {
             ready = 1;
             break;
         }
     }
+#ifdef PR13_OVERLAY
+    int reset = fchmod(guest_run, 0755);
+    int owner = fchown(guest_run, 0, 0);
+    if (close(guest_run) || reset || owner)
+#else
     if (chmod("/var/run", 0755) || chown("/var/run", 0, 0))
+#endif
         return;
     say("THEME pid=%d ready=%d\n", theme_pid, ready);
     if (theme_pid <= 0 || !ready) {
@@ -1113,6 +1269,10 @@ static void start_view(void) {
     }
     say("LAUNCHER pid=%d ready=%d\n", launcher_pid, !access("/tmp/boostm", F_OK));
     if (launcher_pid <= 0 || access("/tmp/boostm", F_OK)) {
+#ifdef PR13_OVERLAY
+        extern void up_graphics_failure(int, int);
+        up_graphics_failure(UP_LAUNCHER, launcher_pid);
+#endif
 #ifdef UI_CHECK
         launch_check();
 #endif
@@ -1120,10 +1280,22 @@ static void start_view(void) {
     }
 #endif
 #ifdef WITH_RETAIL_UI
-    for (int i = 0; i < 100 && access("/usr/share/applications/calendar.desktop", R_OK); ++i)
+#ifdef PR13_OVERLAY
+    /* The updater writes through screen-service's private mount. Keep the
+     * original entry until that script publishes the first dated icon. */
+    const char *calendar = "/home/user/.local/share/calendar.desktop";
+#else
+    const char *calendar = "/usr/share/applications/calendar.desktop";
+#endif
+    for (int i = 0; i < 100 && access(calendar, R_OK); ++i)
         usleep(20000);
-    if (access("/usr/share/applications/calendar.desktop", R_OK))
+    if (access(calendar, R_OK))
         return;
+#ifdef PR13_OVERLAY
+    const char *pending = UP_GUEST("/usr/share/applications/.calendar-link");
+    if (symlink(calendar, pending) || rename(pending, UP_GUEST("/usr/share/applications/calendar.desktop")))
+        return;
+#endif
 #endif
 #ifdef PR13_UPSTART
     cpid = up_graphics(UP_HOME);
@@ -1224,14 +1396,18 @@ static void start_view(void) {
 #if !defined(PR13_SETUP) || !defined(UI_CHECK)
     start_sensor_check();
 #endif
+#ifndef PR13_SETUP
     process_report(store, "TrackerStore", "libtracker-data.so");
+#endif
 #ifdef WCN739_MOBILE
     if (
 #ifndef WCN739_MOBILE_LIVE
         mkdir("/run/mobile-frames", 0700) ||
 #endif
         symlink("/xl/lib/ca-certificates.crt", "/etc/ssl/certs/ca-certificates.crt") ||
-#ifdef WCN739_DAILY
+#ifdef PR13_OVERLAY
+        symlink("/run/fajita-resolv", "/etc/resolv.conf")
+#elif defined(WCN739_DAILY)
         /* DNS must work before a GPRS adapter exists, including without coverage. */
         symlink("/var/run/resolv.conf.wlan0", "/etc/resolv.conf") ||
         !prepare_pid("/var/run/wlancond.pid") || !prepare_pid("/var/run/eap.pid") ||
@@ -1349,7 +1525,7 @@ static void check_view(void) {
 #if defined(PR13_SETUP) && defined(UI_CHECK)
     /* The short observer compares both orientation angles. Its five
      * seconds start when the compositor has a desktop to measure. */
-    if (!sensor_observer && !access("/var/run/boot-desktop-visible", F_OK))
+    if (!sensor_observer && !access(UP_GUEST("/var/run/boot-desktop-visible"), F_OK))
         start_sensor_check();
 #endif
     pid_t observing = sensor_observer;
@@ -1417,7 +1593,9 @@ static void check_view(void) {
 #ifndef PR13_UPSTART
     child_status(&config_pid, "gconf");
 #endif
+#ifndef PR13_SETUP
     child_status(&mapper, "mapper");
+#endif
 #ifdef PROBE_CONNECTIVITY
     child_status(&icd_pid, "icd2");
 #endif
@@ -1454,10 +1632,12 @@ static void check_view(void) {
 #ifndef PR13_UPSTART
     child_status(&system_ui, "System UI");
 #endif
+#ifndef PR13_SETUP
     child_status(&store, "tracker-store");
+#endif
     poll_session_jobs();
     if (!renderer && !access("/run/loaded", R_OK)) {
-        renderer = launch("/dev/null", (char *[]){"/usr/bin/qmafw-dbus-wrapper",
+        renderer = launch("/dev/null", (char *[]){QMAFW_PROGRAM,
                           "/usr/lib/qmafw-plugin/libqmafw-gst-renderer-plugin.so", 0});
 #if defined(WITH_THREADS) && defined(WITH_WORKLOAD)
         int ids = open("/run/thread-pids", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
@@ -1492,6 +1672,9 @@ static void check_view(void) {
                               "/run/ui-wallpaper",
 #else
                               "/run/ui-settings",
+#if defined(PR13_OVERLAY) && !defined(PROBE_NAME)
+                              "/run/ui-wallpaper",
+#endif
 #endif
     };
     for (size_t i = 0; i < sizeof requests / sizeof requests[0]; ++i) {
@@ -1501,6 +1684,12 @@ static void check_view(void) {
             continue;
         if (!number(applet, &owner) || owner < 2 || app_role("", owner, &dcp, 1) != 0)
             say("UI_TEST failed=applet-owner\n");
+#if defined(PR13_OVERLAY) && !defined(PROBE_NAME)
+        else if (i == 5) {
+            boosted_module(owner, dcp, "Wallpaper", "libwallpaperapplet2.so");
+            jpeg_modules(owner, "WallpaperAmJpeg", "WallpaperQtJpeg");
+        }
+#endif
         else if (i == 4) {
             /* Another launch can overlap inspection. Use the captured
              * window's owner for all three mappings. */
@@ -1951,6 +2140,16 @@ static void check_view(void) {
         process_report(history_check, "HistoryContacts", "libqtcontacts_tracker.so");
         process_report(history_check, "HistoryOwner", "libfajita-contactsd.so");
 #endif
+#elif defined(PROBE_LOCAL_ACTIONS)
+        int messages = boosted("/usr/bin/messaging-ui", "Messages", "libmessagingwidgets0.so");
+        if (messages > 1)
+            boosted_module(messages, "/usr/bin/messaging-ui", "MessageHistory", "libcommhistory.so.0");
+        report_message_store(messages);
+        boosted("/usr/bin/contacts", "AddressBook", "libqtcontacts_tracker.so");
+        process_report(local_actions, "LocalWriter", "libcommhistory.so.0");
+        process_report(local_actions, "LocalStore", "libqsparqltrackerdirect.so");
+        process_report(local_actions, "LocalContacts", "libqtcontacts_tracker.so");
+        process_report(local_actions, "LocalOwner", "libfajita-contactsd.so");
 #elif defined(PROBE_KEYBOARD) || defined(PROBE_FEEDBACK)
         boosted("/usr/bin/notes", "ProbeNotes", "libminputcontext");
 #ifdef PROBE_INTERACTION
@@ -2025,7 +2224,9 @@ static void check_view(void) {
         boosted("/usr/bin/calc", "MotionCalc", "libmeegotouchcore");
         boosted("/usr/bin/contacts", "MotionContacts", "libqtcontacts_tracker.so");
 #elif defined(DESKTOP_CHECK)
+#ifndef PR13_SETUP
         process_report(store, "Store", "libtracker-data.so");
+#endif
         boosted("/usr/bin/contacts", "BookInput", "libminputcontext.so");
         boosted("/usr/bin/contacts", "AddressBook", "libqtcontacts_tracker.so");
         boosted("/usr/bin/gallery", "Gallery", "libgallerycore.so");
@@ -2047,7 +2248,21 @@ static void check_view(void) {
         boosted("/usr/bin/clock", "Clock", "libclockwidgets");
         boosted("/usr/bin/organiser", "Calendar", "liborganiser");
         boosted("/usr/bin/grob", "Browser", "libQtWebKit2experimental.so");
+#ifdef PR13_OVERLAY
+        int camera = boosted("/usr/bin/camera-ui", "Camera", "libqcamera.so");
+        if (camera > 1) {
+            struct stat media;
+            process_report(camera, "CameraBin", "/usr/lib/gstreamer-0.10/libgstcamerabin2.so");
+            process_report(camera, "CameraSink", "/usr/lib/gstreamer-0.10/libgstmultifile.so");
+            process_report(camera, "CameraAudio", "/usr/lib/gstreamer-0.10/libgstnokiaaacenc.so");
+            process_report(camera, "CameraSource", "/usr/lib/gstreamer-0.10/libgstcamsrcbin.so");
+            process_report(camera, "CameraDevice", "/usr/lib/gstreamer-0.10/libgstsubdevcam2.so");
+            int missing = lstat("/proc/1/root/dev/media0", &media) < 0 && errno == ENOENT;
+            say("CAMERA pid=%d media_absent=%d\n", camera, missing);
+        }
+#else
         boosted("/usr/bin/camera-ui", "Camera", "libqcamera.so");
+#endif
 #elif !defined(SETTINGS_CHECK)
         boosted("/usr/bin/duicontrolpanel.launch", "DCP", "libduicontrolpanel.so");
         boosted("/usr/bin/duicontrolpanel.launch", "Brightness", "libdisplayapplet.so");
@@ -2094,6 +2309,7 @@ static void check_view(void) {
 }
 #ifdef WITH_USB
 #if (defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))) && defined(WITH_MCOMPOSITOR)
+#define CAPTURE_STREAM 1
 #include "capture_stream.h"
 #ifdef UI_TRACE
 #include "replay_trace.h"
@@ -2108,12 +2324,12 @@ static void send_frame(void) {
     int len =
         snprintf(buf, sizeof buf, "\n---BEGIN %s---\n%s---END %s---\n", RUN_ID, report, RUN_ID);
     long deadline = ms() + 250;
-#if defined(UI_CHECK) && defined(WITH_MCOMPOSITOR)
-    if (compositor_pid > 0) {
-        send_record(port, buf, len, deadline);
-        return;
+#ifdef CAPTURE_STREAM
+    if (send_fragmented(port, buf, len, deadline, compositor_pid <= 0) < 0) {
+        close(port);
+        port = -1;
     }
-#endif
+#else
     int offset = 0;
     while (offset < len && ms() < deadline) {
         int n = write(port, buf + offset, len - offset);
@@ -2126,6 +2342,7 @@ static void send_frame(void) {
         } else
             usleep(3000);
     }
+#endif
 }
 #endif
 #if defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))
@@ -2170,7 +2387,7 @@ static void send_preview(void) {
     if (n < 57)
         return;
     int len = snprintf(header, sizeof header, "\n---PNG %s %d %d---\n", RUN_ID, screen, n);
-#if (defined(UI_CHECK) || defined(WCN739_WEB) || defined(WCN739_SETTINGS_CHECK) || (defined(WCN739_MOBILE) && !defined(WCN739_MOBILE_LIVE))) && defined(WITH_MCOMPOSITOR)
+#ifdef CAPTURE_STREAM
     long deadline = ms() + 1700;
     if (send_record(port, header, len, deadline) && send_record(port, data, n, deadline)) {
 #ifdef WCN739_SETTINGS_CHECK

@@ -72,7 +72,9 @@ static long ms(void) {
 static void say(const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-#ifdef PR13_SETUP
+#ifdef PR13_OVERLAY
+    char tmp[8448]; /* Full retail job inventory plus control markers. */
+#elif defined(PR13_SETUP)
     char tmp[4352]; /* Full initctl list plus its two boundary lines. */
 #else
     char tmp[2304];
@@ -342,6 +344,12 @@ static int run(const char *tag, char *const argv[], const char *expected) {
     say("[%s] %s rc=%d\n%s\n", ok ? "OK" : "FAIL", tag, code, output);
     return ok;
 }
+static int check_qt(void) {
+    int ok = run("Qt version", (char *[]){"/bin/qt-smoke", "--version-only", 0},
+                 "libc=2.10.1 Qt=4.7.4 pointer=4");
+    ok &= run("Qt threads + timer", (char *[]){"/bin/qt-smoke", 0}, "HARMATTAN_QTCORE_OK");
+    return ok;
+}
 static void devices(void) {
     char buf[256], path[256];
     if (!get("/sys/class/graphics/fb0/virtual_size", buf, sizeof buf))
@@ -509,7 +517,11 @@ static int user_service(int argc, char **argv) {
     }
 #endif
 #if defined(PR13_NETWORKS) || defined(PR13_LIVE_ICD)
+#if defined(PR13_OVERLAY) && defined(WCN739_DAILY)
+    int observer = !strcmp(argv[1], "--networks") && !strcmp(job, "xsession/group-networks");
+#else
     int observer = !strcmp(argv[1], "--networks") && !strcmp(job, "fajita-networks-started");
+#endif
     if (observer
 #if defined(PR13_LIVE_ICD) && !defined(WCN739_DAILY)
         || (!strcmp(argv[1], "--wait-icd") && !strcmp(job, up_names[UP_ICD]))
@@ -580,6 +592,14 @@ static int user_service(int argc, char **argv) {
             const char *param = getenv("PAR1");
             int prestart = param && !strcmp(param, "-prestart");
             int boot_mode = param && !strcmp(param, "--boot-mode");
+#ifdef PR13_OVERLAY
+            if (i == UP_LAUNCHER) {
+                extern int up_launcher_mode(const char *, const char *);
+                boot_mode = up_launcher_mode(param, getenv("UPSTART_JOB_RESPAWNED"));
+                if (!boot_mode)
+                    return 125;
+            }
+#endif
             base_environment();
             session_environment();
             if (setenv("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/var/run/dbus/system_bus_socket", 1) ||
@@ -592,6 +612,10 @@ static int user_service(int argc, char **argv) {
             return 125;
         if (!strcmp(job, "mce") && !mode_namespace())
             return 125;
+#ifdef REPLAY_KEY_DIR
+        if (i == UP_KEYS && !replay_key_namespace())
+            return 125;
+#endif
         /* libohm_upstart distinguishes first start from respawn. Preserve the
          * retail flag across base_environment(), which clears the environment. */
         /* Only the live ICD needs the real interfaces. CSD and SSC stay isolated. */
@@ -653,7 +677,11 @@ static int user_service(int argc, char **argv) {
         if (i == UP_TIMED && setenv("LD_PRELOAD", "/usr/lib/libfajita-time-device.so", 1))
             return 125;
         if (i == UP_CSD) {
+#ifdef PR13_OVERLAY
+            execl("/bin/sh", "sh", "-e", "/usr/lib/csd/csd.sh", "start", (char *)NULL);
+#else
             execl("/bin/sh", "sh", "-e", "/etc/init/csd.sh", "start", (char *)NULL);
+#endif
             return 127;
         }
         if (i == UP_SSC) {
@@ -754,7 +782,7 @@ int main(void) {
         mount("tmpfs", "/tmp", "tmpfs", MS_NOSUID | MS_NODEV, "size=128m,mode=1777") ||
         !make_home())
         reboot_loader();
-#ifdef WITH_RETAIL_UI
+#if defined(WITH_RETAIL_UI) && !defined(PR13_OVERLAY)
     /* MeeGo Terminal opens /dev/ptmx as the desktop user. Keep each slave private. */
     if ((mkdir("/dev/pts", 0755) && errno != EEXIST) ||
         mount("devpts", "/dev/pts", "devpts", MS_NOSUID | MS_NOEXEC, "mode=0600"))
@@ -821,12 +849,14 @@ int main(void) {
                           "/home/user/.wallpapers",
 #endif
                           "/home/user/.calendar",
+#ifndef PR13_OVERLAY
                           "/home/user/.calendar/db",
                           "/etc/osso-af-init/gconf-dir",
                           "/etc/osso-af-init/gconf-dir/meegotouch",
                           "/etc/osso-af-init/gconf-dir/meegotouch/theme",
                           "/etc/osso-af-init/gconf-dir/meegotouch/%gconf.xml",
                           "/etc/osso-af-init/gconf-dir/meegotouch/theme/%gconf.xml",
+#endif
 #ifdef PR13_NETWORKS
                           "/var/lib/bluetooth",
 #endif
@@ -840,7 +870,9 @@ int main(void) {
         if (chown(dirs[i], 1000, 1000))
             reboot_loader();
     chmod("/home/user", 0700);
+#ifndef PR13_OVERLAY
     chmod("/etc/osso-af-init/gconf-dir", 0700);
+#endif
     int null = open("/dev/null", O_RDWR);
     if (null >= 0) {
         for (int i = 0; i < 3; i++)
@@ -903,6 +935,9 @@ int main(void) {
 #ifdef FAJITA_AMS641RW
     module("/fajita_ams641rw.ko");
 #endif
+#ifdef PR13_OVERLAY
+    int overlay_loaded = !module("/modules/overlay.ko");
+#endif
     module("/gpi.ko");
     module("/rmi_core.ko");
     module("/rmi_i2c.ko");
@@ -958,13 +993,19 @@ int main(void) {
     ok &= run("Nokia BusyBox",
               (char *[]){"/bin/busybox", "sh", "-c", "echo PR13_BusyBox_$((20+22))", 0},
               "PR13_BusyBox_42");
-    ok &= run("Qt version", (char *[]){"/bin/qt-smoke", "--version-only", 0},
-              "libc=2.10.1 Qt=4.7.4 pointer=4");
-    ok &= run("Qt threads + timer", (char *[]){"/bin/qt-smoke", 0}, "HARMATTAN_QTCORE_OK");
-
+#ifdef PR13_OVERLAY
+    ok &= overlay_loaded;
+#else
+    ok &= check_qt();
+#endif
     say("CORE=%s\n", ok ? "PASS" : "FAIL");
 #ifdef WITH_RETAIL_UI
     session_environment();
+#endif
+    /* With the retail overlay, start_loaded_hardware gates all consumers
+     * on start_buses() after load-pack has published the guest root. */
+#ifndef PR13_OVERLAY
+#ifdef WITH_RETAIL_UI
     int bus = start_buses();
 #else
     int bus = run("PR1.3 dbus-daemon",
@@ -978,6 +1019,8 @@ int main(void) {
                   "org.freedesktop.DBus");
 #endif
     say("SESSION_BUS=%s\n", bus ? "PASS" : "FAIL");
+    ok &= bus;
+#endif
 
     int sampled = 0, button = -1;
     long check_after = 0, finish_at = 0;
@@ -1024,7 +1067,7 @@ int main(void) {
                 installed_power(P_OFF);
             }
 #endif
-            if (stop || !ok || !bus) {
+            if (stop || !ok) {
                 say("Early return: %s\n", stop ? "power guard" : "core services");
                 finish_at = ms() + 2600;
             }
@@ -1224,16 +1267,26 @@ int main(void) {
                     bluetooth_status("final");
 #endif
                 char stamp[64], peers[192];
+#if defined(PR13_OVERLAY) && defined(WCN739_DAILY)
+                if (!get("/run/networks-begin", stamp, sizeof stamp))
+                    say("NETWORK begin=%s\n", stamp);
+#endif
                 if (!get("/run/networks-started", stamp, sizeof stamp))
                     say("NETWORK event=%s\n", stamp);
                 if (!get("/run/network-owners", peers, sizeof peers))
                     say("%s\n", peers);
                 run("Networks final", (char *[]){"/bin/bus-check", "networks", "final", NULL}, "NETWORK phase=final ");
 #ifdef PR13_SETUP
+                run("Activation final", (char *[]){"/bin/bus-check", "activation", "final", NULL}, NULL);
+                say("TRACKER_STOP waiting=%d\n", access("/run/tracker-result", F_OK) && errno == ENOENT);
                 up_setup_report();
                 run("First use", (char *[]){"/bin/bus-check", "first-use", NULL}, NULL);
 #endif
             }
+#endif
+#ifdef PR13_OVERLAY
+            if (up_pid > 1)
+                jobs_launcher_report();
 #endif
             if (up_pid > 1 && !up_shutdown(recovery))
                 say("UP shutdown=failed\n");
@@ -1241,6 +1294,10 @@ int main(void) {
                 say("SESSION cleared=%d\n", access("/tmp/session_bus_address.user", F_OK) && errno == ENOENT &&
                     access("/tmp/dbus-info-address", F_OK) && errno == ENOENT &&
                     access("/tmp/dbus-info-pid", F_OK) && errno == ENOENT);
+#ifdef PR13_SETUP
+            if (up_pid > 1)
+                up_tracker_result();
+#endif
 #endif
             say("VIEWER_EXIT=finished\n");
 #ifdef WITH_USB

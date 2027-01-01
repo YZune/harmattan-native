@@ -64,7 +64,9 @@ RAM 配置启用 `TASK_DELAY_ACCT`，以便在关闭 KVM 后保留 `SCHED_INFO`�
 
 [无线锁定值](wcn739.py)沿用原板级源码、版本和 54 个模块的摘要，另行锁定变更的配置、内核、两份 DTB、归档和新增的十个模块。设备树启用 MSS、IPA 和 Wi-Fi，指定现有一加固件。原始包保持蓝牙关闭。板级核对还检查一加板型、SNOC 兼容标志、WCN3990 电源时序控制器和 XO 稳压器。
 
-日常版在上文内核构建命令中加入 `--wcn-739 --wcn-settings --rmnet --bluetooth`，指定新的输出目录。新常驻桌面使用相同选项。早期仅支持 WLAN 的常驻镜像使用 `--wcn-739 --wcn-settings`。WCN3990 在断开连接时报告清除单播密钥失败，因此该芯片在断开时复用 ath10k 已有的组密钥失效流程。正常安装、固件完成检查和错误停机保护保持不变。仅 `ath10k_core.ko` 和包含它的归档使用新摘要。[日常 RAM 联网](hardware.zh-CN.md#日常-ram-联网)将 `HARMATTAN_WCN_739` 指向生成的 `bundle`，或将它放在 `PACKAGES/linux-739-wcn`。两种模式均优先使用显式指定的 `--linux-739 DIR`。将 `rmnet.ko` 和 `bluetooth/` 保留在 `bundle/` 旁。硬件缓存中的锁定 RMNET 模块优先。蓝牙模块单独存放时可设置 `HARMATTAN_BT_739`。其他[配对的 RAM 分阶段诊断](hardware.zh-CN.md#配对的-739-无线诊断)只加 `--wcn-739` 单独构建，用 `build.py --linux-739` 显式传入该目录下的 `bundle`。请勿替换常规内核包。两套构建互相拒绝对方的内核、配置和面板 DTB。独立构建已复现锁定的内核和含五个外置板级模块在内的 64 个模块。此前桌面 L4 结果仅适用于常规内核包。
+离线桌面和五项核心回放需要 `--bluetooth --overlay`。两种 RAM 内核包导出同一份锁定的 `overlay.ko`。桌面构建器依次查找 `--overlay-module PATH`、`HARMATTAN_OVERLAY_739` 和 `bundle/` 旁的同名文件。
+
+日常 RAM 版在上文内核构建命令中加入 `--wcn-739 --wcn-settings --rmnet --bluetooth --overlay`，指定新的输出目录。新常驻桌面省略 `--overlay`。早期仅支持 WLAN 的常驻镜像使用 `--wcn-739 --wcn-settings`。WCN3990 在断开连接时报告清除单播密钥失败，因此该芯片在断开时复用 ath10k 已有的组密钥失效流程。正常安装、固件完成检查和错误停机保护保持不变。仅 `ath10k_core.ko` 和包含它的归档使用新摘要。[日常 RAM 联网](hardware.zh-CN.md#日常-ram-联网)将 `HARMATTAN_WCN_739` 指向生成的 `bundle`，或将它放在 `PACKAGES/linux-739-wcn`。两种模式均优先使用显式指定的 `--linux-739 DIR`。将 `rmnet.ko`、`bluetooth/` 和 `overlay.ko` 保留在 `bundle/` 旁。硬件缓存中的锁定 RMNET 模块优先。蓝牙模块单独存放时可设置 `HARMATTAN_BT_739`。其他[配对的 RAM 分阶段诊断](hardware.zh-CN.md#配对的-739-无线诊断)只加 `--wcn-739` 单独构建，用 `build.py --linux-739` 显式传入该目录下的 `bundle`。请勿替换常规内核包。两套构建互相拒绝对方的内核、配置和面板 DTB。独立构建已复现锁定的内核和含五个外置板级模块在内的 64 个模块。此前桌面 L4 结果仅适用于常规内核包。
 
 给内核构建命令添加 `--bluetooth`，在输出目录的 `bluetooth/` 下单独导出驱动。离线版本导出 rfkill、ECC、ECDH 与蓝牙协议栈。配合 `--wcn-739` 再导出电源时序、Broadcom 辅助模块、Qualcomm 辅助模块和 HCI UART。Broadcom 模块是锁定内核中 HCI UART 的直接依赖。内核、基础 DTB 和 `kernel.tar` 均使用原来的校验值。日常版在面板 DTB 中开启 UART6。共用的 WCN 模块组提供 rfkill 和 WCN 电源时序模块，蓝牙只加载另外六个模块。相机诊断单独构建。
 
@@ -155,6 +157,10 @@ ADSP、SLPI 和 CDSP 的固件名称沿用 `qcom/sdm845/oneplus6/` 目录。已�
 原版图库按创建时间排序。七张没有内嵌日期的出厂照片拥有相同时间戳。两次回放出现了不同的照片对调，其中一对裁剪区域的像素与对方的基准完全相同。参见[既有排序问题](desktop.zh-CN.md)。仅在 7.3.9 桌面回放[复制照片到 tmpfs](gallery_seed.h)时，在这组照片之间各插入三张有日期的照片。保留各组内部的目录顺序、每个文件的内容与修改时间。Tracker 和图库保持原样。
 
 回放结束后向 Tracker 查询这七张照片的名称、互不相同的资源 ID 和创建时间。七张照片都必须仍为 `2011-11-09T14:15:53Z`，同时保留完整的 30 个文件名检查和六处图库像素比对。这种复制顺序可减少同一时间戳的照片在索引过程中乱序的机会。原版应用仍然没有第二排序条件。
+
+一次完整 OverlayFS 桌面回放仍在 Blue-Bird 之前为 Trees 和 Water-Drops 分配了资源 ID。30 个文件名和全部日期均正确，提示框、缩略图、照片与工具栏却发生变化。现在仅这项回放先把 23 张有日期的照片和 Autumn 放入 Pictures，余下 6 张暂存于同一 RAM 卷的隐藏同级目录。剪贴板往返后，[会话检查](session-check.cpp)以桌面用户身份在原有 5 秒等候期内，按[既定顺序](gallery_order/lib.rs)逐张核对已索引的数量、尺寸、日期存在性与前一张的名称，再原子移动下一张。它请求运行中的 `Files.Index` 为该 URI 建立索引，禁止自动激活服务。全部元数据仍由 Tracker 导入。生日检查仍须等到 30 条记录齐全。另要求这 7 个文件名与成功采集的资源顺序一致且 ID 递增。六处像素检查、输入与回放时序不变。
+
+这项回放中，birthday-check 退出码 20–26 分别表示等待同日期组第 1 至 7 张超时，27 表示记录过多，28 表示名称缺失或重复，29 表示查询失败。30–34 依次表示源文件异常或目标已存在、移动失败、移动后文件变化、IndexFile 失败、暂存目录未清空。
 
 ## 显示启动
 

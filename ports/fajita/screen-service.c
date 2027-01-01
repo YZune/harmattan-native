@@ -25,13 +25,16 @@ static void notify(unsigned char event) {
         _exit(3);
 }
 
+#if !defined(PR13_SETUP) || defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE)
 static void emit(DBusMessage *msg) {
     if (!msg || !dbus_connection_send(bus, msg, NULL))
         _exit(4);
     dbus_message_unref(msg);
 }
+#endif
 
-/* PR1.3 xsession, start-desktop and init-done use runlevel 2 for USER. */
+#ifndef PR13_SETUP
+/* Only isolated probes lack the PR1.3 startup jobs. */
 static void startup(const char *member, int level) {
     DBusMessage *msg = dbus_message_new_signal("/com/nokia/startup/signal", "com.nokia.startup.signal", member);
     dbus_int32_t user = 2;
@@ -39,6 +42,7 @@ static void startup(const char *member, int level) {
         _exit(4);
     emit(msg);
 }
+#endif
 
 /* The bus daemon supplies the unique sender. Pass its kernel PID, not a
  * name or a shutdown command, to init for comparison with the child it owns. */
@@ -172,8 +176,10 @@ int main(void) {
     gconf_client_add_dir(config, DISPLAY_DIR, GCONF_CLIENT_PRELOAD_ONELEVEL, NULL);
     if (!calendar_icon())
         return 5;
+#ifndef PR13_SETUP
     startup("runlevel_switch_done", 1);
     startup("session_started", 0);
+#endif
     notify(SCREEN_READY);
     gint64 next = 0;
 #if defined(WCN739_WEB) || defined(WCN739_INTERACTIVE) || defined(WCN739_MOBILE)

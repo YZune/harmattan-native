@@ -22,6 +22,21 @@ def manifest(probe):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_music_booster_is_first_observed_on_the_song_and_reused(self):
+        slot = retail_ui.launcher.ALL_APPS.index('usr/bin/music-suite')+1
+        photo = 'MEDIA action=1\nWM media=next_photo pid=31\n'
+        song = 'MEDIA action=2\n[OK] Media open rc=0\n'
+        launch = f'BOOST app={slot} pid=41\n'
+        frame = 'WM media=audio pid=41\n'
+        playlist = 'MEDIA action=3\nWM media=list_first pid=41\n'
+        text = photo+song+launch+frame+playlist
+        probes.check_music_dispatch(text, '41')
+        for bad in (photo+launch+song+frame, photo+song+frame+launch, text+launch,
+                    text.replace(launch, ''), text.replace(launch, launch.replace('pid=41', 'pid=42')),
+                    text.replace(frame, 'WM media=audio_again pid=41\n')):
+            with self.subTest(report=bad), self.assertRaisesRegex(ValueError, 'Music dispatch'):
+                probes.check_music_dispatch(bad, '41')
+
     def test_office_warm_launch_requires_a_verified_return_to_the_same_window(self):
         import office
 
@@ -546,6 +561,14 @@ int main() {
 
         def relative(steps):
             return [(ms-steps[0][0], op) for ms, op in steps]
+
+        def inbox_return(steps):
+            start = next(i for i, (_, op) in enumerate(steps) if op.endswith(', opened)'))
+            return relative(steps[start:start+3])
+
+        local = actions['local_actions']
+        self.assertEqual(inbox_return(local), inbox_return(actions['history']))
+        self.assertEqual(sum(op.startswith(('PRESS(', 'OPEN')) for _, op in local), 1)
 
         for group, members in probe_groups.GROUPS.items():
             combined = actions[group]

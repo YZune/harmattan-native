@@ -24,8 +24,9 @@ ALLOWED_META = frozenset((
     'kernel_sha256', 'dtb_sha256', 'retail_sha256', 'sources', 'checked', 'entries',
     'hardware', 'frame_slots', 'system_files', 'page_flip', 'scanout_targets', 'card_cache', 'card_filter',
     'card_worker', 'screen_dma', 'maintenance', 'mydocs', 'rescue_copy', 'parallel_xz',
-    'panel_driver', 'panel_cycle', 'live_session', 'driver_cycle', 'companion', 'pr13_layer', 'upstart', 'pr13_setup',
+    'panel_driver', 'panel_cycle', 'live_session', 'driver_cycle', 'companion', 'pr13_layer', 'pr13_overlay', 'upstart', 'pr13_setup',
     'companion_touch', 'companion_id', 'module_trials', 'trace_version', 'feedback_test',
+    'pr13_media', 'pr13_local_actions',
     'feedback', 'retina', 'bilinear', 'probe', 'gles_reference', 'appgl_pixels', 'appgl_images',
     'appgl_uniforms', 'appgl_bindings', 'appgl_protocol', 'appgl_ownership',
     'desktop_check', 'apps_check', 'motion_check', 'power_check', 'performance', 'threads',
@@ -85,7 +86,7 @@ def same_kernel(first, second):
 def _bundle_hint(interactive):
     if interactive:
         return (f'pass --linux-739 DIR, set {WCN_BUNDLE_ENV} or use PACKAGES/linux-739-wcn. '
-                'Build it with build_linux739.py --wcn-739 --wcn-settings --rmnet --bluetooth '
+                'Build it with build_linux739.py --wcn-739 --wcn-settings --rmnet --bluetooth --overlay '
                 'or select --offline for a radio-free desktop')
     return (f'pass --linux-739 DIR, put the verified bundle in PACKAGES/linux-739, or set {BUNDLE_ENV}. '
             'Build it with build_linux739.py')
@@ -120,13 +121,38 @@ def _default_selection(args):
     return Path(packages)/('linux-739-wcn' if interactive else 'linux-739'), 'packages'
 
 
-def ram_desktop(args):
-    """Ordinary paired desktop. Exclude diagnostic profiles and the ROM envelope."""
-    return (bool(args.mcompositor and args.hardware and args.panel_usb) and
-            not any(getattr(args, key, None) for key in NON_DESKTOP_OPTIONS | {
-                'resident', 'standalone_a', 'storage_survey', 'boot_audit', 'userdata_check',
-                'install_plan', 'rescue_copy', 'rehearse_rom', 'pr13_layer', 'pr13_media', 'camera',
+def _ram_session(args, *, replay=False):
+    excluded = NON_DESKTOP_OPTIONS
+    if replay:
+        excluded = excluded - {'replay_739', 'motion_check', 'desktop_check', 'apps_check', 'probe', 'ui_check'}
+    return (all(getattr(args, key, None) for key in ('mcompositor', 'hardware', 'panel_usb')) and
+            getattr(args, 'standalone_a', None) is None and
+            not any(getattr(args, key, None) for key in excluded | {
+                'resident', 'storage_survey', 'boot_audit', 'userdata_check', 'daily_board',
+                'install_plan', 'rescue_copy', 'rehearse_rom', 'pr13_media', 'camera',
                 'wcn_settings_check', 'wcn_web', 'pr13_graphics_recovery', 'pr13_policy_recovery'}))
+
+
+def ram_desktop(args):
+    """Select the ordinary paired RAM panel before choosing its radio and filesystem."""
+    return _ram_session(args)
+
+
+def overlay_session(args):
+    """Use the same root for the two ordinary RAM panels and the five offline core scripts."""
+    import retail_ui
+    if getattr(args, 'wcn_739', None) == 'daily':
+        return ram_desktop(args) and not getattr(args, 'wcn_interactive', False)
+    if any(getattr(args, key, None) for key in ('wcn_739', 'wcn_interactive', 'pr13_bluetooth')):
+        return False
+    if ram_desktop(args):
+        return True
+    if not _ram_session(args, replay=True):
+        return False
+    case = retail_ui.replay_case(vars(args), arguments=True)
+    return (case in retail_ui.CORE_REPLAYS and
+            getattr(args, 'replay_739', None) in (None, case) and
+            bool(getattr(args, 'ui_check', False)) == (case == 'settings'))
 
 
 def desktop_defaults(args):
@@ -246,6 +272,11 @@ def _check_build_args(args):
 
     require(not get('offline') or not (get('wcn_739') or get('wcn_web') or get('wcn_interactive')),
             'wireless options on an offline desktop')
+    require(not get('overlay_module') or get('pr13_overlay'), '--overlay-module requires --pr13-overlay')
+    if get('pr13_overlay'):
+        require((get('offline') or get('wcn_739') == 'daily') and overlay_session(args)
+                and get('pr13_setup') in (None, 'configured'),
+                '--pr13-overlay requires a configured RAM desktop or offline core replay')
     if get('wcn_interactive'):
         require(get('wcn_739') == 'station' and not (get('wcn_web') or get('startup_sound')),
                 'interactive WLAN requires the settings-capable desktop')
@@ -326,6 +357,16 @@ def storage_board(meta):
 def check_mode(meta, pins):
     """Apply the same release and strict 7.3.9 whitelist on both sides of the image."""
     release = release_of(meta)
+    if 'pr13_overlay' in meta:
+        require(release == RELEASE and 'upstart' in meta and 'pr13_layer' in meta,
+                'OverlayFS requires a 7.3.9 PR1.3 layer with Upstart')
+    if 'pr13_local_actions' in meta or meta.get('probe') == 'local_actions':
+        require(meta.get('pr13_local_actions') is True and meta.get('pr13_media') is True,
+                'local actions require the configured content actions')
+    if 'pr13_media' in meta or (meta.get('probe') == 'media' and 'pr13_layer' not in meta):
+        require(meta.get('pr13_media') is True and release == RELEASE and 'pr13_layer' not in meta and
+                meta.get('upstart') == 'networks' and meta.get('pr13_setup') == 'configured' and
+                meta.get('feedback') is True, 'packed media requires the configured PR1.3 desktop')
     if 'scanout_targets' in meta:
         require(release == RELEASE and type(meta['scanout_targets']) is int and meta['scanout_targets'] == 3
                 and meta.get('frame_slots') == 2 and meta.get('page_flip') is True, 'invalid direct scanout')
@@ -413,7 +454,7 @@ def check_mode(meta, pins):
     mode = meta.get('mode')
     require(mode in ('panel', 'ui-check', 'standalone'), '7.3.9 requires a paired RAM or standalone mode')
     standalone = mode == 'standalone'
-    # Old, verified desktops predate the game. New builds always include it.
+    # Historical desktops can predate the game. Trimmed roots omit the optional games.
     if 'angry_birds' in meta or meta.get('probe') == 'angrybirds':
         require(meta.get('angry_birds') is True and info.get('desktop') is True,
                 'invalid PR1.3 game selection')
@@ -596,6 +637,12 @@ def configure(args, lock):
     """Apply the only supported 7.3.9 kernel selection and check build args."""
     release = resolve(args)
     path = args.linux_739
+    if overlay_session(args):
+        # Named and expanded replay switches, --offline and short radio-free
+        # panels reach the same path. Missing inputs must never pick a different root.
+        args.pr13_overlay = True
+        if not getattr(args, 'wcn_739', None):
+            args.offline = True
     _check_build_args(args)
     args.ams641rw = path/'fajita_ams641rw.ko'
     args.panel_state = path/'fajita_panel_state.ko'
@@ -630,13 +677,21 @@ def check_read_queue(events):
             for previous, current in zip(pages, pages[2:])), 'full scanout queue during X11 read')
 
 
-def check_ram_transfer(text, *, desktop=False):
+def check_ram_transfer(text, *, desktop=False, overlay=False):
     """Only transfer may overlap panel sampling, never driver startup."""
     ready = text.find('\nPACK ready\nUI_CHECK isolated=1\n')
     result = text.find('\nPACK result=0\n')
     sampled = text.find('\nDEVICES_SAMPLED\n')
-    require(0 <= text.find('\nSESSION_BUS=PASS\n') < text.find('\nPOWER ') < ready < result and
-            0 <= text.find('\nDCS phase=online ') < sampled < result < text.find('\nDRIVER group=') and
+    bus = text.find('\nSESSION_BUS=PASS\n')
+    power = text.find('\nPOWER ')
+    drivers = text.find('\nDRIVER group=')
+    # The loader can still have pipe data waiting when PID 1 reaps it.
+    # Both pack success and the merged root must precede the bus handshake.
+    mounted = text.find('\nPR13 overlay=1 ')
+    bus_order = (ready < mounted < bus < drivers and result < bus if overlay
+                 else 0 <= bus < power and mounted < 0)
+    require(bus_order and 0 <= power < ready < result and
+            0 <= text.find('\nDCS phase=online ') < sampled < result < drivers and
             text.count('\nDEVICES_SAMPLED\n') == 1 and (not desktop or sampled < ready),
             'unexpected 7.3.9 RAM transfer or driver startup order')
 
@@ -651,7 +706,20 @@ def check_sensor_order(text):
             'unpaired 7.3.9 accelerometer input and event')
 
 
-def check_photo_dates(text):
+def check_gallery_fixture(init, checker, *, ordered, historical=False):
+    """Both binaries must agree about staging, including old 7.3.9 captures."""
+    path = b'/home/user/MyDocs/.gallery-pending'
+    output = path in init
+    require((path in checker) == output and (output == ordered or (historical and not output)) and
+            (b'/org/freedesktop/Tracker1/Miner/Files/Index\0' in checker) == output and
+            (not output or all(token in checker for token in
+                               (b'IndexFile\0', b'org.freedesktop.Tracker1.Miner.Files.Index\0',
+                                b'setAutoStartService', b'libQtDBus.so.4', b'Autumn.jpg\0',
+                                b'Water-Drops.jpg\0', b'__lxstat\0', b'rename\0'))),
+            'incomplete ordered Gallery replay')
+
+
+def check_photo_dates(text, *, ordered=False):
     """Confirm the replay kept the seven original equal dates in the real Tracker store."""
     sections = re.findall(r'^\[OK\] Observed creation dates rc=0\nResults:\n((?:  [^\n]+\n)+)\n', text, re.M)
     require(len(sections) == text.count('Observed creation dates') == 1, 'missing Gallery creation dates')
@@ -661,6 +729,10 @@ def check_photo_dates(text):
     names = text.partition('[OK] PR1.3 photo metadata rc=0\nResults:\n')[2].splitlines()[:7]
     require(len(rows) == 7 and all(photos) and len({p[2] for p in photos}) == 7 and
             {'  '+p[1] for p in photos} == set(names), 'wrong Gallery creation dates or factory files')
+    if ordered:
+        ids = [int(p[2]) for p in photos]
+        require(['  '+p[1] for p in photos] == names[::-1] and ids == sorted(ids),
+                'wrong equal-date Gallery index order')
 
 
 def check_keyboard_clock(text):

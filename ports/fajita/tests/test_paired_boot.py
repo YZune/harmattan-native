@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
-from paired_fixture import evidence_directory
+from paired_fixture import configured_overlay, evidence_directory
 import unittest
 from unittest.mock import patch
 
@@ -128,6 +128,68 @@ class Pairing(unittest.TestCase):
             self.assertEqual(device.boot_once.call_args.kwargs['host_mode'], 'wcn-station')
             self.assertEqual(device.boot_once.call_args.kwargs['driver'], build/'driver')
 
+    def test_daily_overlay_is_bound_to_the_pair_without_an_extra_radio_switch(self):
+        import bluetooth739
+        import wcn739
+        meta, profile = self.ram_replay()
+        wire = b'daily'
+        meta.update(configured_overlay(wire, daily=True), mode='panel', kernel_source='environment',
+                    kernel_sha256=wcn739.KERNEL['vmlinuz'], dtb_sha256=bluetooth739.PANEL)
+        meta['hardware'].update(wcn739='daily', startup_muted=True, seconds=600,
+                                baseband_causes=True, baseband_gw=True, baseband_rf=True)
+        del profile['ui_check']
+        profile.update(wcn739='daily', wifi_calibration_readonly=True, upstart='networks',
+                       pr13_sha256=image.sha(wire))
+        pb.check_target(profile, meta, panel=True)
+        for key in ('pr13_sha256', 'wcn739', 'wifi_calibration_readonly', 'upstart'):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                pb.check_target({k: v for k, v in profile.items() if k != key}, meta, panel=True)
+        with self.assertRaisesRegex(ValueError, 'wrong paired PR1.3'):
+            pb.check_target(profile | dict(pr13_sha256='a'*64), meta, panel=True)
+        with self.assertRaisesRegex(ValueError, 'unpaired PR1.3'):
+            pb.check_target({k: v for k, v in profile.items() if k != 'pr13_sha256'},
+                            {k: v for k, v in meta.items() if k != 'pr13_layer'}, panel=True)
+        with evidence_directory() as tmp, patch.object(pb.os, 'umask'), \
+                patch.object(verify, 'check_retail_build', return_value=(meta, (), 1)) as checked, \
+                patch.object(pb.PairedPhone, 'check', return_value=(self.device, self.state)) as preflight, \
+                patch.object(pb.PairedPhone, '_transfer', side_effect=ValueError('mock transfer')) as transfer, \
+                patch.object(pb.host_work, 'check'), patch.object(pb.host_resources, 'check_space'), \
+                redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            build = Path(tmp)
+            (build/'boot.img').write_bytes(self.blob)
+            (build/'profile').write_text(json.dumps(profile))
+            (build/'retail.z').write_bytes(wire)
+            argv = [tmp, '--profile', str(build/'profile'), '--panel-status', str(build/'status'),
+                    '--fastboot', sys.executable, '--rootfs', str(build/'original'), '--boot']
+            with self.assertRaisesRegex(ValueError, 'mock transfer'):
+                pb.main(argv)
+            checked.assert_called_once_with(build, build/'original', check_shader=True)
+            preflight.assert_called_once()
+            self.assertEqual(transfer.call_args.args[-1], 'wcn-daily')
+            self.assertEqual(transfer.call_args.kwargs['layer'].length, len(wire))
+            self.assertEqual([p.name for p in build.glob('*-requested')], ['wcn-daily-requested'])
+            (build/'status').rmdir()
+            with self.assertRaises(FileExistsError):
+                pb.main([*argv, '--wcn-daily-once'])
+            transfer.assert_called_once()
+
+    def test_core_profile_rechecks_the_lower_before_pairing(self):
+        import replay_driver
+        meta, expected = self.ram_replay()
+        wire = b'apps'
+        meta.update(configured_overlay(wire), apps_check=True, trace_version=2)
+        with evidence_directory() as tmp, patch.object(replay_driver.acceptance, 'recorded_manifest',
+                return_value=(meta, {})), patch.object(replay_driver.hardware, 'wire_bytes'):
+            build = Path(tmp)
+            (build/'boot.img').write_bytes(self.blob)
+            (build/'retail.z').write_bytes(wire)
+            phone = self.profile | dict(panel_usb_id=meta['usb_id'])
+            profile = replay_driver.profile_for(phone, build, 'apps', {}, build/'original')
+            self.assertEqual(profile, expected | dict(upstart='networks', pr13_sha256=image.sha(wire)))
+            (build/'retail.z').write_bytes(b'drift')
+            with self.assertRaisesRegex(ValueError, 'wrong paired PR1.3'):
+                replay_driver.profile_for(phone, build, 'apps', {}, build/'original')
+
     def test_replay_matches_case_and_keeps_probe_isolation(self):
         meta, _ = self.ram_replay()
         with tempfile.TemporaryDirectory() as tmp:
@@ -167,6 +229,37 @@ class Pairing(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'fresh'):
                 check(meta | dict(motion_check=True, upstart='networks', pr13_setup='configured',
                                   trace_version=2, feedback=True), 'motion')
+
+    def test_local_actions_need_the_configured_desktop_and_both_sets_of_inputs(self):
+        meta, _ = self.ram_replay()
+        meta.update(probe='local_actions', pr13_local_actions=True, pr13_media=True, upstart='networks',
+                    pr13_setup='configured', feedback=True, trace_version=2)
+        paths = (Path('run'), Path('run/status'), Path('retail'), 'local_actions')
+        self.assertEqual(pb.replay_arguments(meta, *paths)[-2:], ['--probe', 'local_actions'])
+        for delta in (dict(pr13_local_actions=False), dict(pr13_media=1), dict(pr13_layer={}),
+                      dict(upstart='cell'), dict(pr13_setup='fresh')):
+            with self.subTest(changed=delta), self.assertRaises(ValueError):
+                pb.replay_arguments(meta | delta, *paths)
+
+    def test_media_replay_is_either_configured_or_a_separate_layer_experiment(self):
+        meta, _ = self.ram_replay()
+        meta.update(probe='media')
+        paths = (Path('run'), Path('run/status'), Path('retail'))
+        packed = meta | dict(pr13_media=True, upstart='networks', pr13_setup='configured',
+                             feedback=True, trace_version=2)
+        self.assertEqual(pb.replay_arguments(packed, *paths, 'media')[-2:], ['--probe', 'media'])
+        for invalid in (meta, packed | dict(pr13_layer={}), packed | dict(upstart='cell'),
+                        packed | dict(pr13_setup='fresh')):
+            with self.assertRaises(ValueError):
+                pb.replay_arguments(invalid, *paths, 'media')
+        ui = dict(frames=15, compositor=dict(renderer='FD630'), diagnostic='media')
+        result = dict(retail_ui=ui, hardware=dict(presentation=dict(scanout=dict(readbacks=16, flips=1000))),
+                      paired_return=dict(slots_unchanged=True, elapsed=180))
+        self.assertIn('diagnostic only', pb.replay_summary('media', result, layer=True))
+        with self.assertRaisesRegex(ValueError, 'configured Upstart'):
+            pb.replay_summary('media', result)
+        ui['upstart'] = self.configured()
+        self.assertIn('configured Upstart through INIT_DONE', pb.replay_summary('media', result))
 
     def test_comparison_requires_explicit_pairing_and_capture_flags(self):
         meta, _ = self.ram_replay()
@@ -238,10 +331,16 @@ class Pairing(unittest.TestCase):
         for chain in ({}, self.configured() | dict(boot=dict(init_done=False)),
                       self.configured() | dict(replay_after='BASE_BOOT_DONE')):
             result['retail_ui']['upstart'] = chain
-            with self.assertRaisesRegex(ValueError, 'configured Upstart'):
-                pb.replay_summary('desktop', result)
+            for layer in (False, True):
+                with self.assertRaisesRegex(ValueError, 'configured Upstart'):
+                    pb.replay_summary('desktop', result, layer=layer)
         result['retail_ui']['upstart'] = self.configured()
         self.assertIn('desktop replay, configured Upstart through INIT_DONE', pb.replay_summary('desktop', result))
+        with self.assertRaisesRegex(ValueError, 'configured Upstart'):
+            pb.replay_summary('desktop', result, layer=True)
+        result['retail_ui']['upstart']['overlay'] = True
+        self.assertIn('configured Upstart through INIT_DONE on OverlayFS',
+                      pb.replay_summary('desktop', result, layer=True))
         result['paired_return']['slots_unchanged'] = False
         with self.assertRaises(ValueError):
             pb.replay_summary('desktop', result)

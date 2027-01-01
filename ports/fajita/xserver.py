@@ -31,21 +31,30 @@ CLIENTS = {
 def install(tree, retail, inputs, cache, headers, scratch, *, shared):
     for name in (SERVER, *ORIGINALS):
         retail.include('/'+name, executable=True)
+    install_driver(tree, inputs, cache, headers, scratch, shared=shared)
+
+
+def install_driver(tree, inputs, cache, headers, scratch, *, shared):
     build_dummy.build(inputs, cache, headers, scratch/'display', shared=shared)
     tree.file(DRIVER, (scratch/'display/dummy_drv.so').read_bytes(), 0o755)
     tree.file(CONFIG, (SRC/'xorg.conf').read_bytes())
 
 
 def verify(tree, meta, late):
-    require({k for k in tree.rows if k.startswith(BASE) and k.endswith('.so')} == {*ORIGINALS, DRIVER}
-            and all(tree.rows[k].mode == 0o100755 for k in (*ORIGINALS, DRIVER)),
-            'unexpected Xorg modules or modes')
-    for name, digest in ORIGINALS.items():
-        require(meta['sources'].get(name) == dict(source='/'+name, sha256=digest)
-                and sha(tree.resolve(name)) == digest, 'wrong Xorg module '+name)
-    require(all(meta['sources'].get(k, {}).get('sha256') == pin['sha256']
-                and k in late and sha(late[k]) == pin['sha256'] for k, pin in LATE.items()),
-            'missing original Xorg or library')
+    import overlay_boot
+    if overlay_boot.compact(meta):
+        require({k for k in tree.rows if k.startswith(BASE) and k.endswith('.so')} == {DRIVER} and
+                tree.rows[DRIVER].mode == 0o100755, 'wrong OverlayFS Xorg driver')
+    else:
+        require({k for k in tree.rows if k.startswith(BASE) and k.endswith('.so')} == {*ORIGINALS, DRIVER}
+                and all(tree.rows[k].mode == 0o100755 for k in (*ORIGINALS, DRIVER)),
+                'unexpected Xorg modules or modes')
+        for name, digest in ORIGINALS.items():
+            require(meta['sources'].get(name) == dict(source='/'+name, sha256=digest)
+                    and sha(tree.resolve(name)) == digest, 'wrong Xorg module '+name)
+        require(all(meta['sources'].get(k, {}).get('sha256') == pin['sha256']
+                    and k in late and sha(late[k]) == pin['sha256'] for k, pin in LATE.items()),
+                'missing original Xorg or library')
     module = build_dummy.MODULE if llvm739.active(meta) else build_dummy.ARCHIVED_MODULE
     if 'screen_dma' in meta:
         require(llvm739.active(meta), 'invalid shared screen kernel')

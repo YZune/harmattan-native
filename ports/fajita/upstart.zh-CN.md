@@ -4,9 +4,9 @@
 
 ## 配对 6T 的默认 RAM 桌面
 
-普通 Linux 7.3.9 RAM 桌面统一在私有[配对配置](README.zh-CN.md#真机边界)中使用 `upstart="networks"`。构建时自动选入原版任务，无需指定 `--pr13-upstart`。镜像摘要和无线授权仍逐份绑定。`sh start` 只规划离线流程，换用其他硬件包或旧配对文件不能开启联网。
+普通 Linux 7.3.9 RAM 桌面统一在私有[配对配置](README.zh-CN.md#真机边界)中使用 `upstart="networks"`。构建时自动选入原版任务，无需指定 `--pr13-upstart`。逐份锁定镜像、硬件包和[零售下层](pr13-layer.zh-CN.md)的摘要，下层字段为 `pr13_sha256`。`sh start` 只规划离线流程，换用其他硬件包或旧配对文件不能开启联网。
 
-普通 RAM 桌面和常驻版使用同一套 `networks`、`configured` 启动任务。两种部署均可加 `--offline`。外层 PID 1 选择资源来源，负责存储、超时和退出。常驻版确认关机或重启后，外层 PID 1 只接受其直接子进程正常退出时的专用退出码，先同步存储，再执行相应操作。启用 MyDocs 持久化时，板级进程还要核对原版服务挂载空间中的目录与已授权目录一致。
+普通 RAM 桌面和常驻版均选择 `networks` 和 `configured`。RAM 版读取合并后的 PR1.3 `/etc/init`，常驻版沿用原有任务树。两种部署均可加 `--offline`。外层 PID 1 选择资源来源，负责存储、超时和退出。常驻版确认关机或重启后，外层 PID 1 只接受其直接子进程正常退出时的专用退出码，先同步存储，再执行相应操作。启用 MyDocs 持久化时，板级进程还要核对原版服务挂载空间中的目录与已授权目录一致。
 
 原版 Upstart 在独立的 PID 命名空间中管理两条 D-Bus、DSME、MCE、OHM、sensord、PulseAudio、CSD、SSC、Tonegend、Xorg、合成器、输入法和 Home。原版 FIFO 读取器传递 `VIDEO_END`，启动 Cell UI 和设备锁。`DEVICE_LOCK_DONE` 触发未经修改的 `xsession/group-networks.conf`，由它启动 ICD2 并发出 `NETWORKS_STARTED`。任务失败时不会手动补起另一份 ICD2。板级管理进程负责设备、文件描述符交接、会话期限和返回 fastboot。
 
@@ -19,7 +19,7 @@
 
 离线桌面在 RAM 中创建 MCE 所需的可写状态目录，并使用 `pr13_setup=configured`。只开启无线总开关，避免进入飞行模式确认。实体基带未启动时，原版 Cell UI 可能等待十秒。只有在 `VIDEO_END` 后实际出现 `start-celluid` 标记，才给 Home 增加这段等待。首启延时、会话时限和图形验收各自独立。应用启动器等待 `BASE_BOOT_DONE`。
 
-[日常 RAM 版](hardware.zh-CN.md#日常-ram-联网)与[常驻版](hardware.zh-CN.md#常驻版联网)共用只开总开关的 MCE 默认配置（1）和[请求校验逻辑](wcn739/requests.rs)。配对的 `--wcn-daily-once` 配置在原版插件加载前，通过易失的 `/var/lib/mce/radio_states.online` 和 `radio_states.offline` 两个文件预选总开关、蜂窝、WLAN 和蓝牙（15）。硬件仍需在首次音量握手后单独获准启动。已安装系统逐项等待本地请求，USB ROM 演练无法发放许可。
+[日常 RAM 版](hardware.zh-CN.md#日常-ram-联网)与[常驻版](hardware.zh-CN.md#常驻版联网)共用只开总开关的 MCE 默认配置（1）和[请求校验逻辑](wcn739/requests.rs)。配对的日常 OverlayFS 镜像用 `--boot` 启动，在原版插件加载前，通过易失的 `/var/lib/mce/radio_states.online` 和 `radio_states.offline` 两个文件预选总开关、蜂窝、WLAN 和蓝牙（15）。硬件仍需在首次音量握手后单独获准启动。已安装系统逐项等待本地请求，USB ROM 演练无法发放许可。
 
 共用驱动包括 rfkill 和 pwrseq。收到蓝牙请求后，板级进程加载其余六个模块，只向使用独立 sysfs 的 Upstart 通知 hci0 已出现。蓝牙启动前任务等内核管理接口列出控制器 0 后再配置。原版网络组依次启动 BlueZ 和 ICD2，保留停止条件和重启次数限制。在原版 `group-desktop` 启动 WLAN 的位置，Upstart 记录对 `xsession/wlancond` 的启动请求。WCN3990 驱动就绪事件取代 N9 的 WL1271 校准。PID 1 只在完成驱动握手且已有 WLAN 请求时发送一次该事件。两个事件到齐后启动任务，先后顺序不限，沿用原版停止和重启规则。系统总线通过原版 `/usr/bin/eapd` 脚本按需激活 `com.nokia.eap`。只有原版 FIFO 读取器消费启动事件。
 
@@ -75,6 +75,16 @@
 - 日常版接收器曾根据是否提示触摸决定缓冲区上限。最后一个完整片段停在第 186.4 秒，共 49,100 字节，135 个累计片段的摘要均一致。手机在第 342 秒返回，两槽状态不变。接收器现与手机和校验器统一使用交互版的 128 KiB 上限。使用 76,264 字节的离线真机报告复现旧版 48 KiB 上限拒收，修复后传输测试通过。当时未重复使用计费流量。上方的后续真机记录已覆盖日常版收尾和完整联网报告。
 - 离线合成器已加载 Nokia Swipe。无人触碰时最后记录到第 3 次交换，仍按原有至少 10 次验收。本轮没有取得完整的 `RAM_VERIFIED`，未确认肉眼可见、手指触摸或 L4 全量验收。Wi-Fi 交互版仅完成构建和原版文件系统校验。
 
+### 停止 OverlayFS RAM 会话
+
+离线 OverlayFS 回放成功后，`xbridge` 写完最后的显示统计，再半关闭套接字的发送方向。它继续接收迟到的屏幕通知，直到 `screen-service` 关闭另一端，避免最后一条调暗通知引起连接重置。整个收尾过程共用 500 毫秒时限。超时、无效报文或任一进程非零退出都会使回放失败。工作进程收集两个进程的退出状态，先后不限。
+
+`pr13_overlay.lifecycle=1` 的工作进程沿用原版 `shutdown.conf` 和 `reboot.conf` 的服务停止顺序。先等待 `stop xsession` 完成，再发出一次 `core_shutdown`，最后发出 `dsme_shutdown`。板级任务用 `stopping group-x` 取代 N9 的 SGX 依赖来停止 `xomap`，让会话中的客户端在退出时仍能使用 X。三条命令均须成功。另行核对最终进程归属、全部任务的停止状态及三个总线文件的移除。工作进程不会执行 N9 的电源任务。
+
+只有 Desktop 回放会把原版 INFO 日志记在私有 RAM 中。检查从提出停止请求到核心事件返回期间追加的最多 128 KiB，并用同一单调时钟核对范围。报告确认会话先回到等待态，随后才处理核心事件，`group-x` 进入停止流程，`xomap` 停止。报告还记录核心事件发生时 `xsession/dbus` 所在的阶段，此时总线可能仍在停止。即使此后全部任务回到等待态，任一命令失败仍判失败。
+
+旧采集仍须提供原有的 `xomap` 回复。新工作进程仅在启动失败且尚未建立会话时直接停止 X 做清理。此前三次 Desktop 失败保留的事件记录不足以确定具体出错的任务。
+
 ## 从原版事件出发
 
 在仓库根目录运行以下命令。`ROOTFS` 指向已锁定的 N9 零售版 ext4，`PRIVATE` 指向本机受保护的证据目录。输出目录必须全新。脚本校验整卷摘要和[第一阶段](pr13-audit.zh-CN.md)的逐项清单，不执行原版脚本。
@@ -117,6 +127,25 @@ python3.12 -B ports/fajita/upstart.py --rootfs "$ROOTFS" --out "$PRIVATE/graph"
 | `XSESSION_DEFAULT_STARTING` | `xsession/group-desktop` 异步请求 `mprogressindicator` 和 `fifo-to-initctl`，随后启动 `timed`、`mthemedaemon`、`policy-cfd`、`applauncherd PAR1=--boot-mode` 和 `mcompositor`。等一秒启动 `sysuid`、`qmkeyd` 和 `devicelockd PAR1=-prestart`，再等一秒启动 `mpi-animation`、`meego-im-uiserver` 和 `mthome PAR1=-prestart`。 | 保留原版主题套接字别名和启动器脚本预留的 50 字节参数空间。开机模式推迟 booster 缓存预热，键盘启动后核对 `/tmp/boostm`。 |
 | Home 预启动三秒后 | 发出 `DESKTOP_READY`，启动 `celluid PAR1=-prestart`，等一秒。在反馈回放和在线诊断中依次启动 `immvibed`、`ngfd` 和 `mfeedbackd`，最后两次各等一秒，发出 `GROUP_DESKTOP_DONE`。 | 这两种镜像都提供 6T 振动驱动和对应的设备节点。在线诊断只检查进程归属和马达的初末状态。 |
 | `GROUP_DESKTOP_DONE` | 原版加载脚本依次启动文件索引、OHM 会话代理、contactsd、commhistoryd、剪贴板、SmartSearch 和 Tonegend。未启用 `--pr13-setup` 时还会启动离线 FeedEngine。 | 仅未开启首启实验的模式用这个事件代替 `BASE_BOOT_DONE` 触发 `signal-applauncherd`。首启实验将 FeedEngine 延后到原版网络应用组，等待原版的三个事件到齐才释放启动器。 |
+
+### OverlayFS 启动器交接
+
+一次 120 秒离线采集中，原版启动器在会话检查时已就绪。收尾检查时，`applauncherd` 与 `applifed` 均已停止，Dialogs 回退到直接启动。该次采集未保留首次退出状态。另一次采集保留了原始进程。两次记录均不足以确定首次退出原因。
+
+生命周期版本 1 保留 `BASE_BOOT_DONE` 与原版信号作业。BusyBox 按进程名匹配时可能选中刚派生、仍沿用父进程名的 booster。现在作业从 `initctl status` 读取主进程号。适配层先核对可执行文件、父进程、信号处理函数，以及首次交接验证并保存的 PID 和 pidfs 身份，再发送一次 `SIGUSR1`。板级工作进程和原版作业看到同一内部 PID。工作进程通过保留的 pidfd 读取退出状态。
+
+只有原版 Upstart 可按原有重启上限请求接替。前一个 pidfd 确认进程退出后，工作进程才接受新交接。原版脚本清空 `PAR1`，接替者启动时省去 `--boot-mode`，仍保留包装脚本的 50 个空格。首次进程身份和信号回执保持不变，发生退出或接替仍判采集失败。
+
+### 系统总线启动信号
+
+新构建的已配置桌面和首启流程由两个原版作业的 post-start 脚本发送早期信号。构建时核对锁定作业中的命令和位置。6T 仍须在加载离线扩展包前启动会话总线。
+
+1. `xsession/dbus` 读到地址和进程号后，先发布会话地址，再发送无参数的 `session_started`。跳过 Aegis，离线传输仍须通过独立的总线握手。
+2. Xorg 已启动、Tracker 初始化成功且板级图形通道准备就绪后，`xsession` 选择 USER 运行级别 2，设置 `XEVENT=XSESSION_DEFAULT_STARTING`，等待 `initctl emit "$XEVENT"` 返回，再发送带一个 32 位有符号整数 2 的 `runlevel_switch_done`。板级异步放行桌面，桌面组启动期间可以继续交接图形通道。
+
+系统总线默认禁止发布启动信号。UID 0 只允许完成总线握手，并在原版路径和接口上发送这两个信号以及 `desktop_visible`、`base_boot_done`、`init_done`。缺少首启链的独立诊断保留单独的屏幕服务行为。
+
+UID 1000 的 `fajita-startup-signals` 在 `starting xsession/dbus` 时订阅，Upstart 等待其 `expect stop` 握手。验收核对观察进程号、两份 post-start 记录、会话总线进程号，以及实际消息顺序、不同的发送者唯一名和参数。要求每个信号只出现一次，`session_started` 最先出现，`base_boot_done` 早于 `init_done`。向导、Cherry 或教程仍在等待时，只能出现前两个信号。原版桌面任务先异步发出事件，再发送信号，其他任务可以并行推进。这些证据能确认发布，不能证明 DSME 或 timed 如何处理。原版桌面组在启动会话总线之后才请求启动 timed。只观察 `init_done` 的历史存档仍可复核，单独保留原有结论。
 
 ### 让 Upstart 启动桌面
 
@@ -215,13 +244,15 @@ Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。RAM 和常驻�
 1. `group-load-launcher` 保留原版紧急状态判断、运行级别和发出 `LOAD_LAUNCHER_DONE` 的收尾逻辑。队列第七项 Tonegend 可能在动画结束后启动。仍须在 `VIDEO_END` 前检查 HAL 和锁屏插件。若 FIFO 回执早于会话快照，则要求播放器已退出、动画结束事件已触发且 Cell UI 启动任务已执行。最终快照再核对两个启动任务及 `DEVICE_LOCK_DONE`。网络应用启动后，原版 `start-operator` 启动 `operator-startup`。这版 PR1.3 有作业，没有可选的 `/usr/bin/operator-startup`。原版自己检查可执行文件并跳过命令，在 post-stop 发出 `OPERATOR_STARTUP_DONE`。
 2. `cherryui` 在原版桌面组的预启动位置运行原版检查器。6T 用用户身份交接代替 Aegis 包装，交给 uid 1000 运行原版 `ovi-startup`。`start-cherry` 同时等待 `OPERATOR_STARTUP_DONE` 和原版连接对话框经 FIFO 发来的 `CONNDLGS_READY`。检查结果为否时可直接继续。结果为是时，要求激活成功、正常退出并写入状态。RAM 镜像没有激活短信发送程序，也未提供数据连接。
 3. `CHERRYUI_DONE` 触发原版滑动教程作业。已有完成标记时，作业自行发出 `SWIPE_TUTORIAL_DONE`。没有标记时，由教程负责完成。`start-desktop` 在 pre-start 发起原版会话总线调用，保证切换用户时仍是 Upstart 的直接子进程。收到成功答复后，post-start 才能写入标记、发出 `DESKTOP_VISIBLE` 和 `desktop_visible` 信号。
-4. 未修改的 `base-boot-done` 作业同时要求 `LOAD_LAUNCHER_DONE`、`DESKTOP_VISIBLE` 和 `NETWORK_APPS_STARTED`。它先发出系统总线信号 `base_boot_done`，再发出 `BASE_BOOT_DONE`。root 连接只允许总线握手及三个启动信号 `desktop_visible`、`base_boot_done` 和 `init_done`。验收对照启动器原始 PID 核实唯一一次 `SIGUSR1` 送达。包括离线反馈回放在内，所有首启模式都只由该事件触发放行。
+4. 未修改的 `base-boot-done` 作业同时要求 `LOAD_LAUNCHER_DONE`、`DESKTOP_VISIBLE` 和 `NETWORK_APPS_STARTED`。它先发出系统总线信号 `base_boot_done`，再发出 `BASE_BOOT_DONE`。验收对照启动器原始 PID 核实唯一一次 `SIGUSR1` 送达。包括离线反馈回放在内，所有首启模式都只由该事件触发放行。
 
 原版启动器在开机模式下暂不初始化缓存，重建 booster 时也不等待。进入 Home 后继续保持开机模式，便签虽在 256 毫秒内打开，Maliit 却没有映射键盘窗口。上一批随网络应用组完成退出开机模式后，原版待机队列中浏览器的启动请求又让便签等了 4.20 秒，超过原有 3.9 秒时限。降低 CPU 负载阈值没有解决排队问题，已撤销。
 
 首启流程锁定 125 个原版文件，其中 40 个随可执行文件扩展包加载。17 张教程原图共 344,026 字节，沿用桌面资源包传输，原有摘要和路径保持不变。只有首启镜像允许这个额外目录。QML 保留在 RAM 盘内，继续遵守 60,500,000 字节的启动镜像上限。离线传感器检查从桌面标记出现时开始，保留五秒观察期，让合成器的两个方向角都可供核对。在线长时观察仍从会话开始。
 
-已配置会话有两处经过校验的私有绑定挂载。`nokia.conf` 仅省略预启动时会把取景窗口带到 Home 前面的 `camera-ui`。`com.nokia.browser.service` 给这次待机请求的原版 invoker 增加 `--respawn 0`，使下一个 M booster 无需等待即可启动。两份原文件与所有程序保持原样。已配置 Feedback 回放要求严格按序派发两个服务、通话记录、Fenix、通讯录、日历、浏览器和用户打开的便签。后续需单独复查相机预启动。
+已配置会话使用经过校验的私有绑定挂载。`nokia.conf` 仅省略预启动时会把取景窗口带到 Home 前面的 `camera-ui`。浏览器服务给原版 invoker 增加 `--respawn 0`，使下一枚 M booster 免去默认的 3 秒等待。已配置 Feedback 诊断仍要求严格按序派发两个服务、通话记录、Fenix、通讯录、日历、浏览器和用户打开的便签。
+
+恢复 `com.nokia.Messaging` 也恢复了通话记录和 Fenix 之间优先级为 2 的信息预启动。在带 `pr13_local_actions` 的镜像里，该服务的 invoker 也使用零延迟，避免新增请求让后续 M booster 再等 3 秒。保留原版服务文件、程序、Fenix 参数和可见的信息入口。分开核对两个服务名、派发顺序与进程复用。早期专项在解锁附近观察到首个 Fenix 进程被信号 9 终止并重新派发，未确定发送者。继续检查额外派发，后续单独复查相机预启动。
 
 设置回放中，`INIT_DONE` 可能早于最后一项预启动派发。一轮配对测试中，设置需要 booster 时浏览器仍在排队。点击后 3.81 秒设置才到前台，错过 2.65 秒的采样点。现在由[启动观察器](launch_check.h)在原版队列派发浏览器时发出标记。只有 Settings 在开始脚本前还需等这个条件。核对实际启动顺序和回放标记位置。派发缺失或迟到仍须保留失败记录，设置页画面仍必验。
 
@@ -234,7 +265,7 @@ Home 使用 `-upstart -prestart` 和原版 `expect stop` 握手。RAM 和常驻�
 普通 RAM 桌面和启用 `--pr13-setup` 的诊断都由 `BASE_BOOT_DONE` 分别放行应用启动器、触发最后一个应用组。后续两个完成事件都由原版任务发出，屏幕观察服务不再重复发送。
 
 1. `xsession/group-ext-apps` 保留原版脚本，检查运行级别、等待 3 秒、枚举 `/etc/init/apps/`，再执行 `exec /etc/init/xsession/load-launcher.sh 0 1 apps …`。此版 PR1.3 的原始目录为空。选取时核对目录模式与内容，验收时要求活动作业树中的同名目录只读且为空。主机用两个临时作业名和可控负载数据执行相同脚本，记录启动请求。两个测试作业均不进入镜像。
-2. 加载器失败时，应用组的 post-stop 也会发出 `EXT_APPS_STARTED`，因此另查 Upstart 的正常退出结果。随后 `xsession/init-done` 在系统总线上发送 `com.nokia.startup.signal.init_done`，发出 `INIT_DONE`，记录事件并更新启动计数。uid 1000 的客户端从 `BASE_BOOT_DONE` 起订阅原版信号路径，读取唯一一个 32 位有符号整数。验收要求运行级别为 2、事件顺序正确、计数匹配且最终作业状态正确。启动器无需等候此信号。
+2. 加载器失败时，应用组的 post-stop 也会发出 `EXT_APPS_STARTED`，因此另查 Upstart 的正常退出结果。随后 `xsession/init-done` 在系统总线上发送 `com.nokia.startup.signal.init_done`，发出 `INIT_DONE`，记录事件并更新启动计数。启动观察进程在原版信号路径上读取唯一一个 32 位有符号整数。验收要求运行级别为 2、事件顺序正确、计数匹配且最终作业状态正确。启动器无需等候此信号。
 3. 每个 RAM 镜像初始均无启动计数文件，即使已有用户设置标记也一样。`startup` 触发 `sysconfig-early` 的计数段，记一次启动并创建 `/var/run/first-boot`。原版 `group-desktop` 在此分支等待 5 秒，后续普通启动只等 1 秒。欢迎信号分别按 10 至 12 秒或 6 至 8 秒的窗口检查，均不含上界。影片和总播放时限不变。`group-mce` 在 MCE 前启动 `sysconfig-late` 的启动标识生成段。完成时要求只记一次完成、本地标识一致且首启标记已移除。报告只保留比对结果。
 4. 设备、熵源、FIFO 与 CPU 调频仍由板级管理。略去 N9 的 `rcS`、sysctl、软件包更新、额外版本记录和调频写入。计数及标识只保存在 RAM 中。向导、Cherry 或教程仍在等待时，计数必须保持未完成，不能出现末段事件或信号回执。
 

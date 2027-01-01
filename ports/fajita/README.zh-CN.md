@@ -7,9 +7,9 @@
 ## 选择 RAM 会话
 
 - **首次体验或回归测试。** 按[三分钟快速入门](../../docs/start.zh-CN.md)操作，或[构建离线版](#离线构建)。网络服务会启动，基带、WLAN 与蓝牙控制器保持关闭。
-- **配对真机的日常测试。** [日常 RAM 桌面](hardware.zh-CN.md#日常-ram-联网)在同一镜像中提供蓝牙、[Wi-Fi](services.zh-CN.md#原版-wlan-连接路径)和蜂窝网络，默认运行 600 秒。ICD2 启动无需等待蜂窝账户。`--wcn-daily-once` 将网络选择交给原版连接设置。使用蜂窝数据可能产生费用。详见[已验证的配置](../../STATUS.zh-CN.md)。
+- **配对真机的日常测试。** [日常 RAM 桌面](hardware.zh-CN.md#日常-ram-联网)在同一镜像中提供蓝牙、[Wi-Fi](services.zh-CN.md#原版-wlan-连接路径)和蜂窝网络，默认运行 600 秒。ICD2 启动无需等待蜂窝账户。配对后的日常版使用 `--boot` 启动，网络选择交给原版连接设置。使用蜂窝数据可能产生费用。详见[已验证的配置](../../STATUS.zh-CN.md)。
 
-两种会话都由 [PR1.3 原版 Upstart](upstart.zh-CN.md) 管理两条总线、桌面、设备锁和网络组。Upstart 启动 `bluetoothd` 和 `icd2`，沿已完成首启设置的路径运行到 `INIT_DONE`。日常版向 SSC 和 CSNet 提供真实基带状态。[实体基带诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)另行验证掉网与重新注册。移植过程见 [PR1.3 差异审计](pr13-audit.zh-CN.md)、[只读文件系统实验](pr13-layer.zh-CN.md)和[移植方案](../../docs/pr13-port-plan.zh-CN.md)。
+两种会话都从 [PR1.3 OverlayFS 根目录](pr13-layer.zh-CN.md)启动，由 [PR1.3 原版 Upstart](upstart.zh-CN.md) 管理两条总线、桌面、设备锁和网络组。Upstart 启动 `bluetoothd` 和 `icd2`，沿已完成首启设置的路径运行到 `INIT_DONE`。日常版向 SSC 和 CSNet 提供真实基带状态。[实体基带诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)另行验证掉网与重新注册。移植过程见 [PR1.3 差异审计](pr13-audit.zh-CN.md)和[移植方案](../../docs/pr13-port-plan.zh-CN.md)。
 
 [硬件指南](hardware.zh-CN.md)介绍配对、显示、音频和[独立无线诊断](hardware.zh-CN.md#配对的-739-无线诊断)。[Wi-Fi 公网检查](hardware.zh-CN.md#公网检查)需另行启用。USB 网络和麦克风实验仍禁用。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，曾有三次会话在基带启动后进入 Qualcomm CrashDump Mode。请遵守[真机边界](#真机边界)。RAM 启动不能安装 ROM。新[常驻构建](hardware.zh-CN.md#常驻版联网)开机时 Wi-Fi、蜂窝和蓝牙均关闭，任一设备的 MCE 请求均可触发共用驱动启动。
 
@@ -78,7 +78,7 @@ D="$(mktemp -d "$PWD/extracted/fajita.XXXXXX")"
 
 # 内核构建。使用 LINUX_INPUTS、仓库内源码和工具链。
 python3.12 -B "$P/build_linux739.py" --inputs "$LINUX_INPUTS" \
-  --make "$GNUMAKE" --llvm "$LLVM_BIN" --bluetooth --out "$D/k739"
+  --make "$GNUMAKE" --llvm "$LLVM_BIN" --bluetooth --overlay --out "$D/k739"
 export HARMATTAN_LINUX_739="$D/k739/bundle"
 
 # 后续桌面输入。内核构建不使用这些输入。
@@ -90,7 +90,7 @@ python3.12 -B "$P/sdk_headers.py" --out "$D/headers" \
   --sdk-exe downloads/guest-media/Qt_SDK_Win_offline_v1_1_2_en.exe
 ```
 
-上面的 `export` 只对本次示例的当前 shell 生效并供后续步骤复用。后续未传 `--linux-739` 的 `fajita_hardware_build` 离线示例会使用该环境。已有内核包的用户可直接设置 `HARMATTAN_LINUX_739`，或在命令中传入 `--linux-739 DIR`，或按 `PACKAGES/linux-739` 约定放置。普通离线 RAM 桌面需要上述 `--bluetooth` 导出的协议模块。复用旧内核包时，可设置 `HARMATTAN_BT_739` 指向对应的 `bluetooth/` 目录。
+上面的 `export` 只对本次示例的当前 shell 生效并供后续步骤复用。后续未传 `--linux-739` 的 `fajita_hardware_build` 离线示例会使用该环境。已有内核包的用户可直接设置 `HARMATTAN_LINUX_739`，或在命令中传入 `--linux-739 DIR`，或按 `PACKAGES/linux-739` 约定放置。离线桌面和核心回放均需在 `bundle/` 旁放置匹配的 `bluetooth/` 和 `overlay.ko`。单独存放时可分别设置 `HARMATTAN_BT_739` 和 `HARMATTAN_OVERLAY_739`。未指定[零售下层](pr13-layer.zh-CN.md)时，首次构建会从锁定的 ext4 生成私有副本。
 
 先准备[硬件缓存](hardware.zh-CN.md#构建和核对)、[Mesa 和显示驱动的锁定输入](mcompositor.zh-CN.md)。将 `DUMMY_INPUTS` 指向显示驱动源码和头文件目录。所有桌面构建共用这些输入。
 
@@ -101,9 +101,9 @@ fajita_hardware_build --offline --linux-739 "$D/k739/bundle" \
 python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-调试版和常驻版默认预装 [Nokia Terminal](services.zh-CN.md#nokia-terminal)。将应用列表滑到底，点第六行第三格的 Terminal。单独验收时使用新的输出目录，将上面的 `--session-seconds 1800` 换为 `--replay-739 terminal`。
+常驻版和终端专项包含 [Nokia Terminal](services.zh-CN.md#nokia-terminal)。将应用列表滑到底，点第六行第三格的 Terminal。单独验收时使用新的输出目录，将上面的 `--session-seconds 1800` 换为 `--replay-739 terminal`。
 
-调试版和常驻版都包含来自锁定版 PR1.3 文件系统的 [Angry Birds Free with Magic](services.zh-CN.md#angry-birds-free-with-magic)。单独验收游戏时，使用新输出目录，把上面的 `--session-seconds 1800` 换成 `--replay-739 angrybirds`，配合该镜像的私有配对文件回放。
+常驻版和游戏专项包含来自锁定版 PR1.3 文件系统的 [Angry Birds Free with Magic](services.zh-CN.md#angry-birds-free-with-magic)。单独验收游戏时，使用新输出目录，把上面的 `--session-seconds 1800` 换成 `--replay-739 angrybirds`，配合该镜像的私有配对文件回放。
 
 构建过程会对 ELF 依赖、内核模块、设备树、启动头、解压后的归档、原版文件和模式隔离进行检查。构建器通过 inode 提取文件，验证器的 `--rootfs` 选项会按原始路径再次提取并比对每个已选文件。用同一工具链和 `--run-id` 在新目录重建可比较原始镜像与清单。实际传输时只在一次性副本中写入 UTC。主机优先使用独立的写时复制文件（APFS 或 Linux FICLONE），只改写 512 字节的命令行区域。文件系统不支持时分块复制。写入 USB 请求记录前核对完整基础镜像摘要，并逐字节检查传输副本。常驻候选的 RAM 试启动使用未经修改的独立副本。两条路径均不通过硬链接写入。请勿公开固件、SDK、字体、构建物、序列号、个人数据或设备记录。
 
@@ -119,11 +119,11 @@ python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.
 
 [配对启动器](paired_boot.py) 默认只检查本地文件。使用者需在可信环境独立核对设备和镜像，提供私有 JSON 配置。字段为 `model`（`oneplus,fajita`）、`serial_sha256`（无换行的 fastboot 序列号摘要）、`image_sha256`（未写时间的镜像摘要）与 `ab`。`ab` 保存 `current-slot` 及两个槽各自的 `slot-unbootable`、`slot-successful`、`slot-retry-count`，键名含槽后缀，值均为字符串。请参照 [A/B 状态定义](https://source.android.com/docs/core/architecture/bootloader/updating)。
 
-新构建的普通 RAM 桌面在私有配置中统一指定 `upstart="networks"`，包括统一的蓝牙、WLAN 和蜂窝日常版。在私有配置中加入构建时的 `panel_usb_id` 和[硬件配对字段](hardware.zh-CN.md)。接收器使用 macOS IOKit，每轮使用新目录。下列命令只检查设备。
+离线和日常 OverlayFS 镜像均指定 `upstart="networks"`，并将 `pr13_sha256` 设为独立核验的 `retail.z` 摘要。每次启动消耗一次请求，采集目录固定为 `BUILD/status`。在私有配置中加入构建时的 `panel_usb_id` 和[硬件配对字段](hardware.zh-CN.md)。接收器使用 macOS IOKit，每轮使用新目录。下列命令只检查设备。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" \
-  --fastboot "$FASTBOOT" --panel-status "$D/status" --check-phone
+  --fastboot "$FASTBOOT" --panel-status "$D/interactive/status" --check-phone
 ```
 
 临时启动时将 `--check-phone` 换成 `--boot`。离线交互版可直接用 `--boot`，传输前会执行相同的设备检查。启动器检查电量标志和 3750 至 4500 mV 的实验范围，观察 USB 断开、同一设备返回和槽位标志。电压不能代替电量百分比。启动器不提供刷写、抹除、切槽或自动修复。macOS 仍可能为状态串口或 fastboot 询问配件授权，见 [Apple 说明](https://support.apple.com/zh-cn/102282)。
@@ -134,7 +134,7 @@ python3.12 -B "$P/paired_boot.py" "$D/interactive" --profile "$PRIVATE_PROFILE" 
 
 ```sh
 python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" \
-  --check-shader --capture "$D/status" --require-hardware
+  --check-shader --capture "$D/interactive/status" --require-hardware
 ```
 
 ## 验证

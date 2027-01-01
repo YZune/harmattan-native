@@ -92,6 +92,15 @@ pub extern "C" fn lock_poll(g: &mut Lock, now: i64, ready: bool, wake: &mut i32)
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn lock_drain(
+    now: extern "C" fn() -> i64,
+    read: extern "C" fn(i32) -> i32,
+    delay: extern "C" fn(i32) -> i32,
+) -> bool {
+    lock::drain(|| now(), |ms| read(ms), |event| delay(event) != 0)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn lock_ready(g: &Lock) -> bool {
     g.ready()
 }

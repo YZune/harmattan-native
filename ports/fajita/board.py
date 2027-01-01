@@ -59,7 +59,7 @@ POWER_MODULES = tuple(packages.POWER_MODULES)
 FAJITA_MODULES = frozenset(('fajita_ams641rw', 'fajita_panel_state',
                             'fajita_vibra', 'fajita_apds', 'fajita_accel'))
 INDEPENDENT_MODULES = FAJITA_MODULES | frozenset((
-    'algif_hash', 'uinput', 'fastrpc', 'gpi', 'rmi_core', 'bq27xxx_battery',
+    'algif_hash', 'uinput', 'fastrpc', 'gpi', 'rmi_core', 'bq27xxx_battery', 'overlay',
     *POWER_MODULES,
 ))
 
@@ -132,6 +132,7 @@ MODULE_CONFIG = {
     'pwrseq-qcom-wcn': 'POWER_SEQUENCING_QCOM_WCN',
     'ath10k_snoc': 'ATH10K_SNOC',
     'fastrpc': 'QCOM_FASTRPC',
+    'overlay': 'OVERLAY_FS',
 }
 
 # Selected modules that bind a concrete, enabled DT node.
@@ -178,6 +179,7 @@ class Mode:
     storage_board: bool = False
     bt_stack: bool = False
     bluetooth: bool = False
+    overlay: bool = False
 
     @property
     def wcn_board(self):
@@ -259,15 +261,19 @@ class Mode:
 
 
 def mode_for(release, info=None, *, ams=False, panel_state=False, haptics=False,
-             kernel_power=False, nl80211=False):
+             kernel_power=False, nl80211=False, overlay=False):
     if release not in (linux739.LEGACY_RELEASE, linux739.RELEASE):
         _fail(f'unsupported kernel release {release!r}')
     if info is not None and not isinstance(info, dict):
         _fail('board: hardware metadata must be a mapping or None')
     if not isinstance(ams, bool) or not isinstance(panel_state, bool) or \
-            not isinstance(haptics, bool) or not isinstance(kernel_power, bool):
+            not isinstance(haptics, bool) or not isinstance(kernel_power, bool) or \
+            not isinstance(overlay, bool):
         _fail('board: driver selection flags must be booleans')
-    mode = Mode(release, info, ams, panel_state, haptics, kernel_power, nl80211)
+    mode = Mode(release, info, ams, panel_state, haptics, kernel_power, nl80211, overlay=overlay)
+    if overlay and (release != linux739.RELEASE or not mode.desktop or mode.resident or
+                    (mode.wcn and mode.wcn != 'daily') or nl80211 or mode.info.get('camera')):
+        _fail('overlay requires an offline or daily 7.3.9 RAM desktop')
     if info and 'camera_flash' in info and not (info.get('camera') is True and info['camera_flash'] is True):
         _fail('flash requires the camera module group')
     if info and 'camera' in info and not (info['camera'] is True and release == linux739.RELEASE and
@@ -405,6 +411,8 @@ def _expected_config(mode):
             'F2FS_FS': 'y', 'FS_ENCRYPTION': 'y', 'FS_ENCRYPTION_INLINE_CRYPT': 'y',
             'BLK_INLINE_ENCRYPTION': 'y', 'SCSI_UFS_CRYPTO': 'y',
         })
+    if mode.overlay:
+        expected.update({'OVERLAY_FS': 'm', 'EXT4_FS': 'y', 'BLK_DEV_LOOP': 'y', 'TMPFS': 'y'})
     if mode.wcn_board:
         expected.update({MODULE_CONFIG[name[:-3]]: 'm' for name in wcn739.MODULES})
     return expected
@@ -712,10 +720,11 @@ def load_plan(mode, groups=None):
             _fail(f'board: duplicate planned module {path}')
         plan.append((stage, path, logical))
 
-    direct = ['fajita_ams641rw'] if mode.ams else []
-    direct.extend(('gpi', 'rmi_core', 'rmi_i2c',
-                   'bq27xxx_battery', 'bq27xxx_battery_i2c'))
-    for name in direct:
+    if mode.ams:
+        add('init', 'fajita_ams641rw.ko', 'fajita_ams641rw')
+    if mode.overlay:
+        add('init', 'modules/overlay.ko', 'overlay')
+    for name in ('gpi', 'rmi_core', 'rmi_i2c', 'bq27xxx_battery', 'bq27xxx_battery_i2c'):
         add('init', name + '.ko', name)
     if mode.hardware and not mode.embedded:
         add('early', 'algif_hash.ko', 'algif_hash')
@@ -822,10 +831,10 @@ def verify_modules(mode, tree, values, files, groups=None):
 
 def verify(*, release, dtb, image=None, config=None, tree, records=(),
            info=None, ams=False, panel_state=False, haptics=False, kernel_power=False, nl80211=False,
-           bt_stack=False, bluetooth=False):
+           bt_stack=False, bluetooth=False, overlay=False):
     """Run the shared L1 board check on verified image inputs."""
     mode = mode_for(release, info, ams=ams, panel_state=panel_state,
-                    haptics=haptics, kernel_power=kernel_power, nl80211=nl80211)
+                    haptics=haptics, kernel_power=kernel_power, nl80211=nl80211, overlay=overlay)
     if bt_stack or bluetooth:
         if not (bt_stack and release == linux739.RELEASE and mode.desktop and not nl80211
                 and (not mode.resident or mode.wcn in (None, 'daily'))

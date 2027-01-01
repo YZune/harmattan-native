@@ -19,11 +19,13 @@ import replay_plan
 from image import file_sha, require, sha
 
 
-def expected_session(case):
-    from retail_ui import CORE_REPLAYS
+def expected_session(case, *, version=replay_plan.VERSION):
+    from retail_ui import CONFIGURED_REPLAYS, CORE_REPLAYS
     if case == 'power':
         return 'configured-usb-power'
-    return 'configured-ram' if case in CORE_REPLAYS else 'isolated-ram'
+    if version >= 3 and case in CORE_REPLAYS:
+        return 'configured-overlay'
+    return 'configured-ram' if case in CONFIGURED_REPLAYS else 'isolated-ram'
 
 
 def plan(stage, extra=0, *, cases=None, impact=None, version=replay_plan.VERSION):
@@ -36,15 +38,20 @@ def plan(stage, extra=0, *, cases=None, impact=None, version=replay_plan.VERSION
         cases = replay_plan.replay_cases(stage, cases=cases, impact=impact, version=version)
     if stage in ('power', 'full'):
         cases += ('power',)
-    # No assumed sharing. Allow a 64 MiB boot image, a 128 MiB payload
-    # and 192 MiB of capture/review data per retained run, plus one build.
+    # Allow a 64 MiB boot image, a 128 MiB payload and 192 MiB of capture
+    # data per run. One sealed layer is shared by all core runs. A serial
+    # cold comparison or staging operation also needs its own private copy.
     runs = [f'{i:02}-{name}' for i, name in enumerate(cases, 1)]
-    sessions = {run: expected_session(case) for run, case in zip(runs, cases, strict=True)}
+    sessions = {run: expected_session(case, version=version) for run, case in zip(runs, cases, strict=True)}
+    layer_mib = 0
+    if 'configured-overlay' in sessions.values():
+        from tools.host.retail_layer import WIRE_LIMIT
+        layer_mib = WIRE_LIMIT >> 20
     selection = dict(cases=list(cases), impact=list(impact or ())) if stage == 'targeted' else {}
     return dict(stage=stage, checklist_version=version, runs=runs, sessions=sessions,
-                topics=replay_plan.topics(cases), **selection, **replay_plan.estimate(cases),
-                extra=extra, retained_mib=384*(len(runs)+extra),
-                work_mib=512, cache_mib=0 if stage == 'power' and not extra else host_resources.cache_mib(),
+                topics=replay_plan.topics(cases), **selection, **replay_plan.estimate(cases, version=version),
+                extra=extra, retained_mib=384*(len(runs)+extra) + layer_mib,
+                work_mib=512 + layer_mib, cache_mib=0 if stage == 'power' and not extra else host_resources.cache_mib(),
                 reserve_mib=1024*host_resources.RESERVE)
 
 
@@ -136,8 +143,11 @@ def image_output(args):
         getattr(args, 'standalone_a', None) is not None)
     names = ('boot.img', 'system_b.img' if rom else 'hardware.gz', 'manifest.json')
     space = 0.5
-    if getattr(args, 'pr13_layer', None):
+    overlay = getattr(args, 'pr13_overlay', False)
+    if getattr(args, 'pr13_layer', None) or overlay:
         import pr13_layer
+        if overlay:
+            source, layer_cache = pr13_layer.overlay_input(args)
         names = ('boot.img', 'hardware.gz', 'retail.z', 'manifest.json')
         space += pr13_layer.SPACE_GIB
     if ref:
@@ -171,6 +181,11 @@ def image_output(args):
             build.out = staged
             build.write_product = partial(image_store.write_product, store=store)
             build.cache_mib = budget
+            if overlay:
+                if source is None:
+                    source = work/pr13_layer.NAME
+                    pr13_layer.pack_layer(args.rootfs, source, full=False)
+                build.pr13_layer = source
             if ref:
                 build.run_id = meta['run_id']
                 sources = {name: (ref/name, before[name]) for name in names}
@@ -195,6 +210,8 @@ def image_output(args):
             else:
                 with host_io.measure('store'):
                     image_store.publish(staged, out, store, names, temporary=temporary)
+                    if overlay and layer_cache is not None:
+                        pr13_layer.cache_trim(layer_cache, out/pr13_layer.NAME, source)
                 if planned:
                     require(identity == candidate(), 'candidate changed during build')
                     record(out/'candidate.json', dict(candidate=identity, case=getattr(args, 'replay_739', None) or 'power',
@@ -233,9 +250,16 @@ def recorded_manifest(folder, case, identity):
     return json.loads(manifest), digest
 
 
-def check_session(meta, case):
+def check_session(meta, case, *, version=replay_plan.VERSION):
     """Apply the same session boundaries before a paired request and during review."""
     import retail_ui
+    session = expected_session(case, version=version)
+    if session == 'configured-overlay':
+        import pr13_layer
+        require('pr13_overlay' in meta and 'pr13_layer' in meta, 'expected OverlayFS core replay')
+        pr13_layer.check_mode(meta)
+    else:
+        require(not {'pr13_overlay', 'pr13_layer'}.intersection(meta), 'unexpected layer in replay batch')
     hw = meta['hardware']
     require(meta['mode'] == 'ui-check' and hw['wifi'] is False and 'wcn739' not in hw and
             meta.get('chinese') is True and hw['seconds'] == retail_ui.CHECK_SECONDS, 'wrong session')
@@ -244,16 +268,17 @@ def check_session(meta, case):
                 hw['rom']['source'] == 'usb', 'expected the USB Power rehearsal')
     else:
         require(retail_ui.replay_case(meta) == case and not hw.get('resident') and
-                not {'performance', 'power_check', 'gles_reference', 'pr13_layer'}.intersection(meta),
+                retail_ui.action_inputs(meta) and
+                not {'performance', 'power_check', 'gles_reference'}.intersection(meta),
                 'wrong 7.3.9 RAM replay')
-    if expected_session(case) == 'isolated-ram':
+    if session == 'isolated-ram':
         require('upstart' not in meta, 'wrong diagnostic session')
     else:
         require(meta.get('upstart') == 'networks' and meta.get('pr13_setup') == 'configured',
                 'expected configured Upstart')
 
 
-def review_run(folder, case, identity, rootfs, *, observations=None):
+def review_run(folder, case, identity, rootfs, *, observations=None, version=replay_plan.VERSION):
     """Revalidate original inputs, request, capture, A/B return and scenario before taking credit."""
     import paired_boot
     import retail_ui
@@ -262,7 +287,7 @@ def review_run(folder, case, identity, rootfs, *, observations=None):
     meta, digest = recorded_manifest(folder, case, identity)
     hw = meta['hardware']
     require((folder/'ui-check-requested').read_text() == meta['sha256']+'\n', 'wrong one-use ticket')
-    check_session(meta, case)
+    check_session(meta, case, version=version)
     args = [str(folder), '--capture', str(status), '--rootfs', str(rootfs), '--check-shader', '--require-hardware']
     if case != 'power' and meta.get('probe'):
         args.extend(['--probe', meta['probe']])
@@ -270,7 +295,7 @@ def review_run(folder, case, identity, rootfs, *, observations=None):
         try:
             result = verify.main(args)
         except REVIEW_ERRORS:
-            if observations is not None and case in retail_ui.CORE_REPLAYS:
+            if observations is not None and case in retail_ui.CONFIGURED_REPLAYS:
                 try:
                     observations['startup_only'] = startup_observation(folder, rootfs, digest)
                 except REVIEW_ERRORS as exc:
@@ -279,12 +304,13 @@ def review_run(folder, case, identity, rootfs, *, observations=None):
     ui = result['retail_ui']
     chain = ui.get('upstart', {})
     if case != 'power':
-        paired_boot.replay_summary(case, result)
+        paired_boot.replay_summary(case, result, layer='pr13_layer' in meta)
     else:
         require(chain.get('boot', {}).get('init_done') is True and result['paired_return']['slots_unchanged'],
                 'incomplete Power startup or return')
     request = json.loads((status/'request.json').read_bytes())
-    return dict(session=expected_session(case), evidence='paired-recheck', image=meta['sha256'],
+    return dict(session=expected_session(case, version=version), evidence='paired-recheck', image=meta['sha256'],
+                layer=meta.get('pr13_layer', {}).get('sha256'),
                 mode=meta['mode'], chinese=meta['chinese'], radio='offline', seconds=hw['seconds'],
                 frames=ui['frames'], replay_after=chain.get('replay_after'),
                 payload=hw['sha256'], retail=meta['retail_sha256'], kernel=meta['kernel_sha256'],
@@ -333,6 +359,7 @@ def review(out, rootfs, *, stage=None, cases=None, impact=None, only=None):
     identity = budget['candidate']
     end = budget['started']
     runs, images = {}, set()
+    layer = None
     for name in expected['runs']:
         if only is not None and name not in only:
             continue
@@ -353,7 +380,10 @@ def review(out, rootfs, *, stage=None, cases=None, impact=None, only=None):
             if (ticket.exists() or (status/'request.json').exists()) and not (status/'return.json').is_file():
                 runs[name] = planned | dict(status='incomplete', reason='missing paired return')
                 continue
-            row = review_run(folder, case, identity, rootfs, observations=observations)
+            row = review_run(folder, case, identity, rootfs, observations=observations, version=version)
+            if row.get('layer'):
+                require(layer in (None, row['layer']), 'different PR1.3 layer in one batch')
+                layer = row['layer']
             require(row['image'] not in images and row['started'] >= end, 'repeated image or wrong run order')
             images.add(row['image'])
             end = row['started'] + row['elapsed']
