@@ -265,12 +265,23 @@ def used_directory():
     return ROOT / usb_identity.DEFAULT / 'used'
 
 
+def check_used_directory(directory):
+    directory = Path(directory)
+    host_work.durable(directory)
+    if not directory.exists() and not directory.is_symlink():
+        try:
+            directory.mkdir(mode=0o700, parents=True)
+        except FileExistsError:
+            pass
+    info = host_work.private(directory, directory=True)
+    require(info.st_mode & 0o300 == 0o300, 'registry directory is not writable')
+    return directory
+
+
 def used_marker(tag, directory=None):
     require(isinstance(tag, str) and re.fullmatch('[0-9a-f]{16}', tag), 'invalid image tag')
-    directory = used_directory() if directory is None else Path(directory)
-    host_work.durable(directory)
-    if directory.exists() or directory.is_symlink():
-        host_work.private(directory, directory=True)
+    directory = check_used_directory(
+        used_directory() if directory is None else Path(directory))
     marker = directory/tag
     host_work.durable(marker)
     return marker
@@ -279,11 +290,6 @@ def used_marker(tag, directory=None):
 def reserve_image(tag, boot_sha, directory=None):
     """Atomically claim this image tag before the first boot request."""
     marker = used_marker(tag, directory)
-    if not marker.parent.exists() and not marker.parent.is_symlink():
-        try:
-            marker.parent.mkdir(mode=0o700, parents=True)
-        except FileExistsError:
-            pass
     host_work.private(marker.parent, directory=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
     try:
@@ -614,6 +620,11 @@ def recovery_deadline(booted, boot_started, transitioned_at):
     return transitioned_at + BOOTLOADER_TIMEOUT
 
 
+def ram_return_timeout(boot_started):
+    """Wait for the normal return no earlier than the guest return window."""
+    return max(BOOTLOADER_TIMEOUT, boot_started + RAM_RETURN_TIMEOUT - time.monotonic())
+
+
 def safe_android_return(serial, usb_path, deadline):
     """Return only the confirmed original device, then wait for stock Android."""
     rebooted = False
@@ -732,7 +743,8 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
         if desktop:
             desktop_from_serial(obs/'serial.bin', image, manifest, obs, tag)
         if manifest.get('return_to') == 'bootloader':
-            after_usb = wait_classic_fastboot(android_serial, android_path, BOOTLOADER_TIMEOUT)
+            after_usb = wait_classic_fastboot(
+                android_serial, android_path, ram_return_timeout(boot_started))
             after = bootloader_values(android_serial)
             write_observation(obs, 'return-bootloader', after)
             ram_report.boot_observation(after, boot_size, before=before['values'])
@@ -756,7 +768,7 @@ def run_session(image, observations, rootfs=None, timeout=SERIAL_TIMEOUT):
                                    == after_path))
         verify.check_run(obs, image, manifest)
         return obs, manifest
-    except Exception:
+    except BaseException:
         if transitioned and android_serial is not None and android_path is not None:
             deadline = recovery_deadline(booted, boot_started, transitioned_at)
             try:

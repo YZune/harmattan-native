@@ -379,6 +379,18 @@ class Evidence(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o755)
             self.assertFalse((target/TAG).exists())
 
+    def test_readonly_registry_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)/'used'
+            directory.mkdir()
+            os.chmod(directory, 0o500)
+            try:
+                with self.assertRaisesRegex(ValueError, 'registry directory is not writable'):
+                    linux_session.reserve_image(TAG, 'a'*64, directory)
+                self.assertFalse((directory/TAG).exists())
+            finally:
+                os.chmod(directory, 0o700)
+
     def test_private_json_and_fresh_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             obs = linux_session.create_observations(Path(tmp)/'run')
@@ -543,9 +555,10 @@ class Flow(unittest.TestCase):
         self.assertEqual(json.loads((obs/'ack.json').read_text())['result']['ok_count'], 2)
         self.assertEqual(json.loads((obs/'descriptor.json').read_text())['product'],
                          usb_identity.PRODUCT)
-        self.assertEqual([entry.args for entry in wait_classic.call_args_list],
-                         [(PRIVATE, '1-1.2', linux_session.BOOTLOADER_TIMEOUT)]
-                         * (2 if return_to else 1))
+        self.assertEqual([entry.args[:2] for entry in wait_classic.call_args_list],
+                         [(PRIVATE, '1-1.2')] * (2 if return_to else 1))
+        self.assertEqual(wait_classic.call_args_list[0].args[2],
+                         linux_session.BOOTLOADER_TIMEOUT)
         self.assertEqual([entry.args for entry in loader_values.call_args_list],
                          [(PRIVATE,)] * (2 if return_to else 1))
         self.assertEqual(boot.call_args.args, (PRIVATE, image/'boot.img'))
@@ -572,7 +585,8 @@ class Guards(unittest.TestCase):
                 real_fastboot_wait=False, real_safe_return=False, clock=None,
                 boot_advance=0, boot_error=None, sleep_step=0, run_fastboot=None,
                 adb_handler=None, real_bootloader_values=False,
-                real_require_tools=False, work_root=None, obs_name='obs'):
+                real_require_tools=False, work_root=None, obs_name='obs',
+                capture_advance=0, capture_interrupt=False):
         if work_root is None:
             tmp = self.enterContext(tempfile.TemporaryDirectory())
             root = Path(tmp)
@@ -611,13 +625,17 @@ class Guards(unittest.TestCase):
             raise AssertionError(args)
         adb_mock = Mock(side_effect=adb_handler if adb_handler is not None else adb)
 
+        now = clock if clock is not None else [1000]
+
         def capture(obs, manifest, gadget, request, wire, timeout=linux_session.SERIAL_TIMEOUT):
+            now[0] += capture_advance
+            if capture_interrupt:
+                raise KeyboardInterrupt()
             if capture_error is not None:
                 raise ValueError(capture_error)
             (obs/'serial.bin').write_bytes(b'raw')
             return False
 
-        now = clock if clock is not None else [1000]
         ack = {'status': 0, 'ok_count': 2, 'fail': False, 'sending': True, 'booting': True}
 
         def boot(serial, path):
@@ -791,6 +809,88 @@ class Guards(unittest.TestCase):
         controls.adb.assert_not_called()
         controls.run_fastboot.assert_not_called()
         controls.safe_return.assert_not_called()
+
+    def test_readonly_registry_fails_before_device_commands(self):
+        data, slots = bootloader_data('b')
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        used = root/'artifacts'/'astonc-local'/'used'
+        used.mkdir(parents=True)
+        os.chmod(used, 0o500)
+        controls = self.prepare(dict(values=data, confirmed_ab=slots), work_root=root)
+        try:
+            with contextlib.redirect_stderr(io.StringIO()), \
+                 self.assertRaisesRegex(ValueError, 'registry directory is not writable'):
+                linux_session.run_session(controls.image, controls.obs)
+        finally:
+            os.chmod(used, 0o700)
+        controls.adb.assert_not_called()
+        controls.run_fastboot.assert_not_called()
+        controls.safe_return.assert_not_called()
+
+    def test_short_capture_timeout_waits_for_late_fastboot_return(self):
+        data, slots = bootloader_data('b')
+        clock = [1000]
+
+        def fastboot(args, timeout=30):
+            if args == ['devices']:
+                ready = clock[0] <= 1000 or clock[0] >= 1100
+                return SimpleNamespace(returncode=0,
+                                       stdout=f'{PRIVATE}\tfastboot\n' if ready else '',
+                                       stderr='')
+            if args == ['-s', PRIVATE, 'reboot']:
+                return SimpleNamespace(returncode=0, stdout='', stderr='')
+            self.fail(args)
+
+        controls = self.prepare(dict(values=data, confirmed_ab=slots),
+                                return_to=True, clock=clock, capture_advance=20,
+                                sleep_step=20, real_fastboot_wait=True,
+                                run_fastboot=Mock(side_effect=fastboot))
+        result, manifest = linux_session.run_session(
+            controls.image, controls.obs, timeout=20)
+        self.assertEqual(result, controls.obs.resolve())
+        self.assertGreaterEqual(clock[0], 1100)
+        controls.safe_return.assert_not_called()
+        self.assertFalse((controls.obs/'recovery.json').exists())
+
+    def test_interrupt_while_waiting_fastboot_runs_recovery(self):
+        data, slots = bootloader_data('b')
+        controls = self.prepare(dict(values=data, confirmed_ab=slots))
+        controls.wait_classic.side_effect = KeyboardInterrupt()
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(KeyboardInterrupt):
+            linux_session.run_session(controls.image, controls.obs)
+        controls.boot_image.assert_not_called()
+        controls.safe_return.assert_called_once_with(
+            PRIVATE, '1-1.2', 1000 + linux_session.BOOTLOADER_TIMEOUT)
+        self.assertEqual(json.loads((controls.obs/'recovery.json').read_text())['result'],
+                         {'status': 'android_returned'})
+        self.assertIn('Ace 3 recovery: android_returned', error.getvalue())
+
+    def test_interrupt_during_capture_runs_recovery(self):
+        data, slots = bootloader_data('b')
+        controls = self.prepare(dict(values=data, confirmed_ab=slots),
+                                capture_interrupt=True)
+        error = io.StringIO()
+        with contextlib.redirect_stderr(error), self.assertRaises(KeyboardInterrupt):
+            linux_session.run_session(controls.image, controls.obs)
+        controls.boot_image.assert_called_once()
+        controls.safe_return.assert_called_once_with(
+            PRIVATE, '1-1.2', 1000 + linux_session.RAM_RETURN_TIMEOUT)
+        self.assertEqual(json.loads((controls.obs/'recovery.json').read_text())['result'],
+                         {'status': 'android_returned'})
+        self.assertIn('Ace 3 recovery: android_returned', error.getvalue())
+
+    def test_interrupt_before_transition_does_not_recover(self):
+        data, slots = bootloader_data('b')
+
+        def adb(*args):
+            raise KeyboardInterrupt()
+
+        controls = self.prepare(dict(values=data, confirmed_ab=slots), adb_handler=adb)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+            linux_session.run_session(controls.image, controls.obs)
+        controls.safe_return.assert_not_called()
+        self.assertFalse((controls.obs/'recovery.json').exists())
 
     def test_failed_getvar_reading_aborts_before_boot(self):
         data, _ = bootloader_data('b')
