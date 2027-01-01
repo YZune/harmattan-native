@@ -370,11 +370,89 @@ class Desktop(unittest.TestCase):
 
         proof = attachment(bands)
         replay.check_keyboard_sources(case+proof)
-        # The band at 30596 is exactly at the 50 ms composition
-        # deadline. A stale source or an earlier display cannot supply it.
-        late = case.replace('key_frame=5 ms=30546', 'key_frame=5 ms=30545')
+        # When Contacts finishes fading after Maliit's penultimate slide
+        # frame (key_ms < book_ms: stamp-key=63 > 50, stamp-book=17 <= 50),
+        # the band passes when the slide frame composited within 50 ms.
+        earlier_key = case.replace('key_frame=5 ms=30546', 'key_frame=5 ms=30533')
+        replay.check_keyboard_sources(earlier_key+proof)
+        # Conversely, when Contacts finishes before Maliit's penultimate slide
+        # frame (book_ms < key_ms: stamp-book=66 > 50, stamp-key=17 <= 50),
+        # the band lag is measured from Maliit (17 ms <= 50 ms), not Contacts.
+        book_first = book_frames[:7] + [
+            (30496, 'bdbdbd,bdbdbd,eeeeef'), (30513, 'b9b9ba,b9b9ba,f0f0f1'),
+            (30520, 'b3b3b4,b3b3b4,f2f2f2'), (30530, old)] + book_frames[11:]
+        key_later = key_frames[:-2] + [(30579, moving), key_frames[-1]]
+        panels_later = display_frames[:8] + [
+            (30530, 'b8b8b9,1c1c1c,f0f0f1'),
+            (30546, 'afb0b0,1c1c1c,f3f3f3'),
+            (30596, still)] + display_frames[13:]
+        proof_later = ''.join(f'WM KS 10 30596 {i} {"".join(row)}\n'
+                              for i, row in enumerate(bands))
+        replay.check_keyboard_sources(
+            report(keys=key_later, books=book_first, displays=panels_later,
+                   samples=[(30818, moving, old, still)] + sample_data[1:]) + proof_later)
+        # End-to-end 50 / 51 ms boundary for the first exact composite of
+        # Maliit's penultimate slide frame (key_ms=30533, stamp=30596).
+        # The frame at 30558 uses an interpolated Contacts background, so it
+        # does not count as an exact composite.
+        key_comp = key_frames[:-2] + [(30533, moving), key_frames[-1]]
+        for comp_ms, should_pass in ((30583, True), (30584, False)):
+            panels_comp = panels[:10] + [
+                (30558, '606060,1c1c1c,f1f1f1'),
+                (comp_ms, '5e5e5f,1c1c1c,f2f2f2'),
+                (30596, still)] + panels[13:]
+            comp_case = report(keys=key_comp, displays=panels_comp,
+                               samples=[(30818, moving, old, still)] + sample_data[1:]) + proof
+            with self.subTest(first_exact_composite_lag=comp_ms - 30533):
+                if should_pass:
+                    replay.check_keyboard_sources(comp_case)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'late keyboard band'):
+                        replay.check_keyboard_sources(comp_case)
+        # End-to-end 50 / 51 ms boundary on band lag after max(key_ms, book_ms).
+        lag_keys = [
+            (30270, 'ff000000,ff000000,ff000000'),
+            (30351, '00000000,00000000,00000000'),
+            (30450, '00000000,02000000,00000000'),
+            (30496, '00000000,ff282828,00000000'),
+            (30513, '01000000,ff1c1c1c,00000000'),
+            (30545, moving),
+            (30615, settled),
+        ]
+        lag_books = book_frames[:9] + [
+            (30538, 'b3b3b4,b3b3b4,f2f2f2'), (30545, old),
+            (30605, 'b3b3b4,b3b3b4,f1f2f2')] + book_frames[12:]
+        lag_samples = [
+            (30818, settled, 'b3b3b4,b3b3b4,f1f2f2', mid),
+            (31302, settled, 'b3b3b4,b3b3b4,f1f2f2', mid),
+            (31523, settled, 'b3b3b4,b3b3b4,f1f2f2', mid),
+            (31740, settled, 'b3b3b4,b3b3b4,f1f2f2', mid),
+        ] + sample_data[4:]
+        for stamp, should_pass in ((30595, True), (30596, False)):
+            lag_panels = panels[:10] + [
+                (30562, '5e5e5f,1c1c1c,f2f2f2'),
+                (30580, '5e5e5f,1c1c1c,f1f2f2'),
+                (stamp, still),
+                (30618, mid)] + panels[14:]
+            lag_proof = ''.join(f'WM KS 12 {stamp} {i} {"".join(row)}\n'
+                                for i, row in enumerate(bands))
+            lag_case = report(keys=lag_keys, books=lag_books, displays=lag_panels,
+                              samples=lag_samples) + lag_proof
+            with self.subTest(band_lag=stamp - 30545):
+                if should_pass:
+                    replay.check_keyboard_sources(lag_case)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'late keyboard band'):
+                        replay.check_keyboard_sources(lag_case)
+        # An additional slide frame after the band timestamp means the band
+        # does not reflect the last painted source.
+        not_last_keys = key_frames[:-2] + [
+            (30546, moving), (30610, 'ff474747,fd0f0f0f,fa000000'), (30630, settled)]
+        not_last_panels = panels[:13] + [(30634, mid)] + panels[14:]
+        not_last_case = report(keys=not_last_keys, displays=not_last_panels,
+                               samples=[(30818, settled, old, mid)] + sample_data[1:])
         with self.assertRaisesRegex(ValueError, 'late keyboard band'):
-            replay.check_keyboard_sources(late+proof)
+            replay.check_keyboard_sources(not_last_case+proof)
         # Alpha 251 also produces 030303 on this background. A
         # different source at either end of the four rows must fail.
         for row in (20, 23):
