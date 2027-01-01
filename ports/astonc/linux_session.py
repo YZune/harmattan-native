@@ -946,7 +946,8 @@ class Session:
     final stock survey budget starts when Android readiness is confirmed and
     its result is recorded separately from the confirmed return. A recovery
     observation after a stage deadline has expired records the actual Android
-    state with the ordinary bounded ADB timeout, but never marks it on time.
+    state with the ordinary bounded ADB timeout, but never marks it on time or
+    opens a new Android confirmation window from a booting result.
     """
     def __init__(self):
         self.stage = Stage.PREFLIGHT
@@ -1257,7 +1258,8 @@ class Session:
         if self.reboot.attempted or self.android_deadline is not None:
             return self.recovery_wait_android(android, now)
         if (android.state is AndroidState.BOOTING and self.left_android
-                and not self.awaiting_bootloader()):
+                and not self.awaiting_bootloader()
+                and (deadline is None or not past_deadline(deadline, now))):
             self.open_android_window(now)
             return self.recovery_wait_android(android, now)
         if self.awaiting_bootloader():
