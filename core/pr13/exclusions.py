@@ -302,7 +302,8 @@ OHM_ADAPTATIONS: dict[str, Exclusion] = _entries((
 STANDBY_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('etc/prestart/nokia.conf', 'hardware-incompatible',
      'Camera prestart covers Home. Daily desktops also omit CallUi because their voice client starts the same '
-     'program after telephone account setup.',
+     'program after telephone account setup, and allow lazy shutdown for /usr/bin/call-ui so applifed lets it '
+     'return to -prestart standby instead of killing it after each call.',
      'Restore Camera when it stays in the background and daily CallUi when its booster owns the voice handoff.'),
 ))
 

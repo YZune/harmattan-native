@@ -157,24 +157,40 @@ pub mod audio_policy {
 pub mod ui_policy {
     pub const MAX_UI_RESTARTS: u8 = 5;
     pub const UI_RESTART_COOLDOWN_MS: i64 = 1_000;
+    pub const UI_RESTART_WINDOW_MS: i64 = 60_000;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub struct Respawn {
-        restarts: u8,
+        recent: [i64; MAX_UI_RESTARTS as usize],
+        count: u8,
         restart_at: Option<i64>,
     }
 
     impl Respawn {
         pub const fn new() -> Self {
             Self {
-                restarts: 0,
+                recent: [0; MAX_UI_RESTARTS as usize],
+                count: 0,
                 restart_at: None,
             }
         }
 
+        fn prune(&mut self, now: i64) {
+            let mut keep = 0usize;
+            for i in 0..usize::from(self.count) {
+                let ts = self.recent[i];
+                if now.saturating_sub(ts) < UI_RESTART_WINDOW_MS {
+                    self.recent[keep] = ts;
+                    keep += 1;
+                }
+            }
+            self.count = keep as u8;
+        }
+
         pub fn on_exit(&mut self, waiting: bool, now: i64, live_end: i64) {
+            self.prune(now);
             if !waiting
-                && self.restarts < MAX_UI_RESTARTS
+                && self.count < MAX_UI_RESTARTS
                 && now < live_end.saturating_sub(15_000)
             {
                 self.restart_at = Some(now + UI_RESTART_COOLDOWN_MS);
@@ -182,13 +198,16 @@ pub mod ui_policy {
         }
 
         pub fn take_due(&mut self, now: i64) -> bool {
+            self.prune(now);
             if self.restart_at.is_some_and(|at| now >= at) {
                 self.restart_at = None;
-                self.restarts += 1;
-                true
-            } else {
-                false
+                if self.count < MAX_UI_RESTARTS {
+                    self.recent[usize::from(self.count)] = now;
+                    self.count += 1;
+                    return true;
+                }
             }
+            false
         }
 
         pub fn cancel(&mut self) {
@@ -1588,12 +1607,17 @@ mod incoming_tests {
         assert!(!respawn.take_due(20_000));
         for n in 0..MAX_UI_RESTARTS {
             let t = 10_000 + i64::from(n) * 2_000;
-            respawn.on_exit(false, t, 100_000);
+            respawn.on_exit(false, t, 200_000);
             assert!(!respawn.take_due(t + UI_RESTART_COOLDOWN_MS - 1));
             assert!(respawn.take_due(t + UI_RESTART_COOLDOWN_MS));
         }
-        respawn.on_exit(false, 30_000, 100_000);
+        // Sixth exit inside the 60 s crash-loop window is suppressed.
+        respawn.on_exit(false, 30_000, 200_000);
         assert!(!respawn.take_due(40_000));
+        // After the sliding window expires, recovery works again (no lifetime cap).
+        let later = 11_000 + UI_RESTART_WINDOW_MS;
+        respawn.on_exit(false, later, 200_000);
+        assert!(respawn.take_due(later + UI_RESTART_COOLDOWN_MS));
     }
 
     #[test]

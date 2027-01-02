@@ -857,9 +857,12 @@ class Overlay(unittest.TestCase):
         from core.pr13 import first_use, overlay_jobs
         retail = Retail(Path(os.environ['HARMATTAN_TEST_ROOTFS']), board.PIN)
         upstart.check_overlay_targets(retail, daily=True)
-        self.assertNotIn(b'name="call-ui"', board._standby_policy(retail, daily=True)[upstart.PRESTART])
+        daily_prestart = board._standby_policy(retail, daily=True)[upstart.PRESTART]
+        self.assertNotIn(b'name="call-ui"', daily_prestart)
+        self.assertIn(b'<allow_lazy_shutdown binary_path="/usr/bin/call-ui"/>', daily_prestart)
         files = board._policy_files(retail, daily=True)
         offline = board._policy_files(retail)
+        self.assertNotIn(b'<allow_lazy_shutdown binary_path="/usr/bin/call-ui"/>', offline[upstart.PRESTART])
         self.assertEqual(files[board.dbus_subtractive.OHM_POLICY], offline[board.dbus_subtractive.OHM_POLICY])
         self.assertNotIn(board.RING_ACTIVATION, offline)
         self.assertNotIn(board.OHM_RESOURCE, offline)
@@ -875,7 +878,10 @@ class Overlay(unittest.TestCase):
         local = board.dbus_subtractive.SYSTEM_LOCAL
         self.assertEqual([key for key in files if files[key] != prior[key]], [local])
         self.assertEqual(sha(prior[local]), board.PRE_SPLIT_LOCAL_SHA256)
+        pre_lazy = board._standby_policy(retail, daily=True, lazy_call=False)[upstart.PRESTART]
         previous = policy.manifest()
+        previous[upstart.PRESTART] = dict(previous[upstart.PRESTART], size=len(pre_lazy), sha256=sha(pre_lazy))
+        self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PRE_LAZY_DAILY_POLICY_SHA256)
         previous.pop(board.OHM_RESOURCE)
         self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PRE_DIAL_DAILY_POLICY_SHA256)
         previous[local] = dict(previous[local], size=len(prior[local]), sha256=sha(prior[local]))
@@ -1029,9 +1035,16 @@ class Overlay(unittest.TestCase):
                                  (board.CSD_GPRS, b'ENABLE=0\n', 0o644)]:
             policy.file(name, data, mode)
             t.file(prefix+name, data, mode)
-        pre_dial_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
         ohm_data = b'[resource]\ndefault = accept\n'
+        prestart_old = b'<applifed/>\n'
+        prestart_lazy = b'<applifed>\n' + board.CALL_UI_LAZY + b'</applifed>\n'
+        policy.file(upstart.PRESTART, prestart_old, 0o644)
+        t.file(prefix+upstart.PRESTART, prestart_old, 0o644)
+        pre_dial_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
         policy.file(board.OHM_RESOURCE, ohm_data, 0o644)
+        pre_lazy_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
+        policy.rows.pop(upstart.PRESTART)
+        policy.file(upstart.PRESTART, prestart_lazy, 0o644)
         dial_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
         for path in board.MOUNTPOINTS:
             t.directory(prefix+path)
@@ -1049,10 +1062,20 @@ class Overlay(unittest.TestCase):
                   '/usr/share/dbus-1/system-services/com.nokia.eap.service']
         t.file(prefix+'usr/bin/aegis-exec', ('\0'.join(tokens)+'\0').encode(), 0o755)
         with patch.multiple(board, PRE_DIAL_DAILY_POLICY_SHA256=pre_dial_digest,
+                            PRE_LAZY_DAILY_POLICY_SHA256=pre_lazy_digest,
                             DAILY_POLICY_SHA256=dial_digest):
             board._check_board(t, 'test', daily=True)
             t.file(prefix+board.OHM_RESOURCE, ohm_data, 0o644)
             board._check_board(t, 'test', daily=True)
+            t.rows.pop(prefix+upstart.PRESTART)
+            t.file(prefix+upstart.PRESTART, prestart_lazy, 0o644)
+            board._check_board(t, 'test', daily=True)
+            t.rows.pop(prefix+upstart.PRESTART)
+            t.file(prefix+upstart.PRESTART, prestart_lazy + b'<!--tampered-->\n', 0o644)
+            with self.assertRaisesRegex(ValueError, 'wrong PR1.3 board policy files'):
+                board._check_board(t, 'test', daily=True)
+            t.rows.pop(prefix+upstart.PRESTART)
+            t.file(prefix+upstart.PRESTART, prestart_lazy, 0o644)
             del t.rows[prefix+board.OHM_RESOURCE]
             t.file(prefix+board.OHM_RESOURCE, b'[resource]\ndefault = deny\n', 0o644)
             with self.assertRaisesRegex(ValueError, 'wrong PR1.3 board policy files'):

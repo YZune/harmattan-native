@@ -59,7 +59,8 @@ PREVIOUS_DAILY_POLICY_SHA256 = 'c94dd60b11b318594514dae521c846194eeace0392dcde0c
 POLICY_SHA256 = 'e4c711bb6c07c71d43ad219e47e52c6f93f280e03d09fa6b20e30e61d63e2651'
 PRE_SPLIT_DAILY_POLICY_SHA256 = '4ab2c8d59f78e0dace0de997cea0d86ec0aea8045a1345283e39ad46ce4ee1b9'
 PRE_DIAL_DAILY_POLICY_SHA256 = '4b2ff36eb022f030a2275fc3463a5be2320ed1b4036eab84b28c86e67d5b170b'
-DAILY_POLICY_SHA256 = 'a1d4d2474a959e6664db58ac03aa6b81534372eecc5ec70ab6cacfa40c5dfedd'
+PRE_LAZY_DAILY_POLICY_SHA256 = 'a1d4d2474a959e6664db58ac03aa6b81534372eecc5ec70ab6cacfa40c5dfedd'
+DAILY_POLICY_SHA256 = '9af43707abf7d2b1f63959a4554192c11ca8b3a7a0ba595b9e8c4711fcd2721e'
 DBUS_TRANSLATED = 43
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
@@ -277,7 +278,11 @@ def _ohm_resource(retail):
     return {OHM_RESOURCE: data.replace(b'\nclasses = call\ncall = creds:Cellular\n', b'\n', 1)}
 
 
-def _standby_policy(retail, *, daily):
+HOME_LAZY = b'    <allow_lazy_shutdown binary_path="/usr/bin/meegotouchhome"/>\n'
+CALL_UI_LAZY = b'    <allow_lazy_shutdown binary_path="/usr/bin/call-ui"/>\n'
+
+
+def _standby_policy(retail, *, daily, lazy_call=True):
     """Keep the retail priority order, invoker and D-Bus activation files."""
     from core.pr13 import first_use
     import upstart
@@ -295,6 +300,11 @@ def _standby_policy(retail, *, daily):
         # The daily voice client starts CallUi itself after its account
         # handoff, using the separate telephone group and raster adapter.
         entries = entries.replace(call, b'')
+        if lazy_call:
+            # Authorize the externally launched CallUi for lazy shutdown so
+            # applifed lets it return to -prestart standby instead of SIGKILL.
+            require(entries.count(HOME_LAZY) == 1, 'unexpected lazy shutdown list')
+            entries = entries.replace(HOME_LAZY, HOME_LAZY + CALL_UI_LAZY, 1)
     else:
         # Both retail names select the same prestarted M-booster client.
         # Neither the activation files nor the client need a board copy.
@@ -305,7 +315,7 @@ def _standby_policy(retail, *, daily):
     return {path: entries}
 
 
-def _policy_files(retail, *, standby=True, daily=False, factory=False, split_gprs=True):
+def _policy_files(retail, *, standby=True, daily=False, factory=False, split_gprs=True, lazy_call=True):
     """Project the registered 6T overrides onto the retail layer."""
     _check_job_guards(retail, daily=daily)
     _session_inputs(retail)
@@ -345,7 +355,7 @@ def _policy_files(retail, *, standby=True, daily=False, factory=False, split_gpr
         scripts[RING_ACTIVATION] = _check_ring_activation(retail)
         require(path in exclusions.DAILY_ADAPTATIONS, 'unregistered Mission Control handoff')
         scripts[path] = upstart.mission_activation(retail.read(f'cat "/{path}"').encode())
-    standby_files = _standby_policy(retail, daily=daily) if standby else {}
+    standby_files = _standby_policy(retail, daily=daily, lazy_call=lazy_call) if standby else {}
     return jobs | accounts | bus | scripts | _offline_mce(retail, factory=factory) | standby_files
 
 
@@ -384,6 +394,14 @@ def verify_original(rootfs, meta):
     entries = meta['entries']
     if daily and f'{BOARD_DIR}/{OHM_RESOURCE}' not in entries:
         files = {path: data for path, data in files.items() if path != OHM_RESOURCE}
+        if upstart.PRESTART in files:
+            files.update(_standby_policy(retail, daily=True, lazy_call=False))
+    elif daily and upstart.PRESTART in files:
+        pre_lazy = _standby_policy(retail, daily=True, lazy_call=False)[upstart.PRESTART]
+        if entries.get(f'{BOARD_DIR}/{upstart.PRESTART}') == dict(
+                mode=oct(0o100000 | _policy_mode(upstart.PRESTART)),
+                size=len(pre_lazy), sha256=sha(pre_lazy)):
+            files[upstart.PRESTART] = pre_lazy
     for path, data in files.items():
         require(entries.get(f'{BOARD_DIR}/{path}') ==
                 dict(mode=oct(0o100000 | _policy_mode(path)), size=len(data), sha256=sha(data)),
@@ -406,7 +424,8 @@ def _credential_links(tree):
 
 PRE_SPLIT_RESIDENT_POLICY_SHA256 = 'dd13649e713985db2297efcd4470ad593616c11aa08a8ec22455794315f3cecb'
 PRE_DIAL_RESIDENT_POLICY_SHA256 = '9248ba69c740994f58f1152b888f4e2811255e41ffa9c4c1b7276a44642e3407'
-RESIDENT_POLICY_SHA256 = '7e4dcb87ff9f6d28174ebc44b67b3f851a4cd5e8433b0792a432a21f826fe8ed'
+PRE_LAZY_RESIDENT_POLICY_SHA256 = '7e4dcb87ff9f6d28174ebc44b67b3f851a4cd5e8433b0792a432a21f826fe8ed'
+RESIDENT_POLICY_SHA256 = 'd1f0d8fc576263e8fa950162c05e66afe2e69ff7af6d16fd5c94a9421b12bf92'
 
 
 def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, current=True, power=None):
@@ -432,13 +451,17 @@ def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, curr
     live = daily and current and b'/usr/share/dbus-1/system-services/com.nokia.eap.service' in tree.resolve(
         prefix+'usr/bin/aegis-exec')
     dial = live and (prefix + OHM_RESOURCE) in tree.rows
+    lazy = (dial and (prefix + upstart.PRESTART) in tree.rows
+            and CALL_UI_LAZY.strip() in tree.resolve(prefix + upstart.PRESTART))
     if power is not None:
         import resident
         require(current and daily and compact, 'invalid resident policy')
         resident.install_overlay(expected, power, program=tree.resolve(resident.PROGRAM))
-        pin = RESIDENT_POLICY_SHA256 if dial else PRE_DIAL_RESIDENT_POLICY_SHA256 if live else PRE_SPLIT_RESIDENT_POLICY_SHA256
+        pin = (RESIDENT_POLICY_SHA256 if lazy else PRE_LAZY_RESIDENT_POLICY_SHA256 if dial
+               else PRE_DIAL_RESIDENT_POLICY_SHA256 if live else PRE_SPLIT_RESIDENT_POLICY_SHA256)
     elif current:
-        pin = (DAILY_POLICY_SHA256 if dial else PRE_DIAL_DAILY_POLICY_SHA256 if live
+        pin = (DAILY_POLICY_SHA256 if lazy else PRE_LAZY_DAILY_POLICY_SHA256 if dial
+               else PRE_DIAL_DAILY_POLICY_SHA256 if live
                else PRE_SPLIT_DAILY_POLICY_SHA256 if daily else POLICY_SHA256)
     else:
         pin = PREVIOUS_DAILY_POLICY_SHA256 if daily else PREVIOUS_POLICY_SHA256 if standby else LEGACY_POLICY_SHA256
