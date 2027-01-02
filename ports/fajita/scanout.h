@@ -221,7 +221,7 @@ static void completed_write(struct frame_job job, bool gpu) {
 #endif
         if (fade && !strcmp(trace, fade) &&
             scanout_entry_is_fade(&entry_end, job.tag, job.acquired) &&
-            (unsigned)t.started - fade_start <= 420000)
+            job.acquired - fade_start <= 420000)
             trace = "fade";
         if (!strcmp(trace, "home"))
             pan_pages += job.matched;
@@ -437,7 +437,7 @@ static int show(struct rows rows, int check, long source, const unsigned char *p
         job.trace = pinch_name;
         job.pair = pinch_pair;
     }
-    if (!job.trace && fade && (unsigned)source - fade_start <= 420000)
+    if (!job.trace && fade && job.acquired - fade_start <= 420000)
         job.trace = "fade";
     if (edge_probe.start) {
         job.trace = "edge";
@@ -467,7 +467,7 @@ static int show(struct rows rows, int check, long source, const unsigned char *p
                 stream_app = NULL;
             else if (action == 2) {
                 stream_app = NULL;
-                if (fade && (unsigned)source - fade_start <= 420000)
+                if (fade && job.acquired - fade_start <= 420000)
                     job.trace = "fade";
             }
         }

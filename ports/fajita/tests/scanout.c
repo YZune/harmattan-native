@@ -18,7 +18,7 @@ enum { FRAME_TARGETS = 3 };
 #else
 enum { FRAME_TARGETS = FRAME_SLOTS };
 #endif
-#ifdef SETTINGS_CHECK
+#if defined(SETTINGS_CHECK) || defined(MOTION_CHECK)
 enum { FRAME_BYTES = W*H*4 };
 #else
 enum { FRAME_BYTES = H };
@@ -36,14 +36,53 @@ static int stride = 1, device, gpu_frames, gpu_off, gpu_step, gpu_result, partia
 static int updates, unverified, real_events;
 static long gpu_elapsed;
 static unsigned char frame[FRAME_BYTES], panel[H];
-#ifdef SETTINGS_CHECK
+#if defined(SETTINGS_CHECK) || defined(MOTION_CHECK)
 static unsigned char active[W*H*4];
-static const char *sheet = "cancel";
 static struct {
     int front;
     unsigned char *data[1];
 } pages = {0, {active}};
 static int front_active(void) { return 1; }
+#endif
+#ifdef MOTION_CHECK
+static long flip_request_us;
+#include "../edge_watch.h"
+#include "../motion_tag.h"
+static struct {
+    const char *name;
+    int count, slow;
+    long last;
+} motion;
+static struct edge_watch edge_probe;
+static const char *stream_app, *fade;
+static unsigned fade_start;
+static struct entry_end {
+    unsigned tag, us, state;
+    unsigned last_tag, last_us, fade_count;
+    unsigned fade_tags[4], fade_us[4];
+} entry_end;
+_Static_assert(sizeof entry_end == 56, "Rust motion entry");
+_Bool scanout_entry_terminal(struct entry_end *, unsigned tag, unsigned us);
+_Bool scanout_entry_fade(struct entry_end *, unsigned tag, unsigned us);
+_Bool scanout_entry_is_fade(const struct entry_end *, unsigned tag, unsigned us);
+unsigned scanout_entry_page(struct entry_end *, unsigned tag, unsigned us);
+static struct {
+    unsigned pending, term_tag, term_us, fade_tag, fade_us;
+} queued_swaps;
+static void pending_swaps(void) {
+    if (!queued_swaps.pending)
+        return;
+    queued_swaps.pending = 0;
+    fade_start = queued_swaps.term_us;
+    fade = stream_app;
+    scanout_entry_terminal(&entry_end, queued_swaps.term_tag, queued_swaps.term_us);
+    if (scanout_entry_fade(&entry_end, queued_swaps.fade_tag, queued_swaps.fade_us) &&
+        stream_app && !strcmp(fade, stream_app))
+        stream_app = NULL;
+}
+#endif
+#ifdef SETTINGS_CHECK
+static const char *sheet = "cancel";
 #endif
 static int submits, waits, writes, checks;
 static int bad_fence, bad_pixels, bad_write, bad_submit, bad_check;
@@ -255,6 +294,71 @@ int main(int argc, char **argv) {
     assert(show((struct rows){0,H}, 1, frame_us(), previous));
     stop_writer();
     return 0;
+#endif
+#ifdef MOTION_CHECK
+    /* Exercise real show() + completed_write() + Rust EntryEnd across the
+     * boundary where t.started precedes fade_start while job.acquired follows. */
+    if (!strcmp(argv[1], "fade-window")) {
+        (void)edge_begin;
+        stride = W * 4;
+        memset(saved_source, 0x33, SURFACE_BYTES);
+        unsigned fade_tag = motion_grid(saved_source, WIDTH * 4, TAG_UPRIGHT, NULL);
+        unsigned term_tag = fade_tag ^ 0x12345678u;
+
+        /* 1. Late double notification: t.started (1000) < fade_start (1020)
+         *    < fade_us (1040) < entry_read_us (1060). Must NOT underflow. */
+        memset(&entry_end, 0, sizeof entry_end);
+        memset(&queued_swaps, 0, sizeof queued_swaps);
+        stream_app = "clock";
+        fade = NULL;
+        fade_start = 0;
+        entry_read_us = 1060;
+        queued_swaps.pending = 1;
+        queued_swaps.term_tag = term_tag;
+        queued_swaps.term_us = 1020;
+        queued_swaps.fade_tag = fade_tag;
+        queued_swaps.fade_us = 1040;
+        assert(show((struct rows){0, H}, 0, 1000, previous));
+        assert(retire_frames(0));
+        assert(fade && !strcmp(fade, "clock") &&
+               scanout_entry_is_fade(&entry_end, fade_tag, 1060));
+
+        /* 2. Normal-order fade swap before read (action == 2):
+         *    t.started (2000) < fade_start (2020) < fade_us (2040) < entry_read_us (2060). */
+        memset(&entry_end, 0, sizeof entry_end);
+        stream_app = "clock";
+        fade = "clock";
+        fade_start = 2020;
+        scanout_entry_terminal(&entry_end, term_tag, 2020);
+        scanout_entry_fade(&entry_end, fade_tag, 2040);
+        entry_read_us = 2060;
+        assert(show((struct rows){0, H}, 0, 2000, previous));
+        assert(retire_frames(0));
+        assert(!stream_app);
+
+        /* 3. Post-entry fade frame (!stream_app && fade):
+         *    t.started (3000) < fade_start (3020) < entry_read_us (3060). */
+        stream_app = NULL;
+        fade = "clock";
+        fade_start = 3020;
+        entry_read_us = 3060;
+        assert(show((struct rows){0, H}, 0, 3000, previous));
+        assert(retire_frames(0));
+
+        /* 4. Expired window: entry_read_us - fade_start == 420001 (> 420000). */
+        memset(&entry_end, 0, sizeof entry_end);
+        stream_app = "clock";
+        fade = "clock";
+        fade_start = 4020;
+        scanout_entry_terminal(&entry_end, term_tag, 4020);
+        scanout_entry_fade(&entry_end, fade_tag, 4040);
+        entry_read_us = 4020 + 420001;
+        assert(show((struct rows){0, H}, 0, 4030, previous));
+        assert(retire_frames(0));
+
+        stop_writer();
+        return 0;
+    }
 #endif
     if (!strcmp(argv[1], "cpu")) {
         gpu_off = 1;

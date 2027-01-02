@@ -394,7 +394,8 @@ class SourceOnly(unittest.TestCase):
     def test_linux739_scanout(self):
         ram = ['-DFAJITA_LINUX_739=1']
         self.run_scanout([ram, ram + ['-DDIRECT_SCANOUT=1'], ram + ['-DDESKTOP_CHECK=1'],
-                          ram + ['-DSETTINGS_CHECK=1', '-DWITH_BILINEAR=1']])
+                          ram + ['-DSETTINGS_CHECK=1', '-DWITH_BILINEAR=1'],
+                          ram + ['-DMOTION_CHECK=1', '-DWITH_MCOMPOSITOR=1']])
 
     def run_scanout(self, configurations):
         with tempfile.TemporaryDirectory() as tmp:
@@ -403,6 +404,16 @@ class SourceOnly(unittest.TestCase):
             for flags in configurations:
                 subprocess.run(['cc', '-std=c11', '-O2', '-pthread', '-Wall', '-Wextra', '-Werror',
                                 *flags, SRC/'tests/scanout.c', lib, '-o', exe], check=True)
+                if '-DMOTION_CHECK=1' in flags:
+                    report = subprocess.check_output([exe, 'fade-window'], cwd=tmp, text=True, timeout=10)
+                    events = [line.split()[1] for line in report.splitlines() if line.startswith('WM ')]
+                    self.assertEqual(events, [
+                        'fade_page=1',
+                        'fade_page=2',
+                        'fade_page=3',
+                        'shown=clock',
+                    ])
+                    continue
                 if '-DSETTINGS_CHECK=1' in flags:
                     report = subprocess.check_output([exe, 'sheet'], cwd=tmp, text=True, timeout=10)
                     pages = [line.split()[-1] for line in report.splitlines() if line.startswith('WM sheet=')]
