@@ -4,6 +4,11 @@
 
 **开发者预览。** 这里选录重要的源码改动。具体测试配置请查阅[验证记录](STATUS.zh-CN.md#如何理解验证结果)。
 
+## 2027-01-02
+
+- 在减法版 PR1.3 日常会话中启用手动 VoLTE 去电、听筒实时音量调节（`RX0 Digital Volume`）、CallUi 挂断及时关闭与异常重启（`Terminated` 信号与有界重启）、日常 OHM `resource.ini` 通话资源类回退，以及免提切换（`QUAT_MI2S_RX`，加载 `snd-soc-tfa98xx.ko` 时传入 `pcm_no_constraint=1`）（`683f709`）。
+- 冻结源码 `bcb98ea93fa1`（`683f709`）通过[完整 23/23 离线 L4 验收](ports/fajita/gles.zh-CN.md#2027-年-1-月-2-日完整-l4-验收)（522 张画面、670 次回读、30,625 次翻页、4,019 秒设备耗时，23/23 冷重建一致，独立复审 `full_matrix_complete: true`）。
+
 ## 2027-01-01
 
 - 新增[6T 减法版 PR1.3 常驻升级](ports/fajita/resident.zh-CN.md#减法版常驻升级)。常驻桌面沿用零售版 MCE 默认值和原版 ICD2 选网流程。[真机实测](STATUS.zh-CN.md#1-月-1-日减法常驻升级)确认蜂窝和 Wi-Fi 均能访问 HTTP 网页。

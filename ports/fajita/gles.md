@@ -140,6 +140,23 @@ The five [fixed groups](probe_groups.py) in the full list share initial Home, un
 
 Each group needs one boot. Every member and the paired return must pass. A grouped run shares startup state. Use the individual case names for cold starts and to isolate failures. Keep failed records and build a fresh image for each subsequent run. Historical group timings below measure the device interval from the paired receipts, one sample per case on the same phone and kernel.
 
+### Full L4 on 2 January 2027
+
+Frozen source `bcb98ea93fa1` (commit `683f709`, Git tree `6ec1ba588c3c`) passed all 22 offline RAM runs and the separate USB Power rehearsal (`23/23`) in one batch on the paired OnePlus 6T with Linux 7.3.9. Each run used a fresh image and a single ticket, with no skips, failures or retries.
+
+| Session | Runs in checklist order | Images | Readbacks | Flips | Device seconds |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Isolated diagnostics | 01, 03–04, 06–09, 12–13, 18–22 | 188 | 275 | 13,382 | 1,791 |
+| Configured Upstart | 02 Motion, 05 Interaction, 10 Settings, 11 Apps, 14–17 Desktop | 306 | 361 | 16,133 | 2,033 |
+| [USB Power](#separate-power-rehearsal) | 23 | 28 | 34 | 1,110 | 195 |
+| **Total** | **23/23** | **522** | **670** | **30,625** | **4,019** |
+
+All nine configured runs (eight OverlayFS core replays and Power) started after `INIT_DONE` and verified 36 supervised services each. All four consecutive Desktop passes (`14`–`17`) succeeded (Home 59.03–59.58 fps, P95 interval 17 ms, P95 age 13–18 ms). Power verified the locked hold, the off, restart and Fastboot previews, the original logo and shutdown sequence. The USB package stayed in RAM, and both slots returned unchanged after every boot.
+
+The [independent review](acceptance.py) reopened all 23 images and captures, reported `full_matrix_complete: true` (`driver_completed: true`, `replays_complete: true`, `extra_unassessed: 0`), and confirmed 23/23 matching cold rebuilds. All runs recorded FD630, PR1.3 `mcompositor` with Nokia Swipe, 1–5 lux and no kernel errors.
+
+The host suites on `683f709` passed 1,367 public tests (14 skipped), 1,367 private tests with the locked retail ext4 (1 skipped), Rust `baseband`/`cellular` tests (52 + 64 + 17), the extended GLES checks and the staged public-tree check (1,020 files). An earlier attempt on the same frozen commit passed `01-appgl` and stopped at `02-motion` when Clock's first crossfade swap followed the terminal slide swap by 2.935 ms before the next 60 Hz read; it is retained separately. This offline batch did not test human visibility, physical touch, listening, live radios or booting an installed partition.
+
 ### Full L4 on 31 December 2026
 
 Frozen source `b63354528ad0` (commit `765ec30`, Git tree `57348316f011`) passed all 22 offline RAM runs and the separate USB Power rehearsal on one paired OnePlus 6T with Linux 7.3.9. Each run used a fresh image and a single ticket. The full batch had no skips, failures or retries. The eight core runs below were part of this batch. The earlier standalone core result counts separately.

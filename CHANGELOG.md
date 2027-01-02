@@ -4,6 +4,11 @@
 
 **Developer preview.** These are selected source revisions. Use the [test record](STATUS.md#reading-the-evidence) to check which configuration was tested.
 
+## 2027-01-02
+
+- Enabled user-initiated outgoing VoLTE calls, live earpiece volume control (`RX0 Digital Volume`), prompt CallUi dismissal/recovery (`Terminated` signal and bounded respawn), daily OHM `resource.ini` call-class fallback and speakerphone routing (`QUAT_MI2S_RX` with `snd-soc-tfa98xx.ko` `pcm_no_constraint=1`) in the subtractive PR1.3 daily session (`683f709`).
+- Frozen source `bcb98ea93fa1` (`683f709`) passed the [full 23/23 offline L4 batch](ports/fajita/gles.md#full-l4-on-2-january-2027) (522 images, 670 readbacks, 30,625 flips, 4,019 device seconds, 23/23 matching cold rebuilds, independent review `full_matrix_complete: true`).
+
 ## 2027-01-01
 
 - Added [subtractive PR1.3 resident upgrades for the 6T](ports/fajita/resident.md#subtractive-resident-upgrades). The installed desktop uses the retail MCE defaults and original ICD2 network selection. A [hands-on check](STATUS.md#subtractive-resident-upgrade-on-1-january) confirmed HTTP access over mobile data and Wi-Fi.
