@@ -550,6 +550,7 @@ impl Session {
             self.active_route = audio_policy::Route::Earpiece;
             self.speaker_wait = None;
             self.offer = None;
+            self.line.clear();
             self.answer_after = None;
             self.closing = false;
             self.audio_on = false;
@@ -1314,6 +1315,10 @@ pub mod incoming {
         pub fn answered(&self) -> bool {
             self.current.as_ref().is_some_and(|c| c.answered)
         }
+        #[cfg(any(daily, test))]
+        pub fn clear(&mut self) {
+            self.current = None;
+        }
         /// Accept only the Call Information field from a validated Get All
         /// Call Info reply. Never retain remote names, numbers or subaddresses.
         pub fn observe(&mut self, info: Option<&[u8]>) -> Result<Option<Event>> {
@@ -1717,5 +1722,23 @@ mod incoming_tests {
         };
         assert!(line.observe(Some(&[1])).is_err());
         assert_eq!(line.command(old, Answer, 2), None);
+    }
+
+    #[test]
+    fn clear_drops_stale_offer_without_spurious_ended_event() {
+        let mut line = Line::default();
+        let Some(Coming(first)) = line.observe(Some(OFFER)).unwrap() else {
+            panic!()
+        };
+        assert_eq!(first.slot(), 1);
+        line.clear();
+        assert_eq!(line.observe(None), Ok(None));
+        assert_eq!(line.command(first, Answer, 1), None);
+        assert_eq!(line.command(first, Release, 2), None);
+        let Some(Coming(second)) = line.observe(Some(OFFER)).unwrap() else {
+            panic!()
+        };
+        assert_ne!(second, first);
+        assert_eq!(second.slot(), 2);
     }
 }
