@@ -427,19 +427,29 @@ def check_daily_calls(text):
             i += 1
         else:
             raise ValueError('unexpected daily call event')
-        audio_open = audio_closed = released = hung_up = answered = False
+        audio_open = audio_closed = released = hung_up = False
+        answer_requested = answer_accepted = active = False
         while i < n:
             line = call_lines[i]
-            if re.fullmatch(rf'VOICE {DAILY_CALL_STATE}', line):
+            if state_match := re.fullmatch(rf'VOICE ({DAILY_CALL_STATE})', line):
+                is_active = state_match[1].startswith('state=active ')
+                if kind == 'incoming' and is_active:
+                    require(answer_accepted, 'unanswered incoming call became active')
+                if is_active:
+                    active = True
                 i += 1
-            elif kind == 'incoming' and line == 'PHONE stage=answer' and not answered:
-                answered = True
+            elif (kind == 'incoming' and line == 'PHONE stage=answer' and
+                  not answer_requested and not active and not released and not hung_up):
+                answer_requested = True
                 i += 1
-                require(i < n and call_lines[i] == 'VOICE answer=sent', 'missing answer request')
+            elif (kind == 'incoming' and line == 'VOICE answer=sent' and
+                  answer_requested and not answer_accepted and not active and not released and not hung_up):
                 i += 1
                 require(i < n and call_lines[i] == 'VOICE answer=accepted', 'daily answer was not accepted')
+                answer_accepted = True
                 i += 1
             elif line == 'PHONE audio=duplex' and not audio_open:
+                require(kind == 'outgoing' or answer_accepted, 'unanswered incoming call audio')
                 audio_open = True
                 i += 1
             elif (audio_open and not audio_closed and

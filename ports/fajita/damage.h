@@ -116,8 +116,8 @@ static void observe_swap(const XClientMessageEvent *event) {
     if (fade && stamp - fade_start <= 420000) {
         printf("WM fade=%s swap=%u us=%u milli=%d tag=%u sum=%u\n",
                fade, swap_serial, stamp, milli, swap_tag, (unsigned)event->data.l[4]);
-        if (stream_app && !motion_path && !strcmp(fade, stream_app) &&
-            scanout_entry_fade(&entry_end, swap_tag, stamp))
+        if (!motion_path && scanout_entry_fade(&entry_end, swap_tag, stamp) &&
+            stream_app && !strcmp(fade, stream_app))
             stream_app = NULL;
     }
     if (!motion_path || (!motion_points && !milli))

@@ -1113,33 +1113,38 @@ int main(void) {
             b'IMSD published=1\nBASEBAND baseband_tick\n'
         )
         dial_tokens = (b'VOICE dial=sent\n', b'PHONE audio=speaker\n', b'pcm_no_constraint=1')
+        tel_tokens = (b'PrivacyOverride\0', b'Terminated\0')
         ohm_path = pr13_layer.BOARD_DIR + '/' + pr13_layer.OHM_RESOURCE
         info = dict(
             wifi=True, seconds=1800, wcn739='daily',
             desktop=True, mcompositor=True,
         )
-        def make_tree(present, with_ohm):
+        def make_tree(present, with_ohm, client_tokens):
             t = image.Tree()
             t.file('init', (
                 b'/bin/load-pack HARDWARE session=1800 wifi=1\n'
                 b'WCN739 stage=daily\nMOBILE_DESK ready=1\n'
             ))
             t.file('bin/mobile', b'mobile')
+            t.file('bin/telephony', b'CreateWith\0' + b''.join(client_tokens))
             t.file('etc/nsswitch.conf', b'passwd: files\ngroup: files\nhosts: files dns\n')
             t.file('bin/hardware', base_service + b''.join(present))
             if with_ohm:
                 t.file(ohm_path, b'[resource]\ndefault = accept\n')
             return t
         cases = (
-            ((dial_tokens[0],), False),
-            ((dial_tokens[0], dial_tokens[1]), True),
-            ((), True),
-            (dial_tokens, False),
+            ((dial_tokens[0],), False, ()),
+            ((dial_tokens[0], dial_tokens[1]), True, tel_tokens),
+            ((), True, tel_tokens),
+            (dial_tokens, False, tel_tokens),
+            ((), False, tel_tokens),
+            (dial_tokens, True, ()),
+            (dial_tokens, True, (tel_tokens[0],)),
         )
         with patch.object(hw.rom, 'verify'), patch.object(hw.wcn739, 'stage', return_value='daily'):
-            for present, with_ohm in cases:
-                with self.subTest(present=present, with_ohm=with_ohm):
-                    t = make_tree(present, with_ohm)
+            for present, with_ohm, client_tokens in cases:
+                with self.subTest(present=present, with_ohm=with_ohm, client_tokens=client_tokens):
+                    t = make_tree(present, with_ohm, client_tokens)
                     with self.assertRaisesRegex(ValueError, 'mixed daily VoLTE generation'):
                         hw.verify(t, Path('.'), info, {}, board_check=dict(overlay=True), overlay=True)
 

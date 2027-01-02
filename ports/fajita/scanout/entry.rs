@@ -173,6 +173,19 @@ mod tests {
     }
 
     #[test]
+    fn both_terminal_and_first_fade_notifications_late() {
+        let mut end = EntryEnd::default();
+        // Read sees first fade page before either terminal or fade ClientMessage arrives.
+        assert_eq!(scanout_entry_page(&mut end, 200, 1050), ENTRY_KEEP);
+        assert!(!scanout_entry_is_fade(&end, 200, 1050));
+        // Both notifications drain back-to-back in completed_write().
+        assert!(!scanout_entry_terminal(&mut end, 100, 1000));
+        assert!(!scanout_entry_fade(&mut end, 200, 1020));
+        assert!(scanout_entry_is_fade(&end, 200, 1050));
+        assert!(!scanout_entry_is_fade(&end, 100, 1050));
+    }
+
+    #[test]
     fn fade_wraparound_and_pre_terminal_ignored() {
         let mut end = EntryEnd::default();
         assert!(!scanout_entry_terminal(&mut end, 10, u32::MAX - 5));

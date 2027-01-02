@@ -215,14 +215,14 @@ static void completed_write(struct frame_job job, bool gpu) {
                job.flip_request - t.writing, time - job.flip_request);
     const char *trace = job.trace;
     if (trace) {
-        if (fade && !strcmp(trace, fade)) {
 #ifdef WITH_MCOMPOSITOR
+        if (!strcmp(trace, "opening_calc") || !strcmp(trace, "clock"))
             pending_swaps();
 #endif
-            if (scanout_entry_is_fade(&entry_end, job.tag, job.acquired) &&
-                (unsigned)t.started - fade_start <= 420000)
-                trace = "fade";
-        }
+        if (fade && !strcmp(trace, fade) &&
+            scanout_entry_is_fade(&entry_end, job.tag, job.acquired) &&
+            (unsigned)t.started - fade_start <= 420000)
+            trace = "fade";
         if (!strcmp(trace, "home"))
             pan_pages += job.matched;
         else if (job.pair)

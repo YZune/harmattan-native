@@ -806,9 +806,24 @@ class Baseband(unittest.TestCase):
         self.assertEqual(
             baseband.check_daily(base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + call + answered_in, 1))['voice'],
             dict(listening=True, outgoing=1, incoming=1))
+        # Answer intent followed by remote hangup before VOICE answer=sent is valid.
+        for tail in (
+            'VOICE end=normal\nVOICE idle=after\n',
+            'VOICE state=disconnecting mode=lte type=ip\nVOICE end=normal\nVOICE idle=after\n',
+            'VOICE idle=after\n',
+        ):
+            early_end = 'VOICE state=incoming mode=lte type=ip\nPHONE stage=answer\n' + tail
+            with self.subTest(early_end=tail):
+                self.assertEqual(
+                    baseband.check_daily(base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + early_end, 1))['voice'],
+                    dict(listening=True, incoming=1))
         # Notifications/idle=before emitted before listen remain allowed.
         prefixed = 'VOICE notifications=enabled\nVOICE idle=before\n' + with_call
         self.assertEqual(baseband.check_daily(prefixed)['voice'], dict(listening=True, outgoing=1))
+        unanswered_active = answered_in.replace(
+            'PHONE stage=answer\nVOICE answer=sent\nVOICE answer=accepted\n', '')
+        unanswered_audio_only = answered_in.replace(
+            'PHONE stage=answer\nVOICE answer=sent\nVOICE answer=accepted\nVOICE state=active mode=lte type=ip\n', '')
         for bad in (
             with_call.replace('VOICE idle=after\n', ''),
             with_call.replace('PHONE audio=closed\n', ''),
@@ -818,6 +833,10 @@ class Baseband(unittest.TestCase):
                 'VOICE state=active mode=lte type=ip\n',
                 'VOICE state=active mode=lte type=ip\nPHONE stage=answer\nVOICE answer=sent\nVOICE answer=accepted\n'), 1),
             base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + answered_in.replace('VOICE answer=accepted\n', ''), 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + answered_in.replace('VOICE answer=sent\nVOICE answer=accepted\n', ''), 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + answered_in.replace('PHONE stage=answer\n', ''), 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + unanswered_active, 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + unanswered_audio_only, 1),
             base.replace('IMSD registration=', call + 'IMSD registration=', 1),
             base.replace('PHONE stage=listen\n', 'PHONE stage=listen\nPHONE audio=speaker\n', 1),
             base.replace('PHONE stage=listen\n', 'PHONE stage=listen\nPHONE volume=3\n', 1),

@@ -811,6 +811,9 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             import pr13_layer
             has_ohm = (pr13_layer.BOARD_DIR + '/' + pr13_layer.OHM_RESOURCE) in tree.rows
             present.append(has_ohm)
+        if overlay or 'bin/telephony' in tree.rows:
+            client = tree.resolve('bin/telephony')
+            present.extend((b'PrivacyOverride\0' in client, b'Terminated\0' in client))
         require(all(present) or not any(present), 'mixed daily VoLTE generation')
     if stage == 'daily' and on_device:
         require((b'/run/wlan-request' in init) == (b'/run/wlan-request' in service) and
