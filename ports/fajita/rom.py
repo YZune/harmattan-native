@@ -156,5 +156,6 @@ def feasibility(standalone, rehearsal, survey, fastboot, current):
     return dict(**{boot+'_spare': BOOT_CAPACITY - standalone['bytes']},
                 system_b_spare=CAPACITY - s['rom']['bytes'], hardware_sha256=s['sha256'],
                 image_sha256=standalone['sha256'], system_sha256=s['rom']['sha256'],
-                storage='volatile', slot_success='unimplemented', installation='not authorized',
+                storage='pr13-data' if 'pr13_data' in standalone else 'volatile',
+                slot_success='unimplemented', installation='not authorized',
                 installation_authorized=False)

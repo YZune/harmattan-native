@@ -144,7 +144,14 @@ def verify_profile(tree, meta):
     init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
     pack = tree.resolve('bin/load-pack') if 'bin/load-pack' in tree.rows else b''
     if overlay:
-        require(('/'+DATA_DIR).encode() not in init and ('/'+DATA+'/').encode() not in pack
+        # Only the two checked mount paths may refer to the save directory.
+        path = ('/'+DATA_DIR).encode()
+        if 'pr13_data' in meta and meta['pr13_data']['phase'] != 'recover':
+            for prefix in (b'/run/pr13/merged', b'/proc/1/root'):
+                target = prefix + path + b'\0'
+                require(target in init, 'missing persistent Free with Magic mount')
+                init = init.replace(target, b'')
+        require(path not in init and ('/'+DATA+'/').encode() not in pack
                 and (b'angrybirdsfreemagic' in bridge) == probe,
                 'wrong Free with Magic OverlayFS components')
     else:

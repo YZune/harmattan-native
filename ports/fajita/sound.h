@@ -155,6 +155,20 @@ static int pump_pcm(int fd) {
             continue;
         }
         if (!s.pcm) {
+#ifdef PR13_DATA_PREROLL
+            /* The FIFO must continue draining while pre-movie notifications
+             * are muted. Count these blocks separately, before opening ALSA. */
+            extern int store_wait_for_preroll(int, int);
+            static unsigned before_preroll;
+            if (!meter->drained) {
+                if (store_wait_for_preroll(!access("/tmp/mpi-playing", F_OK),
+                                           !access("/tmp/mpi-done", F_OK))) {
+                    before_preroll += FRAMES;
+                    continue;
+                }
+                dprintf(1, "AUDIO preroll_muted=%u\n", before_preroll);
+            }
+#endif
 #ifdef WCN739_DAILY
             __atomic_store_n(&meter->speaker_open, 1, __ATOMIC_SEQ_CST);
             if (__atomic_load_n(&meter->voice_speaker, __ATOMIC_SEQ_CST)) {

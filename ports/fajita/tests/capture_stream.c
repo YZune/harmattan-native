@@ -10,7 +10,15 @@ static int calls, fault, fault_after;
 static size_t total;
 static unsigned char received[FRAME_BYTES_LIMIT], sent_data[FRAME_BYTES_LIMIT];
 static long ms(void) { return now; }
-static void pause_us(int delay) { now += (delay+999)/1000; }
+static size_t drained;
+static void pause_us(int delay) {
+#ifdef POWER_CHECK
+    if (total > drained)
+        assert(total - drained <= 16384);
+#endif
+    drained = total;
+    now += (delay+999)/1000;
+}
 static ssize_t transmit(int fd, const void *part, size_t n) {
     assert(fd == 3 && n && n <= 4096);
     ++calls;

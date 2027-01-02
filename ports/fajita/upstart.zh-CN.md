@@ -19,7 +19,7 @@
 
 离线桌面在 RAM 中创建 MCE 所需的可写状态目录，并使用 `pr13_setup=configured`。只开启无线总开关，避免进入飞行模式确认。实体基带未启动时，原版 Cell UI 可能等待十秒。只有在 `VIDEO_END` 后实际出现 `start-celluid` 标记，才给 Home 增加这段等待。首启延时、会话时限和图形验收各自独立。应用启动器等待 `BASE_BOOT_DONE`。
 
-[日常 RAM 版](hardware.zh-CN.md#日常-ram-联网)与[常驻版](hardware.zh-CN.md#常驻版联网)共用[请求校验逻辑](wcn739/requests.rs)。配对日常 OverlayFS 镜像用 `--boot` 启动，在原版插件加载前，通过易失的 MCE 状态文件预选总开关、蜂窝、WLAN 和蓝牙（15）。硬件在首次音量握手后单独获准启动。减法常驻版直接读取原版默认值（7），开机请求蜂窝和 WLAN。两种 USB ROM 演练均不授权无线硬件上电。
+[日常 RAM 版](hardware.zh-CN.md#日常-ram-联网)与[常驻版](hardware.zh-CN.md#常驻版联网)共用[请求校验逻辑](wcn739/requests.rs)。配对日常 OverlayFS 镜像用 `--boot` 启动，在原版插件加载前，通过易失的 MCE 状态文件预选总开关、蜂窝、WLAN 和蓝牙（15）。硬件在首次音量握手后单独获准启动。减法常驻版首次启动使用原版默认值（7），请求蜂窝和 WLAN。启用[数据持久化](resident.zh-CN.md#数据持久化)后，原版插件在后续启动时可复用已保存的无线状态。两种 USB ROM 演练均不授权无线硬件上电。
 
 联网的减法版只在独立的 `/sys/class/net` 下提供三个只读属性。租约适配器读取 `wlan0/carrier`，GPRS 服务读取每次数据连接的 `rmnet0/statistics/rx_bytes` 和 `tx_bytes`。板级进程在交接前核对客体文件的设备号、inode 和只读标记，在断开连接时卸载两项计数。
 

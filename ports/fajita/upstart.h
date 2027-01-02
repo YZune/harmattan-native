@@ -177,8 +177,8 @@ static int up_radio_mounts(void) {
 static int up_overlay_chroot(void) {
     const char *root = "/run/pr13/merged";
     /* The board lower layer supplies /home and /run mountpoints absent
-     * from the locked rootfs. Retain both the RAM session filesystem for
-     * SmartSearch and the distinct MyDocs media volume.
+     * from the locked rootfs. Retain the session home used by SmartSearch
+     * and the distinct MyDocs media volume.
      * The supervisor exchanges readiness files and sockets in /run.
      * A nonrecursive bind omits the lower disk and the input submount.
      * Cover the empty disk mountpoint and restore only the poll subtree. */
@@ -228,7 +228,9 @@ static int up_overlay_chroot(void) {
         mknod("/run/pr13/merged/dev/fb0", S_IFREG | 0600, 0) ||
         !up_bind_runtime("/dev/shm", "/run/pr13/merged/dev/shm"))
         return 0;
-    if (chdir(root) || chroot(".") || chdir("/") || !up_gconf_database() || !up_mce_store())
+    if (chdir(root) || chroot(".") || chdir("/"))
+        return 0;
+    if (!data_active && (!up_gconf_database() || !up_mce_store()))
         return 0;
 #ifdef DESKTOP_CHECK
     /* Stock init reopens /dev/kmsg with "w" per message. Its file logger
@@ -1167,6 +1169,11 @@ static int up_spawn(void) {
             do {
                 result = waitpid(worker, &status, 0);
             } while (result < 0 && errno == EINTR);
+#ifdef PR13_DATA
+            extern int store_finish(int);
+            if (result == worker && data_active && !store_finish(up_pid))
+                flush_storage();
+#endif
 #ifdef INSTALLED_DESKTOP
             extern int up_power_action(int);
             if (result == worker && WIFEXITED(status)) {

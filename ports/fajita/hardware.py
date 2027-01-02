@@ -966,7 +966,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     data_check = info.get('userdata_check', False)
     require(type(data_check) is bool and (not data_check or audit and info.get('mcompositor')
             and 'etc/rescue' not in tree.rows) and (b'MYDOCS ro=' in init) == data_check
-            and (b'nodiscard,background_gc=off' in init) == data_check,
+            and (b'nodiscard,background_gc=off' in init) == (data_check or b'PR13_DATA mode=' in init),
             'wrong userdata check policy')
     if station:
         require(tree.resolve('etc/wpa.conf') == WPA, 'unexpected station configuration')

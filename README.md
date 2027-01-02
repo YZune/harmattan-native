@@ -104,7 +104,7 @@ Read the [device precautions](ports/fajita/README.md#physical-device-precautions
 
 Eligible [daily RAM sessions](ports/fajita/hardware.md#daily-ram-wi-fi) use one image with Bluetooth and Wi-Fi. ICD2 starts independently of cellular registration. With a ready China Mobile USIM in slot 1, [the same image](ports/fajita/hardware.md#wi-fi-china-mobile-data-and-volte) can offer CMNET. Original connection settings control network selection. The adapter makes no test requests. Cellular data can incur charges. Wait for the cellular account to come online before opening [Messaging](ports/fajita/services.md#text-messages-on-the-daily-ram-desktop). Sending texts may cost money. History disappears on reboot. Keep another phone for essential calls and messages.
 
-[Resident installation](ports/fajita/resident.md) overwrites parts of the existing system and requires separate authorization, verified backups and a recovery rehearsal. Settings, application databases and MyDocs live in RAM. Keep important files elsewhere.
+[Resident installation](ports/fajita/resident.md) overwrites parts of the existing system and requires separate authorization, verified backups and a recovery rehearsal. Settings, application databases and MyDocs live in RAM by default. A paired [persistent data upgrade](ports/fajita/resident.md#persistent-data) requires an existing unencrypted Harmattan data area and explicit permission. Keep important files elsewhere.
 
 ## Sharing changes
 

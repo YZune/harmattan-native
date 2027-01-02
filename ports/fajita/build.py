@@ -223,6 +223,8 @@ def use_bilinear(args):
 def assemble(args, stack):
     lock = json.loads((SRC/'inputs.json').read_text())
     release = linux739.configure(args, lock)
+    import pr13_data
+    storage = pr13_data.plan(args)
     bundle = args.linux_739
     wcn = getattr(args, 'wcn_739', None)
     web = getattr(args, 'wcn_web', False)
@@ -615,7 +617,7 @@ def assemble(args, stack):
                 flags.append('-DWCN739_RESIDENT=1')
         if daily or wcn739.mobile_live(wcn, args.session_seconds):
             flags.append('-DWCN739_MOBILE_LIVE=1')
-    init_flags = mode_init_flags(release, bool(gles), data_check)
+    init_flags = mode_init_flags(release, bool(gles), data_check) + pr13_data.flags(storage)
     layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn in wcn739.DATA,
            settings=interactive or wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET,
            cell=boot_jobs, setup=setup, local_actions=packed_actions, overlay=overlay)
@@ -811,7 +813,8 @@ def assemble(args, stack):
                     observe=samples.page)
                 overlay_info['references'] = samples.finish()
                 overlay_info['board_inputs'] = overlay_inputs.mounts
-                upstart.verify_overlay_bindings(tree, daily=daily, slide=desktop_check)
+                upstart.verify_overlay_bindings(tree, daily=daily, slide=desktop_check,
+                                                data=bool(storage and storage['phase'] != 'recover'))
             else:
                 layer_info = pr13_layer.stage(layer, out, tree)
                 if media:
@@ -973,6 +976,9 @@ def assemble(args, stack):
     if packed_actions:
         report['pr13_media'] = True
         report['pr13_local_actions'] = True
+    if storage:
+        report['pr13_data'] = storage
+    pr13_data.verify(report, tree.resolve('init'))
     report['kernel_release'] = release
     if getattr(args, 'linux_739_source', None):
         report['kernel_source'] = args.linux_739_source
@@ -1090,6 +1096,12 @@ def main(argv=None):
     parser.add_argument('--boot-audit', action='store_true',
                         help='also check GPT redundancy, slot attributes and paired firmware equality, read only; '
                              'required for 7.3.9 surveys and rescue')
+    parser.add_argument('--pr13-data', type=Path, metavar='SURVEY',
+                        help='use an existing paired F2FS MyDocs survey for persistent resident data')
+    parser.add_argument('--data-probe', metavar='PHASE-ID',
+                        help='dedicated offline write, read or clean probe in a private test directory')
+    parser.add_argument('--recover-pr13-data', metavar='ID',
+                        help='dedicated offline F2FS recovery after a blocked fsync replay, requires authorization')
     parser.add_argument('--userdata-check', action='store_true',
                         help='separate paired boot audit with block-protected read-only F2FS check')
     parser.add_argument('--install-plan', type=Path, metavar='PRIVATE_PLAN',

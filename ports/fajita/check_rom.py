@@ -86,6 +86,9 @@ def compare(args):
     require(wcn739.resident(candidate['hardware']) and wcn739.rehearsal(trial['hardware']) and
             linux739.storage_board(diagnostic) and hw.get('resident_wlan_idle') is True and
             hw.get('modem_powered') is False, 'missing unpowered WLAN rehearsal or matching survey')
+    if 'pr13_data' in candidate:
+        import pr13_data
+        require(pr13_data.usable(survey) == candidate['pr13_data']['pin'], 'different paired data volume')
     hardware.require_active(survey)
     hardware.require_active(hw, radio_idle=hw.get('radio_idle', False))
     result = rom.feasibility(candidate, trial, survey['partitions'], sizes(args.sizes, diagnostic),

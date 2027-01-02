@@ -57,6 +57,49 @@ class Commission(unittest.TestCase):
         self.assertEqual(commission.compile_flags(self.base)[0], '-DINSTALL_STAGE=1')
         self.assertEqual(commission.compile_flags(self.base | dict(action='accept-a'))[0], '-DINSTALL_STAGE=4')
 
+    def test_reuse_only_allows_rehearsal_and_boot_with_two_exact_matches(self):
+        plan = self.base | dict(bank=2, flags=127, reuse_system=True,
+                                new_system=self.base['old_system'], new_prefix=self.base['old_prefix'])
+        for action in commission.ACTIONS:
+            step = plan | dict(action=action)
+            if action in ('rehearse', 'boot', 'restore-boot'):
+                self.assertEqual(len(commission.encode(step)), 464)
+                self.assertIn('-DREUSE_SYSTEM', commission.compile_flags(step))
+            else:
+                self.assertRaises(ValueError, commission.encode, step)
+        for invalid in (dict(reuse_system=1), dict(new_boot=plan['old_boot']),
+                        dict(new_prefix=self.base['new_prefix']), dict(new_system=self.base['new_system']),
+                        dict(new_boot=plan['table']), dict(old_prefix=plan['table'], new_prefix=plan['table'])):
+            self.assertRaises(ValueError, commission.encode, plan | invalid)
+        self.assertRaises(ValueError, commission.encode, plan | dict(flags=63))
+        self.assertRaises(ValueError, commission.encode, {k:v for k,v in plan.items() if k != 'reuse_system'})
+        self.assertRaises(ValueError, commission.encode, {k:v for k,v in plan.items() if k != 'bank'} | dict(flags=63))
+
+    def test_reuse_requires_rehearsal_and_observed_trial_without_system_receipt(self):
+        import desktop_boot
+        plan = self.base | dict(action='boot', bank=2, flags=127, reuse_system=True,
+                                new_system=self.base['old_system'], new_prefix=self.base['old_prefix'])
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder/'manifest.json').write_text('{}')
+            with mock.patch.object(commission, 'check_step') as step, \
+                    mock.patch.object(desktop_boot, 'check_payload'), \
+                    mock.patch.object(desktop_boot, 'check_return') as returned:
+                self.assertEqual(desktop_boot.previous(folder, 'trial', {}, plan, {}), rescue.RESIDENT)
+                step.assert_called_once_with(folder/'rehearse', 'rehearse', plan, {}, expected={})
+                step.reset_mock()
+                commission.check_history(folder, plan, {}, folder)
+                step.assert_called_once_with(folder/'rehearse', 'rehearse', plan, {}, expected={})
+                returned.assert_called_once_with(folder, 'trial', {}, plan, {})
+                returned.side_effect = ValueError('missing trial')
+                with self.assertRaisesRegex(ValueError, 'missing trial'):
+                    commission.check_history(folder, plan, {}, folder)
+                (folder/'system').mkdir()
+                with self.assertRaisesRegex(ValueError, 'unexpected system'):
+                    desktop_boot.previous(folder, 'trial', {}, plan, {})
+                with self.assertRaisesRegex(ValueError, 'unexpected system'):
+                    commission.check_history(folder, plan, {}, folder)
+
     def test_upgrade_plan_binds_one_bank_without_slot_changes(self):
         for bank in rom.OVERLAY_BANKS:
             plan = self.base | dict(bank=bank, flags=127)
@@ -166,6 +209,35 @@ class Commission(unittest.TestCase):
                     plan = commission.derive(root, backup, verified, **args)
                     expected = original[:base]+system+original[base+len(system):]
                     self.assertEqual(plan['new_system'], sha(expected))
+                    # The RAM trial sees the previous boot partition. It
+                    # must never satisfy the candidate's installed-data gate.
+                    run_id = 'HT6ABCDEF0123'
+                    tag = run_id.encode().ljust(16, b'\0')
+                    boot = (root/'boot.img').read_bytes()
+                    tagged = boot[:48] + tag + boot[64:]
+                    (root/'boot.img').write_bytes(tagged)
+                    with self.assertRaisesRegex(ValueError, 'boot tag'):
+                        commission.derive(root, backup, verified, **args)
+                    data_plan = commission.derive(root, backup, verified, data_id=run_id, **args)
+                    self.assertEqual(data_plan['new_boot'], sha(tagged.ljust(8192, b'\0')))
+                    self.assertNotIn('reuse_system', data_plan)
+                    (backup/rom.NAME).write_bytes(expected)
+                    matched = args | dict(previous=previous | dict(new_system=sha(expected)))
+                    both = verified | {rom.NAME:sha(expected)}
+                    reuse = commission.derive(root, backup, both, data_id=run_id, **matched)
+                    self.assertIs(reuse['reuse_system'], True)
+                    self.assertEqual(reuse['new_system'], reuse['old_system'])
+                    self.assertEqual([p for p, _ in commission.data_for(reuse, root, backup)][:2],
+                                     [system, system])
+                    for action in ('system', 'restore-system'):
+                        with self.assertRaisesRegex(ValueError, 'read-only'):
+                            commission.derive(root, backup, both, data_id=run_id, **(matched | dict(action=action)))
+                    (backup/rom.NAME).write_bytes(original)
+                    (backup/'boot_a.img').write_bytes(header + tag)
+                    with self.assertRaisesRegex(ValueError, 'trial'):
+                        commission.derive(root, backup, verified, data_id=run_id, **args)
+                    (backup/'boot_a.img').write_bytes(header + bytes(16))
+                    (root/'boot.img').write_bytes(boot)
                     payload = list(commission.data_for(plan, root, backup))
                     self.assertEqual(payload[1][0], original[base:base+len(system)])
                     self.assertEqual([sha(data) for data, _ in payload[:2]], [pin for _, pin in payload[:2]])

@@ -55,7 +55,7 @@ class GameProbe(unittest.TestCase):
 
     @unittest.skipIf(sys.platform == 'win32', 'requires a Unix C compiler')
     def test_overlay_language_is_ready_before_session_bus_login(self):
-        # Exercise the actual startup calls with simulated Upstart and GConf.
+        # Exercise the actual startup calls with simulated storage, Upstart and GConf.
         source = (SRC/'session.h').read_text()
         def function(name):
             start = source.index('static int '+name+'(void)')
@@ -68,12 +68,16 @@ class GameProbe(unittest.TestCase):
 #include "locale_mode.h"
 #define PR13_UPSTART 1
 #define PR13_OVERLAY 1
-#define copy_calendar(...) 1
+#define check_userdata() 0
+#define say(...) ((void)0)
+#define store_guest() (++guest)
+#define copy_calendar(...) (++calendar)
 #define up_spawn() 1
 #define up_boot() 1
 #define bus_ready(pid, ...) (*(pid) > 1)
 #define up_published(pid) 1
 static int system_bus_pid, config_pid, session_bus_pid, up_owners[] = {2, 3, 4};
+static int data_active, data_fresh, guest, calendar;
 static int set, readback, login, failure;
 static int run(const char *tag, char *const args[], const char *expected) {
     if (strcmp(args[0], "/usr/bin/gconftool-2"))
@@ -96,20 +100,40 @@ static int up_desktop(void) {
     return 1;
 }
 ''' + function('set_chinese_language') + '\n' + function('start_buses') + r'''
-int main(void) {
+static void check_initial_login(int active, int fresh) {
+    data_active = active;
+    data_fresh = fresh;
     for (failure = 0; failure <= 2; ++failure) {
-        set = readback = login = 0;
+        guest = calendar = set = readback = login = 0;
+        system_bus_pid = config_pid = session_bus_pid = 0;
         assert(start_buses() == !failure);
+        assert(guest == active && calendar == !active);
         assert(set == 1 && readback == (failure != 1) && login == !failure);
     }
+}
+int main(void) {
+#ifdef PR13_DATA
+    check_initial_login(0, 0);  /* RAM trial with the previous boot tag */
+    check_initial_login(1, 1);  /* newly created profile */
+    /* A restored profile keeps the user's language. */
+    data_active = 1;
+    data_fresh = 0;
+    guest = calendar = set = readback = login = failure = 0;
+    system_bus_pid = config_pid = session_bus_pid = 0;
+    assert(start_buses());
+    assert(guest == 1 && !calendar && !set && !readback && login == 1);
+#else
+    check_initial_login(0, 1);  /* ordinary volatile desktop */
+#endif
     return 0;
 }
 '''
         with tempfile.TemporaryDirectory() as folder:
             binary = Path(folder)/'session'
-            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-DWITH_CHINESE=1',
-                            '-I', SRC, '-x', 'c', '-', '-o', binary], input=code, text=True, check=True)
-            subprocess.run([binary], check=True)
+            for flags in ([], ['-DPR13_DATA=1']):
+                subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-DWITH_CHINESE=1',
+                                *flags, '-I', SRC, '-x', 'c', '-', '-o', binary], input=code, text=True, check=True)
+                subprocess.run([binary], check=True)
 
     def test_one_client_must_own_the_window_bus_sound_and_graphics(self):
         self.assertEqual(self.check(self.text)['swaps'], 200)

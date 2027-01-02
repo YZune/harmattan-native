@@ -56,6 +56,7 @@ def allowed(name):
             'core/pr13/exclusions.py', 'core/pr13/dbus_subtractive.py', 'core/pr13/identities.py',
             'core/pr13/overlay_jobs.py', 'ports/fajita/aegis_exec/lib.rs', 'ports/fajita/aegis_exec/activation.rs',
             'ports/fajita/aegis_exec/settings.rs', 'ports/fajita/upstart/session_address.rs',
+            'ports/fajita/upstart/storage.rs',
             'tools/host/retail_layer.py', 'ports/fajita/retail_layer/lib.rs',
             'core/pr13/retail.py', 'tools/host/checks.py', 'tools/host/elf.py',
             'tools/host/host_resources.py', 'tools/host/host_work.py', 'tools/host/artifacts.py', 'tools/host/fdt.py',

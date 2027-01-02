@@ -24,7 +24,7 @@ ALLOWED_META = frozenset((
     'kernel_sha256', 'dtb_sha256', 'retail_sha256', 'sources', 'checked', 'entries',
     'hardware', 'frame_slots', 'system_files', 'page_flip', 'scanout_targets', 'card_cache', 'card_filter',
     'card_worker', 'screen_dma', 'maintenance', 'rescue_copy', 'parallel_xz',
-    'panel_driver', 'panel_cycle', 'live_session', 'driver_cycle', 'companion', 'pr13_layer', 'pr13_overlay', 'upstart', 'pr13_setup',
+    'panel_driver', 'panel_cycle', 'live_session', 'driver_cycle', 'companion', 'pr13_layer', 'pr13_overlay', 'pr13_data', 'upstart', 'pr13_setup',
     'companion_touch', 'companion_id', 'module_trials', 'trace_version', 'feedback_test',
     'pr13_media', 'pr13_local_actions',
     'feedback', 'retina', 'bilinear', 'probe', 'gles_reference', 'appgl_pixels', 'appgl_images',
@@ -361,6 +361,12 @@ def storage_board(meta):
 def check_mode(meta, pins):
     """Apply the same release and strict 7.3.9 whitelist on both sides of the image."""
     release = release_of(meta)
+    if 'pr13_data' in meta:
+        import pr13_data
+        plan = meta['pr13_data']
+        require(release == RELEASE and 'pr13_overlay' in meta and isinstance(plan, dict) and
+                pr13_data.flags(plan) and meta.get('mode') == (
+                    'standalone' if plan['phase'] == 'resident' else 'panel'), 'wrong 7.3.9 data mode')
     if 'pr13_overlay' in meta:
         require(release == RELEASE and 'upstart' in meta and 'pr13_layer' in meta,
                 'OverlayFS requires a 7.3.9 PR1.3 layer with Upstart')

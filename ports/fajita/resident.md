@@ -4,14 +4,14 @@
 
 ## Using the phone
 
-The N9 desktop boots from `boot_a` on an unlocked test phone. The loader requires exactly one A suffix, finds `system_b` by name, opens it read-only and validates the fixed header, length, padding and SHA-256 before use. It keeps the active slot and firmware intact. The installed desktop leaves the userdata partition unmounted. There is no session countdown or USB host requirement. The installed image contains no installer.
+The N9 desktop boots from `boot_a` on an unlocked test phone. The loader requires exactly one A suffix, finds `system_b` by name, opens it read-only and validates the fixed header, length, padding and SHA-256 before use. It keeps the active slot and firmware intact. By default the desktop leaves the userdata partition unmounted. There is no session countdown or USB host requirement. The installed image contains no installer.
 
 `--resident` selects [daily 7.3.9](hardware.md#resident-wi-fi) with OverlayFS. First installations and upgrades use the [same layout](#subtractive-resident-upgrades). Use the same settings bundle for surveys, backups and maintenance with `--offline --linux-739 DIR --daily-board` to match the UART6 device tree without wireless firmware or modules. Both USB rehearsals must show that the radios stayed off.
 
 - Wait for Home. Press Power to lock or wake. Double-tap the standby clock to wake. Swipe inward from an edge of the full lock to unlock. This guards against accidental touches and provides no authentication.
 - Tap the **Power** icon on Home. Choose **Power off**, **Restart** or **Enter fastboot**. Read the warning, wait for the button to activate and confirm within 12 seconds. Cancel, backgrounding, locking or expiry clears the pending choice. Only PID 1 can execute these fixed commands. The Qt client runs as the desktop user.
 - The icon is the only entry to this menu. On an unlocked desktop, PR1.3 MCE requests power-off at 1.5 seconds while Power is still down. DSME sends its shutdown indication and sysuid shows the Nokia logo. After the original five-second grace period only the installed desktop can power off. The paired RAM rehearsal previews this sequence. An earlier installation retains its previous bindings until explicitly updated. Holding Power on the full lock screen leaves the phone locked and returns it to standby on release.
-- Notes, settings and the clock adjustment live in RAM. MyDocs is cleared at restart. The clock starts at a build-time seed in the Shanghai time zone. Check the time after every boot. Dimming does not suspend the device. Battery and thermal checks can stop a session. The charger uses the two locked kernel modules without user-space limit changes. Long-term operation and unattended charging remain unqualified.
+- Notes, settings and MyDocs are temporary unless the owner enables [persistent data](#persistent-data). The clock starts at a build-time seed in the Shanghai time zone. Check the time after every boot. Dimming does not suspend the device. Battery and thermal checks can stop a session. The charger uses the two locked kernel modules without user-space limit changes. Long-term operation and unattended charging remain unqualified.
 
 ## Observed on the test handset
 
@@ -54,7 +54,37 @@ For a first installation or upgrade, build the standalone candidate and both USB
 
 First installation writes bank 0 at byte zero of `system_b`, replacing the ext signature. Bank 2 starts at 256 MiB and overlaps the first installation. The first upgrade must use bank 3 at 896 MiB. Later upgrades alternate banks 2 and 3. Each extent is at most 640 MiB. Only the standalone image selects the bank. The first 128 MiB of the budget cover the existing hardware envelope. The separately authenticated retail stream starts at the next 4 KiB boundary immediately after that envelope and is limited to 512 MiB. Zero padding completes the final page. The loader checks the boot image's page table, restores the filesystem in RAM and mounts it read-only beneath the volatile OverlayFS upper. The three optional large games stay separate. The board layer supplies the existing Power app. Its icon is on the last row of Home.
 
-The installed system uses the [retail radio defaults](hardware.md#resident-wi-fi). New resident OverlayFS builds keep the original CallUi prestart entry and `Com.Nokia.Telephony.CallUi.service` activation so `applifed`, `applauncherd`, and D-Bus own CallUi just like retail PR1.3. Both USB rehearsals withhold radio power. This layout leaves `userdata` untouched and uses temporary MyDocs without the Mac companion. No settings or new media survive a restart. An upgrade keeps the existing slot flags. No stock fallback or older desktop is offered in the boot menu.
+The installed system uses the [retail radio defaults](hardware.md#resident-wi-fi). New resident OverlayFS builds keep the original CallUi prestart entry and `Com.Nokia.Telephony.CallUi.service` activation so `applifed`, `applauncherd`, and D-Bus own CallUi just like retail PR1.3. Both USB rehearsals withhold radio power. Both use temporary MyDocs. Resident builds have no Mac companion channel. An upgrade keeps the existing slot flags. No stock fallback or older desktop is offered in the boot menu.
+
+## Persistent data
+
+An authorized upgrade can reuse this handset’s unencrypted F2FS volume. Keep a separate backup. App databases, input history, messages, media and saved network credentials may remain readable on the unlocked phone. The lock screen provides no disk encryption. This option does not restore a previous RAM session or preserve the real-time clock.
+
+1. Complete the paired 120-second `--offline --daily-board --storage-survey --boot-audit --userdata-check` desktop survey on the settings bundle. Keep its private `profile.json` and verified `status/` under `SURVEY`. Check all seven capacities independently. Require the existing root-owned `.harmattan-mydocs` tree, its matching marker and MyDocs, confirmed slot A and at least 512 MiB available.
+2. Add `--pr13-data SURVEY` only to the standalone upgrade candidate. Use an automatic run ID. Keep both USB rehearsals volatile. The installer checks that the candidate’s boot header tag differs from the backed-up A image. During the pre-install RAM trial the old tag keeps data detached. Follow all [installation requirements](#evidence-before-installation) separately.
+3. On an installed boot the supervisor checks the A tag, slot layout, both superblocks, filesystem identity and checkpoint under block write protection. Failed validation stops startup. There is no format, repair or import. A new `pr13-v1` profile is staged inside the Harmattan tree and published without replacement. If initialization is interrupted, preserve the staging directory for inspection.
+
+Before the original Upstart starts, the board binds `/home`, the existing `/home/user/MyDocs`, the writable GConf store from `/etc/gconf/2/path`, MCE, Bluetooth, timed and Free with Magic saves. The original services still own the data. First creation seeds the retail Calendar database, GConf defaults and language settings once. The retail lower layer stays read-only. The OverlayFS upper, logs, sockets, runtime state and DHCP leases stay in RAM. After retail shutdown and worker exit, board PID 1 reaps the remaining guest namespace, syncs the filesystem and unmounts the seven bindings, including MyDocs before its parent home. This lets F2FS finish its unmount checkpoint before a restart.
+
+### Pending F2FS recovery
+
+If the paired read-only survey reports `MYDOCS failed=3 errno=30`, the 7.3.9 driver may need to replay synced data. Stop and retain the failure. Never skip replay with `norecovery`. Obtain separate authorization for filesystem-wide metadata updates. Use the last verified healthy survey of that same volume, a fresh private 32-digit lowercase hexadecimal ID and the isolated offline panel settings below. Replace `--data-probe PHASE-ID` with `--recover-pr13-data ID` and launch once with `--recover-pr13-data-once` in place of `--data-probe-once`.
+
+The dedicated image requires the matching GPT and filesystem pin and reproduces the protected mount failure before allowing one normal F2FS mount. It runs no repair utility. It syncs, unmounts and checks the unmount flag and MyDocs again under block write protection. No persistent home is bound into the diagnostic desktop. Require a verified recovery report and a fresh read-only survey before continuing. On any failure, stop and preserve the evidence.
+
+### Isolated device check
+
+With explicit permission to write and remove a disposable sample, use three separate offline 7.3.9 panel builds. Keep the same survey and generate one private token with `python3.12 -B -c 'import secrets; print(secrets.token_hex(16))'`. Add `--offline --pr13-overlay --chinese --session-seconds 120 --pr13-data SURVEY --data-probe "write-$token"` to the ordinary panel build, then use `read-$token` and `clean-$token`. Pin each verified manifest’s `pr13_data` in its own paired profile. Check the phone before each `--boot --data-probe-once`. Verify each capture with `verify.py`, the original filesystem, `--check-shader --capture RUN/status --require-hardware` and the paired return. Stop on failure and inspect the evidence before taking further action.
+
+Only `probe-$token` is used, including a separate MyDocs. Writing saves file samples, a GConf time preference and a Tracker bookmark via the original clients. Reading checks those after reboot without reinserting them. A separate cleanup boot verifies the volume and profile markers, removes only that sample and confirms its absence. Each diagnostic activates the original Calculator for foreground activity. These checks do not install the candidate or establish power-loss recovery.
+
+### Targeted result on 2 January 2027
+
+The paired 6T booted the configured `networks` session from the locked, trimmed PR1.3 layer. The writer saved three file samples in `.config`, isolated MyDocs and the game save directory. The reader recovered all three, the 12-hour format and the original Tracker bookmark after reboot. It issued no sample inserts or locale setup commands. Both sessions reached `INIT_DONE`, stopped 113 jobs, observed Tracker exit and synced the volume. A third boot verified removal of the isolated directory before starting the temporary desktop. All three returned to fastboot with both slot states unchanged. The owner’s MyDocs was never mounted in a test session.
+
+Early survey attempts lacked foreground rendering. A later activation timed out, and an early check incorrectly expected the retail invoker to exit while its application was running. The corrected probe checked the M booster and Calculator mapping. The first restore also exposed an 8,192-frame sound before the movie. It consumed the first-stream mute and failed the audio check. With separate pre-roll muting, the same saved data passed another read. The movie supplied 103,424 frames with zero gaps or interruptions.
+
+The standalone candidate and USB rehearsal had identical system packages and 1,459 matching entries outside the transport and machine IDs. This was a host comparison. No installation, live network restore, manual interaction or L4 run was performed.
 
 ## System resources and upgrades
 
@@ -66,7 +96,9 @@ python3.12 -B ports/fajita/verify.py "$CANDIDATE" --compare-ram "$RAM" --rootfs 
 
 This verifies both images, compares PR1.3 sources, projected Upstart jobs and daily MCE defaults, then compares the actual compressed bytes after removing the ROM envelope. Boot programs, machine identity, radio permissions and the Power app can differ. Keep the separate matching USB ROM rehearsal, Power replay, board survey and installation checks.
 
-For a separately authorized **upgrade**, require A active and successful, B unconfirmed and both retry counts at seven. Repeat the survey, full backup, second copy and both desktop rehearsals below. Include `previous` in the private context pointing to the verified **boot operation plan** from the preceding installation. The installer checks both full partition hashes, the past GPT, the installed loader and its matching envelope against the new backup. Select `--system-bank 3` from bank 0 or 2 and `--system-bank 2` from bank 3. Omit the option on USB rehearsals. Use a fresh history and tools, including both recovery operations. An upgrade rejects `accept-a`. Both the trial and first real boot must return with all slot flags unchanged. The prior boot image remains paired with its original pack until the boot write.
+For a separately authorized **upgrade**, require A active and successful, B unconfirmed and both retry counts at seven. Repeat the survey, full backup, second copy and both desktop rehearsals below. Include `previous` in the private context pointing to the verified **boot operation plan** from the preceding installation. The installer checks both full partition hashes, the past GPT, the installed loader and its matching envelope against the new backup. Select `--system-bank 3` from bank 0 or 2 and `--system-bank 2` from bank 3. Omit the option on USB rehearsals. Use a fresh history and tools, including the recovery tools for the partitions to be written. An upgrade rejects `accept-a`. Both the trial and first real boot must return with all slot flags unchanged. The prior boot image remains paired with its original pack until the boot write.
+
+If the entire candidate package already matches the bytes at the selected offset, the installer sets `reuse_system` in the upgrade plan. Both the package and full partition hashes must match the backup. Prepare only `rehearse`, `boot` and `restore-boot`. The phone still verifies both partitions and rehearses both extents in memory. Go directly from the verified rehearsal to the hands-on trial. The installer rejects `system` and `restore-system` in this mode. Only `boot_a` needs a write or recovery.
 
 ## Evidence before installation
 
@@ -81,7 +113,7 @@ For 7.3.9, use the original desktop survey with `--mcompositor PREFIX --storage-
 
 ## Order and recovery
 
-Obtain explicit authorization for the two writes. A first installation may additionally require separate authorization to mark A successful. Each maintenance image accepts one fixed operation via `--execute-once`. It checks the paired device, battery, both GPT copies and full partition hashes. The phone buffers and verifies all data before the final host confirmation. Installation is not atomic. Keep reliable power and USB throughout.
+Obtain explicit authorization for each partition write. A first installation may additionally require separate authorization to mark A successful. Each maintenance image accepts one fixed operation via `--execute-once`. It checks the paired device, battery, both GPT copies and full partition hashes. The phone buffers and verifies all data before the final host confirmation. Installation is not atomic. Keep reliable power and USB throughout.
 
 | Operation | Required observation |
 | --- | --- |

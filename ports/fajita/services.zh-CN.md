@@ -238,6 +238,8 @@ RAM 桌面及其自动回放暂时默认静音开机铃声。构建时给 [build
 
 MPI 仍完整解码原片和音轨。[PCM 进程](sound.h)对 MPI 结束前打开的首路扬声器音频静音，直至缓冲区排空。混音和媒体音量设置保持不变。清单中标有 `hardware.startup_muted` 的构建[核验](hardware.py)时，首路音频限幅后的峰值必须非零，实际输出采样峰值必须为零。播放、时序和后续音频检查沿用原有标准。
 
+静音的[数据验证镜像](resident.zh-CN.md#真机隔离验证)在恢复已保存的会话时可能先收到一段提示音。首次提交电影画面或 MPI 退出前，PCM 进程静音消耗这些管道数据并单独记录帧数，将首路扬声器音频留给开机动画。帧数、缺口、中断与输出检查保持不变。
+
 前两轮现场均未听到提示音。当时在 Home 启动前播放的是 `Chat alert.wav`，初始音量下首尾非零采样只相隔 132 毫秒。PR1.3 在 sysuid 和 Home 之间启动 `mpi-animation`。
 
 最初修复启动音时，6T 尚不支持 OMAP 视频输出。为单独验证扬声器路径，当时把原片中的 175 个 MP3 包交给独立音频客户端播放。单独的硬件诊断仍沿用聊天提示音。
@@ -550,7 +552,7 @@ Home 按原版桌面入口直接启动程序。会话总线允许它注册 `com.
 
 原版图标始终在第八行。滚动到底后，完整层的图标中心位于 y=628，裁掉三款可选游戏后位于 y=776。回放只在恰好一个位置匹配原版 80×80 图标时点击。验收脚本根据镜像层清单核对采集帧中的图标、滚动距离和实际点击位置。
 
-RAM 和常驻版 OverlayFS 桌面均从用户自备的锁定版 PR1.3 文件系统加载游戏和 Qt Connectivity。完整层和裁掉三款可选游戏的层都保留 Free with Magic。写入 `/var/opt/rovio/angrybirdsfreemagic` 的数据只存留在易失上层。旧版增量镜像的[选取脚本](angrybirds.py)核对 288 个原始文件并锁定原版依赖 `libQtConnectivity.so.1`。游戏文件不进 Git。
+RAM 和常驻版 OverlayFS 桌面均从用户自备的锁定版 PR1.3 文件系统加载游戏和 Qt Connectivity。完整层和裁掉三款可选游戏的层都保留 Free with Magic。`/var/opt/rovio/angrybirdsfreemagic` 中的存档默认位于易失上层，启用[数据持久化](resident.zh-CN.md#数据持久化)后由配对的数据卷提供存档目录。旧版增量镜像的[选取脚本](angrybirds.py)核对 288 个原始文件并锁定原版依赖 `libQtConnectivity.so.1`。游戏文件不进 Git。
 
 Home 读取原版 `X-Maemo-Service`，会话总线按 `-graphicssystem meego` 参数启动原程序。原版服务文件名为 `com.rovio.angrybirdsfreemagic.service`，声明的总线名为 `com.nokia.angrybirdsfreemagic`。桌面会话总线允许注册该名称。总线激活的进程不继承 Home 的预加载环境，程序的 `DT_RPATH=/usr/lib` 使它先找到了 PowerVR 库，无法连接应用图形驱动。两个版本均将该目录下不带版本号的 EGL 和 GLESv2 两个链接指向[已有的应用适配器](#应用级-gles)，复用 Rust EGL、GLES 代码和 Adreno 渲染进程。图形系统、合成和滑动手势仍由原版 MeeGo 图形插件、mcompositor 和 Nokia Swipe 负责。
 

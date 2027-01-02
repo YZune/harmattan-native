@@ -11,7 +11,13 @@ static int send_fragmented(int fd, const void *data, size_t n, long deadline, in
 #ifdef WITH_BILINEAR
     /* A filtered PNG plus its X source can exceed 3 MiB. At one 4 KiB
      * fragment per sleep the sender alone can run out of time. Keep the
-     * same deadline and short writes, pacing at most 32 KiB per burst. */
+     * same deadline and short writes. Power drains queued frames after
+     * the timed holds. Limit those bursts to one 16 KiB host read. */
+#ifdef POWER_CHECK
+    const unsigned burst_limit = 4;
+#else
+    const unsigned burst_limit = 8;
+#endif
     unsigned burst = 0;
 #endif
     while (n && ms() < deadline) {
@@ -23,7 +29,7 @@ static int send_fragmented(int fd, const void *data, size_t n, long deadline, in
             if (!n)
                 return 1;
 #ifdef WITH_BILINEAR
-            if (++burst < 8)
+            if (++burst < burst_limit)
                 continue;
 #endif
         } else if (sent < 0 && errno != EAGAIN && errno != EINTR) {

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify an offline build or an actual phone capture. Never connects to a device."""
 import argparse
+import pr13_data
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -192,6 +193,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     import pr13_layer
     import overlay_boot
     samples = pr13_layer.verify(folder, tree, meta)
+    pr13_data.verify(meta, init)
     compact = overlay_boot.compact(meta)
     if compact:
         overlay_boot.verify(tree, meta)
@@ -342,6 +344,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     upstart.verify(tree, meta)
     if 'pr13_overlay' in meta:
         upstart.verify_overlay_bindings(tree, late, daily=upstart.daily_desktop(meta),
+                                        data='pr13_data' in meta and meta['pr13_data']['phase'] != 'recover',
                                         slide=meta.get('keyboard_slide', False))
     for name in (*angrybirds.LATE, *retail_ui.FEEDBACK_LATE, CHINESE_IME):
         if name in late:
@@ -1620,6 +1623,9 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
         if meta.get('hardware'):
             from receiver import hardware_ending
             require(hardware_ending(text.encode()) == 'completed', 'unfinished hardware session')
+            data = pr13_data.observation(meta, text)
+            if data:
+                result['pr13_data'] = data
             result['hardware'] = hardware.observations(text, meta['hardware'], updates, expired_scan=expired_scan,
                                                        early_cell=meta.get('upstart') in upstart.EARLY_CELL)
             if 'pr13_overlay' in meta:
