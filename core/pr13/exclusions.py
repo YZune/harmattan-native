@@ -42,6 +42,33 @@ def _entries(items):
     return result
 
 
+GRAPHICS_ADAPTATIONS: dict[str, Exclusion] = _entries((
+    ('usr/lib/libEGL.so', 'hardware-incompatible',
+     'Retail PowerVR SGX r125 EGL symlink cannot drive Adreno 630; redirect to fajita-app-gl/libEGL.so '
+     'so DT_RPATH=/usr/lib and direct GLES2 clients use the Adreno application adapter.',
+     'Never applicable on Adreno hardware.'),
+    ('usr/lib/libGLESv2.so', 'hardware-incompatible',
+     'Retail PowerVR SGX r125 GLESv2 symlink cannot drive Adreno 630; redirect to fajita-app-gl/libGLESv2.so '
+     'so DT_RPATH=/usr/lib and direct GLES2 clients use the Adreno application adapter.',
+     'Never applicable on Adreno hardware.'),
+))
+
+# Orphaned launcher/service entries belonging to each optional preinstalled game.
+# Masked via OverlayFS whiteouts only when the corresponding /opt game directory is trimmed.
+OPTIONAL_GAME_ENTRIES: dict[str, tuple[str, ...]] = {
+    'opt/realgolf2011': (
+        'usr/share/applications/realgolf2011.desktop',
+    ),
+    'opt/gof2': (
+        'usr/share/applications/gof2.desktop',
+        'usr/share/dbus-1/services/com.ngi.gof2.service',
+    ),
+    'opt/ea-mobile-nfsshift': (
+        'usr/share/applications/ea-mobile-nfsshift.desktop',
+        'opt/usr/bin/ea-mobile-nfsshift',
+    ),
+}
+
 # Three preinstalled /opt games totaling 780,185,999 bytes by path.
 # Separated by default from the RAM OverlayFS baseline so the full remaining
 # PR1.3 filesystem transfers and mounts at roughly half the cost.
@@ -282,7 +309,7 @@ DAILY_ADAPTATIONS: dict[str, Exclusion] = _entries((
 
 SCRIPT_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('etc/init.d/rcS', 'board-superseded-early',
-     'Keep the retail utmp setup and BASE_OK. The board owns mounts, devices, kernel settings and networking.',
+     'Keep the retail utmp setup, /var/run mode 1777 and BASE_OK. The board owns mounts, devices, kernel settings and networking.',
      'Restore the omitted actions only if the guest can own them without affecting the board or rescue path.'),
     ('usr/lib/csd/csd.sh', 'radio-policy',
      'Remove N9 cmt-reset on a stale PID and the OOM write already owned by Upstart.',
@@ -543,9 +570,14 @@ def partition_jobs(retail_jobs: set[str]) -> tuple[list[str], dict[str, Exclusio
     return included, dict(EXCLUDED_JOBS)
 
 
-def whiteout_paths(retail_paths: set[str] | None = None) -> list[str]:
+def whiteout_paths(retail_paths: set[str] | None = None, *, excluded_games=()) -> list[str]:
     """Return sorted OverlayFS whiteout destinations relative to the guest root."""
-    combined = set(EXCLUDED_JOBS) | set(EXCLUDED_DBUS_SYSTEM_CONFS) | set(MASKED_PATHS)
+    known_games = {item.path for item in OPTIONAL_GAMES}
+    extra: set[str] = set()
+    for game in excluded_games:
+        require(game in known_games, f'unknown optional game exclusion: {game!r}')
+        extra.update(OPTIONAL_GAME_ENTRIES[game])
+    combined = set(EXCLUDED_JOBS) | set(EXCLUDED_DBUS_SYSTEM_CONFS) | set(MASKED_PATHS) | extra
     if retail_paths is not None:
         missing = sorted(combined - retail_paths)
         require(not missing, f'whiteout targets absent from retail filesystem: {missing}')
@@ -559,6 +591,7 @@ def summary() -> dict[str, object]:
         by_category[entry.category] = by_category.get(entry.category, 0) + 1
     return {
         'optional_games': len(OPTIONAL_GAMES),
+        'graphics_adaptations': len(GRAPHICS_ADAPTATIONS),
         'excluded_jobs': len(EXCLUDED_JOBS),
         'excluded_dbus_system_confs': len(EXCLUDED_DBUS_SYSTEM_CONFS),
         'masked_paths': len(MASKED_PATHS),

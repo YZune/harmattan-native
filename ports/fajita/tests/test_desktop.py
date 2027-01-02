@@ -2369,3 +2369,25 @@ WM key_edge=8 ms=35130 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2
             replay.check_keyboard_sources(_V574_KEYBOARD_REPORT.replace(
                 'WM display_frame=0 ms=30150 display=000000,000000,000000',
                 'WM display_frame=0 ms=30150 display=070707,070707,070707'))
+
+    def test_events_overlay_rejects_broken_error_icon(self):
+        def paint(rgb, x0, y0, x1, y1, color):
+            for y in range(y0, y1):
+                for x in range(x0, x1):
+                    offset = (y*480 + x)*3
+                    rgb[offset:offset+3] = color
+
+        base = bytearray(480*854*3)
+        paint(base, 20, 55, 100, 85, bytes((230, 230, 230)))  # date pixels
+        # Without overlay=True, only date + empty bottom is checked.
+        replay.check_render('events', base, overlay=False)
+        # Overlay requires a bright weather widget with zero red error pixels.
+        with self.assertRaisesRegex(ValueError, 'broken or missing Events weather widget'):
+            replay.check_render('events', base, overlay=True)
+        good = base.copy()
+        paint(good, 360, 60, 420, 90, bytes((90, 90, 90)))
+        replay.check_render('events', good, overlay=True)
+        broken = good.copy()
+        paint(broken, 380, 65, 395, 80, bytes((200, 30, 30)))
+        with self.assertRaisesRegex(ValueError, 'broken or missing Events weather widget'):
+            replay.check_render('events', broken, overlay=True)

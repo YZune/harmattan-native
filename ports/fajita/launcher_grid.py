@@ -28,7 +28,7 @@ RETAIL_TILES = (
     'YOUTUBE', 'SKYPE', 'TRACK_PROTECT', 'ANGRY_BIRDS_APP',
     'GOF2', 'NFS_SHIFT', 'REAL_GOLF',
 )
-RETAIL_POWER_TILES = (*RETAIL_TILES, 'POWER_APP')
+RETAIL_POWER_TILES = (*RETAIL_TILES[:-3], 'POWER_APP')
 # Six rows extend 64 px past the viewport. Each further row adds one
 # pitch. Use a native scroll to expose Guide and the full Motion button.
 BOTTOM_SCROLL = 64 + ((len(RETAIL_TILES)-1)//COLUMNS - 5)*STEP_Y

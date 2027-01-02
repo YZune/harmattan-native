@@ -1063,15 +1063,16 @@ static void start_view(void) {
      * prewarming. Limit write access to this RAM directory to startup. */
 #ifdef PR13_OVERLAY
     int guest_run = up_open_run();
-    if (guest_run < 0)
-        return;
-    if (fchown(guest_run, 0, 1000) || fchmod(guest_run, 01770)) {
-        fchown(guest_run, 0, 0);
-        close(guest_run);
+    struct stat run_stat;
+    if (guest_run < 0 || fstat(guest_run, &run_stat) || !S_ISDIR(run_stat.st_mode) ||
+        run_stat.st_uid || run_stat.st_gid || (run_stat.st_mode & 07777) != 01777) {
+        if (guest_run >= 0)
+            close(guest_run);
         return;
     }
     start_indicator(guest_run);
-    theme_pid = mpi_pid > 1 ? up_graphics(UP_THEME) : 0;
+    int run_closed = !close(guest_run);
+    theme_pid = run_closed && mpi_pid > 1 ? up_graphics(UP_THEME) : 0;
 #else
     if (chown("/var/run", 0, 1000) || chmod("/var/run", 01770))
         return;
@@ -1097,14 +1098,10 @@ static void start_view(void) {
             break;
         }
     }
-#ifdef PR13_OVERLAY
-    int reset = fchmod(guest_run, 0755);
-    int owner = fchown(guest_run, 0, 0);
-    if (close(guest_run) || reset || owner)
-#else
+#ifndef PR13_OVERLAY
     if (chmod("/var/run", 0755) || chown("/var/run", 0, 0))
-#endif
         return;
+#endif
     say("THEME pid=%d ready=%d\n", theme_pid, ready);
     if (theme_pid <= 0 || !ready) {
 #ifdef UI_CHECK
@@ -1861,11 +1858,12 @@ static void check_view(void) {
 #ifdef PROBE_ANGRYBIRDS
     char game_id[32];
     if (checked && !get("/run/game-view", game_id, sizeof game_id)) {
-        int pid = 0;
-        if (unlink("/run/game-view") || !number(game_id, &pid) || pid <= 1) {
+        int inner = 0;
+        if (unlink("/run/game-view") || !number(game_id, &inner) || inner <= 1) {
             say("UI_TEST failed=game-owner\n");
             return;
         }
+        int pid = inner;
         process_report(pid, "GameGL", "/usr/lib/fajita-app-gl/libGLESv2.so");
         process_report(pid, "GameQt", "libqmeegographicssystem.so");
         process_report(pid, "GameConnectivity", "libQtConnectivity.so.1");

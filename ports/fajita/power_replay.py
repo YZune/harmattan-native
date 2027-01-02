@@ -30,7 +30,7 @@ def mask_power(rgb, top, rows, cell):
     return masked
 
 
-RETAIL_STRIP = 'ab646f9e50c23b04426700b614c6ef971974ce61991ca8853e0dbec6f714339c'
+RETAIL_STRIP = '1b6714114585ba7890e68a2fd9ee9a5b3367bb72836044b9c683743972ab3fc3'
 
 
 def check_retail_scroll(rgb, home):

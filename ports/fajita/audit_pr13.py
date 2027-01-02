@@ -594,7 +594,7 @@ def overlay_session(text, *, replay=None, standby=False, daily=False, lifecycle=
         # Power also has an isolated offline USB build. Only the daily
         # rehearsal uses the modem preview checks above.
         power = replay == 'power' and lifecycle and report.lines.count('ROM rehearsal') == 1
-        require((replay in retail_ui.CORE_REPLAYS or power) and
+        require((replay in retail_ui.OVERLAY_REPLAYS or power) and
                 not re.search(r'^UI_TEST (?!image=)', text, re.M),
                 'unexpected or failed overlay replay')
         display_exit = upstart.overlay_display_exit(text, replay=True, preview=preview)
@@ -1886,7 +1886,7 @@ def project_overlay(retail, texts, image):
             (not games or games == sorted(pr13_layer.GAME_DIRS)),
             'unexpected OverlayFS game selection or media bindings')
     removed = removed_games(retail, games)
-    whiteouts = exclusions.whiteout_paths(set(retail))
+    whiteouts = exclusions.whiteout_paths(set(retail), excluded_games=games)
     require(data.get(pr13_layer.WHITEOUTS) == '\n'.join(whiteouts)+'\n' and
             len(whiteouts) == overlay['whiteouts'], 'packaged whiteouts differ from reviewed exclusions')
     placement = dict.fromkeys(retail, 'retail-lower')
@@ -2076,7 +2076,7 @@ def overlay_coverage(retail, facts):
     if not overlay:
         return None
     in_games = removed_games(retail, overlay.get('excluded_games', []))
-    reviewed = exclusions.whiteout_paths()
+    reviewed = exclusions.whiteout_paths(excluded_games=overlay.get('excluded_games', ()))
     require('whiteouts' not in overlay or overlay['whiteouts'] == len(reviewed),
             'unexpected OverlayFS whiteout count')
     masked = (retail.keys() & reviewed) - in_games

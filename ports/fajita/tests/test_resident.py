@@ -46,7 +46,7 @@ class Resident(unittest.TestCase):
         x, y, width, height = cell
         offset = power_replay.launcher_grid.BOTTOM_SCROLL
         top = y - offset
-        self.assertEqual((x, top), (354, 712))
+        self.assertEqual((x, top), (12, 712))
         visible = 854 - top
         home = bytearray(480*854*3)
         for row in range(36, 854):

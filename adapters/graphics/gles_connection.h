@@ -27,6 +27,12 @@ static inline int receive_ram(int socket_fd) {
     return take_ram(&msg, size == 1 && byte == 1);
 }
 
+static inline int app_hub_peer_ok(uid_t uid, uid_t self_uid, pid_t pid) {
+    /* Linux SO_PEERCRED reports pid == 0 when the peer (outer app-gles-hub)
+     * lives in an ancestor PID namespace; reject PID 1, negative PIDs and UID mismatches. */
+    return uid == self_uid && (pid == 0 || pid >= 2);
+}
+
 #ifdef FAJITA_APP_GL
 #include <sys/un.h>
 static int client_socket(void) {
@@ -40,7 +46,7 @@ static int open_ram(int s) {
     struct ucred peer;
     socklen_t length = sizeof peer;
     if (getsockopt(s, SOL_SOCKET, SO_PEERCRED, &peer, &length) || length != sizeof peer ||
-        peer.uid != getuid() || peer.pid < 2)
+        !app_hub_peer_ok(peer.uid, getuid(), peer.pid))
         return -1;
     return receive_ram(s);
 }

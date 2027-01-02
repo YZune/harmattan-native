@@ -770,7 +770,7 @@ def replay_arguments(meta, build, capture, rootfs, expected, *, compare=False):
         require(retail_ui.action_inputs(meta), 'expected packaged local actions')
     if 'pr13_overlay' in meta or 'pr13_layer' in meta:
         import pr13_layer
-        require('pr13_layer' in meta and (expected == 'media' or expected in retail_ui.CORE_REPLAYS),
+        require('pr13_layer' in meta and (expected == 'media' or expected in retail_ui.OVERLAY_REPLAYS),
                 'unexpected layer replay')
         pr13_layer.check_mode(meta)
     if retail_ui.core_replay(meta):
@@ -798,7 +798,7 @@ def replay_summary(case, result, *, layer=False):
     probe = retail_ui.REPLAY_739[case].get('probe')
     require(returned['slots_unchanged'] and ui.get('diagnostic') == probe,
             'missing paired return or mismatched diagnostic')
-    require(not layer or case == 'media' or case in retail_ui.CORE_REPLAYS, 'unexpected layer replay')
+    require(not layer or case == 'media' or case in retail_ui.OVERLAY_REPLAYS, 'unexpected layer replay')
     configured = case in retail_ui.CONFIGURED_REPLAYS and not (layer and case == 'media')
     kind = 'diagnostic only' if probe and not configured else 'replay'
     if probe == 'appgl' and 'trial_ms' in ui.get('appgl', {}):

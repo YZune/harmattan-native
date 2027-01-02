@@ -78,3 +78,21 @@ class GameProbe(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertRaises(ValueError, game_probe.check_frame, label, blank, '')
                 self.assertRaises(ValueError, game_probe.check_frame, label, blank[:-1], '')
+
+    def test_allows_unrelated_prestarted_worker_in_hub_log(self):
+        other = '\n'.join((
+            'GAMEGL APPGLES worker=50 app=20',
+            'GAMEGL APPGLES start worker=50 app=20',
+            'GAMEGL GLES worker=50 texture_image=1',
+            'GAMEGL GLES worker=50 linear=1 bgra=1',
+            'GAMEGL GLES worker=50 renderer=FD630 size=854x480 pixel=ok',
+        )) + '\n'
+        combined = self.text.replace('GAMEGL APPGLES hub=1\n', 'GAMEGL APPGLES hub=1\n' + other, 1)
+        self.assertEqual(self.check(combined)['swaps'], 200)
+        for bad in (
+            combined + 'GAMEGL APPGLES hub=1\n',
+            combined + 'GAMEGL GLES worker=50 swaps=1 draws=1 uploads=1 programs=1 errors=1\n',
+            combined + 'GAMEGL UNEXPECTED\n',
+        ):
+            with self.subTest(bad=bad.splitlines()[-1]), self.assertRaises(ValueError):
+                self.check(bad)

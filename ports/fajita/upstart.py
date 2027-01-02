@@ -1201,7 +1201,7 @@ def check_mode(meta):
         require((daily or offline_desktop(meta)) and
                 (((daily or meta.get('power_check') is True) and resident_desktop(meta) and
                   not {'companion', 'mydocs', 'companion_id'}.intersection(meta)) if resident else
-                 (meta.get('mode') == 'panel' or retail_ui.replay_case(meta) in retail_ui.CORE_REPLAYS)) and
+                 (meta.get('mode') == 'panel' or retail_ui.replay_case(meta) in retail_ui.OVERLAY_REPLAYS)) and
                 isinstance(meta['pr13_overlay'], dict) and meta['pr13_overlay'].get('offline') is (not daily) and
                 isinstance(meta.get('pr13_layer'), dict) and 'media' not in meta['pr13_layer'] and
                 not {'pr13_media', 'pr13_local_actions'}.intersection(meta),

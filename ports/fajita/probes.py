@@ -743,7 +743,7 @@ def check_session(session, text, meta, *, phone_trace=None):
         activation = pr13_layer.gallery_dispatch(text, traced=meta.get('upstart') in upstart.FIFO_MODES)
     launches = launcher['launches']
     if meta.get('pr13_setup'):
-        require((name == 'feedback' or ui.configured_replay(meta)) and meta['pr13_setup'] == 'configured',
+        require((name in ('feedback', 'angrybirds') or ui.configured_replay(meta)) and meta['pr13_setup'] == 'configured',
                 'unexpected first-use replay')
         # Separate the original standby queue from the user launch sequence.
         dispatch = (*ui.launcher.configured_start(meta), *dispatch)
@@ -772,6 +772,7 @@ def check_session(session, text, meta, *, phone_trace=None):
                               swipes=swipes, cancelled=int(cancel))
     frames, windows, tags = {}, {}, {}
     office_pages = {}
+    home_rgb = None
     doubled = tuple(DENSITY) if name == 'density' else ()
     if name == 'raster':
         raster = check_raster(text, images, meta.get('retina', False))
@@ -802,7 +803,15 @@ def check_session(session, text, meta, *, phone_trace=None):
         if key in doubled:
             frames[key] = dict(window=window, body=density_body(key, rgb))
             continue
-        if key == 'game_scrolled' or (name == 'terminal' and key in ('terminal_scrolled', 'minimized')):
+        if name == 'angrybirds' and overlay and key == 'home':
+            home_rgb = rgb
+        if key == 'game_scrolled' and overlay:
+            import launcher_grid
+            scroll = launcher_grid.SCROLLS[1]
+            ui.check_scroll_overlap(ui.home_clean(rgb, scroll=scroll), ui.home_clean(home_rgb), scroll)
+            x, y, w, h = launcher_grid.icon_box('ANGRY_BIRDS_APP', overlay=True)
+            require(ui.bright_pixels(rgb, x, y - scroll, w, h) >= 400, 'missing Angry Birds icon')
+        elif key == 'game_scrolled' or (name == 'terminal' and key in ('terminal_scrolled', 'minimized')):
             desk.check_scrolled(rgb, text, terminal=terminal)
         elif name == 'angrybirds' and key in game_labels:
             game_probe.check_frame(key, rgb, text)

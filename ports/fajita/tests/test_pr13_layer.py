@@ -788,6 +788,8 @@ class Overlay(unittest.TestCase):
         self.assertEqual(sha(json.dumps(policy.manifest(), sort_keys=True).encode()), board.POLICY_SHA256)
         previous = policy.manifest()
         previous.pop(board.overlay_jobs.LAUNCHER_SIGNAL)
+        old_rcs = files[board.RCS].replace(b'chmod 1777 /var/run\n', b'')
+        previous[board.RCS] = dict(mode=oct(0o100740), size=len(old_rcs), sha256=sha(old_rcs))
         self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PREVIOUS_POLICY_SHA256)
         self.assertIn(b'name="call-ui" service="Com.Nokia.Telephony.CallUi" priority="1"',
                       files['etc/prestart/nokia.conf'])
@@ -970,6 +972,7 @@ class Overlay(unittest.TestCase):
         t.file(prefix+board.MACHINE_ID, (sha(b'test')[:32]+'\n').encode())
         t.file(prefix+desktop.MODEL, desktop.MODEL_VALUE)
         board._credential_links(t)
+        board._graphics_links(t)
         self.assertEqual(t.rows[prefix+'usr/bin/aegis-dbus-launch'].data, b'aegis-exec')
         shim = prefix+'usr/bin/aegis-exec'
         tokens = [desktop.INFO_SOURCE, '/'+desktop.SYSINFO, '/usr/lib/dbus-1.0/dbus-daemon-launch-helper',
@@ -1037,6 +1040,7 @@ class Overlay(unittest.TestCase):
         self.enterContext(patch.object(pulse_service, 'SPEAKER_SHA256', sha(b'volume')))
         board._pulse_files(t, b'volume', adapted=True)
         board._credential_links(t)
+        board._graphics_links(t)
         tokens = [desktop.INFO_SOURCE, '/'+desktop.SYSINFO, '/usr/lib/dbus-1.0/dbus-daemon-launch-helper',
                   'aegis-dbus-launch', 'DBUS_STARTER_BUS_TYPE=system',
                   '/var/run/aegis-session', 'MALLOC_TRIM_THRESHOLD_', 'ulimit.stack_size',
@@ -1085,16 +1089,17 @@ class Overlay(unittest.TestCase):
             value = meta(wire)
             value['pr13_layer'] = info
             value.update(upstart='networks', pr13_setup='configured', feedback=True)
-            whiteouts = board.exclusions.whiteout_paths()
+            games = sorted(board.GAME_DIRS)
+            whiteouts = board.exclusions.whiteout_paths(excluded_games=games)
             count = len(whiteouts)
             value['pr13_overlay'] = dict(
                 overlay_module_sha256=packages.OVERLAY_SHA256,
-                upstart_overrides=board.overlay_counts(lifecycle=False)['upstart_overrides'],
+                upstart_overrides=board.overlay_counts(lifecycle=False, excluded_games=games)['upstart_overrides'],
                 whiteouts=count,
                 whiteouts_sha256=sha(('\n'.join(whiteouts)+'\n').encode('ascii')),
                 dbus_translated=board.DBUS_TRANSLATED,
                 dbus_overrides=board.DBUS_TRANSLATED+4,
-                excluded_games=sorted(board.GAME_DIRS),
+                excluded_games=games,
                 offline=True,
             )
             self.assertIs(board.check_mode(value), info)
@@ -1107,7 +1112,7 @@ class Overlay(unittest.TestCase):
                                   hardware=value['hardware'] | dict(seconds=150, retail_ui=True),
                                   pr13_overlay=value['pr13_overlay'] | dict(boot_files=1))
             self.assertEqual(board.receipt(text, replay), 1000)
-            current = replay['pr13_overlay'] | board.overlay_counts(lifecycle=True) | dict(lifecycle=1)
+            current = replay['pr13_overlay'] | board.overlay_counts(lifecycle=True, excluded_games=games) | dict(lifecycle=1)
             self.assertEqual(board.receipt(text, replay | dict(pr13_overlay=current)), 1000)
             for x in (True, False, None, 1.0, '', '1', 0, 2, [], {}):
                 with self.subTest(lifecycle=x), self.assertRaises(ValueError):
@@ -1353,6 +1358,27 @@ class Ext4Times(unittest.TestCase):
             self.edit(image, commands)
             self.assertNotEqual(self.stat(image, '/opt/shared', 1), self.stat(image, '/copy one', 1))
         self.reject_after_cleanup(split)
+
+    def test_optional_game_whiteouts_and_rcs_var_run_mode(self):
+        entry_paths = {p for paths in board.exclusions.OPTIONAL_GAME_ENTRIES.values() for p in paths}
+        self.assertEqual(len(entry_paths), 5)
+        full = set(board.exclusions.whiteout_paths())
+        trimmed = set(board.exclusions.whiteout_paths(excluded_games=sorted(board.GAME_DIRS)))
+        self.assertEqual(full & entry_paths, set())
+        self.assertEqual(trimmed & entry_paths, entry_paths)
+        self.assertEqual(trimmed - full, entry_paths)
+        sample = (
+            b'if [ -L /var/run ]\n'
+            b': > /var/run/utmp\n'
+            b'# Finalize SSU in case it has been interrupted by power failure\n'
+            b'/sbin/initctl --quiet emit BASE_OK\n'
+            b'mount_devpts\n'
+            b'exit 0\n'
+        )
+        rcs = board.overlay_jobs.rcs(sample).decode()
+        self.assertIn('test -d /var/run', rcs)
+        self.assertIn('test ! -L /var/run', rcs)
+        self.assertIn('chmod 1777 /var/run', rcs)
 
 
 if __name__ == '__main__':

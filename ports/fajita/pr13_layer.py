@@ -55,8 +55,8 @@ BOARD_EVENTS = dict(session='fajita-session-requested', mode='fajita-mode-ready'
 # contents of the deterministic output, including unchanged parent directories.
 LEGACY_POLICY_SHA256 = '8df72bebf6efc5223f13455b1a23e3b0426773a875ff6136c863010a76bfc408'
 PREVIOUS_POLICY_SHA256 = '88ea71dfb70aa86eb391095356b4f1e761d849eb6120ee7172fc17bcff350aeb'
-POLICY_SHA256 = 'e4c711bb6c07c71d43ad219e47e52c6f93f280e03d09fa6b20e30e61d63e2651'
-DAILY_POLICY_SHA256 = '2fb4df22e9d47cc920f625e3517664f5d4373ec26b6b7bc8f9d816071fcae079'
+POLICY_SHA256 = '9fbec57edf8b094f3f86186c34b20eb2322f4c77f7a56627ac5ebd72931e1a2d'
+DAILY_POLICY_SHA256 = 'ef7a277f7ed4f432f435416e1fefbcb47ea8dfd79763203c43a7b58cc487ddd1'
 DBUS_TRANSLATED = 43
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
@@ -299,11 +299,35 @@ def _standby_policy(retail):
     return {path: entries}
 
 
-def _policy_files(retail, *, standby=True, daily=False, factory=False):
+GRAPHICS_LINKS = {
+    'usr/lib/libEGL.so': ('libEGL_r125.so', 'APP_EGL'),
+    'usr/lib/libGLESv2.so': ('libGLESv2_r125.so', 'APP_ADAPTER'),
+}
+
+
+def _check_graphics_links(retail):
+    """Verify the locked retail PowerVR SGX symlinks redirected to Adreno app GL."""
+    require(set(GRAPHICS_LINKS) == exclusions.GRAPHICS_ADAPTATIONS.keys(),
+            'unregistered GLES2 graphics link adaptation')
+    for path, (target, _) in GRAPHICS_LINKS.items():
+        entry = retail.lookup('/'+path)
+        require(entry and entry[1] == 0o120777 and retail.read(f'stat "/{path}"').find(f'"{target}"') >= 0,
+                'unexpected retail graphics symlink '+path)
+
+
+def _graphics_links(tree):
+    import compositor
+    targets = {'APP_EGL': compositor.APP_EGL, 'APP_ADAPTER': compositor.APP_ADAPTER}
+    for path, (_, attr) in GRAPHICS_LINKS.items():
+        tree.link(BOARD_DIR+'/'+path, '/'+targets[attr])
+
+
+def _policy_files(retail, *, standby=True, daily=False, factory=False, excluded_games=()):
     """Project the registered 6T overrides onto the retail layer."""
     _check_job_guards(retail, daily=daily)
     _session_inputs(retail)
-    for path in exclusions.whiteout_paths():
+    _check_graphics_links(retail)
+    for path in exclusions.whiteout_paths(excluded_games=excluded_games):
         parent, name = path.rsplit('/', 1)
         require(name in retail.listing('/'+parent), 'missing retail exclusion '+path)
     import upstart
@@ -342,18 +366,18 @@ def _policy_files(retail, *, standby=True, daily=False, factory=False):
     return jobs | accounts | bus | scripts | _offline_mce(retail, factory=factory) | standby_files
 
 
-def _whiteouts():
-    return ('\n'.join(exclusions.whiteout_paths())+'\n').encode('ascii')
+def _whiteouts(excluded_games=()):
+    return ('\n'.join(exclusions.whiteout_paths(excluded_games=excluded_games))+'\n').encode('ascii')
 
 
-def mask_counts():
-    masks = _whiteouts()
+def mask_counts(excluded_games=()):
+    masks = _whiteouts(excluded_games)
     return dict(whiteouts=masks.count(b'\n'), whiteouts_sha256=sha(masks))
 
 
-def overlay_counts(*, daily=False, lifecycle=True):
+def overlay_counts(*, daily=False, lifecycle=True, excluded_games=()):
     """The manifest cannot select its own policy inventory."""
-    return dict(**mask_counts(),
+    return dict(**mask_counts(excluded_games),
                 dbus_translated=DBUS_TRANSLATED, dbus_overrides=DBUS_TRANSLATED + 4,
                 upstart_overrides=len(overlay_jobs.DAILY_INPUTS if daily else overlay_jobs.INPUTS)-int(not lifecycle))
 
@@ -367,8 +391,9 @@ def verify_original(rootfs, meta):
     retail = Retail(rootfs, PIN)
     daily = upstart.daily_desktop(meta)
     upstart.check_overlay_targets(retail, daily=daily, slide=meta.get('keyboard_slide', False))
+    games = (meta.get('pr13_layer') or {}).get('excluded_games', ())
     files = _policy_files(retail, daily=daily, factory=daily and (meta.get('hardware') or {}).get('resident', False),
-                          standby=meta['pr13_overlay'].get('boot_files') == 1)
+                          standby=meta['pr13_overlay'].get('boot_files') == 1, excluded_games=games)
     if not lifecycle(meta):
         files = {path: data for path, data in files.items() if path != overlay_jobs.LAUNCHER_SIGNAL}
     entries = meta['entries']
@@ -392,7 +417,7 @@ def _credential_links(tree):
         tree.link(BOARD_DIR+path, '/'+BOARD_DIR+'/usr/bin/aegis-exec', relative=True)
 
 
-RESIDENT_POLICY_SHA256 = '48d975a8d42a537a012918168698ebd8a9d9e99b6ee0ded876b51b96d93d720d'
+RESIDENT_POLICY_SHA256 = '407a8b723bf7df661adbd9ac0f7f7b604a83f274822aec47b6a7cfc21a8a79d2'
 
 
 def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, current=True, power=None):
@@ -443,6 +468,8 @@ def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, curr
     else:
         _pulse_files(expected, tree.resolve(pulse_service.REFERENCE))
     _credential_links(expected)
+    if current:
+        _graphics_links(expected)
     # The ARM ABI and executable header are checked in upstart.verify_overlay.
     shim = prefix+'usr/bin/aegis-exec'
     require(shim in tree.rows and all(value.encode() in tree.rows[shim].data for value in (
@@ -594,15 +621,17 @@ def stage_overlay(source, folder, tree, retail, *, overlay_module: Path, offline
     layer_info = stage(source, folder, tree, observe=observe)
     import resident
     factory = not offline and resident.PROGRAM in tree.rows
-    whiteouts = _whiteouts()
+    games = layer_info.get('excluded_games', ())
+    whiteouts = _whiteouts(games)
     tree.file(WHITEOUTS, whiteouts, 0o400)
-    overrides = _policy_files(retail, daily=not offline, factory=factory)
+    overrides = _policy_files(retail, daily=not offline, factory=factory, excluded_games=games)
     tree.directory(BOARD_DIR, 0o755)
     for rel, content in sorted(overrides.items()):
         tree.file(f'{BOARD_DIR}/{rel}', content, _policy_mode(rel))
     _check_offline_mce(tree, compact=True, factory=factory)
     _pulse_files(tree, retail.read(f'cat "/{pulse_service.REFERENCE}"').encode())
     _credential_links(tree)
+    _graphics_links(tree)
     tree.file(f'{BOARD_DIR}/{MACHINE_ID}', tree.resolve(MACHINE_ID))
     # The retail SystemInfo process reads this one public key in its own
     # /var. Neither the N9 CAL partition nor the board's /var is mounted.
@@ -704,7 +733,8 @@ def _validated_layer(meta):
     if overlay is not None:
         import packages
         require(not daily or lifecycle(meta), 'missing daily lifecycle')
-        counts = overlay_counts(daily=daily, lifecycle=lifecycle(meta))
+        counts = overlay_counts(daily=daily, lifecycle=lifecycle(meta),
+                                excluded_games=layer.get('excluded_games', ()))
         slim = 'boot_files' in overlay
         # Earlier overlay images paired only a radio-free panel. The five UI
         # scripts and the daily panel require the current outer file layout.
@@ -764,7 +794,7 @@ def verify(folder, tree, meta):
         ov = meta['pr13_overlay']
         require(sha(tree.resolve(OVERLAY_MODULE)) == ov['overlay_module_sha256'] and
                 tree.rows[WHITEOUTS].mode == 0o100400 and
-                tree.resolve(WHITEOUTS) == _whiteouts() and
+                tree.resolve(WHITEOUTS) == _whiteouts(ov.get('excluded_games', ())) and
                 b'/usr/lib/csd/csd.sh\0' in tree.resolve('init') and
                 b'PR13 overlay=1 ' in tree.resolve('bin/load-pack'),
                 'PR1.3 OverlayFS files or loader mismatch')

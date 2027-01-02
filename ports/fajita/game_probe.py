@@ -74,18 +74,36 @@ def check_frame(key, rgb, text):
 
 def check_worker(text, pid):
     rows = re.findall(r'^GAMEGL (.*)$', text, re.M)
-    bind = len(rows) >= 11 and re.fullmatch(rf'APPGLES worker=([1-9]\d*) app={pid}', rows[1])
+    require(bool(rows) and rows[0] == 'APPGLES hub=1', 'missing application GPU worker')
+    matches = [i for i, r in enumerate(rows[1:], 1)
+               if re.fullmatch(rf'APPGLES worker=([1-9]\d*) app={pid}', r)]
+    require(len(matches) == 1, 'missing application GPU worker')
+    bind = re.fullmatch(rf'APPGLES worker=([1-9]\d*) app={pid}', rows[matches[0]])
     require(bind and bind[1] != pid and int(bind[1]) > 1, 'missing application GPU worker')
     worker = bind[1]
     gl = f'GLES worker={worker} '
-    require(rows[:6] == ['APPGLES hub=1', f'APPGLES worker={worker} app={pid}',
+    # OverlayFS may prestart another client (e.g. StandbyCall) before the game.
+    # Require every other entry in the hub log to be a valid unrelated worker line.
+    mine = []
+    for row in rows[1:]:
+        if re.fullmatch(rf'APPGLES (?:start )?worker={worker} app={pid}', row) or row.startswith(gl):
+            mine.append(row)
+        else:
+            other = re.fullmatch(
+                r'(?:APPGLES (?:start )?worker=([1-9]\d*) app=([1-9]\d*)'
+                r'|GLES worker=([1-9]\d*) (?:texture_image=1|linear=1 bgra=1'
+                r'|renderer=FD630 size=854x480 pixel=ok'
+                r'|swaps=\d+ draws=\d+ uploads=\d+ programs=\d+ errors=0))', row)
+            require(other and (other[1] or other[3]) != worker and other[2] != pid,
+                    'unknown or failed game rendering event')
+    require(len(mine) >= 10 and mine[:5] == [f'APPGLES worker={worker} app={pid}',
                          f'APPGLES start worker={worker} app={pid}', gl+'texture_image=1',
                          gl+'linear=1 bgra=1', gl+'renderer=FD630 size=854x480 pixel=ok'],
             'wrong Free with Magic graphics startup')
     # The app stays mapped on return to Home. Check all samples up to the
     # in-game snapshot, without requiring the hub to reap a live client.
     counters = (0, 0, 0, 0)
-    for index, row in enumerate(rows[6:]):
+    for index, row in enumerate(mine[5:]):
         hit = re.fullmatch(gl+r'swaps=(\d+) draws=(\d+) uploads=(\d+) programs=(\d+) errors=0', row)
         require(hit, 'unknown or failed game rendering event')
         previous = counters

@@ -423,6 +423,7 @@ static int jobs_exec(int slot, const char *path, int prestart, int boot_mode) {
     }
     case UP_HOME:
         if (!prestart || setenv("QT_IM_MODULE", "MInputContext", 1) ||
+            setenv("QT_GRAPHICSSYSTEM", "raster", 1) ||
             setenv("LD_PRELOAD", "/usr/lib/libfajita-paint.so" RASTER_EXTRA " /usr/lib/fajita-app-gl/libGLESv2.so", 1) ||
             setenv("FAJITA_APP_GL_PRELOAD", "1", 1))
             return 125;

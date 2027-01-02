@@ -216,9 +216,18 @@ def check_render(label, rgb, *, game=True, terminal=False, configured=False, ove
             require(sha(crop(rgb, 22, 454, 210, 476)) == preview,
                     'wrong lower-row Contacts preview')
     elif label == 'events':
-        # The factory-empty feed contains only Home's day and date.
+        # The factory-empty feed contains Home's day, date, and the weather
+        # extension empty-state widget without MExtensionHandle's red error icon.
         require(ui.bright_pixels(rgb, 0, 47, 250, 65) >= 400 and
                 not any(rgb[175*1440:]), 'missing date or unexpected Events content')
+        if overlay:
+            wx = crop(rgb, 330, 45, 475, 150)
+            red = sum(r > 140 and g < 60 and b < 60
+                      for r, g, b in zip(wx[::3], wx[1::3], wx[2::3]))
+            grey = sum(min(r, g, b) >= 40
+                       for r, g, b in zip(wx[::3], wx[1::3], wx[2::3]))
+            require(red == 0 and grey >= 1500,
+                    'broken or missing Events weather widget')
     elif label == 'scrolled':
         require(ui.bright_pixels(rgb, 15, 80, 431, 660) > 160000 and
                 rgb.count(bytes.fromhex('0047ba')) > 250, 'missing user guide illustration')

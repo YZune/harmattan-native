@@ -22,7 +22,7 @@
 #error Only the online status panel can pair Upstart with a powered modem
 #endif
 #elif defined(PR13_OFFLINE_DESKTOP)
-#if (defined(PROBE_NAME) && !defined(PROBE_INTERACTION) && !defined(PROBE_MEDIA) && !defined(PROBE_LOCAL_ACTIONS)) || \
+#if (defined(PROBE_NAME) && !defined(PROBE_INTERACTION) && !defined(PROBE_MEDIA) && !defined(PROBE_LOCAL_ACTIONS) && !defined(PROBE_ANGRYBIRDS)) || \
     (defined(PR13_LAYER_SECONDS) && !defined(PR13_OVERLAY)) || defined(PR13_MEDIA) || !defined(PR13_SETUP) || \
     !defined(PR13_NETWORKS) || defined(PR13_BLUETOOTH) || defined(PR13_FRESH) || defined(PR13_PENDING)
 #error Offline Upstart desktop requires the configured session and no radio controller

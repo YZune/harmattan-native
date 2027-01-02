@@ -296,6 +296,8 @@ def inventory(meta, daily):
         files.add(resident.PROGRAM)
     if meta.get('apps_check'):
         files.update(('bin/music-audio', 'etc/media.rq'))
+    if meta.get('probe') == 'angrybirds':
+        files.add('bin/game-audio')
     if meta.get('desktop_check'):
         files.add(xsession.CHECK)
     return files

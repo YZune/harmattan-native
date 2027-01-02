@@ -53,6 +53,7 @@ class Wcn739(unittest.TestCase):
         meta = stage_meta('daily')
         games = sorted(pr13_layer.GAME_DIRS)
         meta['pr13_overlay']['excluded_games'] = games
+        meta['pr13_overlay'].update(pr13_layer.mask_counts(games))
         meta['pr13_layer'].update(pr13_layer.TRIMMED, excluded_games=games,
                                   page_count=pr13_layer.TRIMMED['raw_bytes']//retail_layer.PAGE)
         hw = meta['hardware']

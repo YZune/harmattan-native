@@ -1338,8 +1338,8 @@ class OverlayTest(unittest.TestCase):
             path: exclusions.Exclusion(path, 'board-superseded-early', 'Synthetic lost trigger', 'Restore in fixture')
             for path in ('etc/init/sysconfig-early.conf', 'etc/init/group-console.conf', 'etc/init/runlevel-switch.conf')
         }))
-        self.masks = exclusions.whiteout_paths()
         self.games = sorted(e.path for e in exclusions.OPTIONAL_GAMES)
+        self.masks = exclusions.whiteout_paths(excluded_games=self.games)
         self.service = 'usr/share/dbus-1/services/sample.service'
         self.policy = 'etc/dbus-1/session.d/sample.conf'
         self.target = media.APPS+'sample.desktop'

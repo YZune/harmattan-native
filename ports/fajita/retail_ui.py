@@ -39,6 +39,7 @@ CORE_REPLAYS = frozenset(('motion', 'interaction', 'settings', 'desktop', 'apps'
 # The consumer checks are additional to the eight core runs. The older
 # read-only media layer never used the configured desktop.
 CONFIGURED_REPLAYS = CORE_REPLAYS | {'media', 'local_actions'}
+OVERLAY_REPLAYS = CORE_REPLAYS | {'angrybirds'}
 
 
 def action_inputs(meta):
@@ -56,8 +57,9 @@ def replay_case(fields, *, arguments=False):
 
 
 def core_replay(meta):
+    allowed = OVERLAY_REPLAYS if 'pr13_overlay' in meta else CONFIGURED_REPLAYS
     return (meta.get('mode') == 'ui-check' and not meta.get('power_check') and
-            not meta.get('performance') and replay_case(meta) in CONFIGURED_REPLAYS and
+            not meta.get('performance') and replay_case(meta) in allowed and
             action_inputs(meta))
 
 

@@ -282,7 +282,8 @@ def assemble(args, stack):
     require(not getattr(args, 'pr13_media', False) or layer, '--pr13-media requires --pr13-layer')
     case = retail_ui.replay_case(vars(args), arguments=True)
     core_replay = (not (power_check or performance or resident_mode) and (ui_check or probe is not None)
-                   and case in retail_ui.CONFIGURED_REPLAYS and (overlay or not layer))
+                   and (case in retail_ui.CONFIGURED_REPLAYS or (overlay and case in retail_ui.OVERLAY_REPLAYS))
+                   and (overlay or not layer))
     require(not core_replay or not wcn, 'core replays require the offline desktop')
     system_desktop = linux739.ram_desktop(args) or resident_mode or core_replay
     offline = system_desktop and not wcn

@@ -150,7 +150,7 @@ def overlay_session(args):
     if not _ram_session(args, replay=True):
         return False
     case = retail_ui.replay_case(vars(args), arguments=True)
-    return (case in retail_ui.CORE_REPLAYS and
+    return (case in retail_ui.OVERLAY_REPLAYS and
             getattr(args, 'replay_739', None) in (None, case) and
             bool(getattr(args, 'ui_check', False)) == (case == 'settings'))
 
@@ -466,7 +466,9 @@ def check_mode(meta, pins):
     standalone = mode == 'standalone'
     # Historical desktops can predate the game. Trimmed roots omit the optional games.
     if 'angry_birds' in meta or meta.get('probe') == 'angrybirds':
-        require(meta.get('angry_birds') is True and info.get('desktop') is True,
+        require((meta.get('angry_birds') is True or
+                 ('pr13_overlay' in meta and 'angry_birds' not in meta)) and
+                info.get('desktop') is True,
                 'invalid PR1.3 game selection')
     if standalone:
         require(meta.get('usb_id') is None, '7.3.9 standalone image cannot have a USB id')
