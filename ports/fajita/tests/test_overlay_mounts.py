@@ -382,10 +382,19 @@ int main(int argc, char **argv) {
         paths = [f'/run/pr13/merged/{t}' for t in sorted(targets)] + ['/run/pr13/net']
         paths.extend('/run/pr13/net/'+p for p in ('wlan0', 'rmnet0', 'rmnet0/statistics', *attrs))
         init = tree.rows.pop('init').data + ('\0'.join(paths)+'\0').encode()
-        service = b''.join(f'/proc/1/root/sys/class/net/{p}\0'.encode() for p in attrs)
+        service = b''.join(f'{root}/{p}\0'.encode() for p in attrs
+                           for root in ('/proc/1/root/sys/class/net', '/run/pr13/net'))
         tree.file('init', init, 0o755)
         tree.file('bin/hardware', service)
         upstart.verify_overlay_bindings(tree, daily=True)
+        with patch.dict(tree.rows):
+            # Reject the previous layout even when both producer and mount are absent.
+            tree.rows.pop('init')
+            tree.rows.pop('bin/hardware')
+            tree.file('init', init.split(b'/run/pr13/net\0')[0].replace(b'/run/pr13/merged/sys/class/net\0', b''), 0o755)
+            tree.file('bin/hardware', b'')
+            with self.assertRaisesRegex(ValueError, 'live network attributes'):
+                upstart.verify_overlay_bindings(tree, daily=True)
         for path, data in [('init', init+b'/run/pr13/net/wlan0/address\0'),
                            ('init', init.replace(b'wlan0/carrier', b'wlan0/flags')),
                            ('bin/hardware', service.replace(b'tx_bytes', b'rx_bytes'))]:

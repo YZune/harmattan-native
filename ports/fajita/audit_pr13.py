@@ -19,7 +19,6 @@ import zlib
 import hardware
 import image
 import pr13_layer
-import resident_xz
 import verify
 import wcn739
 from core.pr13.retail import Retail, read_originals
@@ -298,7 +297,7 @@ def _overlay_network_session(report, states, owners):
     if daily and session[upstart.BLUETOOTH].startswith('start/pre-start,'):
         # The stock group waits for the controller setup before starting
         # ICD. Neither the group script nor the setup task is a daemon.
-        upstart.bluetooth_prestart(session, owners, overlay=True)
+        upstart.bluetooth_prestart(session, owners)
         prestart[upstart.BLUETOOTH] = session[upstart.BLUETOOTH].split()[-1]
 
     def started(name):
@@ -499,7 +498,7 @@ def _overlay_consumers(report, services, pids, player, owners, *, preview=False)
     return {}
 
 
-def _overlay_first_use(report, final, pids, *, standby=False, daily=False, lifecycle=False, call_standby=None):
+def _overlay_first_use(report, final, pids, *, standby=False, daily=False, lifecycle=False):
     import upstart
     from core.pr13 import first_use
 
@@ -525,9 +524,7 @@ def _overlay_first_use(report, final, pids, *, standby=False, daily=False, lifec
         require(final['xsession/applifed'] in {f'start/running, process {pid}' for pid in invokers},
                 'wrong overlay applifed invoker')
         upstart.check_memory_subscription(report.once)
-    if call_standby is None:
-        call_standby = standby and not daily
-    if call_standby:
+    if standby:
         call = report.process('StandbyCall', '/usr/bin/applauncherd.bin', '/usr/bin/call-ui')
         require(call == report.process('StandbyBooster', '/usr/bin/applauncherd.bin',
                                        '/usr/lib/applauncherd/libmbooster.so'), 'wrong CallUi booster')
@@ -550,15 +547,12 @@ def _overlay_first_use(report, final, pids, *, standby=False, daily=False, lifec
             'wrong overlay first-use owners')
 
 
-def overlay_job_receipt(text, *, replay=None, standby=False, daily=False, lifecycle=False, preview=False,
-                        call_standby=None):
+def overlay_job_receipt(text, *, replay=None, standby=False, daily=False, lifecycle=False, preview=False):
     """Return supervised job -> (outer PID, inner PID) for one configured session."""
-    return overlay_session(text, replay=replay, standby=standby, daily=daily, lifecycle=lifecycle, preview=preview,
-                           call_standby=call_standby)[0]
+    return overlay_session(text, replay=replay, standby=standby, daily=daily, lifecycle=lifecycle, preview=preview)[0]
 
 
-def overlay_session(text, *, replay=None, standby=False, daily=False, lifecycle=False, preview=False,
-                    call_standby=None):
+def overlay_session(text, *, replay=None, standby=False, daily=False, lifecycle=False, preview=False):
     """Join the retail job snapshots, final states and relevant hardware checks.
     This targeted check is independent of capture acceptance. It cannot
     attest to legacy job output files, application activation lifetimes,
@@ -597,7 +591,10 @@ def overlay_session(text, *, replay=None, standby=False, daily=False, lifecycle=
             display_exit = upstart.overlay_display_exit(text, replay=False)
     else:
         import retail_ui
-        require((replay in retail_ui.CORE_REPLAYS or (preview and replay == 'power')) and
+        # Power also has an isolated offline USB build. Only the daily
+        # rehearsal uses the modem preview checks above.
+        power = replay == 'power' and lifecycle and report.lines.count('ROM rehearsal') == 1
+        require((replay in retail_ui.CORE_REPLAYS or power) and
                 not re.search(r'^UI_TEST (?!image=)', text, re.M),
                 'unexpected or failed overlay replay')
         display_exit = upstart.overlay_display_exit(text, replay=True, preview=preview)
@@ -614,8 +611,7 @@ def overlay_session(text, *, replay=None, standby=False, daily=False, lifecycle=
     pids = {job: inner for job, (_, inner) in owners.items()}
     _overlay_buses(report, services, pids)
     details = _overlay_consumers(report, services, pids, player, owners, preview=preview)
-    _overlay_first_use(report, final, pids, standby=standby, daily=daily, lifecycle=lifecycle,
-                       call_standby=call_standby)
+    _overlay_first_use(report, final, pids, standby=standby, daily=daily, lifecycle=lifecycle)
     for prefix, value in (('SESSION_BUS=', 'PASS'), ('MODE desktop=', 'ready'), ('EXIT bridge=', '0'),
                           ('SESSION cleared=', '1'), ('VIEWER_EXIT=', 'finished'),
                           ('END ', r'status=0 updates=[1-9][0-9]* touch=[0-9]+ swipes=[0-9]+ cancelled=[0-9]+ errors=0')):
@@ -842,8 +838,6 @@ def desktop(folder, rootfs):
                                meta.get('system_files'), upstart.feedback_pack(meta), live_icd=upstart.live_icd(meta))
     if upstart.daily_desktop(meta):
         raw = hardware.daily_pack(wire, limit, decode=True)
-    elif wcn739.legacy_station(info):
-        raw = resident_xz.decompress(wire, limit)
     else:
         stream = zlib.decompressobj(31)
         raw = stream.decompress(wire, limit+1)
@@ -1107,7 +1101,7 @@ def activation_overrides(out, texts, images):
             continue
         require((upstart.MESSAGING_RAM in files) == (facts.get('pr13_local_actions') is True),
                 'wrong Messaging override profile')
-        for path, override in ((upstart.BROWSER, upstart.BROWSER_RAM), (ACTIVATION, upstart.MISSION_RAM),
+        for path, override in ((upstart.BROWSER, upstart.BROWSER_RAM),
                                (local.MESSAGING_SERVICE, upstart.MESSAGING_RAM)):
             if override not in files:
                 continue
@@ -1452,13 +1446,11 @@ def _overlay_observations(meta, text):
         results[name] = dict(state='observed')
         return value
 
-    import launcher
     replay = retail_ui.replay_case(meta) if retail_ui.configured_replay(meta) else None
-    preview = upstart.resident_desktop(meta)
+    preview = wcn739.rehearsal(meta['hardware'])
     owners = inspect('jobs', overlay_job_receipt, replay='power' if meta.get('power_check') else replay,
                      lifecycle=pr13_layer.lifecycle(meta), preview=preview,
-                     standby=meta['pr13_overlay'].get('boot_files') == 1, daily=upstart.daily_desktop(meta),
-                     call_standby=launcher.standby_call(meta))
+                     standby=meta['pr13_overlay'].get('boot_files') == 1, daily=upstart.daily_desktop(meta))
     if owners:
         results['jobs']['owners'] = len(owners)
     sound = upstart.supervised_audio(meta)
@@ -1484,7 +1476,7 @@ def _overlay_observations(meta, text):
         results['feedback'] = dict(state='unverified')
     def animation_summary(text):
         animation = startup_audio.inspect_overlay_animation(
-            text, panel_lifecycle=upstart.offline_panel_lifecycle(meta))
+            text, panel_lifecycle=upstart.offline_panel_lifecycle(meta), preview=preview)
         fields = ('owners', 'pidfd', 'fifo', 'window', 'scanout', 'pipeline', 'desktop', 'audio')
         issues = (*fields, 'signal-unobserved', 'legacy-residency', 'legacy-textures', 'legacy-stop-order')
         return {key: animation[key] is True for key in fields} | {
@@ -1894,11 +1886,7 @@ def project_overlay(retail, texts, image):
             (not games or games == sorted(pr13_layer.GAME_DIRS)),
             'unexpected OverlayFS game selection or media bindings')
     removed = removed_games(retail, games)
-    legacy_resident = (bool(facts.get('resident')) and
-                       overlay.get('whiteouts_sha256') == pr13_layer.mask_counts(
-                           resident=True, legacy_resident=True)['whiteouts_sha256'])
-    whiteouts = exclusions.whiteout_paths(set(retail), resident=facts.get('resident', False),
-                                          legacy_resident=legacy_resident)
+    whiteouts = exclusions.whiteout_paths(set(retail))
     require(data.get(pr13_layer.WHITEOUTS) == '\n'.join(whiteouts)+'\n' and
             len(whiteouts) == overlay['whiteouts'], 'packaged whiteouts differ from reviewed exclusions')
     placement = dict.fromkeys(retail, 'retail-lower')
@@ -2088,14 +2076,16 @@ def overlay_coverage(retail, facts):
     if not overlay:
         return None
     in_games = removed_games(retail, overlay.get('excluded_games', []))
-    resident = facts.get('resident', False)
-    masked = (retail.keys() & exclusions.whiteout_paths(resident=resident)) - in_games
+    reviewed = exclusions.whiteout_paths()
+    require('whiteouts' not in overlay or overlay['whiteouts'] == len(reviewed),
+            'unexpected OverlayFS whiteout count')
+    masked = (retail.keys() & reviewed) - in_games
     return {
         'retail_paths': len(retail),
         'excluded_game_paths': len(in_games),
         'whiteout_paths': len(masked),
         'effective_paths': len(retail) - len(in_games) - len(masked),
-        'exclusions': exclusions.summary(resident=resident),
+        'exclusions': exclusions.summary(),
     }
 
 

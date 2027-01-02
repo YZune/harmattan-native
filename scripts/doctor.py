@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import platform
-import shlex
 import shutil
 import subprocess
 import sys
@@ -30,18 +29,6 @@ def rust_std(compiler, target=None):
     args = ['--target', target] if target else []
     folder = output(compiler, '--edition=2024', '--print', 'target-libdir', *args)
     return bool(folder and any(Path(folder).glob('libstd-*.rlib')))
-
-
-def compression_libs():
-    # Match the resident decoder's Homebrew fallback when pkg-config lacks liblzma.
-    flags = output('pkg-config', '--libs', 'liblzma')
-    options = [shlex.split(flags)] if flags else []
-    for prefix in ('/opt/homebrew/opt/xz', '/usr/local/opt/xz', '/opt/homebrew', '/usr/local'):
-        if Path(prefix, 'lib').is_dir():
-            options.append(['-L' + prefix + '/lib', '-llzma'])
-    options.append(['-llzma'])
-    return any(output('cc', '-x', 'c', '-', '-o', os.devnull, '-lz', *libs,
-                      source='int main(void) { return 0; }') is not None for libs in options)
 
 
 def original_matches(path, expected):
@@ -187,7 +174,8 @@ def host_checks():
     yield 'Python compression.zstd (3.14+)', zstd is not None
     for name in ('cc', 'c++', 'clang', 'ld.lld', 'xz', 'pkg-config'):
         yield name, bool(shutil.which(name))
-    yield 'zlib and liblzma link', compression_libs()
+    yield 'zlib link', output('cc', '-x', 'c', '-', '-o', os.devnull, '-lz',
+                              source='int main(void) { return 0; }') is not None
     yield 'GLib headers and libraries', output('pkg-config', '--exists', 'glib-2.0') is not None
     yield 'libcurl 7.85+', output('pkg-config', '--atleast-version=7.85.0', 'libcurl') is not None
 

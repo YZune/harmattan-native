@@ -75,9 +75,8 @@ static uint64_t expected_space(uint64_t used, unsigned entries) {
 }
 
 static void test_legacy_operations(void) {
-    assert(share_capacity(110ULL << 30, 0) == UINT32_MAX);
-    assert(share_capacity((110ULL << 30) + 1023, 1) == (110U << 20));
-    assert(share_capacity(33011, 0) == 33011);
+    assert(share_capacity(110ULL << 30) == UINT32_MAX);
+    assert(share_capacity(33011) == 33011);
     ramfs_mode = 0;
     assert(!mkdir("MyDocs", 0700));
     root = share_dir(AT_FDCWD, "MyDocs");
@@ -355,7 +354,7 @@ static void test_non_ramfs_uses_statvfs(void) {
     if (geteuid() != 0) {
         assert(raw > SHARE_RESERVE);
         assert(space > 0);
-        assert(share_capacity(space, 0) <= UINT32_MAX);
+        assert(share_capacity(space) <= UINT32_MAX);
     }
     assert(!chmod("DiskDocs/locked", 0700));
     close(root);

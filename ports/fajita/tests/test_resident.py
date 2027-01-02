@@ -15,11 +15,12 @@ from unittest.mock import patch
 SRC = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(SRC), str(SRC/'tests')]
 import hardware
-from image import sha
+from image import Tree, sha
 import power_replay
 import rescue
 import resident
 import retail_ui
+import wcn739
 from test_boot_gpt import disk
 
 
@@ -39,42 +40,13 @@ class Resident(unittest.TestCase):
                             SRC/'tests/resident.c', '-o', binary], check=True)
             subprocess.run([binary], check=True)
 
-    def test_power_follows_the_last_installed_app(self):
-        self.assertEqual(power_replay.power_cell(False, False)[0], 126)
-        self.assertEqual(power_replay.power_cell(True, False)[0], 240)
-        self.assertEqual(power_replay.power_cell(True, True)[0], 354)
-
-    def test_only_the_power_tile_can_differ_from_home(self):
-        page = bytearray(480*854*3)
-        x, y, width, _ = power_replay.power_cell(True, False)
-        rows = power_replay.POWER_TOP_ROWS
-        for row in range(y, y + rows):
-            start = (480*row+x)*3
-            page[start:start+width*3] = b'x'*(width*3)
-        masked = bytearray(page)
-        for row in range(y, y + rows):
-            start = (480*row+x)*3
-            masked[start:start+width*3] = bytes(width*3)
-        top = sha(power_replay.shell.crop(page, x, y, x+width, y+rows))
-        with patch.object(power_replay, 'POWER_TOP', top), \
-                patch.object(retail_ui, 'check_calendar') as date, \
-                patch.object(power_replay.shell, 'check_render') as render:
-            power_replay.check_launcher(page, 'clock', first=True)
-            date.assert_called_once_with(page, 'clock', first=True)
-            render.assert_called_once_with('home', bytes(masked), game=True, terminal=False)
-            page[(480*100+10)*3] = 1
-            power_replay.check_launcher(page, 'clock', first=False)
-            self.assertEqual(sum(render.call_args.args[1]), 1)
-            page[(480*y+x)*3] = 1
-            with self.assertRaises(ValueError):
-                power_replay.check_launcher(page, 'clock', first=False)
-
     def test_scrolled_launcher_checks_shifted_home_and_power_cell(self):
         import hashlib
-        cell = power_replay.power_cell(True, False)
+        cell = power_replay.POWER_CELL
         x, y, width, height = cell
-        offset = 20
+        offset = power_replay.launcher_grid.BOTTOM_SCROLL
         top = y - offset
+        self.assertEqual((x, top), (354, 712))
         visible = 854 - top
         home = bytearray(480*854*3)
         for row in range(36, 854):
@@ -83,7 +55,7 @@ class Resident(unittest.TestCase):
         scrolled = bytearray(480*854*3)
         for row in range(36, 854 - offset):
             scrolled[row*1440:(row+1)*1440] = home[(row+offset)*1440:(row+offset+1)*1440]
-        for i, factor in enumerate(power_replay.TOP_SHADE):
+        for i, factor in enumerate(retail_ui.TOP_SHADE):
             row = 36 + i
             scrolled[row*1440:(row+1)*1440] = bytes(
                 (p*factor + 127)//255 for p in scrolled[row*1440:(row+1)*1440])
@@ -94,37 +66,40 @@ class Resident(unittest.TestCase):
             start = (row*480+x)*3
             scrolled[start:start+width*3] = bytes(((row + c) % 251 for c in range(width*3)))
         tile = power_replay.shell.crop(scrolled, x, top, x+width, 854)
-        top_crop = power_replay.shell.crop(scrolled, x, top, x+width, top+power_replay.POWER_TOP_ROWS)
-        actual = power_replay.blank_calendar(power_replay.clean_scroll(
-            power_replay.mask_power(scrolled, top, visible, cell)), offset)
+        actual = retail_ui.home_clean(power_replay.mask_power(scrolled, top, visible, cell), scroll=offset)
         strip = actual[(854-offset)*1440:]
-        with patch.multiple(power_replay, SCROLL_OFFSET=offset, POWER_TILE=sha(tile),
-                            POWER_TOP=sha(top_crop), SCROLLED_STRIP=sha(strip)):
-            power_replay.check_scrolled(bytes(scrolled), '', bytes(home))
+        with patch.multiple(power_replay, POWER_TILE=sha(tile), RETAIL_STRIP=sha(strip)):
+            power_replay.check_retail_scroll(bytes(scrolled), bytes(home))
+            changed = bytearray(scrolled)
+            changed[(480*800+x+2)*3] ^= 1
+            self.assertRaises(ValueError, power_replay.check_retail_scroll, changed, home)
             changed = bytearray(scrolled)
             changed[(480*100+10)*3] ^= 1
             with self.assertRaises(ValueError):
-                power_replay.check_scrolled(bytes(changed), '', bytes(home))
+                power_replay.check_retail_scroll(bytes(changed), bytes(home))
             changed = bytearray(scrolled)
             changed[36*1440+10*3] ^= 1
             with self.assertRaises(ValueError):
-                power_replay.check_scrolled(bytes(changed), '', bytes(home))
+                power_replay.check_retail_scroll(bytes(changed), bytes(home))
             changed = bytearray(scrolled)
             changed[(480*800+150)*3] ^= 1
             with self.assertRaises(ValueError):
-                power_replay.check_scrolled(bytes(changed), '', bytes(home))
+                power_replay.check_retail_scroll(bytes(changed), bytes(home))
             changed_home = bytearray(home)
-            changed_home[200*1440+10*3] ^= 1
+            changed_home[(offset+100)*1440+10*3] ^= 1
             with self.assertRaises(ValueError):
-                power_replay.check_scrolled(bytes(scrolled), '', bytes(changed_home))
+                power_replay.check_retail_scroll(bytes(scrolled), bytes(changed_home))
 
     def test_ui_build_pairs(self):
         info = dict(bytes=20, sha256='b'*64, seconds=150, wifi=False, retail_ui=True, mcompositor=True,
                     desktop=True, resident=True, rom=dict(source='usb'))
-        base = dict(page_flip=True, card_cache=True, card_filter=True, card_worker=True,
+        base = dict(pr13_overlay=dict(boot_files=1), page_flip=True, card_cache=True, card_filter=True, card_worker=True,
                     mode='panel', ams641rw=True, organiser=True, keyboard=True, system_ui=True, chinese=True)
         candidate = base | dict(mode='standalone', hardware=info | dict(rom=dict(source='partition')))
         replay = base | dict(mode='ui-check', power_check=True, hardware=info)
+        self.assertFalse(wcn739.rehearsal(info))
+        self.assertTrue(wcn739.rehearsal(info | dict(wcn739='daily')))
+        self.assertFalse(wcn739.rehearsal(candidate['hardware'] | dict(wcn739='daily')))
         self.assertEqual(hardware.launch_mode(replay), 'ui-check')
         powered = replay | dict(feedback=True)
         self.assertTrue(retail_ui.mode(powered) and retail_ui.feedback.enabled(powered))
@@ -134,6 +109,8 @@ class Resident(unittest.TestCase):
             with self.assertRaises(ValueError):
                 retail_ui.mode(powered | invalid)
         self.assertTrue(retail_ui.mode(candidate))
+        with self.assertRaisesRegex(ValueError, 'OverlayFS'):
+            retail_ui.mode({k: v for k, v in candidate.items() if k != 'pr13_overlay'})
         self.assertTrue(retail_ui.mode(base | dict(hardware=info)))
         for item in (candidate, replay):
             with self.assertRaises(ValueError):
@@ -146,15 +123,22 @@ class Resident(unittest.TestCase):
             with self.assertRaises(ValueError):
                 retail_ui.mode(item)
         steps = script(SRC, 'power_check.h')
-        for arm in (1, 2):
-            selected = re.sub(r'#ifdef PR13_OVERLAY\n(.*?)#else\n(.*?)#endif', lambda m: m[arm], steps, flags=re.S)
-            self.assertEqual(re.findall(r'SNAP\(\d+, (\w+)\)', selected), power_replay.SHOTS)
-            self.assertEqual(re.findall(r'GLIDE, "(\w+)"', selected), ['lock', 'scroll', 'scroll_back', 'home'])
+        self.assertEqual(re.findall(r'SNAP\(\d+, (\w+)\)', steps), power_replay.SHOTS)
+        self.assertEqual(re.findall(r'GLIDE, "(\w+)"', steps), ['lock', 'scroll', 'scroll_back', 'home'])
         for chinese in (True, False):
             entry = resident.launcher(chinese)
             self.assertIn(b'Exec=/usr/bin/fajita-power --show\n', entry)
             self.assertNotIn(b'reboot', entry)
         self.assertTrue(resident.icon().startswith(b'\x89PNG\r\n\x1a\n'))
+
+    def test_rejects_persistent_mydocs_markers_in_init_and_menu(self):
+        meta = dict(hardware=dict(resident=True), pr13_overlay=dict(boot_files=1))
+        for path in ('init', resident.PROGRAM):
+            tree = Tree()
+            for name in ('init', resident.PROGRAM, 'bin/xbridge'):
+                tree.file(name, b'/run/mydocs-persistent' if path == name else b'')
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, 'MyDocs mount'):
+                resident.verify(tree, meta)
 
     def test_power_order_uses_readback_intervals_not_serial_delivery(self):
         def key(start, duration=200, indication=''):

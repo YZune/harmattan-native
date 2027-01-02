@@ -942,16 +942,13 @@ static int physical(int input) {
 #ifdef WCN739_RESIDENT
                     /* Only the panel opens the MCE request window. A
                      * separate, explicit switch request must follow. */
-                    if (access("/run/wcn-connected", F_OK)) {
-                        int fd = open("/run/wcn-contact", O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
-                        if (fd < 0 || close(fd))
-                            return 0;
-                    } else
+                    const char *marker = "/run/wcn-contact";
 #else
+                    const char *marker = "/run/wcn-touch";
                     if (!access("/run/wcn-connected", F_OK))
 #endif
                     {
-                        int fd = open("/run/wcn-touch", O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+                        int fd = open(marker, O_CREAT | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
                         if (fd < 0 || close(fd))
                             return 0;
                     }

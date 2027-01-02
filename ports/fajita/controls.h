@@ -42,9 +42,10 @@
     defined(WITH_ACOUSTIC) || defined(DIAGNOSTIC))
 #error The PR1.3 UI requires a dedicated offline panel build
 #endif
-#if defined(WITH_RESIDENT) && (!defined(WITH_RETAIL_UI) || !defined(WITH_ROM) || defined(WITH_EMBEDDED) || \
+#if defined(WITH_RESIDENT) && (!defined(WITH_RETAIL_UI) || !defined(WITH_ROM) || !defined(PR13_OVERLAY) || \
+    (!defined(WCN739_RESIDENT) && !defined(POWER_CHECK)) || \
     defined(WITH_PERFORMANCE) || (defined(UI_CHECK) && !defined(POWER_CHECK)))
-#error The installed desktop and its paired rehearsal require the dedicated ROM build
+#error Use the daily OverlayFS desktop or its isolated USB Power rehearsal
 #endif
 #if defined(POWER_CHECK) && (!defined(WITH_RESIDENT) || !defined(UI_CHECK) || defined(WITH_STANDALONE))
 #error Only a paired desktop rehearsal may run the power replay
@@ -76,12 +77,11 @@
 #define RETAIL_POWER_PREVIEW 1
 #endif
 #if defined(WCN739_RESIDENT) && (!defined(WITH_RESIDENT) || !defined(WITH_ROM) || \
-    (!defined(WCN739_DAILY) && (!defined(WCN739_STATION) || !defined(WCN739_DRIVER) || !defined(WCN739_SETTINGS))) || \
-    (defined(WCN739_DAILY) && (!defined(PR13_UPSTART) || !defined(PR13_LIVE_ICD) || \
-     (defined(UI_CHECK) && !defined(RETAIL_POWER_PREVIEW)))) || \
+    !defined(WCN739_DAILY) || !defined(PR13_OVERLAY) || !defined(PR13_UPSTART) || \
+    !defined(PR13_LIVE_ICD) || (defined(UI_CHECK) && !defined(RETAIL_POWER_PREVIEW)) || \
     defined(WCN739_DIRECT) || defined(WCN739_INTERACTIVE) || defined(WCN739_SETTINGS_CHECK) || \
     defined(WCN739_WEB) || defined(WITH_PERFORMANCE))
-#error The resident station uses only the on-device PR1.3 Internet settings
+#error The resident desktop requires the daily OverlayFS radio configuration
 #endif
 #if defined(WCN739_WEB) && (!defined(WCN739_STATION) || (UI_SECONDS != 600 && UI_SECONDS != 1800))
 #error Public web probes require a dedicated PR1.3 station
@@ -90,11 +90,11 @@
     defined(WITH_COMPANION) || defined(WITH_PERFORMANCE) || UI_SECONDS < 300 || UI_SECONDS > 1800)
 #error Interactive WLAN requires a plain timed PR1.3 RAM station
 #endif
-#if (defined(WCN739_SETTINGS) && !defined(WCN739_INTERACTIVE) && !defined(WCN739_RESIDENT)) || \
+#if (defined(WCN739_SETTINGS) && !defined(WCN739_INTERACTIVE)) || \
     (defined(WCN739_SETTINGS_CHECK) && (!defined(WCN739_SETTINGS) || defined(UI_CHECK)))
 #error WLAN settings require a dedicated interactive station
 #endif
-#if defined(WCN739_STATION) && !defined(WCN739_RESIDENT) && (!defined(WCN739_DIRECT) || \
+#if defined(WCN739_STATION) && (!defined(WCN739_DIRECT) || \
     (!defined(WCN739_WEB) && !defined(WCN739_INTERACTIVE) && UI_SECONDS != 600))
 #error A PR1.3 RAM station requires its own paired direct image
 #endif

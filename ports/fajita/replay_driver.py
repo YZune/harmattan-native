@@ -86,7 +86,7 @@ class Driver:
         for key in ('pr13_layer', 'overlay_module'):
             if getattr(args, key):
                 self.overlay.extend(['--'+key.replace('_', '-'), getattr(args, key)])
-        require(not self.overlay or 'configured-overlay' in expected['sessions'].values(),
+        require(not self.overlay or {'configured-overlay', 'configured-usb-power'}.intersection(expected['sessions'].values()),
                 'layer options require a core replay')
 
     def guard(self, run=None):
@@ -113,7 +113,7 @@ class Driver:
         run = self.out/name
         case = name.split('-', 1)[1]
         flags = self.common + build_options(case, self.cache)
-        overlay = case in retail_ui.CORE_REPLAYS
+        overlay = case == 'power' or case in retail_ui.CORE_REPLAYS
         if overlay:
             flags.extend(self.overlay)
         if compare:

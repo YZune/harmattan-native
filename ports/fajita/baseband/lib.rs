@@ -4,9 +4,12 @@
 //! online mode after confirming a ready primary USIM.
 #![cfg_attr(not(test), no_std)]
 
+#[cfg(all(daily, not(pr13_overlay)))]
+compile_error!("daily telephony requires PR1.3 OverlayFS");
+
 #[cfg(any(test, data, ims))]
 mod data;
-#[cfg(any(test, all(daily, pr13_overlay)))]
+#[cfg(any(test, daily))]
 mod net_attrs;
 #[cfg(phone)]
 mod handset;

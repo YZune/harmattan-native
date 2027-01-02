@@ -28,7 +28,7 @@ class Hardware(unittest.TestCase):
         self.assertEqual(chinese, normal | {retail.CHINESE_IME: retail.CHINESE_IME_PIN})
         self.assertEqual(hw.DAILY_ZH_RAW - hw.MOBILE_RAW,
                          hw.CHINESE_FONT_SIZE + retail.CHINESE_IME_PIN["size"]
-                         + sum(file["size"] for file in retail_ui.RESIDENT_LATE.values()))
+                         + sum(file["size"] for file in retail_ui.FEEDBACK_LATE.values()))
         font = dict(size=hw.CHINESE_FONT_SIZE, sha256=hw.CHINESE_FONT_SHA256)
         assets = {hw.CHINESE_FONT: font}
         self.assertEqual(hw.raw_limit('daily', True, None, assets, True), hw.DAILY_ZH_RAW)
@@ -351,46 +351,14 @@ class Hardware(unittest.TestCase):
                     hw.verify(tree, out, info, pins)
                 tree.rows[path] = entry
 
-    def test_self_contained_file_lock_and_no_loader(self):
+    def test_embedded_payload_is_retired(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             tree, pins, _ = self.sample(folder, False)
-            info = dict(embedded=True, seed=rom.MIN_SEED, seconds=120, wifi=False)
-            for name in ('init', 'bin/load-pack', 'bin/hardware', hw.BOOT):
-                tree.rows.pop(name)
-            tree.file('init', f'CLOCK source=seed value={rom.MIN_SEED}\nROM embedded\n'
-                      'HARDWARE session=120 wifi=0\n'.encode())
-            tree.file('bin/hardware', b'/run/clock-set')
-            for name in hw.paths(False):
-                tree.file(name, b'test:' + name.encode(), hw.permissions(name))
-            hw.verify(tree, folder, info, pins, standalone=True)
-            with self.assertRaises(ValueError):
-                hw.verify(tree, folder, info, pins, standalone=False)
-            with self.assertRaisesRegex(ValueError, 'standalone'):
-                hw.transfer_bytes(folder, info)
-            with self.assertRaisesRegex(ValueError, 'standalone'):
-                receiver.Sender(dict(mode='panel', hardware=info), b'test', 123)
-            for change in (dict(embedded=1), dict(seed=rom.MAX_SEED), dict(seconds=121),
-                           dict(storage_survey=True), dict(wifi=True), dict(rom={}), dict(acoustic_check=True)):
-                with self.assertRaises(ValueError):
-                    hw.verify(tree, folder, info | change, pins, standalone=True)
-            for path in ('bin/load-pack', hw.BOOT, 'bin/rmtfs', 'modules/qcom_q6v5_mss.ko',
-                         hw.QUALCOMM+'modem.mbn'):
-                tree.file(path, b'unexpected')
-                with self.assertRaises(ValueError):
+            for value in (True, False, 1):
+                info = dict(embedded=value, seed=rom.MIN_SEED, seconds=120, wifi=False)
+                with self.assertRaisesRegex(ValueError, 'retired embedded desktop'):
                     hw.verify(tree, folder, info, pins, standalone=True)
-                tree.rows.pop(path)
-            for name in ('init', 'bin/hardware', 'modules/q6core.ko', hw.QUALCOMM+'adsp.mbn'):
-                saved = tree.rows.pop(name)
-                tree.file(name, saved.data + b'/sys/class/block', saved.mode)
-                with self.assertRaises(ValueError):
-                    hw.verify(tree, folder, info, pins, standalone=True)
-                tree.rows[name] = saved
-            path = 'modules/q6core.ko'
-            old = tree.rows.pop(path)
-            tree.file(path, old.data, 0o755)
-            with self.assertRaisesRegex(ValueError, 'wrong embedded file'):
-                hw.verify(tree, folder, info, pins, standalone=True)
 
     def test_self_contained_build_rejects_mixed_options_before_creating_output(self):
         import build
@@ -679,8 +647,8 @@ class Hardware(unittest.TestCase):
         self.run_native('civil')
 
     def test_rom_slot_and_header(self):
-        self.run_native('rom')
-        self.run_native('rom', '-DSECOND_SYSTEM_BANK=1')
+        for bank in (0, 2, 3):
+            self.run_native('rom', f'-DRETAIL_BANK={bank}')
 
     def test_hardware_event_fragments(self):
         self.run_native('events')

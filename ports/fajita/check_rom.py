@@ -48,16 +48,14 @@ def compare_sessions(candidate, trial):
             'different rehearsal kernel or board inputs')
     require(candidate['hardware']['seconds'] == trial['hardware']['seconds'],
             'need a rehearsal with the same time limit')
-    if 'companion' in candidate or 'companion' in trial:
-        require(candidate.get('companion_id') == trial.get('usb_id') and candidate.get('companion_id')
-                and candidate.get('companion') == trial.get('companion'), 'different companion pairing')
+    require('companion' not in candidate and 'companion' not in trial, 'unexpected resident companion pairing')
     entries = candidate['entries']
     other = trial['entries']
     transport = {'init', 'bin/load-pack'}
     identity = 'var/lib/dbus/machine-id'
-    identities = {identity}
-    if 'pr13_overlay' in candidate:
-        identities.add('pr13-board/'+identity)
+    require(all(linux739.release_of(m) == linux739.RELEASE and 'pr13_overlay' in m for m in (candidate, trial)),
+            'expected 7.3.9 OverlayFS rehearsal')
+    identities = {identity, 'pr13-board/'+identity}
     require(entries.keys() == other.keys() and transport | identities <= entries.keys(),
             'different rehearsal file set')
     for meta in (candidate, trial):
@@ -85,44 +83,35 @@ def compare(args):
             'candidate, rehearsal and survey must use the same kernel and board inputs')
     require(diagnostic['hardware'].get('storage_survey') is True and ab == initial and
             trial['usb_id'] == diagnostic['usb_id'], 'mismatched survey or slot states')
-    station = wcn739.resident(candidate['hardware'])
-    require(station == wcn739.rehearsal(trial['hardware']) and (not station or
-            (linux739.storage_board(diagnostic) and hw.get('resident_wlan_idle') is True and
-             hw.get('modem_powered') is False)), 'missing unpowered WLAN rehearsal or matching survey')
+    require(wcn739.resident(candidate['hardware']) and wcn739.rehearsal(trial['hardware']) and
+            linux739.storage_board(diagnostic) and hw.get('resident_wlan_idle') is True and
+            hw.get('modem_powered') is False, 'missing unpowered WLAN rehearsal or matching survey')
     hardware.require_active(survey)
     hardware.require_active(hw, radio_idle=hw.get('radio_idle', False))
     result = rom.feasibility(candidate, trial, survey['partitions'], sizes(args.sizes, diagnostic),
                              ab['current-slot'])
-    if 'mydocs' in candidate:
-        import resident
-        import rescue
-        require(ab == rescue.RESIDENT and candidate['mydocs'] == resident.storage_policy(survey),
-                'candidate differs from the paired userdata survey')
-        result['storage'] = 'userdata/MyDocs'
     require(candidate.get('system_files') == trial.get('system_files') and
             all(candidate[k] == trial[k] for k in ('retail_sha256', 'sources', 'keyboard', 'system_ui',
             'organiser', 'chinese', 'ams641rw', 'touch_context', 'single_pointer', 'power_context')),
             'different desktop or application set')
     result['matched_entries'] = compare_sessions(candidate, trial)
-    result['transport_specific'] = ['init', 'bin/load-pack', 'var/lib/dbus/machine-id']
-    if 'pr13_overlay' in candidate:
-        result['transport_specific'].append('pr13-board/var/lib/dbus/machine-id')
+    result['transport_specific'] = ['init', 'bin/load-pack', 'var/lib/dbus/machine-id',
+                                    'pr13-board/var/lib/dbus/machine-id']
     if args.rootfs:
         result['original_files'] = verify.compare_retail(candidate, args.rootfs)
-    if candidate['hardware'].get('resident'):
-        bank = candidate['hardware']['rom'].get('bank', 0)
-        offset, capacity = rom.bank_layout(bank)
-        result.update(boot_target='boot_a', system_target='system_b', bank=bank, bank_offset=offset,
-                      bank_spare=capacity-candidate['hardware']['rom']['bytes'],
-                      slot_success='preserve' if ab['slot-successful:a'] == 'yes' else 'separate acceptance',
-                      installation='separate paired tool required', automatic_timeout=False)
+    bank = candidate['hardware']['rom'].get('bank', 0)
+    offset, capacity = rom.bank_layout(bank)
+    result.update(boot_target='boot_a', system_target='system_b', bank=bank, bank_offset=offset,
+                  bank_spare=capacity-candidate['hardware']['rom']['bytes'],
+                  slot_success='preserve' if ab['slot-successful:a'] == 'yes' else 'separate acceptance',
+                  installation='separate paired tool required', automatic_timeout=False)
     result.update(current_slot=ab['current-slot'], successful=[s for s in ('a', 'b')
                   if ab['slot-successful:'+s] == 'yes'], boot_bytes=candidate['bytes'],
                   system_bytes=candidate['hardware']['rom']['bytes'],
                   rehearsal_seconds=trial['hardware']['seconds'],
-                  candidate_seconds=None if candidate['hardware'].get('resident') else candidate['hardware']['seconds'],
+                  candidate_seconds=None,
                   reboot_verified='RAM to fastboot only', clock_confirmed=hw.get('clock_confirmed', False),
-                  wifi_included=station or trial['hardware']['wifi'], resident_wlan_idle=station,
+                  wifi_included=True, resident_wlan_idle=True,
                   wifi_scan=bool(hw.get('scan_counts')),
                   ipv4_lease=hw.get('ipv4_lease', False))
     return result

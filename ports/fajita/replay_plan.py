@@ -45,9 +45,11 @@ def estimate(cases, *, version=VERSION):
     from retail_ui import CORE_REPLAYS
     missing = [name for name in cases if name not in SECONDS]
     # The trimmed 345-page layer took about 38 seconds on the paired panel.
-    # This is a planning allowance, independent of the verified receipt.
+    # The separate OverlayFS Power run returned in 227 seconds, including
+    # the USB envelope and retail layer. Keep older plans on their own times.
     transfer = 38 * sum(k in CORE_REPLAYS for k in cases) if version >= 3 else 0
-    return dict(estimated_device_seconds=None if missing else round(sum(SECONDS[k] for k in cases) + transfer),
+    seconds = SECONDS | {'power': 227} if version >= 3 else SECONDS
+    return dict(estimated_device_seconds=None if missing else round(sum(seconds[k] for k in cases) + transfer),
                 unmeasured_cases=missing)
 
 

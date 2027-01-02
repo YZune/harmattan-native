@@ -241,14 +241,7 @@ def verify(tree, meta):
 
 def standby_call(meta):
     import overlay_boot
-    import pr13_layer
-    import upstart
-    if not overlay_boot.compact(meta):
-        return False
-    if meta['pr13_overlay'].get('offline') is True:
-        return True
-    prestart = (meta.get('entries') or {}).get(f'{pr13_layer.BOARD_DIR}/{upstart.PRESTART}', {})
-    return prestart.get('sha256') == pr13_layer.PRESTART_CALL_SHA256
+    return overlay_boot.compact(meta)
 
 
 def configured_start(meta):

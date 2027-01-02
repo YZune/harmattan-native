@@ -48,7 +48,7 @@ class Companion(unittest.TestCase):
         self.assertEqual(actual, expected)
 
     def test_media_published_with_original_name_and_no_overwrite(self):
-        client = link.Link(None, None, None, resident=True)
+        client = link.Link(None, None, None)
         with patch.object(client, '_exchange') as send:
             for path in ('Pictures/照片.JPG', 'Music/音频.mp3', 'a.jpeg'):
                 send.reset_mock()
@@ -75,30 +75,6 @@ class Companion(unittest.TestCase):
                 with self.assertRaises(link.FileError):
                     client.request('put', path, b'media')
             send.assert_not_called()
-
-    def test_negotiated_disk_capacity_and_legacy_units(self):
-        key, nonce = bytes(range(32)), bytes(range(16))
-        client = link.Link(key, None, None, resident=True)
-        client.nonce = nonce
-        client.write = lambda b: None
-
-        def response(op, arg, status=0):
-            head = link.HEADER.pack(b'HR01', nonce, client.seq+1, status, arg, 0)
-            client.read = unittest.mock.Mock(side_effect=[head, b'', hmac.digest(key, head, 'sha256')])
-            return client.request(op)[0]
-
-        response('storage', 1)
-        self.assertTrue(client.persistent)
-        for op in ('list', 'put', 'get', 'delete', 'rename', 'mkdir'):
-            self.assertEqual(response(op, 110 << 20)['free'], 110 << 30)
-        self.assertEqual(response('tracks', 7)['count'], 7)
-        for status in (0, 22):
-            response('storage', 0, status)
-            self.assertFalse(client.persistent)
-            self.assertEqual(response('list', 123456)['free'], 123456)
-        for status, arg in ((0, 2), (22, 1), (5, 0)):
-            with self.assertRaisesRegex(ValueError, 'storage mode'):
-                response('storage', arg, status)
 
     def test_touch_during_pending_preview(self):
         from mac import session
@@ -234,17 +210,6 @@ class Companion(unittest.TestCase):
         self.assertIsNone(link.channels([dict(device, IORegistryEntryChildren=[interface(1), interface(3)])],
                                         'demo'))
         self.assertIsNone(link.channels([device], 'other'))
-        direct = dict(device, IORegistryEntryChildren=[interface(3), interface(1)])
-        direct['USB Product Name'] = link.RESIDENT_PRODUCT
-        self.assertIsNone(link.channels([direct], 'demo'))
-        self.assertIsNone(link.channels([device], 'demo', installed=True))
-        self.assertEqual(link.channels([device, direct], 'demo', installed=True),
-                         ('/dev/cu.usbmodem1', '/dev/cu.usbmodem3'))
-        with self.assertRaises(ValueError):
-            link.channels([direct, direct], 'demo', installed=True)
-        with self.assertRaises(ValueError):
-            link.channels([dict(direct, IORegistryEntryChildren=[interface(1), interface(3), interface(5)])],
-                          'demo', installed=True)
         with patch('subprocess.check_output', return_value=b''):
             self.assertFalse(link.Link(None, None, None).find_status('demo'))
         with self.assertRaises(ValueError):
@@ -252,47 +217,6 @@ class Companion(unittest.TestCase):
         device['IORegistryEntryChildren'].append(interface(0))
         with self.assertRaises(ValueError):
             link.channels([device], 'demo')
-
-    def test_resident_challenge(self):
-        key = bytes(range(32))
-        client = link.Link(key, None, None, resident=True)
-        client.nonce = bytes(range(16))
-        sent = bytearray()
-        client.write = sent.extend
-        challenge = b'x' * 16
-        for seq, payload in enumerate((challenge, b'y' * 16), 1):
-            head = link.HEADER.pack(b'HR01', client.nonce, seq, 0, 0, 16)
-            tag = hmac.digest(key, head + payload, 'sha256')
-            client.read = unittest.mock.Mock(side_effect=[head, payload, tag])
-            with patch.object(link.secrets, 'token_bytes', return_value=challenge):
-                if seq == 1:
-                    self.assertEqual(client.request('ping'), ({}, b''))
-                    self.assertEqual(link.HEADER.unpack_from(sent)[3:], (11, 0, 16))
-                else:
-                    with self.assertRaisesRegex(ValueError, 'challenge'):
-                        client.request('ping')
-        with self.assertRaises(ValueError):
-            link.Link(key, None, None).request('ping')
-
-    def test_direct_connection_never_boots(self):
-        from mac import session
-        with tempfile.TemporaryDirectory() as temp:
-            digest = link.stage(image.Tree(), Path(temp))
-            config = dict(resident=dict(build=temp, device='demo', companion=digest))
-            with patch.object(paired_boot.PairedPhone, 'boot_once') as boot, \
-                    patch.object(link.Link, 'discover', return_value=('data', 'touch')) as find, \
-                    patch.object(link.Link, 'run', autospec=True) as start:
-                session.attach(config)
-                boot.assert_not_called()
-                find.assert_called_once_with('demo', installed=True)
-                channel, = start.call_args.args
-                self.assertEqual((channel.path, channel.input_path), ('data', 'touch'))
-                with self.assertRaises(ValueError):
-                    channel.attach('demo')
-                config['resident']['companion'] = '0' * 64
-                with self.assertRaises(ValueError):
-                    session.attach(config)
-                start.assert_called_once()
 
     def test_fresh_key_and_image_isolation(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -319,23 +243,14 @@ class Companion(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             folder, tree = Path(temp), image.Tree()
             device = 'HT6' + 'A'*10
-            digest = link.stage(tree, folder, bytes(range(32)))
-            init = (device+' '+link.RESIDENT_PRODUCT+' /functions/acm.usb1 /functions/acm.usb2').encode()
+            digest = link.stage(tree, folder)
+            init = (device+' '+'Fajita Harmattan Companion'+' /functions/acm.usb1 /functions/acm.usb2').encode()
             tree.file('init', init)
             tree.file('bin/xbridge', b'/dev/ttyGS0 /dev/ttyGS1 /dev/ttyGS2 /etc/companion-auth')
             hw = dict(mcompositor=True, resident=True, wifi=False, rom=dict(source='partition'))
             meta = dict(mode='standalone', usb_id=None, run_id='other', companion_id=device, companion=digest,
                         ams641rw=True, chinese=True, companion_touch=True, hardware=hw)
-            link.verify_image(tree, meta, folder)
-            for change in [dict(mode='panel'), dict(companion_id='HT6'+'B'*10), dict(usb_id=device),
-                           dict(hardware=hw | dict(wifi=True)), dict(hardware=hw | dict(rom=dict(source='usb'))),
-                           dict(hardware=hw | dict(resident=False)), dict(companion_touch=False)]:
-                with self.assertRaises(ValueError):
-                    link.verify_image(tree, meta | change, folder)
-            del tree.rows['init']
-            tree.file('init', init + b' /functions/acm.usb0')
-            with self.assertRaisesRegex(ValueError, 'diagnostic'):
-                link.verify_image(tree, meta, folder)
+            self.assertRaises(ValueError, link.verify_image, tree, meta, folder)
 
     def test_validate_response_before_decoding(self):
         key, nonce = bytes(range(32)), bytes(range(16))

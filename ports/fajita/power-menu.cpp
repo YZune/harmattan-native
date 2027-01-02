@@ -39,9 +39,6 @@ class PowerMenu : public QWidget {
         }
     }
     static QString warning(bool confirm) {
-        if (!access("/run/mydocs-persistent", F_OK))
-            return words("MyDocs is kept. Notes and settings will be cleared.",
-                         "保留 MyDocs 文件，备忘和设置将清除。");
         return confirm ? words("All session data, including notes and settings, will be cleared.",
                                "本次会话的备忘、设置等数据都将清除。") :
                          words("Session data is lost when you leave.", "关机或重启后，本次会话数据将清除。");

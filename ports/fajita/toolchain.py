@@ -25,6 +25,8 @@ def rustc():
 
 def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, wireless=False, networks=False, bluetooth=False, setup=False, fresh=False, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False, resident=False, overlay=False):
     """Build from scratch. The link cache hashes this archive like any other input."""
+    if daily and name in ('baseband', 'cellular'):
+        require(overlay, 'daily telephony requires PR1.3 OverlayFS')
     if name in ('egl', 'gles'):
         return bridge.library(scratch, rustc(), name, target)
     output = scratch/f'libfajita_{name}.a'
@@ -397,7 +399,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             subprocess.run([*config, '--target', RUST_TARGET, '-Cstrip=symbols', '-Clinker=rust-lld',
                             *(['--cfg', 'daily'] if daily else []), SRC/'wcn739/lease.rs', '-o', lease], check=True)
             tree.file(wcn_station.HOOK, lease.read_bytes(), 0o755)
-            if not daily and '-DWCN739_RESIDENT=1' not in flags:
+            if not daily:
                 client = scratch/'libwcn_client.a'
                 subprocess.run([*config, '--target', EGL_TARGET, '--crate-type=staticlib', '-Ctarget-cpu=cortex-a8',
                                 *(['--cfg', 'repeat_target'] if '-DWCN739_WEB=1' in flags or
@@ -588,7 +590,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                             '--vn', kernel+'_spv', '-o', scratch/(kernel+'_spv.h'), SRC/(kernel+'.comp')], check=True)
         opts = [flag for flag in flags if flag in ('-DWITH_CHINESE=1', '-DWITH_WIFI=1',
                                                   '-DWITH_RETAIL_UI=1', '-DWITH_RESIDENT=1', '-DWITH_MCOMPOSITOR=1',
-                                                  '-DWITH_ROM=1', '-DWITH_EMBEDDED=1',
+                                                  '-DWITH_ROM=1',
                                                   '-DWITH_WEB=1', '-DWITH_USB_NET=1', '-DWITH_MODEM_POWER=1',
                                                   '-DWITH_WIFI_SCAN=1', '-DWITH_WLAN_DRIVER=1', '-DWITH_WIFI_JOIN=1',
                                                   '-DWITH_HOST_POWER=1', '-DWITH_WLFW_CHECK=1')]
@@ -652,16 +654,15 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                             'xl/lib/libglib-2.0.so.0', 'xl/lib/libgobject-2.0.so.0',
                             'lib/ld-musl-aarch64.so.1'), builtins, fini)
         tools = [('hardware', hwlibs)]
-        if '-DWITH_EMBEDDED=1' not in flags:
-            pack_lib = 'xl/lib/liblzma.so.5' if '-DWCN739_RESIDENT=1' in flags else 'xl/lib/libz.so.1'
-            if '-DWCN739_DAILY=1' in flags:
-                from hardware import DAILY_DECODER
-                pack_lib = DAILY_DECODER
-            pack_libs = [pack_lib]
-            if overlay_inputs and daily:
-                # Daily uses Zstandard for the hardware pack and zlib for the retail pages.
-                pack_libs.append('xl/lib/libz.so.1')
-            tools.insert(0, ('load-pack', pack_libs))
+        pack_lib = 'xl/lib/libz.so.1'
+        if '-DWCN739_DAILY=1' in flags:
+            from hardware import DAILY_DECODER
+            pack_lib = DAILY_DECODER
+        pack_libs = [pack_lib]
+        if overlay_inputs and daily:
+            # Daily uses Zstandard for the hardware pack and zlib for the retail pages.
+            pack_libs.append('xl/lib/libz.so.1')
+        tools.insert(0, ('load-pack', pack_libs))
         for source, libs in tools:
             opts = []
             adapter = []
@@ -717,7 +718,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                     table = overlay_inputs.table.decode('ascii').replace('\x00', r'\000')
                     opts.append(f'-DPR13_BOARD_INPUTS="{table}"')
                 else:
-                    paths = desktop_files(setup=setup, daily_zh=daily_zh, station_rom='-DWCN739_RESIDENT=1' in flags,
+                    paths = desktop_files(setup=setup, daily_zh=daily_zh,
                                           upstart_feedback='-DPR13_UPSTART=1' in flags and
                                           ('-DWITH_FEEDBACK=1' in flags or '-DPR13_NETWORKS=1' in flags)) | DECODER
                 require(all(re.fullmatch(r'[a-zA-Z0-9_./+-]+', n) for n in paths), 'unexpected pack path')

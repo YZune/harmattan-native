@@ -134,7 +134,7 @@ python3.12 -B ports/fajita/check_gles.py --plan-739
 | `core` | 按清单顺序单跑已配置的核心 RAM 回放 | 8 |
 | `full`（默认） | 完成全部 25 个专项和七轮完整回放，其中 Desktop 连续四轮 | 22 |
 
-减法式适配优先[专项验收](#专项验收)。按需选一份计划即可。`quick` 和 `graphics` 是完整清单的开头。里程碑冻结候选，执行一次完整清单并单独[演练 Power](#单独演练-power)。第 3 版沿用第 2 版顺序，第 11–13 轮 Apps、Wallpaper 和 History 后连续四轮 Desktop。八轮核心回放均须使用 `configured-overlay` 和同一下层摘要。按裁剪盘面板实测，每次传输额外估算 38 秒。第 2 版仍按原会话和预算复核。下文 12 月 31 日的结果及其他无版本号的存档仍按原顺序复核。每轮使用独立的镜像、配对配置、一次性请求和采集目录。手机执行上一轮时，可在新目录构建并离线核验下一份镜像。遇到失败即停。运行代码、输入、采集或场景变化后，按[分级验证要求](README.zh-CN.md#分级验证与证据复用)重新执行受影响的项目。开发对照不能替代正式 AppGL 专项。
+减法式适配优先[专项验收](#专项验收)。按需选一份计划即可。`quick` 和 `graphics` 是完整清单的开头。里程碑冻结候选，执行一次完整清单并单独[演练 Power](#单独演练-power)。第 3 版沿用第 2 版顺序，第 11–13 轮 Apps、Wallpaper 和 History 后连续四轮 Desktop。八轮核心回放均须使用 `configured-overlay` 和同一下层摘要。按裁剪盘实测，每轮核心回放的传输额外估算 38 秒。独立离线 Power 演练按 USB 临时启动到配对返回的实测值估算为 227 秒，已包含系统包和零售层传输。第 2 版仍按原会话和预算复核。下文 12 月 31 日的结果及其他无版本号的存档仍按原顺序复核。每轮使用独立的镜像、配对配置、一次性请求和采集目录。手机执行上一轮时，可在新目录构建并离线核验下一份镜像。遇到失败即停。运行代码、输入、采集或场景变化后，按[分级验证要求](README.zh-CN.md#分级验证与证据复用)重新执行受影响的项目。开发对照不能替代正式 AppGL 专项。
 
 完整清单中的五套[固定组合](probe_groups.py)各自复用开场桌面、解锁和横滑记录，每项仍单独核对画面、进程和状态切换。
 
@@ -279,7 +279,7 @@ python3.12 -B scripts/scratch.py usage
 python3.12 -B "$P/acceptance.py" review --out "$BATCH" --rootfs "$ROOTFS" > "$BATCH/review.json"
 ```
 
-每轮为镜像和采集记录预留 384 MiB，另计一次构建的 512 MiB 和缓存预算。含核心回放的计划为共享下层留存一次 1.25 GiB，暂存另计 1.25 GiB。完整 23 轮的证据预算为 9.875 GiB。卷上还要留出 8 GiB。首次裁剪另需 9.25 GiB 工作空间。可向 `replay_driver.py` 传入 `--pr13-layer FILE` 复用已核验的下层，也可用 `--overlay-module PATH` 指定核心回放使用的模块。`artifacts/` 或 `local/` 同一一级任务目录下的重试也累计计入 12 GiB 上限。串行子任务可使用管理器已预约的额度。脚本退出后，管理器核算实际留存量。超出计划时在 `exit.json` 记录超额情况，保留证据并报告失败。复核结果、登记留存理由后执行 `scripts/scratch.py check`。
+每轮为镜像和采集记录预留 384 MiB，另计一次构建的 512 MiB 和缓存预算。含核心回放或 Power 的计划为共享下层和暂存各预留 1.25 GiB。Power 还会在 USB 系统包中嵌入下层，两项各增加最多 512 MiB。完整 23 轮的证据预算为 10.375 GiB。卷上还要留出 8 GiB。首次裁剪另需 9.25 GiB 工作空间。可向 `replay_driver.py` 传入 `--pr13-layer FILE` 复用已核验的下层，也可用 `--overlay-module PATH` 指定核心回放和 Power 使用的模块。`artifacts/` 或 `local/` 同一一级任务目录下的重试也累计计入 12 GiB 上限。串行子任务可使用管理器已预约的额度。脚本退出后，管理器核算实际留存量。超出计划时在 `exit.json` 记录超额情况，保留证据并报告失败。复核结果、登记留存理由后执行 `scripts/scratch.py check`。
 
 管理器只执行一次脚本。脚本读取 `$HARMATTAN_BATCH/plan.json`，把每份新建的 `RUN`、配对配置和日志放在 `$HARMATTAN_BATCH` 下。使用缓存分块压缩的具名回放传入 `--build-cache "$HARMATTAN_CACHE"`。一次性文件放入 `$HARMATTAN_SCRATCH`。发生失败或手机状态异常时停止。管理器本身不会请求或重试启动。缺少 `exit.json` 表示批次未完整结束。脚本退出码不能单独证明验收通过。
 
@@ -342,7 +342,7 @@ python3.12 -B "$P/paired_boot.py" "$RUN" --profile "$PROFILE" --fastboot "$FASTB
 
 ### 单独演练 Power
 
-22 轮命名回放之外，Power 单独使用 [USB 系统包演练](resident.zh-CN.md#安装前的证据)。构建新的 7.3.9 RAM 镜像时沿用同一内核和输入，去掉 `--replay-739 "$CASE"` 和 `--build-cache "$D/build-cache"`，保留 `--offline`，加入 `--chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`。系统包经 USB 传入，只在 RAM 中使用。私有配对配置还要锁定该包的摘要。
+22 轮命名回放之外，Power 单独使用 [USB 系统包演练](resident.zh-CN.md#安装前的证据)。构建新的 7.3.9 RAM 镜像时沿用同一内核和输入，去掉 `--replay-739 "$CASE"` 和 `--build-cache "$D/build-cache"`，保留 `--offline`，加入 `--chinese --parallel-xz --session-seconds 150 --resident --rehearse-rom --power-check`。系统包经 USB 传入，只在 RAM 中使用。此项使用离线 OverlayFS。私有配置须指定 `upstart="networks"`，并用 `rom_sha256` 和 `pr13_sha256` 分别固定 `system_b.img` 和 `retail.z` 的摘要。它不能替代安装前与日常版候选镜像匹配的 USB 电源演练。
 
 先核验镜像并单独检查手机，再发出一次性启动请求。确认配对手机返回后，完整核验采集记录。三个预览都不会执行电源操作。Power 使用常驻演练模式，[构建器](build.py)在此模式下关闭 `UI_TRACE`，本轮不会生成 `trace.bin`。按 Power 采集记录核对菜单预览、锁屏长按和关机流程。
 

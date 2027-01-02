@@ -19,7 +19,7 @@ import wcn739
 
 
 def stage_meta(stage):
-    return dict(mode='panel', kernel_release=linux739.RELEASE, kernel_source='argument',
+    result = dict(mode='panel', kernel_release=linux739.RELEASE, kernel_source='argument',
                 usb_id='HT6'+'A'*10, kernel_sha256=wcn739.KERNEL['vmlinuz'],
                 dtb_sha256=wcn739.KERNEL['panel_dtb'], feedback=True, ams641rw=True, panel_state=True,
                 hardware=dict(desktop=True, mcompositor=True, retail_ui=True, wifi=False,
@@ -28,32 +28,38 @@ def stage_meta(stage):
                               **(dict(baseband_causes=True, baseband_gw=True) if stage in wcn739.PROVISIONING else {}),
                               **(dict(baseband_rf=True) if stage in wcn739.ONLINE else {})))
 
+    if stage == 'daily':
+        from paired_fixture import configured_overlay
+        import bluetooth739
+        result.update(configured_overlay(b'layer', daily=True), dtb_sha256=bluetooth739.PANEL,
+                      chinese=True, keyboard=True, organiser=True, system_ui=True, page_flip=True,
+                      card_cache=True, card_filter=True, card_worker=True)
+    return result
+
 
 class Wcn739(unittest.TestCase):
     def test_resident_settings_do_not_authorize_a_host_station(self):
         hw = dict(wcn739='station', seconds=600, wifi=False, desktop=True, mcompositor=True,
                   retail_ui=True, wcn_settings=True, bytes=1024, sha256='1'*64,
                   resident=True, rom=dict(source='usb'))
-        self.assertEqual(wcn739.stage(hw), 'station')
-        self.assertIsNone(wcn739.paired_stage(hw))
-        installed = hw | dict(rom=dict(source='partition'))
-        self.assertEqual(wcn739.paired_stage(installed), 'station')
-        for extra in (dict(wcn_settings=False), dict(wcn_web=True), dict(wcn_interactive=True),
-                      dict(wcn_target_check=True), dict(wcn_settings_check=True), dict(seconds=119),
-                      dict(rom=dict(source='unknown')), dict(resident=False), dict(wifi=True)):
-            with self.subTest(extra=extra), self.assertRaises(ValueError):
-                wcn739.paired_stage(hw | extra)
+        for source in ('usb', 'partition'):
+            self.assertRaises(ValueError, wcn739.paired_stage, hw | dict(rom=dict(source=source)))
 
     def test_resident_daily_uses_the_retail_graph_without_a_host_radio_request(self):
         import bluetooth739
         import upstart
-        meta = stage_meta('daily') | dict(upstart='networks', pr13_setup='configured',
-            chinese=True, angry_birds=True, dtb_sha256=bluetooth739.PANEL,
-            organiser=True, keyboard=True, system_ui=True, page_flip=True, card_cache=True,
-            card_filter=True, card_worker=True)
+        import pr13_layer
+        from tools.host import retail_layer
+        meta = stage_meta('daily')
+        games = sorted(pr13_layer.GAME_DIRS)
+        meta['pr13_overlay']['excluded_games'] = games
+        meta['pr13_layer'].update(pr13_layer.TRIMMED, excluded_games=games,
+                                  page_count=pr13_layer.TRIMMED['raw_bytes']//retail_layer.PAGE)
         hw = meta['hardware']
         del hw['startup_muted']
-        hw.update(resident=True, rom=dict(source='usb', bytes=1, sha256=hardware.sha(b'x')))
+        payload = bytes(8192) + b'layer'
+        hw.update(resident=True, rom=dict(source='usb', bytes=len(payload), sha256=hardware.sha(payload),
+                                          layer_bytes=5, layer_sha256=hardware.sha(b'layer')))
         pins = linux739.llvm739.current(json.loads((SRC/'inputs.json').read_bytes())['linux739'])
         for seconds in (120, 600, 1800):
             hw['seconds'] = seconds
@@ -61,17 +67,17 @@ class Wcn739(unittest.TestCase):
             linux739.check_mode(meta, pins)
             self.assertTrue(upstart.controller(meta))
             self.assertIsNone(wcn739.paired_stage(hw))
-            sender = receiver.Sender(meta, b'x', 1)
+            sender = receiver.Sender(meta, payload, 1)
             ready = f'\nHARDWARE session={seconds} wifi=0\nPACK ready\nWCN739 stage=daily\n'.encode()
             self.assertTrue(sender.pending(ready + b'ROM rehearsal\n'))
             self.assertFalse(sender.pending(ready + b'MOBILE_DESK ready=1\nROM rehearsal\n'))
             with self.assertRaises(ValueError):
                 receiver.Sender(meta, b'x', 1, host_mode='wcn-daily')
-            installed = meta | dict(mode='standalone', usb_id=None, hardware=hw | dict(rom=dict(source='partition')))
+            installed = meta | dict(mode='standalone', usb_id=None, hardware=hw | dict(rom=hw['rom'] | dict(source='partition', bank=0)))
             linux739.check_mode(installed, pins)
             upstart.check_mode(installed)
         for change in (dict(power_check=True), dict(pr13_setup='fresh'), dict(mode='standalone'),
-                       dict(upstart='fifo'), dict(probe='feedback'), dict(mode='ui-check', power_check=True)):
+                       dict(upstart='fifo'), dict(probe='feedback'), dict(mode='ui-check', power_check=False)):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 linux739.check_mode(meta | change, pins)
                 upstart.check_mode(meta | change)
@@ -79,25 +85,6 @@ class Wcn739(unittest.TestCase):
                     dict(startup_muted=True), dict(seconds=119), dict(seconds=1801), dict(wifi=True)):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 wcn739.stage(hw | bad)
-
-    def test_unpowered_rom_sender_requires_exact_station_and_rehearsal_banners(self):
-        meta = stage_meta('station') | dict(organiser=True, keyboard=True, system_ui=True,
-                                          page_flip=True, card_cache=True, card_filter=True,
-                                          card_worker=True, chinese=True, angry_birds=True)
-        hw = meta['hardware']
-        del hw['startup_muted']
-        hw.update(resident=True, wcn_settings=True, rom=dict(source='usb', bytes=1, sha256=hardware.sha(b'x')))
-        for seconds, mode, prefix in ((600, None, b''), (150, 'ui-check', b'UI_CHECK isolated=1\n')):
-            if mode:
-                meta.update(mode=mode, power_check=True)
-            hw['seconds'] = seconds
-            sender = receiver.Sender(meta, b'x', 1, host_mode=mode)
-            ready = f'\nHARDWARE session={seconds} wifi=0\nPACK ready\n'.encode() + prefix
-            self.assertTrue(sender.pending(ready + b'WCN739 stage=station\nROM rehearsal\n'))
-            for wrong in (b'', b'WCN739 stage=driver\n', b'WCN739 stage=station\nWCN_DESK ready=1\n'):
-                self.assertFalse(sender.pending(ready + wrong + b'ROM rehearsal\n'))
-            with self.assertRaises(ValueError):
-                receiver.Sender(meta, b'x', 1, host_mode='wcn-station')
 
     def test_rehearsal_never_accepts_a_radio_start(self):
         quiet = 'BOOT\nRADIO_LOG ready=1\nMODEM deferred=1\n'
@@ -356,7 +343,7 @@ class Wcn739(unittest.TestCase):
                             '--cfg', 'pr13_networks', '--cfg', 'resident', '-Cpanic=abort', '-O',
                             SRC/'wcn739/requests.rs', '-o', lib], check=True)
             modem = Path(tmp)/'modem'
-            daily_role = ['-DWCN739_DAILY', '-DWCN739_MOBILE', '-DWCN739_MOBILE_LIVE', '-DPR13_LIVE_ICD',
+            daily_role = ['-DPR13_OVERLAY', '-DWCN739_DAILY', '-DWCN739_MOBILE', '-DWCN739_MOBILE_LIVE', '-DPR13_LIVE_ICD',
                           '-DPR13_UPSTART', '-DPR13_BLUETOOTH', '-DPR13_SETUP', '-DPR13_NETWORKS']
             common = ['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-DFAJITA_LINUX_739',
                       '-DWITH_RETAIL_UI', '-DWITH_MCOMPOSITOR', '-DWITH_RESIDENT', '-DWITH_ROM',
@@ -369,18 +356,16 @@ class Wcn739(unittest.TestCase):
                     subprocess.run([modem], cwd=run, env=dict(os.environ, HOST_TEST=case), check=True)
             for installed in (False, True):
                 flags = standalone if installed else []
-                for role in (['-DWCN739_DRIVER', '-DWCN739_STATION', '-DWCN739_SETTINGS'], daily_role):
-                    daily = '-DWCN739_DAILY' in role
-                    subprocess.run([*common, *role, *flags, SRC/'tests/host_power.c',
-                                    *([lib, '-lpthread', '-ldl', '-lm'] if daily else []),
-                                    '-o', exe], check=True)
-                    cases = ('normal', 'expired', 'cancel', 'retry', 'delayed', 'hot', 'offline', 'crash', 'lost', 'driver')
-                    if daily:
-                        cases += ('peer', 'inflight', 'master-off', 'ready-off', 'cancel-fault', 'handover')
-                    for first in (('wlan', 'cellular', 'bluetooth') if daily else (None,)):
-                        for case in cases if installed else ('preview',):
-                            with self.subTest(case=case, role=role, first=first):
-                                self.run_resident_gate(exe, modem, case, first)
+                role = daily_role
+                subprocess.run([*common, *role, *flags, SRC/'tests/host_power.c',
+                                lib, '-lpthread', '-ldl', '-lm',
+                                '-o', exe], check=True)
+                cases = ('normal', 'expired', 'cancel', 'retry', 'delayed', 'hot', 'offline', 'crash', 'lost', 'driver')
+                cases += ('peer', 'inflight', 'master-off', 'ready-off', 'cancel-fault', 'handover')
+                for first in ('wlan', 'cellular', 'bluetooth'):
+                    for case in cases if installed else ('preview',):
+                        with self.subTest(case=case, role=role, first=first):
+                            self.run_resident_gate(exe, modem, case, first)
 
     def test_local_power_gate(self):
         with tempfile.TemporaryDirectory() as tmp:

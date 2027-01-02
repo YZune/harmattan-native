@@ -522,7 +522,7 @@ impl Session {
         if self.waiting || (cfg!(daily) || self.id.is_some()) && self.step == Step::Observe {
             #[cfg(inbound)]
             self.meter.poll(io)?;
-            #[cfg(all(inbound, not(all(daily, pr13_overlay))))]
+            #[cfg(all(inbound, not(daily)))]
             if let Some(reason) = self.client.ui_exit() {
                 self.pickup.exited = true;
                 io.report(format_args!("PHONE ui-exit={reason}\n"))?;
@@ -615,7 +615,7 @@ impl Session {
                     b'B' => "bus",
                     b'M' => "manager",
                     b'T' => {
-                        #[cfg(not(all(daily, pr13_overlay)))]
+                        #[cfg(not(daily))]
                         self.client.start_ui()?;
                         "account"
                     }

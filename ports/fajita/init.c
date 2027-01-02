@@ -52,7 +52,10 @@ static char report[49152];
 #define WITH_USB 1
 static int port = -1;
 #endif
-#if defined(WITH_USB) || defined(WITH_COMPANION)
+#if defined(WITH_COMPANION) && (!defined(WITH_USB) || defined(WITH_RESIDENT))
+#error Companion requires a paired RAM desktop
+#endif
+#ifdef WITH_USB
 #define USB_GADGET 1
 static char controller[256];
 #endif
@@ -102,20 +105,6 @@ static int put(const char *path, const char *s) {
 #include "sysread.h"
 #ifdef INSTALLED_DESKTOP
 static void flush_storage(void) {
-#ifdef MYDOCS_PIN
-    /* Also reached by the independent watchdog. Stop new mutations and
-     * detach the sole published subtree before leaving this session. */
-    if (!access("/run/mydocs-persistent", F_OK)) {
-        mount(NULL, "/home/user/MyDocs", NULL, MS_BIND | MS_REMOUNT | MS_RDONLY |
-              MS_NOSUID | MS_NOEXEC | MS_NODEV | MS_NOATIME, NULL);
-        int fd = open("/home/user/MyDocs", O_RDONLY | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
-        if (fd >= 0) {
-            syncfs(fd);
-            close(fd);
-        }
-        umount2("/home/user/MyDocs", MNT_DETACH);
-    }
-#endif
     sync();
 }
 #endif
@@ -194,13 +183,8 @@ static void bluetooth_modules(int protocol) {
 #endif
 #ifdef USB_GADGET
 #define G "/config/usb_gadget/h"
-#ifdef INSTALLED_DESKTOP
-#define USB_PRODUCT "Fajita Harmattan Companion"
-#define USB_CONFIGURATION "Companion"
-#else
 #define USB_PRODUCT "Fajita Harmattan RAM"
 #define USB_CONFIGURATION "Diagnostics"
-#endif
 static int gadget(void) {
     if (mount("configfs", "/config", "configfs", 0, 0))
         return -1;
@@ -236,12 +220,6 @@ static int gadget(void) {
 }
 static void bind_usb(void) {
     if (!controller[0]) {
-#ifdef INSTALLED_DESKTOP
-        /* The installed desktop never waits for a cable. Advertise only
-         * once both ports are raw and the original desktop is ready. */
-        if (access("/run/companion-ready", F_OK))
-            return;
-#endif
         DIR *dir = opendir("/sys/class/udc");
         if (!dir)
             return;
@@ -379,7 +357,7 @@ static void devices(void) {
 #ifdef PANEL_STATE
 #include "panel_read.h"
 #endif
-#if defined(MYDOCS_CHECK) || defined(MYDOCS_PIN)
+#ifdef MYDOCS_CHECK
 #include "userdata.h"
 #endif
 static int cgroup_ready;
@@ -527,10 +505,6 @@ static int user_service(int argc, char **argv) {
         || (!strcmp(argv[1], "--wait-icd") && !strcmp(job, up_names[UP_ICD]))
 #endif
     ) {
-#ifdef WCN739_RESIDENT
-        if (!observer)
-            return 0; /* ICD2 starts disconnected, as on the offline desktop. */
-#endif
         as_user();
         base_environment();
         session_environment();
@@ -895,8 +869,6 @@ int main(void) {
         sysconf(_SC_PAGESIZE));
 #ifdef MYDOCS_CHECK
     say("Read-only userdata check. Automatic return to bootloader.\n");
-#elif defined(MYDOCS_PIN)
-    say("Paired MyDocs. Use the Power application for maintenance.\n");
 #elif defined(INSTALLED_DESKTOP)
     say("No disk mounts. Use the Power application for maintenance.\n");
 #else

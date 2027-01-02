@@ -243,8 +243,6 @@ def info_for(release, **options):
     if release == RELEASE:
         info = {'desktop': True, 'mcompositor': True, 'wifi': False,
                 'retail_ui': True, 'seconds': 150}
-        if options.get('resident'):
-            info['resident'] = True
         return info
     if options.get('minimal'):
         return None
@@ -261,10 +259,6 @@ def info_for(release, **options):
         info['seconds'] = hardware.MODEM_SECONDS[check]
     if options.get('usb_network'):
         info['usb_network'] = True
-    if options.get('resident'):
-        info['resident'] = True
-    if options.get('embedded'):
-        info = {'embedded': True, 'wifi': False, 'seconds': 1800, 'seed': 1797084480}
     return info
 
 
@@ -322,7 +316,7 @@ def environment(release=DEFAULT, *, options=None, ams=False, panel_state=False,
         data = module_bytes(logical, release)
         if path in overrides:
             data = overrides[path]
-        if mode.hardware and not mode.embedded and path.startswith('modules/'):
+        if mode.hardware and path.startswith('modules/'):
             rec[path] = data
         else:
             tree.file(path, data, 0o600)
@@ -348,7 +342,7 @@ def environment(release=DEFAULT, *, options=None, ams=False, panel_state=False,
     for path in firmware_pack:
         if path in remove:
             continue
-        if mode.hardware and not mode.embedded:
+        if mode.hardware:
             rec[path] = b'firmware'
         else:
             tree.file(path, b'firmware', 0o644)
@@ -637,14 +631,9 @@ class BoardTests(unittest.TestCase):
         self.assertNotIn(board.QUALCOMM + 'venus.mbn',
                          dict(desktop.records))
 
-        resident = environment(options={'desktop': True, 'resident': True},
-                               ams=True, panel_state=True)
-        verify_env(resident)
-        embedded = environment(options={'embedded': True}, ams=True,
-                               panel_state=True)
-        verify_env(embedded)
-        self.assertNotIn('algif_hash.ko', embedded.tree.rows)
-        self.assertIn('etc/modules.audio', embedded.tree.rows)
+        for field in ('resident', 'embedded'):
+            with self.assertRaises(ValueError):
+                board.mode_for(DEFAULT, {'desktop': True, field: True}, ams=True)
 
     def test_wifi_legacy_preflight_and_usb_modes(self):
         wifi = environment(options={'wifi': True})
@@ -730,10 +719,11 @@ class BoardTests(unittest.TestCase):
                                      'wifi': True}, ams=True)
         with self.assertRaisesRegex(ValueError, 'AMS641RW'):
             board.mode_for(RELEASE, env.info, ams=False)
-        resident = environment(RELEASE, options={'resident': True}, ams=True,
-                               panel_state=True)
-        verify_env(resident)
-        self.assertIn('qcom-spmi-rradc.ko', resident.tree.rows)
+        with self.assertRaisesRegex(ValueError, 'requires OverlayFS'):
+            board.mode_for(RELEASE, env.info | {'resident': True}, ams=True)
+        mode = board.mode_for(RELEASE, env.info | {'resident': True, 'rom': {'source': 'usb'}},
+                              ams=True, panel_state=True, overlay=True)
+        self.assertIn('qcom-spmi-rradc.ko', {path for _, path, _ in board.load_plan(mode, board.expected_groups(mode))})
 
     def test_board_nodes_swapped_missing_disabled_and_touch_range(self):
         env = environment(options={'desktop': True}, ams=True)
@@ -823,10 +813,10 @@ class BoardTests(unittest.TestCase):
             self.assertIn(alias, message)
         plain = board.load_plan(env.mode, board.expected_groups(env.mode))
         self.assertNotIn('qcom-spmi-rradc', {name for _, _, name in plain})
-        resident = environment(options={'desktop': True, 'resident': True},
+        charger = environment(options={'desktop': True}, kernel_power=True,
                                ams=True)
-        verify_env(resident)
-        plan = board.load_plan(resident.mode, board.expected_groups(resident.mode))
+        verify_env(charger)
+        plan = board.load_plan(charger.mode, board.expected_groups(charger.mode))
         self.assertTrue({'qcom-spmi-rradc', 'qcom_smbx'} <=
                         {name for _, _, name in plan})
         aliases = aliases_for('qcom_spmi_rradc')
@@ -834,11 +824,11 @@ class BoardTests(unittest.TestCase):
             'qcom-spmi-rradc', DEFAULT,
             aliases=tuple(item for item in aliases
                           if item != 'of:N*T*Cqcom,pmi8998-rradc'))
-        bad_resident = environment(
-            options={'desktop': True, 'resident': True}, ams=True,
+        bad_charger = environment(
+            options={'desktop': True}, kernel_power=True, ams=True,
             module_overrides={'qcom-spmi-rradc.ko': mutated})
         with self.assertRaises(ValueError) as caught:
-            verify_env(bad_resident)
+            verify_env(bad_charger)
         self.assertIn('qcom-spmi-rradc.ko', str(caught.exception))
         self.assertIn('of:N*T*Cqcom,pmi8998-rradc', str(caught.exception))
 
@@ -1147,10 +1137,10 @@ class BoardTests(unittest.TestCase):
                 verify_env(bad)
 
     def test_runtime_load_order_and_independent_modules(self):
-        old = environment(options={'desktop': True, 'resident': True},
+        old = environment(options={'desktop': True}, kernel_power=True,
                           ams=True, panel_state=True, haptics=True)
         verify_env(old)
-        new = environment(RELEASE, options={'resident': True}, ams=True,
+        new = environment(RELEASE, kernel_power=True, ams=True,
                           panel_state=True, haptics=True)
         verify_env(new)
 
@@ -1194,7 +1184,7 @@ class BoardTests(unittest.TestCase):
                                'fajita_panel_state.ko')):
             mutated = module_bytes(logical, DEFAULT, depends='gpi')
             bad = environment(
-                options={'desktop': True, 'resident': True}, ams=True,
+                options={'desktop': True}, kernel_power=True, ams=True,
                 panel_state=True, haptics=True,
                 module_overrides={path: mutated})
             with self.subTest(logical=logical), \
@@ -1206,7 +1196,7 @@ class BoardTests(unittest.TestCase):
                                'fajita_panel_state.ko')):
             mutated = module_bytes(logical, DEFAULT, depends='uinput')
             bad = environment(
-                options={'desktop': True, 'resident': True}, ams=True,
+                options={'desktop': True}, kernel_power=True, ams=True,
                 panel_state=True, haptics=True,
                 module_overrides={path: mutated})
             with self.subTest(logical=logical), \
@@ -1216,14 +1206,14 @@ class BoardTests(unittest.TestCase):
         # A hardware group module cannot depend on UI-stage uinput either.
         mutated = module_bytes('qrtr', DEFAULT, depends='uinput')
         bad = environment(
-            options={'desktop': True, 'resident': True}, ams=True,
+            options={'desktop': True}, kernel_power=True, ams=True,
             panel_state=True, haptics=True,
             module_overrides={'modules/qrtr.ko': mutated})
         with self.assertRaisesRegex(ValueError, 'uinput.*must precede'):
             verify_env(bad)
         missing = module_bytes('qrtr', DEFAULT, depends='not_loaded')
         bad = environment(
-            options={'desktop': True, 'resident': True}, ams=True,
+            options={'desktop': True}, kernel_power=True, ams=True,
             panel_state=True, haptics=True,
             module_overrides={'modules/qrtr.ko': missing})
         with self.assertRaisesRegex(ValueError, 'missing dependency not_loaded'):

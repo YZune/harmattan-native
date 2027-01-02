@@ -284,9 +284,6 @@ static int up_child(void *unused) {
 #ifdef PR13_MESSAGING_BIND
         !up_bind(PR13_MESSAGING_BIND) ||
 #endif
-#ifdef WCN739_DAILY
-        !up_bind("/etc/board-mission.service", "/usr/share/dbus-1/services/org.freedesktop.Telepathy.MissionControl5.service") ||
-#endif
 #endif
         !up_bind("/etc/board-jobs", "/etc/init") || !up_bind("/etc/board-init.conf", "/etc/init.conf"))
         return 71;
@@ -1042,8 +1039,8 @@ static int up_start_policy(void) {
 #endif
     ohm_listener = up_group_listen(&ohm_address, up_sensors);
 #ifdef WCN739_RESIDENT
-    wlan_request[0] = up_group_peer(listener, &radio_address, UP_MCE, "MCE");
-    if (wlan_request[0] < 0)
+    wlan_request = up_group_peer(listener, &radio_address, UP_MCE, "MCE");
+    if (wlan_request < 0)
         return 0;
 #endif
     return ohm_listener >= 0;
@@ -1117,12 +1114,6 @@ static int up_published(pid_t pid) {
 #include "desktop_recovery.h"
 
 static int up_spawn(void) {
-#ifdef MYDOCS_PIN
-    /* The verified bind is published after the pack arrives. Propagate
-     * only this mount to the PR1.3 namespace and outer shutdown path. */
-    if (mount(NULL, "/home/user/MyDocs", NULL, MS_SHARED, NULL))
-        return 0;
-#endif
     if (mkdir("/run/up-input", 0755) || !up_share_tree("/run/up-input") ||
         (mkdir("/dev/shm", 01777) && errno != EEXIST) || chmod("/dev/shm", 01777))
         return 0;

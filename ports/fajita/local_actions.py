@@ -3,27 +3,20 @@ from image import require, sha
 from core.pr13 import local_actions as local, media_actions as media
 
 
-def select(retail, tree, *, daily):
+def select(retail, tree):
     # The ordinary desktop already carries these providers and lookup tables.
     for path in (media.DEFAULTS, media.CACHE, local.XML, local.PLUGIN, local.TRACKER,
                  local.SERVICES[local.CONTACTS][1], *(program for program, _ in local.SERVICES.values())):
         require(path in retail.index, 'missing local action dependency '+path)
     for path in local.INPUTS:
-        # On daily images select_phone has already selected this activation.
-        shared = daily and path == local.MESSAGING_SERVICE
-        require(path not in tree.rows and (path in retail.index) == shared and
+        require(path not in tree.rows and path not in retail.index and
                 retail.resolve('/'+path)[0] == '/'+path, 'unexpected local action input '+path)
-        if shared:
-            source, _, _, executable = retail.index[path]
-            require(source == '/'+path and not executable, 'wrong daily Messaging activation')
-        else:
-            retail.include('/'+path)
+        retail.include('/'+path)
 
 
 def verify(tree, meta):
     sources = meta.get('sources', {})
     packed = 'pr13_local_actions' in meta
-    # message_bus also checks the shared activation on historical daily images.
     exclusive = local.INPUTS.keys() - {local.MESSAGING_SERVICE}
     expected = exclusive if packed else set()
     require(exclusive & tree.rows.keys() == expected == exclusive & sources.keys(),

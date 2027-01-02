@@ -55,7 +55,11 @@ int main(int argc, char **argv) {
 
     FILE *file = tmpfile();
     assert(file);
-    unsigned char buf[1052672], tail[256];
+    assert(SYSTEM_BASE == 0 && valid_extent(BOOT_BYTES, 0));
+    assert(!valid_extent(SYSTEM_BANK_BYTES, 0) && valid_extent(MAX_PAYLOAD, 0));
+    assert(!valid_extent(MAX_PAYLOAD, RETAIL_OFFSET(2)));
+    static unsigned char buf[BOOT_BYTES];
+    unsigned char tail[256];
     memset(buf, 0xa5, sizeof buf);
     memset(tail, 0xde, sizeof tail);
     fd = fileno(file);
@@ -71,12 +75,8 @@ int main(int argc, char **argv) {
     assert(pread(fd, buf, sizeof tail, sizeof buf) == sizeof tail && !memcmp(buf, tail, sizeof tail));
     assert(!write_extent(fd, buf, sizeof buf, GPT_PAGE));
     assert(!equal_extent(fd, buf, sizeof buf, GPT_PAGE));
-    memset(buf, 0x3a, sizeof buf);
-    assert(write_extent(fd, buf, sizeof buf, SYSTEM_BANK_BYTES));
-    assert(equal_extent(fd, buf, sizeof buf, SYSTEM_BANK_BYTES));
-    assert(!equal_extent(fd, buf, sizeof buf, 0));
-    memset(buf, 0, sizeof buf);
-    assert(equal_extent(fd, buf, sizeof buf, 0));
+    assert(!write_extent(fd, buf, sizeof buf, SYSTEM_BANK_BYTES));
+    assert(!equal_extent(fd, buf, sizeof buf, SYSTEM_BANK_BYTES));
     assert(!fclose(file));
     return 0;
 }

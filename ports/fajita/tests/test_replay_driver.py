@@ -51,7 +51,7 @@ class ReplayDriver(unittest.TestCase):
         case = name.split('-', 1)[1]
         payload = driver.rom.NAME if case == 'power' else driver.hardware.NAME
         files = ('boot.img', 'manifest.json', payload)
-        if case in driver.retail_ui.CORE_REPLAYS:
+        if case == 'power' or case in driver.retail_ui.CORE_REPLAYS:
             files += ('retail.z',)
         if step == 'build':
             folder.mkdir()
@@ -100,11 +100,12 @@ class ReplayDriver(unittest.TestCase):
 
     def test_power_is_a_separate_usb_rehearsal(self):
         self.batch('power')
-        driver.main(self.args)
+        driver.main([*self.args, '--pr13-layer', 'trim.z', '--overlay-module', 'overlay.ko'])
         commands = {step: cmd for _, step, cmd in self.calls}
         self.assertIn('--require-hardware', commands['capture'])
         for step in ('build', 'cold'):
-            self.assertTrue({'--offline', '--power-check', '--resident', '--rehearse-rom'} <= set(commands[step]))
+            self.assertTrue({'--offline', '--power-check', '--resident', '--rehearse-rom',
+                             '--pr13-layer', '--overlay-module'} <= set(commands[step]))
             self.assertNotIn('--build-cache', commands[step])
         self.assertFalse(any('--replay-739' in cmd for cmd in commands.values()))
 

@@ -34,10 +34,10 @@ AB_KEYS = ('current-slot',) + tuple(
 FIXED = {'product': 'sdm845', 'unlocked': 'yes', 'battery-soc-ok': 'yes'}
 
 
-def require_release(meta, operation, *, recovery=False):
+def require_release(meta, operation):
     """Keep historical read-only records, but only 7.3.9 may start new work."""
     release = linux739.release_of(meta)
-    require(recovery or release == linux739.RELEASE,
+    require(release == linux739.RELEASE,
             f'retired {release} {operation}; use a verified 7.3.9 build')
     return release
 
@@ -229,7 +229,6 @@ class PairedPhone:
         extra = meta.get('hardware')
         copying = host_mode == 'rescue-copy'
         require(('maintenance' in meta) == (service is not None), 'wrong maintenance transport')
-        recovery = False
         if service is not None:
             import commission
             maintenance = meta.get('maintenance')
@@ -238,9 +237,7 @@ class PairedPhone:
             require(isinstance(embedded, dict) and isinstance(plan, dict) and plan == embedded,
                     'maintenance plan differs from image')
             require(plan.get('action') in commission.ACTIONS, 'unexpected maintenance operation')
-            recovery = plan['action'] in commission.RECOVERY
-        require_release(meta, 'maintenance transfer' if service is not None else 'boot transfer',
-                        recovery=recovery)
+        require_release(meta, 'maintenance transfer' if service is not None else 'boot transfer')
         host_work.durable(build, panel_out)
         wire = hardware.transfer_bytes(build, extra) if extra and not (copying or service) else None
         options = {}
@@ -884,8 +881,6 @@ def main(argv=None):
                       dest='host_mode', help='one paired MSS/IPA start with read-only cellular status queries')
     host.add_argument('--wcn-activation-once', action='store_const', const='wcn-activation',
                       dest='host_mode', help='one MSS/IPA start with a single primary GW activation attempt')
-    host.add_argument('--wcn-daily-once', action='store_const', const='wcn-daily',
-                      dest='host_mode', help='legacy daily switch. Paired daily OverlayFS builds select this automatically')
     host.add_argument('--wcn-mobile-once', action='store_const', const='wcn-mobile',
                       dest='host_mode', help='one RAM boot with PR1.3 ICD2 and China Mobile data')
     host.add_argument('--wcn-data-once', action='store_const', const='wcn-data',

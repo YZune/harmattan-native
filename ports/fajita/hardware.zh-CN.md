@@ -2,7 +2,7 @@
 
 [English](hardware.md) · [基础版与真机注意事项](README.zh-CN.md) · [独立启动候选方案](rom.zh-CN.md)
 
-获授权的 6T 默认使用[日常 RAM 联网](#日常-ram-联网)进行交互调试。**回归和验收仍使用纯离线的 Linux 7.3.9 版。** 它包括 Adreno 缩放、内置扬声器和桌面的原版「设置」，不包含蜂窝基带驱动包、校准复制和无线连接功能。已退役的 USB 以太网实验仅做过主机测试。临时 RAM 会话限 2 至 30 分钟，备忘、日历、音量和时钟调整在重启后丢失。仅[专门启用的常驻版](resident.zh-CN.md#mydocs-持久化)可保留 MyDocs。VoLTE 来电与[相机拍照](desktop.zh-CN.md#后置主摄实验)有各自的专项记录。系统休眠唤醒和完整音频路由仍待完善。不能依赖本项目接打电话、准时唤醒或保存唯一副本。
+获授权的 6T 默认使用[日常 RAM 联网](#日常-ram-联网)进行交互调试。**回归和验收仍使用纯离线的 Linux 7.3.9 版。** 它包括 Adreno 缩放、内置扬声器和桌面的原版「设置」，不包含蜂窝基带驱动包、校准复制和无线连接功能。已退役的 USB 以太网实验仅做过主机测试。临时 RAM 会话限 2 至 30 分钟，备忘、日历、音量和时钟调整在重启后丢失。常驻桌面的 MyDocs 也在重启后清空。VoLTE 来电与[相机拍照](desktop.zh-CN.md#后置主摄实验)有各自的专项记录。系统休眠唤醒和完整音频路由仍待完善。不能依赖本项目接打电话、准时唤醒或保存唯一副本。
 
 此前三次 RAM 会话均在启动基带后、首次扫描前进入 **Qualcomm CrashDump Mode**。第一轮自动开启无线。第二轮先离线运行约 26 分钟，等到手动确认且音频空闲后才启动。最后收到基带启动请求成功的记录，没有收到基带就绪或加载无线驱动的记录。[第三次](#被动扫描测试失败)发生在 WLAN 模块加载后。三次返回 fastboot 后双槽状态均未变化，整轮验收均未通过。仅凭中断前的记录无法确定根因。遇到崩溃、报告中断、电量或槽位异常时请停止，保留私有记录，不要重试。
 
@@ -28,7 +28,7 @@
 
 GPRS 插件同时检查总开关、蜂窝和互联网三个位（`1 | 2 | 4`），单独启动蜂窝硬件不足以建立数据连接。常驻版等待 ICD2 请求，不主动发起配对测试中的 CMNET 连接，也不包含其网页探测工具。原版 `wlancond`、`icd2`、`eapd` 和 `conndlgs` 负责 Wi-Fi 选网。设置保存在 RAM 中，镜像不含 USB IAP 客户端或预置凭据。
 
-USB ROM 演练无法发放上电许可，减法版电源回放读取原版 MCE 默认值，驱动无上电许可。早期电源回放使用离线配置。只有配对会话受 RAM 时限约束。驱动启动和单次请求的超时、屏幕心跳、电池与温度限制继续生效。12 月 30 日，在加入 SSC 总线规则前，配对 USB 演练到达 `INIT_DONE`，两次核对 MCE 均为 1，未启动 WLAN 任务或无线硬件。设备返回 fastboot，两槽状态未变。无人操作时只记录到 3 次 GLES 交换，低于要求的 10 次，未通过交互演练。加入 SSC 总线规则后的镜像只通过了离线检查。原版界面操作、热点关联、数据业务、通话和蓝牙仍需在安装后实测。已退役的实验继续停用。
+两种 USB Power 演练均使用 OverlayFS，都不授予无线上电许可。与安装候选版配套的演练读取零售版 MCE 默认值（掩码 7）。[独立离线演练](gles.zh-CN.md#单独演练-power)使用 `--offline`，掩码为 1。只有配对会话受 RAM 时限约束。驱动启动和单次请求的超时、屏幕心跳、电池与温度限制继续生效。12 月 30 日，在加入 SSC 总线规则前，配对 USB 演练到达 `INIT_DONE`，两次核对 MCE 均为 1，未启动 WLAN 任务或无线硬件。设备返回 fastboot，两槽状态未变。无人操作时只记录到 3 次 GLES 交换，低于要求的 10 次，未通过交互演练。加入 SSC 总线规则后的镜像只通过了离线检查。原版界面操作、热点关联、数据业务、通话和蓝牙仍需在安装后实测。已退役的实验继续停用。
 
 ## 日常 RAM 联网
 
@@ -45,7 +45,7 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
 
 ### Wi-Fi、中国移动蜂窝数据和 VoLTE
 
-[硬件缓存](#中国移动-ipv4)可提供锁定的 RMNET 模块。日常版沿用传输文件名 `hardware.gz`，内容改为单帧 Zstandard。启动镜像内的锁定解码器在写文件前检查摘要、帧长和解包长度。将新镜像、硬件包和 [`retail.z`](pr13-layer.zh-CN.md) 的摘要（下层字段为 `pr13_sha256`）与 `upstart="networks"`、`wcn739="daily"`、`wifi_calibration_readonly=true` 一并写入私有配对文件。该请求允许蜂窝注册和 IMS。用户或 ICD2 选择蜂窝数据时可能产生费用。使用匹配的日常 OverlayFS 配置时，`--boot` 自动选择无线模式。一次性请求、电量、身份和 A/B 检查继续生效。旧镜像仍可使用 `--wcn-daily-once`。
+[硬件缓存](#中国移动-ipv4)可提供锁定的 RMNET 模块。日常版沿用传输文件名 `hardware.gz`，内容改为单帧 Zstandard。启动镜像内的锁定解码器在写文件前检查摘要、帧长和解包长度。将新镜像、硬件包和 [`retail.z`](pr13-layer.zh-CN.md) 的摘要（下层字段为 `pr13_sha256`）与 `upstart="networks"`、`wcn739="daily"`、`wifi_calibration_readonly=true` 一并写入私有配对文件。该请求允许蜂窝注册和 IMS。用户或 ICD2 选择蜂窝数据时可能产生费用。使用匹配的日常 OverlayFS 配置时，`--boot` 自动选择无线模式。一次性请求、电量、身份和 A/B 检查继续生效。
 
 ```sh
 python3.12 -B "$P/paired_boot.py" "$D/daily" --profile "$PRIVATE_PROFILE" --boot \
@@ -62,7 +62,7 @@ python3.12 -B "$P/verify.py" "$D/daily" --rootfs "$D/retail/retail-rootfs.ext4" 
 
 [Rust 会话](baseband/daily.rs)确认本地中国移动 LTE 注册且分组域已附着后才发布 CMNET 接入点，失去服务或恢复时通知 ICD2。连接、切换和断开由原版 ICD2、连接界面和用户设置决定。有效的 Wi-Fi 租约优先提供 DNS，IMS 使用独立的 QMAP 通道。适配层不发起扫描、拨号、回切或测试页面请求。专用 `mobile` 和 `data` 诊断仍需单独授权。
 
-在原版 CallUi 接听 VoLTE 来电并发起手动 VoLTE 去电。此模式不会自动外呼或接听，自动化外呼诊断仍走专用的 `phone` 阶段。通话桥在挂断时发出 `Terminated` 信号以便 CallUi 及时关闭；日常与常驻 OverlayFS 构建均保留原版 `/etc/prestart/nokia.conf` 中优先级为 1 的 `call-ui` 预启动条目，完全由原版 `applauncherd`（`invoker --type=m`）、`applifed` 和 D-Bus 按需激活接管，不再由适配层手工拉起或重启；此前已归档的旧版日常和常驻镜像仍保持兼容校验以便恢复。日常模式下 OHM 不依赖 N9 Aegis 凭据即可接受 `call` 资源类，使音量键进入通话模式；听筒六档音量（`0`–`5`）实时调整 `RX0 Digital Volume`（`-20` 至 `+4` dB）；`PrivacyOverride` 信号在 `SLIMBUS_0_RX` 听筒与 `QUAT_MI2S_RX` 扬声器（`VOICE_48000`）之间切换 `VoiceMMode1` 并暂停 `MultiMedia3`。日常模式加载 `snd-soc-tfa98xx.ko` 时传入 `pcm_no_constraint=1`，使 8 kHz 的 `VoiceMMode1` 可以打开固定为 48 kHz 后端的 `QUAT_MI2S_RX` 扬声器通路。当前锁定的 `tfa98xx.cnt` 仅提供单档 `VOICE_48000` 硬件音量（`max = 0`），因此在具备多档配置或 DSP 增益控制前免提输出音量不可调。静音图标变化不能保证麦克风已静音。RAM 计时结束前，适配层会结束通话并释放活动承载。验收检查 IMS 注册和释放。CMNET 可以保持空闲，若 ICD2 请求连接，则检查每次连接的建立和释放。仅凭 wlancond 运行无法确认 Wi-Fi 已联网，需分别确认关联、租约、浏览器和通话声音。
+在原版 CallUi 接听 VoLTE 来电并发起手动 VoLTE 去电。此模式不会自动外呼或接听，自动化外呼诊断仍走专用的 `phone` 阶段。通话桥在挂断时发出 `Terminated` 信号以便 CallUi 及时关闭；日常与常驻 OverlayFS 构建均保留原版 `/etc/prestart/nokia.conf` 中优先级为 1 的 `call-ui` 预启动条目，完全由原版 `applauncherd`（`invoker --type=m`）、`applifed` 和 D-Bus 按需激活接管，不再由适配层手工拉起或重启。日常模式下 OHM 不依赖 N9 Aegis 凭据即可接受 `call` 资源类，使音量键进入通话模式；听筒六档音量（`0`–`5`）实时调整 `RX0 Digital Volume`（`-20` 至 `+4` dB）；`PrivacyOverride` 信号在 `SLIMBUS_0_RX` 听筒与 `QUAT_MI2S_RX` 扬声器（`VOICE_48000`）之间切换 `VoiceMMode1` 并暂停 `MultiMedia3`。日常模式加载 `snd-soc-tfa98xx.ko` 时传入 `pcm_no_constraint=1`，使 8 kHz 的 `VoiceMMode1` 可以打开固定为 48 kHz 后端的 `QUAT_MI2S_RX` 扬声器通路。当前锁定的 `tfa98xx.cnt` 仅提供单档 `VOICE_48000` 硬件音量（`max = 0`），因此在具备多档配置或 DSP 增益控制前免提输出音量不可调。静音图标变化不能保证麦克风已静音。RAM 计时结束前，适配层会结束通话并释放活动承载。验收检查 IMS 注册和释放。CMNET 可以保持空闲，若 ICD2 请求连接，则检查每次连接的建立和释放。仅凭 wlancond 运行无法确认 Wi-Fi 已联网，需分别确认关联、租约、浏览器和通话声音。
 
 日常联网版还启用了试验性的[短信适配器](services.zh-CN.md#日常-ram-桌面短信)。镜像不会自动发送测试短信。通过「信息」发送短信可能产生运营商费用。基带已确认并转交的来信可能只保存在 RAM 中，请在会话结束前保存需要的内容。重要短信请勿依赖此镜像。仅 WLAN 版和离线版均不启用此适配器。
 
@@ -156,9 +156,9 @@ PY
 python3.12 -B scripts/scratch.py check
 ```
 
-重启后应看到 900E 消失，等待 USB 重新枚举。若回到带 [Mac 助手](mac/README.zh-CN.md)的常驻系统，核对配对认证、存储状态和最新投屏画面。12 月 28 日实测，6T 约 43 秒后回到常驻 PR1.3 系统，回读预览后再次 ping 成功。若返回 fastboot，核对配对机型、电量及两个槽位。两者均未返回时停止并保留记录。不要自动重跑中断的无线镜像。重启成功不能定位崩溃原因，也不能代替中断的测试。
+重启后应看到 900E 消失，等待 USB 重新枚举。若进入常驻桌面，请在手机上核对显示和触摸。若返回 fastboot，核对配对机型、电量及两个槽位。两者均未返回时停止并保留记录。不要自动重跑中断的无线镜像。重启成功不能定位崩溃原因，也不能代替中断的测试。
 
-若还需继续已授权的 RAM 调试，可在配对助手的「屏幕」页开启「允许操控」。双击待机时钟唤醒，从画面边缘向内滑，按最新预览打开「电源管理 → 进入 fastboot」，核对提示后在画面上确认。待 USB 切换后退出助手，再运行命令行启动器。本次实测可通过这条路径恢复调试。若只需恢复常驻桌面，到上一步即可。
+若还需从常驻桌面继续已授权的 RAM 调试，请先退出 Mac 助手。在手机上打开「电源管理 → 进入 fastboot」并确认，等待 USB 切换后再运行命令行启动器。
 
 ## 配对的 7.3.9 无线诊断
 
@@ -426,7 +426,7 @@ python3.12 -B scripts/scratch.py check
 
 在仓库根目录按[基础版](README.zh-CN.md)准备 `P`、`D`、`PANEL_USB_ID`、原版 ext4、软件包、当前 `sdk_headers.py` 导出的头文件和已核验的 7.3.9 内核包。旧头文件目录可能缺少 Qt 类。另需带 `-V` 和 `--vn` 的 `glslangValidator`，可用 `GLSLANG_VALIDATOR` 指定路径。`HW_SOURCE` 是与 [inputs.json](inputs.json) 中独立的 `hardware.packages` 清单完全一致的本地目录。工具只核对和复制输入，不联网。每次构建使用新目录。
 
-构建桌面时，请在新目录补齐旧缓存缺少的 Qt Mobility 环境光、接近、加速度和方向传感器头文件、libssc、HexagonRPC 和依赖。配对与常驻构建使用同一套离线桌面和[传感器服务](services.zh-CN.md)。固件方面仅在原有离线硬件选择中增加传感器 DSP 固件和板级配置。
+构建桌面时，请在新目录补齐旧缓存缺少的 Qt Mobility 环境光、接近、加速度和方向传感器头文件、libssc、HexagonRPC 和依赖。配对与常驻桌面的[传感器服务](services.zh-CN.md)使用同一套传感器输入。固件方面仅在原有离线硬件选择中增加传感器 DSP 固件和板级配置。
 
 所有桌面构建都需要[开机动画解码包和主机工具](retail-ui.zh-CN.md#构建和检查)。收集脚本处理当前锁定的 APK。新建硬件缓存后，将两个锁定的 armel 软件包放在缓存顶层，再调用 `fajita_hardware_build`。
 
@@ -446,7 +446,7 @@ fajita_hardware_build --offline --linux-739 "$D/k739/bundle" --mcompositor "$D/m
 python3.12 -B "$P/verify.py" "$D/offline" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-上面的 `fajita_hardware_build` 函数和 shell 变量只在当前 shell 生效。本指南后续以及 Mesa、桌面、Mac 和 ROM 指南中的示例调用该函数时都不带 `--linux-739`。请在该 shell 中设置 `HARMATTAN_LINUX_739`（如 README 示例），或在命令中传入 `--linux-739 DIR`，或将已核验内核包放到 `$D/packages/linux-739`（即 `PACKAGES/linux-739` 约定）。
+上面的 `fajita_hardware_build` 函数和 shell 变量只在当前 shell 生效。本指南后续以及 Mesa、桌面和 Mac 指南中的示例调用该函数时都不带 `--linux-739`。请在该 shell 中设置 `HARMATTAN_LINUX_739`（如 README 示例），或在命令中传入 `--linux-739 DIR`，或将已核验内核包放到 `$D/packages/linux-739`（即 `PACKAGES/linux-739` 约定）。日常 RAM 和常驻版使用 `HARMATTAN_WCN_739` 或 `PACKAGES/linux-739-wcn`，另需[配套导出的模块](linux739.zh-CN.md#独立的-739-无线内核包)。
 
 以上命令使用已核验的离线 Linux 7.3.9 内核包。按 [build_linux739.py](linux739.zh-CN.md#离线复现) 用文档中列出的源码输入、仓库内板级源码和工具链构建。构建按 `--linux-739 DIR`、`HARMATTAN_LINUX_739`、`$D/packages/linux-739` 的顺序选择内核包。缺少或不完整时会在创建输出目录前停止。
 

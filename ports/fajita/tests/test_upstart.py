@@ -559,8 +559,8 @@ class FirstUse(unittest.TestCase):
         archive = dict(upstart='networks', mode='panel', pr13_setup='configured', feedback=True,
                        kernel_release=meta()['kernel_release'], hardware=meta()['hardware'])
         daily = archive | dict(hardware=archive['hardware'] | dict(wcn739='daily'))
-        # A historical daily image already had the activation, without a bind.
-        board.verify_messaging_standby(tree, daily)
+        with self.assertRaisesRegex(ValueError, 'OverlayFS'):
+            board.verify_messaging_standby(tree, daily)
         packed = archive | dict(pr13_media=True, pr13_local_actions=True)
         board.check_mode(packed)
         with self.assertRaises(ValueError):
@@ -576,8 +576,8 @@ class FirstUse(unittest.TestCase):
             self.assertRaises(ValueError, board.verify_messaging_standby, tree, packed)
         tree.rows['init'] = replace(tree.rows['init'], data=f'/{ram}\0/{path}\0'.encode())
         board.verify_messaging_standby(tree, packed)
-        board.verify_messaging_standby(tree, packed | dict(hardware=daily['hardware']))
-        for wrong in (daily, archive, packed | dict(pr13_local_actions=1), packed | dict(pr13_media=False),
+        for wrong in (daily, archive, packed | dict(hardware=daily['hardware']),
+                      packed | dict(pr13_local_actions=1), packed | dict(pr13_media=False),
                       packed | dict(upstart=board.NETWORK_MODEM), packed | dict(pr13_setup='tutorial'),
                       packed | dict(hardware=dict(wcn739='station')), packed | dict(pr13_layer={})):
             with self.subTest(wrong=wrong), self.assertRaises(ValueError):
@@ -673,7 +673,7 @@ class FirstUse(unittest.TestCase):
         import re
         from core.pr13.first_use import APPLICATIONS, FEED
 
-        def read(text, branch='configured', acl_pid=None, overlay=False):
+        def read(text, branch='configured', overlay=False):
             def once(prefix, pattern):
                 lines = re.findall('^'+re.escape(prefix)+r'(.*)$', text, re.M)
                 match = len(lines) == 1 and re.fullmatch(pattern, lines[0])
@@ -682,10 +682,9 @@ class FirstUse(unittest.TestCase):
                 return match
 
             def process(name, *args):
-                return dict(Sync=80, Dialogs=120, Mission=130, MissionACL=acl_pid, Wizard=66, ApplicationLife=125,
+                return dict(Sync=80, Dialogs=120, Mission=130, Wizard=66, ApplicationLife=125,
                             MissionLauncher=82)[name]
-            return board.setup_receipt(text, branch, {FEED: (160, 83)}, process, once,
-                                       mission_acl=acl_pid is not None, overlay=overlay)
+            return board.setup_receipt(text, branch, {FEED: (160, 83)}, process, once, overlay=overlay)
 
         def sample(fresh):
             peers = {'com.nokia.icd_ui': 120, 'com.nokia.mstartup': 0, 'com.meego.msyncd': 80,
@@ -720,11 +719,8 @@ class FirstUse(unittest.TestCase):
                                      (merged.replace(board.OVERLAY_FIFO_LIBC+'=1', board.OVERLAY_FIFO_LIBC+'=0', 1), True)):
             with self.assertRaisesRegex(ValueError, 'Invoker'):
                 read(sample_text, overlay=overlay)
-        self.assertTrue(read(configured, acl_pid=130)['completed'])
-        with self.assertRaisesRegex(ValueError, 'adapter owner'):
-            read(configured, acl_pid=131)
         with self.assertRaisesRegex(ValueError, 'network application owner'):
-            read(configured.replace('AccountManager pid=130', 'AccountManager pid=131'), acl_pid=130)
+            read(configured.replace('AccountManager pid=130', 'AccountManager pid=131'))
         self.assertFalse(read(fresh, 'fresh')['completed'])
         for before, after in (('44.12', '44.01'), ('46.40', '45.40'), ('pid=120', 'pid=45'),
                               ('OWNER Invoker pid=81', 'OWNER Invoker pid=82'), ('uid=1000', 'uid=0'),
@@ -754,20 +750,19 @@ class FirstUse(unittest.TestCase):
         self.assertEqual(board.session_checks('', 'cell', 'lock', False),
                          (end, 'cell', 'lock', video))
 
-    def test_bluetooth_prestart_needs_lock_and_ordered_transient_processes(self):
-        states = {job: 'start/running' for job in (*board.LAUNCHES, board.LOCK_DONE)}
+    def test_bluetooth_prestart_needs_launches_and_ordered_transient_processes(self):
+        states = {job: 'start/running' for job in board.LAUNCHES}
         states.update({board.NETWORK_GROUP: 'start/post-start, (post-start) process 50',
                        board.BLUETOOTH: 'start/pre-start, process 51',
-                       board.ICD: 'stop/waiting', board.NETWORK_EVENT: 'stop/waiting'})
+                       board.ICD: 'stop/waiting'})
         owners = {board.CELL: (100, 30), board.BLUETOOTH: (150, 70), board.ICD: (160, 80)}
-        self.assertEqual(board.bluetooth_prestart(states, owners),
-                         {*board.LAUNCHES, board.LOCK_DONE, board.NETWORK_GROUP, board.BLUETOOTH})
-        for job, bad in [*((job, 'stop/waiting') for job in (*board.LAUNCHES, board.LOCK_DONE)),
+        board.bluetooth_prestart(states, owners)
+        for job, bad in [*((job, 'stop/waiting') for job in board.LAUNCHES),
                          (board.NETWORK_GROUP, 'start/running'),
                          (board.BLUETOOTH, 'start/running, process 51'),
                          (board.BLUETOOTH, 'start/pre-start, process 50'),
                          (board.BLUETOOTH, 'start/pre-start, process 71'),
-                         (board.ICD, 'start/running, process 80'), (board.NETWORK_EVENT, 'start/running')]:
+                         (board.ICD, 'start/running, process 80')]:
             with self.subTest(job=job, value=bad), self.assertRaises(ValueError):
                 board.bluetooth_prestart(states | {job: bad}, owners)
         with self.assertRaises(ValueError):
@@ -1376,7 +1371,6 @@ class Upstart(unittest.TestCase):
                 files = retail_ui.desktop_files(upstart_feedback=enabled)
                 expected = {'lib/libnokia_facedetection.so.1'} if generation in board.NETWORK_OFFLINE or (generation, probe) == ('hal', 'feedback') else set()
                 self.assertEqual(files.keys() - retail_ui.DESKTOP_FILES.keys(), expected)
-        self.assertEqual(retail_ui.desktop_files(station_rom=True), retail_ui.desktop_files(upstart_feedback=True))
 
     def test_volume_replay_targets_only_the_private_reader(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1686,19 +1680,21 @@ int main(void) {
         for path, digest in stock.WLAN_INPUTS.items():
             source = retail.read('cat /'+path)
             self.assertEqual(board.sha(source.encode()), digest)
-            if path == stock.WLAN_JOB:
-                jobs[board.WLAN] = source
-        jobs[board.BLUETOOTH] = retail.read('cat /'+stock.PREFIX+board.BLUETOOTH+'.conf')
-        board.network_jobs(result, jobs.__getitem__, wireless=True, bluetooth=True, wlan=True)
-        self.assertNotIn('--wait-icd', result[board.ICD])
-        self.assertIn('start on fajita-wlan-requested and fajita-wlan-ready\n', result[board.WLAN])
-        self.assertIn('respawn limit 3 300\n', result[board.WLAN])
+        with self.assertRaisesRegex(ValueError, 'OverlayFS'):
+            board.network_jobs({}, jobs.__getitem__, wireless=True, bluetooth=True)
         self.assertEqual(result[board.NETWORK_GROUP], jobs[board.NETWORK_GROUP])
         self.assertNotIn('eapd', ''.join(result.values()))
         with self.assertRaises(ValueError):
             board.network_jobs({}, lambda name: jobs[name].replace('NETWORKS_STARTED', 'EARLY'), wireless=True)
         with self.assertRaises(ValueError):
             board.network_jobs({}, lambda name: jobs[name].replace('10 100', '10 200'), wireless=True)
+
+    def test_retired_daily_name_cannot_select_an_offline_probe(self):
+        candidate = dict(mode='ui-check', probe='history', kernel_release=meta()['kernel_release'],
+                         hardware=dict(wifi=False, desktop=True, mcompositor=True))
+        board.check_mode(candidate | dict(upstart='hal'))
+        with self.assertRaisesRegex(ValueError, 'dedicated paired offline'):
+            board.check_mode(candidate | dict(upstart='daily-networks'))
 
     def test_live_desktops_use_networks_and_recheck_older_fifo_reports(self):
         options = dict(system=True, desktop=True, shell=True, policy=True, ohm=True, fifo=True)
@@ -1716,6 +1712,10 @@ int main(void) {
                       dict(wcn739='station', wcn_interactive=True, wcn_settings=True, wcn_target_check=True)):
             candidate = dict(upstart='fifo', mode='panel', feedback=True, hardware=hw | radio,
                              kernel_release=meta()['kernel_release'])
+            if radio['wcn739'] == 'daily':
+                self.assertRaises(ValueError, board.check_mode, candidate)
+                self.assertRaises(ValueError, board.check_mode, candidate | dict(upstart='networks'))
+                continue
             board.check_mode(candidate)
             self.assertTrue(board.feedback_pack(candidate))
             self.assertTrue(board.interactive_panel(candidate))
@@ -1730,17 +1730,8 @@ int main(void) {
                            dict(hardware=hw | radio | dict(wcn_settings_check=True))):
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     board.check_mode(candidate | change)
-                if radio['wcn739'] == 'daily' and change == dict(pr13_setup='configured'):
-                    unified = current | change
-                    board.check_mode(unified)
-                    self.assertTrue(board.controller(unified))
-                    self.assertTrue(board.bluetooth_jobs(unified))
-                    self.assertTrue(board.live_icd(unified))
-                    with self.assertRaises(ValueError):
-                        board.check_mode(unified | dict(pr13_setup='fresh'))
-                else:
-                    with self.subTest(change=change), self.assertRaises(ValueError):
-                        board.check_mode(current | change)
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    board.check_mode(current | change)
             text = example(False, **options, haptics=True, media=False)
             with self.assertRaises(ValueError):
                 board.receipt(text, current)
@@ -1751,11 +1742,8 @@ int main(void) {
             # The early X path may overlap the first DSP read only on daily.
             sample = 'SENSOR ready=1 wait=500\n'
             early_x = text.replace(sample, '').replace('UP control=mode ', sample+'UP control=mode ')
-            if radio['wcn739'] == 'daily':
-                self.assertEqual(board.receipt(early_x, candidate), result)
-            else:
-                with self.assertRaises(ValueError):
-                    board.receipt(early_x, candidate)
+            with self.assertRaises(ValueError):
+                board.receipt(early_x, candidate)
             late = text.replace(sample, '').replace('UP control=desktop ', sample+'UP control=desktop ')
             with self.assertRaises(ValueError):
                 board.receipt(late, candidate)

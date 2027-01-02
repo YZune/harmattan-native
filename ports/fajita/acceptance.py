@@ -41,17 +41,22 @@ def plan(stage, extra=0, *, cases=None, impact=None, version=replay_plan.VERSION
     # Allow a 64 MiB boot image, a 128 MiB payload and 192 MiB of capture
     # data per run. One sealed layer is shared by all core runs. A serial
     # cold comparison or staging operation also needs its own private copy.
+    # Power embeds another copy inside the bounded USB envelope.
     runs = [f'{i:02}-{name}' for i, name in enumerate(cases, 1)]
     sessions = {run: expected_session(case, version=version) for run, case in zip(runs, cases, strict=True)}
     layer_mib = 0
-    if 'configured-overlay' in sessions.values():
+    if {'configured-overlay', 'configured-usb-power'}.intersection(sessions.values()):
         from tools.host.retail_layer import WIRE_LIMIT
         layer_mib = WIRE_LIMIT >> 20
+    if 'power' in cases:
+        import rom
+        layer_mib += (rom.OVERLAY_SIZE - rom.BANK_SIZE) >> 20
     selection = dict(cases=list(cases), impact=list(impact or ())) if stage == 'targeted' else {}
     return dict(stage=stage, checklist_version=version, runs=runs, sessions=sessions,
                 topics=replay_plan.topics(cases), **selection, **replay_plan.estimate(cases, version=version),
                 extra=extra, retained_mib=384*(len(runs)+extra) + layer_mib,
-                work_mib=512 + layer_mib, cache_mib=0 if stage == 'power' and not extra else host_resources.cache_mib(),
+                work_mib=512 + layer_mib,
+                cache_mib=0 if stage == 'power' and not extra else host_resources.cache_mib(),
                 reserve_mib=1024*host_resources.RESERVE)
 
 
@@ -254,7 +259,7 @@ def check_session(meta, case, *, version=replay_plan.VERSION):
     """Apply the same session boundaries before a paired request and during review."""
     import retail_ui
     session = expected_session(case, version=version)
-    if session == 'configured-overlay':
+    if session in ('configured-overlay', 'configured-usb-power'):
         import pr13_layer
         require('pr13_overlay' in meta and 'pr13_layer' in meta, 'expected OverlayFS core replay')
         pr13_layer.check_mode(meta)

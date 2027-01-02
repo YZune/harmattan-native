@@ -218,8 +218,7 @@ class BootFiles(unittest.TestCase):
         # Boosted CallUi (current daily/resident OverlayFS).
         check(common, client=boosted_ring, session=session_boosted, peer=peer_boosted,
               pixmap=pixmap_boosted, prestart=pr13_layer.CALL_UI_ENTRY)
-        # Historical manual CallUi (archived images).
-        check(manual_args, client=ring, prestart=b'<applifed/>\n')
+        self.assertRaises(ValueError, check, manual_args, client=ring, prestart=b'<applifed/>\n')
         check((), daily=False)
         self.assertRaises(ValueError, check, manual_args, daily=False)
         self.assertRaises(ValueError, check, (), daily=False, command=login)
@@ -243,12 +242,15 @@ class BootFiles(unittest.TestCase):
                           session=session_boosted, peer=peer_boosted, pixmap=pixmap_boosted,
                           prestart=pr13_layer.CALL_UI_ENTRY)
         self.assertRaises(ValueError, check, manual_args, client=ring, peer=peer_boosted, prestart=b'<applifed/>\n')
-        for i in range(len(ring)):
-            with self.subTest(activation=ring[i]), self.assertRaises(ValueError):
-                check(manual_args, client=ring[:i]+ring[i+1:])
-        for i in range(len(manual_args)):
-            with self.subTest(binding=manual_args[i]), self.assertRaises(ValueError):
-                check(manual_args[:i]+manual_args[i+1:])
+        valid = dict(session=session_boosted, peer=peer_boosted, pixmap=pixmap_boosted)
+        self.assertRaises(ValueError, check, common, client=boosted_ring, **valid)
+        valid['prestart'] = pr13_layer.CALL_UI_ENTRY
+        for i in range(len(boosted_ring)):
+            with self.subTest(activation=boosted_ring[i]), self.assertRaises(ValueError):
+                check(common, client=boosted_ring[:i]+boosted_ring[i+1:], **valid)
+        for i in range(len(common)):
+            with self.subTest(binding=common[i]), self.assertRaises(ValueError):
+                check(common[:i]+common[i+1:], client=boosted_ring, **valid)
 
 
 class References(unittest.TestCase):

@@ -99,7 +99,7 @@ Mission Control 仍可独立激活。仅日常版 Ring 服务通过[电话适配
 
 电话服务持有 Call 和 SMS 后，请求同一会话总线启动或复用 `org.freedesktop.Telepathy.ConnectionManager.ring`。它核对 UID 1000 和可执行文件，随后持续检查管理器的进程号。只有该进程持有 `ring/tel/ring` 连接且已确认的 Mission Control 进程持有 AccountManager 后，才启动 CallUi。
 
-电话错误码 61、62 和 35 分别表示首次激活或查询持有者失败、首次服务身份核验失败，以及管理器退出或更换。持有者丢失后，适配器不会重试激活。加法构建的日常版、常驻版和独立电话诊断没有 Ring 激活文件，仍由适配器启动和监控子进程。
+电话错误码 61、62 和 35 分别表示首次激活或查询持有者失败、首次服务身份核验失败，以及管理器退出或更换。持有者丢失后，适配器不会重试激活。独立电话诊断没有 Ring 激活文件，仍由适配器启动和监控子进程。
 
 PR1.3 通过 org.freedesktop.Telepathy.Client.CallUi 启动 /usr/bin/call-ui。原版 ring 连接管理器调用 com.nokia.csd.Call，路径为 /com/nokia/csd/call。CreateWith 接受字符串和无符号标志，返回对象路径。Coming 和 Created 携带路径及字符串。com.nokia.csd.Call.Instance 上的 CallStatus 携带三个无符号整数。Answer 和 Release 不带参数，作用于指定通话实例。[单次试拨](hardware.zh-CN.md#中国移动试拨) 在这些接口下层执行，不能证明原版电话操作和双向音频已可用。
 
@@ -441,7 +441,7 @@ Home 从 [office-tools-frontpage.desktop](launcher.py) 启动「文档」，图�
 
 Home 通过原版 [video-suite.desktop](launcher.py) 启动「视频」，位于音乐和设置之间。会话策略提供原版 `com.nokia.VideoSuite`、`com.nokia.maemo.meegotouch.VideoSuiteService` 和 `com.nokia.video.Thumbnailer1` 名称。原版列表、播放器、控件、译文、图标、启动图和 `video.css` 均来自[输入锁](inputs.json)。
 
-原版 `QmCallState` 通过 MCE 查询通话状态。[设备模式](device_mode.py)恢复 MCE 模块列表中的原厂 `libcallstate.so` 后，未修改的播放器不再误判手机处于通话中。RAM 会话将 `MyDocs` 挂载为独立的 `ramfs` 卷，对应原机独立的 MyDocs 文件系统，使 MAFW 卷监视器把 `file:///home/user/MyDocs` 识别为挂载点。启用 [MyDocs 持久化](resident.zh-CN.md#mydocs-持久化)的版本会在同一路径上叠加经校验的绑定挂载。
+原版 `QmCallState` 通过 MCE 查询通话状态。[设备模式](device_mode.py)恢复 MCE 模块列表中的原厂 `libcallstate.so` 后，未修改的播放器不再误判手机处于通话中。RAM 会话将 `MyDocs` 挂载为独立的 `ramfs` 卷，对应原机独立的 MyDocs 文件系统，使 MAFW 卷监视器把 `file:///home/user/MyDocs` 识别为挂载点。
 
 输入锁包含 Video & TV 程序、缩略图服务、Tracker 的 GStreamer 提取模块和 TagReader 插件、MAFW GStreamer 渲染器，以及 AVI、MJPEG、PNG 帧和 X11 输出所需的原版 GStreamer 插件。本地 [`libfajita-media.so`](media-compat.c) 把不存在的 `omapxvsink` 映射为同一 XOverlay 窗口中的原版 `ximagesink`，把本地 ARM32 `xviddec` 的优先级排在缺失的 DSP 解码器之上，补齐该插件用到的一个 pad 模板函数，并清除 playbin2 的 `NATIVE_VIDEO` 标志，使只声明 RGB 的原版 `ximagesink` 能完成 MJPEG 输出协商。私有插件目录和注册表只传给渲染器进程。本地 [`libfajita-query.so`](video-query.cpp) 只规范化 6T 产品名生成的 `urn:equipment:` SPARQL IRI，保留设置里的产品名。
 
@@ -817,7 +817,7 @@ readback 和八个固定键盘采样。这四轮没有失败；`v568`、`v570` �
 
 ## 原版文件索引
 
-视频专项中，本地 AVI 样本的元数据由原版 TagReader 提取插件提供。原版 `/etc/init/xsession/group-load-launcher.conf` 启动 `tracker-miner` 任务。其 `tracker-miner.conf` 指定了这里使用的 `tracker-miner-fs`。原版 `tracker-store`、按需启动的 `tracker-extract`、MIME 缓存和 JPEG、MP3 提取插件由[构建清单](desktop.py)锁定。Tracker 在内存中重建索引。启用 [MyDocs 持久化](resident.zh-CN.md#mydocs-持久化)后，原版索引器在重启后仍能看到相同的媒体路径。桌面挂载的目录不包含 Android 其他目录。
+视频专项中，本地 AVI 样本的元数据由原版 TagReader 提取插件提供。原版 `/etc/init/xsession/group-load-launcher.conf` 启动 `tracker-miner` 任务。其 `tracker-miner.conf` 指定了这里使用的 `tracker-miner-fs`。原版 `tracker-store`、按需启动的 `tracker-extract`、MIME 缓存和 JPEG、MP3 提取插件由[构建清单](desktop.py)锁定。Tracker 在内存中重建索引。桌面挂载的目录不包含 Android 其他目录。
 
 `--desktop-check` 要求原版索引器最终返回 `Idle`，数据库中恰好有 30 张可用照片。另一次查询只选取有创建日期且尺寸为 480 × 854 的照片，核对全部文件名及按创建日期、文件名降序排列的结果。见[图库像素变化和音乐测试范围](desktop.zh-CN.md)。这不能证明所有媒体格式、长期数据库升级或用户媒体导入可用。
 

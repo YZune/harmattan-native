@@ -11,7 +11,7 @@
 | 依赖 | 用途 |
 | --- | --- |
 | 主机 C 和 C++ 编译器（`cc`、`c++`）、支持 2024 edition 的 Rust 及其主机标准库 | 本机辅助程序、图形模型与 C ABI 测试。参考版本为 Rust 1.100.1。可用 `FAJITA_RUSTC` 指定已有编译器。 |
-| `clang`、`ld.lld`、`xz`、主机 zlib 和 liblzma | 构建缓存、并行压缩和常驻版 XZ 解码测试。 |
+| `clang`、`ld.lld`、`xz`、主机 zlib | 构建缓存、并行压缩和显示采集测试。 |
 | `pkg-config`、GLib 开发文件、libcurl ≥ 7.85 | 触摸、助手和 WLAN 套接字回调测试。 |
 | `e2fsprogs`（`mke2fs`、`debugfs`、`e2fsck`、`resize2fs`、`e2image`、`dumpe2fs`） | 六项测试使用合成 ext4 镜像核验精简过程和 inode 时间戳。公开 CI 必须运行这六项测试。 |
 | `cpio` | 主机测试中的 initramfs 核验。 |

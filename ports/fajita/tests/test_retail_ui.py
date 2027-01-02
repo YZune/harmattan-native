@@ -238,8 +238,9 @@ class RetailUI(unittest.TestCase):
             self.assertRaises(ValueError, launcher.check_runtime, (session+commands).replace(old, new), overlay)
         swapped = commands.replace('app=37', 'app=0').replace('app=10', 'app=37').replace('app=0', 'app=10')
         self.assertRaises(ValueError, launcher.check_runtime, session+swapped, overlay)
-        self.assertRaises(ValueError, launcher.check_runtime, session+commands,
-                          dict(overlay, pr13_overlay=dict(offline=False, boot_files=1)))
+        daily = dict(overlay, pr13_overlay=dict(offline=False, boot_files=1))
+        self.assertEqual(launcher.check_runtime(session+commands, daily)['requests'], 11)
+        self.assertRaises(ValueError, launcher.check_runtime, session+commands.replace(call, ''), daily)
         self.assertRaises(ValueError, launcher.check_runtime, standby, overlay)
         self.assertRaises(ValueError, launcher.check_runtime, standby, motion)
         self.assertRaises(ValueError, launcher.check_runtime, launches, packed)

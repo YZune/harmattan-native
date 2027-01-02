@@ -20,7 +20,7 @@
 | [VoLTE 通话](ports/fajita/hardware.zh-CN.md#ram-中的-pr13-原版电话) | 在日常 RAM 版上，体验者用原版 CallUi 接听来电并发起手动去电，确认听筒音量调节与音量条、免提切换（`QUAT_MI2S_RX` 及 `tfa98xx` `pcm_no_constraint=1`）、挂断自动消失与再次拨号正常。独立的 `phone` 诊断通过原版 Phone 和 Ring 验证了外呼接通与挂断。 | 当前锁定的 `tfa98xx.cnt` 仅提供单档免提硬件音量（`max = 0`）。静音图标不能保证麦克风已静音。 |
 | [日常 RAM 实验性短信](ports/fajita/services.zh-CN.md#日常-ram-桌面短信) | 原版「信息」接口发出运营商查询。适配器将两段回复合为一条，Ring 确认接收，Tracker 查到同一会话中的收发记录。 | 请等蜂窝账户上线后再打开「信息」，否则短信处理程序可能注册失败。最后一次检查时回复仍为未读，屏幕显示和手动已读待确认。 |
 | [常驻桌面](ports/fajita/resident.zh-CN.md) | 1 月 1 日减法常驻版从存储启动，使用者确认亮屏、触摸及蜂窝和 Wi-Fi 两种连接下的 HTTP 网页访问。 | 设置和网络配置保存在 RAM 中。详见[待验项](#1-月-1-日减法常驻升级)。 |
-| [存储与 Mac 助手](ports/fajita/mac/README.zh-CN.md) | 配对版支持 USB 媒体导入和投屏操控。常驻版可单独配置 [MyDocs 持久化](ports/fajita/resident.zh-CN.md#mydocs-持久化)。 | 临时 MyDocs、设置、应用数据和网络选择重启后丢失。请保留备份。 |
+| [存储与 Mac 助手](ports/fajita/mac/README.zh-CN.md) | 临时 RAM 助手版支持 USB 媒体导入和投屏操控。 | 常驻版不提供助手连接。重启会清空 MyDocs、设置、应用数据和网络配置。 |
 | [电源与硬件](ports/fajita/hardware.zh-CN.md) | 锁屏唤醒、亮度、传感器与扬声器输出有专项记录。 | 系统休眠、闹钟唤醒和完整音频路由仍待完善。锁屏不提供身份验证。 |
 
 ## 如何选择构建方式

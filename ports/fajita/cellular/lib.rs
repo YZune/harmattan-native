@@ -4,16 +4,19 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(any(mobile, phone), allow(dead_code))]
 
+#[cfg(all(daily, not(pr13_overlay)))]
+compile_error!("daily telephony requires PR1.3 OverlayFS");
+
 use core::ffi::CStr;
 
 #[cfg(not(test))]
 mod bus;
 #[cfg(any(test, all(phone,daily)))]
 mod text;
-#[cfg(any(mobile, all(phone, daily, pr13_overlay)))]
+#[cfg(any(mobile, all(phone, daily)))]
 #[path = "../baseband/timing.rs"]
 mod timing;
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[cfg(any(test, all(phone, daily)))]
 #[path = "../upstart/session_address.rs"]
 mod session_address;
 #[cfg(not(any(test, mobile, phone)))]
@@ -38,7 +41,7 @@ fn activation_owner(
 
 // The complete retail root can activate ring through AccountManager before
 // the phone bridge arrives. Pin its executable once, then retain its bus PID.
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[cfg(any(test, all(phone, daily)))]
 fn ring_owner(
     current: i32,
     owner: Option<i32>,
@@ -51,7 +54,7 @@ fn ring_owner(
     Ok(pid)
 }
 
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[cfg(any(test, all(phone, daily)))]
 const RING_PROGRAM: Text = c"/usr/lib/telepathy/telepathy-ring";
 
 // Accept ordinary phone numbers with an optional leading '+' and 1..=20
@@ -78,20 +81,20 @@ pub(crate) fn call_status_cause(state: u32) -> (u32, u32) {
     if state == 9 { (1, 3) } else { (0, 0) }
 }
 
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[cfg(any(test, all(phone, daily)))]
 fn ring_activation(args: [&CStr; 3], bus: &CStr, address: &CStr) -> bool {
     args == [c"/bin/telephony", c"--activate-ring", RING_PROGRAM]
         && bus == c"session"
         && session_address::session_address(address.to_bytes())
 }
 
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[cfg(any(test, all(phone, daily)))]
 fn ring_timeout(deadline: i64, now: i64) -> Option<i32> {
     let us = i32::try_from(deadline.checked_sub(now)?).ok()?;
     (us > 0).then(|| 1 + (us - 1) / 1000)
 }
 
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[cfg(any(test, all(phone, daily)))]
 fn acquired(expected: &CStr, name: &CStr, old: &CStr, new: &CStr) -> Option<bool> {
     if expected != name {
         return Some(false);
@@ -102,7 +105,7 @@ fn acquired(expected: &CStr, name: &CStr, old: &CStr, new: &CStr) -> Option<bool
 
 // The bridge claims Call first and SMS last on one connection. Subscribe
 // before taking the initial sample. A wakeup only permits an owner check.
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[cfg(any(test, all(phone, daily)))]
 fn ring_ready(
     deadline: i64,
     mut now: impl FnMut() -> i64,

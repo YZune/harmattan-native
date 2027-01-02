@@ -2,7 +2,7 @@
 
 [简体中文](desktop.zh-CN.md) · [Build and pairing](README.md) · [Settings and screen lock](retail-ui.md) · [Hardware](hardware.md)
 
-Use `--mcompositor PREFIX` for the shared desktop. Add `--resident` for an installed candidate, or `--offline` for a radio-free check. Settings and app databases live in RAM. Temporary sessions lose MyDocs on restart. The [resident desktop](resident.md#persistent-mydocs) can retain MyDocs when explicitly configured.
+Use `--mcompositor PREFIX` for the shared desktop. Add `--resident` for an installed candidate, or `--offline` for a radio-free check. Both desktops keep MyDocs, settings and application databases in RAM.
 
 The [PR1.3 compositor](mcompositor.md) loads Nokia Swipe for every desktop session, including the resident target and performance checks.
 

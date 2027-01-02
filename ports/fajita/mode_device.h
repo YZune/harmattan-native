@@ -78,10 +78,6 @@ static int mode_devices(void) {
     /* libradiostates discards the INI settings if either atomic save fails. */
     if (mkdir("/var/lib/mce", 0700) || chown("/var/lib/mce", 1000, 1000))
         return 0;
-#if defined(WCN739_DAILY) && !defined(WCN739_RESIDENT) && !defined(PR13_OVERLAY)
-    if (!mode_daily_radios())
-        return 0;
-#endif
 #endif
     if (pipe2(mode_status, O_NONBLOCK | O_CLOEXEC) || mkdir(MODE_INPUT, 0755) ||
         mkdir(MODE_LIGHT, 0755) || mkdir(MODE_PANEL, 0755) ||

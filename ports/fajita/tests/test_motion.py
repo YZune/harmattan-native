@@ -285,7 +285,9 @@ class Motion(unittest.TestCase):
         self.assertEqual(launcher_grid.tile('MAPS_APP'), (69, 544))
         self.assertEqual(launcher_grid.tile('ANGRY_BIRDS_APP'), (183, 840))
         self.assertEqual(launcher_grid.tile('TERMINAL_APP'), (297, 840))
-        self.assertEqual(launcher_grid.tile('POWER_APP'), (411, 840))
+        with self.assertRaises(ValueError):
+            launcher_grid.tile('POWER_APP')
+        self.assertEqual(launcher_grid.tile('POWER_APP', overlay=True), (411, 1284))
 
     def test_retail_targets_and_motion_button_are_visible(self):
         for role, point in [('CONTACTS_APP', (183, 100)), ('GALLERY_APP', (183, 396)),

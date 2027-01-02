@@ -9,19 +9,14 @@
 #error Exclusive paired maintenance mode required
 #endif
 #ifdef UPGRADE_BANK
-#if (UPGRADE_BANK < 0 || UPGRADE_BANK > 3) || INSTALL_STAGE == ACCEPT_A
+#if (UPGRADE_BANK < 2 || UPGRADE_BANK > 3) || INSTALL_STAGE == ACCEPT_A
 #error Invalid resident upgrade
 #endif
 _Static_assert(sizeof(struct install_plan) == 464, "unexpected upgrade plan ABI");
-#if UPGRADE_BANK < 2
-enum { SYSTEM_BASE = UPGRADE_BANK * SYSTEM_BANK_BYTES };
-#else
-_Static_assert(SYSTEM_BASE + MAX_PAYLOAD <= SYSTEM_BYTES, "retail extent outside system_b");
-#endif
 #else
 _Static_assert(sizeof(struct install_plan) == 460, "unexpected install plan ABI");
-enum { SYSTEM_BASE = 0 };
 #endif
+_Static_assert(SYSTEM_BASE + MAX_PAYLOAD <= SYSTEM_BYTES, "retail extent outside system_b");
 
 static int matches_digest(const unsigned char *b, unsigned len, const char *expected) {
     char hex[65];
@@ -35,7 +30,7 @@ static int load_plan(struct install_plan *p) {
     if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size != sizeof *p ||
         read(fd, p, sizeof *p) != sizeof *p || close(fd) ||
         !matches_digest((unsigned char *)p, sizeof *p, PLAN_HASH) ||
-        !valid_extent(p->length, SYSTEM_BASE))
+        p->length <= SYSTEM_BANK_BYTES || !valid_extent(p->length, SYSTEM_BASE))
         return 0;
     const char *values[] = {p->table, p->old_boot, p->old_system, p->old_prefix,
                             p->new_boot, p->new_system, p->new_prefix};

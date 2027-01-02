@@ -55,18 +55,15 @@ def select_mce(retail):
         retail.include('/'+name, MCE_ORIGINAL if module else name, executable=module)
 
 
-def select_mobile(retail, *, daily=False, bluetooth=False):
+def select_mobile(retail):
     import wcn_settings
     connectivity.select(retail, 'cellular')
     select_mce(retail)
-    for name in (PINS if daily else MOBILE):
-        retail.include(PINS[name][0], ORIGINAL if name == RADIOS and bluetooth else name, executable=name != RADIOS)
+    for name in MOBILE:
+        retail.include(PINS[name][0], name, executable=name != RADIOS)
     retail.include(DNS_SOURCE, DNS, executable=True)
     for name in (*WEB_PLUGINS, wcn_settings.GPRS_IAP):
         retail.include('/'+name, executable=True)
-    if daily and bluetooth:
-        for name in wcn_settings.BLUETOOTH:
-            retail.include('/'+name, executable=name.endswith('.so'))
 
 
 def select(retail, *, web=False, settings=False):
@@ -93,19 +90,6 @@ def modem_radios(data):
     return data.replace(b'WLANRadioState=true', b'WLANRadioState=false')
 
 
-def independent_radios(tree, meta):
-    # Retained images predate the per-device requests and RAM state seed.
-    if (meta.get('hardware') or {}).get('wcn739') != 'daily':
-        return False
-    init = tree.resolve('init')
-    return b'/run/wlan-request' in init or b'/var/lib/mce/radio_states.online' in init
-
-
-def legacy_daily_radios(data):
-    modem_radios(data)  # checks the locked source and cellular/WLAN defaults
-    return data.replace(b'BluetoothRadioState=false', b'BluetoothRadioState=true')
-
-
 def bluetooth_radios(data):
     return modem_radios(data).replace(b'BluetoothRadioState=false', b'BluetoothRadioState=true')
 
@@ -123,20 +107,17 @@ def ram_radios(data):
     return offline_radios(data).replace(b'MasterRadioState=false', b'MasterRadioState=true')
 
 
-def radio_config(data, *, resident=False):
+def radio_config(data):
     require(sha(data) == PINS[RADIOS][1] and data.count(b'CellularRadioState=true') == 1,
             'changed original MCE defaults')
-    if resident:
-        require(data.count(b'WLANRadioState=true') == 1, 'wrong PR1.3 WLAN default')
-        data = data.replace(b'WLANRadioState=true', b'WLANRadioState=false')
     return data.replace(b'CellularRadioState=true', b'CellularRadioState=false')
 
 
-def install(tree, *, web=False, resident=False):
+def install(tree, *, web=False):
     if web:
         # The trusted bundle arrives in the separately checked hardware pack.
         tree.directory('etc/ssl/certs')
-    tree.file(RADIOS, radio_config(tree.resolve(ORIGINAL), resident=resident))
+    tree.file(RADIOS, radio_config(tree.resolve(ORIGINAL)))
 
 
 def policy(rules):
@@ -150,36 +131,27 @@ def policy(rules):
 def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
     import upstart
     info = meta.get('hardware') or {}
-    mobile = info.get('wcn739') in ('mobile', 'daily')
-    daily = info.get('wcn739') == 'daily'
-    combined = upstart.daily_desktop(meta)
-    local = combined and info.get('resident') is True
-    current = combined and independent_radios(tree, meta)
-    if combined:
-        defaults = ram_radios if local or current else legacy_daily_radios
-        require(tree.resolve(RADIOS) == defaults(tree.resolve(ORIGINAL)), 'wrong daily radio defaults')
-        init = tree.resolve('init')
-        require(all((b'/var/lib/mce/radio_states.'+suffix in init) == (current and not local)
-                    for suffix in (b'online', b'offline')) and
-                (b'/run/wlan-request' in init) == (current and local), 'wrong daily MCE boot request')
+    require(not info.get('resident') and info.get('wcn739') != 'daily',
+            'daily and resident radios require PR1.3 OverlayFS')
+    mobile = info.get('wcn739') == 'mobile'
     for name, (source, digest) in PINS.items():
-        selected = (enabled or daily or (mobile and name in MOBILE) or (dbus_send and name == 'usr/bin/dbus-send')
+        selected = (enabled or (mobile and name in MOBILE) or (dbus_send and name == 'usr/bin/dbus-send')
                     or (offline and name in (RADIOS, MODULE)))
-        key = ORIGINAL if name == RADIOS and (not mobile or combined) else name
+        key = ORIGINAL if name == RADIOS and not mobile else name
         require((key in tree.rows) == selected, 'wrong station component '+name)
         if selected:
             executable = name != RADIOS
             require(meta['sources'].get(key) == dict(source=source, sha256=digest) and
                     tree.rows[key].mode == stat.S_IFREG | (0o755 if executable else 0o644) and
                     sha(tree.resolve(key)) == digest, 'changed PR1.3 station input '+name)
-    resident = enabled and info.get('resident') is True
-    require((CLIENT in tree.rows) == (enabled and not resident) and (HOOK in tree.rows) == (enabled or daily) and (RADIOS in tree.rows) == (enabled or mobile or offline),
+    require((CLIENT in tree.rows) == enabled and (HOOK in tree.rows) == enabled and
+            (RADIOS in tree.rows) == (enabled or mobile or offline),
             'wrong WLAN radio or lease setup')
     if offline:
         defaults = (bluetooth_radios if meta.get('upstart') == upstart.BLUETOOTH_MODE else
                     modem_radios if meta.get('upstart') in upstart.MODEM_MODES else
                     ram_radios if upstart.offline_desktop(meta) else offline_radios)
-        require(not (enabled or mobile or daily) and tree.resolve(RADIOS) == defaults(tree.resolve(ORIGINAL)),
+        require(not (enabled or mobile) and tree.resolve(RADIOS) == defaults(tree.resolve(ORIGINAL)),
                 'unexpected MCE radio state')
     settings = info.get('wcn_settings', False)
     context = settings or mobile
@@ -194,12 +166,8 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
     if mobile:
         mode = tree.resolve('usr/lib/libfajita-mode-input.so')
         from core.pr13.upstart import WLAN_JOB
-        if local and current:
-            require(b'/run/wcn-contact' in mode and b'/run/wcn-local' in mode and
-                    b'/run/host-power-once' not in mode, 'wrong local MCE input')
-        else:
-            permit = b'/run/host-power-once' if WLAN_JOB in tree.rows else b'/run/mobile-online'
-            require(permit in mode, 'missing paired MCE permit')
+        permit = b'/run/host-power-once' if WLAN_JOB in tree.rows else b'/run/mobile-online'
+        require(permit in mode, 'missing paired MCE permit')
         require(all(key in mode for key in (b'req_radio_states_change', b'wcn_radio_init')),
                 'missing cellular MCE mask check')
     if enabled:
@@ -220,7 +188,7 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
                 b'pluginFactory' in tree.resolve(MCE_ORIGINAL), 'missing MCE radio callbacks')
     web = bool(info.get('wcn_web'))
     interactive = bool(info.get('wcn_interactive'))
-    require(('bin/wcn-web' in tree.rows) == web and (DNS in tree.rows) == (web or interactive or resident or mobile),
+    require(('bin/wcn-web' in tree.rows) == web and (DNS in tree.rows) == (web or interactive or mobile),
             'wrong public transport')
     if interactive:
         init = tree.resolve('init')
@@ -238,7 +206,7 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
                                                          b'www.apple.com', b'example.com'))
                 and b'ignoreSslErrors' not in client, 'wrong PR1.3 TLS diagnostic')
     # The first diagnostic image predated the native Qt bearer plugin.
-    browser = mobile or resident or interactive or (web and b'libqicdbearer.so' in tree.resolve('init'))
+    browser = mobile or interactive or (web and b'libqicdbearer.so' in tree.resolve('init'))
     for path, digest in WEB_PLUGINS.items():
         require((path in tree.rows) == browser and (not browser or
                 (meta['sources'].get(path) == dict(source='/'+path, sha256=digest)
@@ -255,20 +223,12 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
                                                     b'https://example.com/', b'curl_easy_perform', b'bind\0', b'ioctl\0')),
                 'wrong HTTPS client')
         require(b'WCN_WEB ' in tree.resolve('init'), 'missing web diagnostic')
-    if web or interactive or resident or mobile:
+    if web or interactive or mobile:
         require((enabled or mobile) and meta['sources'].get(DNS) == dict(source=DNS_SOURCE, sha256=DNS_DIGEST)
                 and sha(tree.resolve(DNS)) == DNS_DIGEST and
                 tree.resolve('etc/nsswitch.conf') == b'passwd: files\ngroup: files\nhosts: files dns\n'
-                and (resident or mobile or b'req_display_blanking_pause' in tree.resolve('bin/screen-service')), 'wrong DNS or screen policy')
-    if resident:
-        init = tree.resolve('init')
-        require(not (web or interactive or info.get('wcn_target_check')) and settings and
-                b'W739IAP1' not in init and b'/bin/wcn-connect' not in init and
-                b'/run/wcn-contact' in mode and b'/run/wcn-local' in mode and
-                b'/run/wcn-contact' in tree.resolve('bin/xbridge') and
-                not any(k in tree.rows for k in ('bin/wpa_supplicant', 'etc/wpa.conf', 'bin/netbox')),
-                'wrong on-device PR1.3 WLAN input')
-    elif enabled:
+                and (mobile or b'req_display_blanking_pause' in tree.resolve('bin/screen-service')), 'wrong DNS or screen policy')
+    if enabled:
         client = tree.resolve(CLIENT)
         target = (meta.get('hardware') or {}).get('wcn_target_check', False)
         require((b'WCN_STA target=' in tree.resolve('init')) == target and
@@ -279,8 +239,7 @@ def verify(tree, meta, enabled, *, dbus_send=False, offline=False):
                                                        b'WLAN_INFRA', b'EAP_wpa_preshared_passphrase'))
                 and not any(k in tree.rows for k in ('bin/wpa_supplicant', 'etc/wpa.conf', 'bin/netbox')),
                 'wrong PR1.3 station client')
-    if enabled or daily:
-        require((daily or tree.resolve(RADIOS) == radio_config(tree.resolve(ORIGINAL), resident=resident)) and
+        require(tree.resolve(RADIOS) == radio_config(tree.resolve(ORIGINAL)) and
                 tree.rows[HOOK].mode == stat.S_IFREG | 0o755 and
                 all(k in tree.resolve(HOOK) for k in (b'/bin/busybox', b'/usr/bin/dbus-send',
                                                       b'/var/run/dhcp-params.conf')),

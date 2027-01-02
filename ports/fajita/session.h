@@ -138,7 +138,7 @@ static int menu_input = -1;
 #endif
 #ifdef WCN739_RESIDENT
 /* Only the MCE input adapter gets the write end. No terminal or USB input. */
-static int wlan_request[2] = {-1, -1};
+static int wlan_request = -1;
 #endif
 #if defined(WCN739_STATION) || defined(WCN739_DAILY) || defined(PR13_NETWORKS)
 #include <sys/prctl.h>
@@ -360,11 +360,6 @@ static pid_t launch(const char *name, char *const args[]) {
              setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-peer.so", 1) ||
              setenv("BOOTSTATE", "USER", 1)))
             _exit(125);
-#ifdef WCN739_RESIDENT
-        if (!strcmp(args[0], MCE_PROGRAM) &&
-            (dup2(wlan_request[1], 73) < 0 || fcntl(73, F_SETFD, 0)))
-            _exit(125);
-#endif
         if (!strcmp(args[0], MCE_PROGRAM) &&
             (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-input.so", 1)))
             _exit(125);
@@ -1032,10 +1027,6 @@ static void start_view(void) {
     if (timed_pid <= 0)
         return;
 #endif
-#if defined(WCN739_RESIDENT) && !defined(PR13_UPSTART)
-    if (pipe2(wlan_request, O_CLOEXEC | O_NONBLOCK))
-        return;
-#endif
 #ifdef PR13_UPSTART
     if (!up_sample_devices() || !up_start_policy())
         return;
@@ -1044,10 +1035,6 @@ static void start_view(void) {
     sensor_pid = up_owners[UP_SENSOR];
 #else
     mce_pid = launch("/tmp/mce.log", (char *[]){MCE_PROGRAM, "--force-stderr", "--quiet", NULL});
-#ifdef WCN739_RESIDENT
-    close(wlan_request[1]);
-    wlan_request[1] = -1;
-#endif
     if (mce_pid <= 0)
         return;
     sensor_pid = launch("/tmp/sensord.log", (char *[]){"/usr/sbin/sensord", NULL});

@@ -80,7 +80,7 @@ fn send_packet(bytes: &[u8]) -> Result<()> {
         Err(22)
     }
 }
-#[cfg(not(all(daily, pr13_overlay)))]
+#[cfg(not(daily))]
 fn spawn(path: Text, acl: bool) -> Result<i32> {
     let pid = unsafe { fork() };
     if pid == 0 {
@@ -147,7 +147,7 @@ fn mission(session: &Bus, current: i32) -> Result<i32> {
     activated(session, name, current).ok_or(36)
 }
 
-#[cfg(all(daily, pr13_overlay))]
+#[cfg(daily)]
 fn program(owner: i32, expected: Text) -> bool {
     unsafe extern "C" {
         fn snprintf(out: *mut c_char, size: usize, fmt: Str, ...) -> i32;
@@ -166,7 +166,7 @@ fn program(owner: i32, expected: Text) -> bool {
     }
 }
 
-#[cfg(all(daily, pr13_overlay))]
+#[cfg(daily)]
 fn boosted_call_ui(owner: i32) -> bool {
     unsafe extern "C" {
         fn snprintf(out: *mut c_char, size: usize, fmt: Str, ...) -> i32;
@@ -207,7 +207,7 @@ fn boosted_call_ui(owner: i32) -> bool {
     }
 }
 
-#[cfg(all(daily, pr13_overlay))]
+#[cfg(daily)]
 fn call_ui_service(session: &Bus) -> Result<i32> {
     unsafe extern "C" {
         fn dbus_bus_get_unix_user(bus: Ptr, name: Str, error: Ptr) -> core::ffi::c_ulong;
@@ -221,7 +221,7 @@ fn call_ui_service(session: &Bus) -> Result<i32> {
     }
 }
 
-#[cfg(all(daily, pr13_overlay))]
+#[cfg(daily)]
 fn ring_service(session: &Bus, current: i32) -> Result<i32> {
     unsafe extern "C" {
         fn dbus_bus_get_unix_user(bus: Ptr, name: Str, error: Ptr) -> core::ffi::c_ulong;
@@ -234,7 +234,7 @@ fn ring_service(session: &Bus, current: i32) -> Result<i32> {
     })
 }
 
-#[cfg(all(daily, pr13_overlay))]
+#[cfg(daily)]
 fn wait_for_csd() -> Result<()> {
     let clock = || unsafe { g_get_monotonic_time() };
     let deadline = clock() + crate::timing::PHONE_READY_MS * 1000;
@@ -309,7 +309,7 @@ fn wait_for_csd() -> Result<()> {
         .ok_or(126)
 }
 
-#[cfg(all(daily, pr13_overlay))]
+#[cfg(daily)]
 fn activate_ring(args: [&CStr; 3]) -> i32 {
     unsafe extern "C" {
         fn getenv(key: Str) -> Str;
@@ -792,9 +792,9 @@ fn run() -> Result<()> {
     report(b'B')?;
     // Only the full RAM root has the retail ring activation declaration.
     // Publish Call and SMS before joining or activating the manager.
-    #[cfg(all(daily, pr13_overlay))]
+    #[cfg(daily)]
     let ring = ring_service(&session, 0)?;
-    #[cfg(not(all(daily, pr13_overlay)))]
+    #[cfg(not(daily))]
     let ring = spawn(c"/usr/lib/telepathy/telepathy-ring", false)?;
     let mut bridge = Bridge {
         digits: [0; 22],
@@ -859,7 +859,7 @@ fn run() -> Result<()> {
             n if n >= 2 && v[0] == b's' && n != 4 => {
                 messages.update(&bus, &check, ring, &v[1..n as usize])?
             }
-            #[cfg(not(all(daily, pr13_overlay)))]
+            #[cfg(not(daily))]
             4 if ui == -1 => {
                 ui = i32::from_le_bytes([v[0], v[1], v[2], v[3]]);
                 if ui <= 1 {
@@ -927,23 +927,17 @@ fn run() -> Result<()> {
                 chirp = -1;
             }
         }
-        #[cfg(not(all(daily, pr13_overlay)))]
+        #[cfg(not(daily))]
         if ui > 0 && path.is_some() && !bridge.ended && !owner(&session, UI) {
             report(18)?;
             ui = -2;
-            #[cfg(daily)]
-            {
-                path = None;
-            }
         }
         // Recheck activated services on the same tick as supervised children.
-        #[cfg(all(daily, pr13_overlay))]
+        #[cfg(daily)]
         ring_service(&session, ring)?;
-        #[cfg(all(daily, not(pr13_overlay)))]
-        let children = [(ring, 35)];
         #[cfg(not(daily))]
         let children = [(ring, 35), (mc, 36)];
-        #[cfg(not(all(daily, pr13_overlay)))]
+        #[cfg(not(daily))]
         for (id, code) in children {
             let mut status = 0;
             if id > 0 && unsafe { waitpid(id, &mut status, 1) } == id {
@@ -978,11 +972,11 @@ fn run() -> Result<()> {
                 return Err(36);
             }
             report(b'T')?;
-            #[cfg(all(daily, pr13_overlay))]
+            #[cfg(daily)]
             {
                 ui = call_ui_service(&session)?;
             }
-            #[cfg(not(all(daily, pr13_overlay)))]
+            #[cfg(not(daily))]
             {
                 ui = -1;
             }
@@ -1012,7 +1006,7 @@ fn run() -> Result<()> {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn main(_argc: i32, _argv: *const Str) -> i32 {
-    #[cfg(all(daily, pr13_overlay))]
+    #[cfg(daily)]
     {
         // SAFETY: glibc supplies argc valid NUL-terminated argument strings.
         let arg = |index: usize| unsafe { CStr::from_ptr(*_argv.add(index)) };

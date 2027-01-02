@@ -39,7 +39,7 @@ python3.12 -B scripts/inputs.py hardware --check "$HW_SOURCE"
 | `mesa`, `xorg` | The [Mesa archive and development APKs](../ports/fajita/freedreno.py) and [Xorg sources and headers](../ports/fajita/build_dummy.py), each in its own flat directory. |
 | `bundle-offline`, `bundle-daily`, `bundle-diagnostic` | Check the selected kernel's `bundle/` directory. Daily RAM and resident WLAN share `bundle-daily`. The [diagnostic bundle](../ports/fajita/wcn739.py) uses `--wcn-739` alone and has its own digest. |
 
-For the [daily RAM kernel](../ports/fajita/linux739.md#separate-739-radio-bundle), add `--wcn-739 --wcn-settings --rmnet --bluetooth --overlay`. Keep `rmnet.ko`, `bluetooth/` and `overlay.ko` beside `bundle/` for daily RAM. The bundle inventory covers the files inside `bundle/` only. The desktop builder checks the separate module exports. New resident builds omit `--overlay`. The offline desktop and core replays need `--bluetooth --overlay` with the offline kernel. The [retail layer](../ports/fajita/pr13-layer.md) comes from the locked ext4. [verify.py](../ports/fajita/verify.py) checks the finished image.
+For the [daily RAM and resident kernel](../ports/fajita/linux739.md#separate-739-radio-bundle), add `--wcn-739 --wcn-settings --rmnet --bluetooth --overlay`. Keep `rmnet.ko`, `bluetooth/` and `overlay.ko` beside `bundle/`. The bundle inventory covers the files inside `bundle/` only. The desktop builder checks the separate module exports. The offline desktop and core replays need `--bluetooth --overlay` with the offline kernel. The [retail layer](../ports/fajita/pr13-layer.md) comes from the locked ext4. [verify.py](../ports/fajita/verify.py) checks the finished image.
 
 ## Prepare inputs by profile
 
@@ -51,7 +51,7 @@ The `.apk` files here are Linux packages from Alpine and postmarketOS. The build
 | `offline` | 43 | 52 | Offline desktop and ordinary RAM replays |
 | `wlancond` | 43 | 53 | Offline replay with the regulatory database |
 | `daily` | 43 | 65 | One RAM desktop with Wi-Fi, Bluetooth and cellular data |
-| `resident` | 43 | 57 | Resident Wi-Fi image including XZ support |
+| `resident` | 43 | 65 | OverlayFS desktop with the same inputs as daily RAM |
 
 All desktop profiles also prepare Mesa, Xorg, the two Debian decoder archives and Nokia Terminal. These counts cover only the base and hardware directories. A digest shared by multiple roles occupies one cache entry. The full `inputs.py` inventory and `collect_packages.py` still support existing mirrors with all 44 base and 73 hardware packages.
 

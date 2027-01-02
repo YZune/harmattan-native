@@ -16,9 +16,6 @@
 #include "controls.h"
 #include "networks.h"
 #include "password.h"
-#ifdef WITH_ROM
-#include "civil.h"
-#endif
 
 #ifdef WITH_CHINESE
 #define label(english, chinese) QString::fromUtf8(chinese)
@@ -65,15 +62,7 @@ static QColor pale() { return QColor(211, 222, 227); }
 
 class Settings : public QWidget {
     enum Page { Device, Networks, Password, Sounds,
-#ifdef WITH_ROM
-                LocalTime,
-#endif
                 Address, Article };
-#ifdef WITH_ROM
-    civil_time local;
-    bool applying;
-    Page clockBack;
-#endif
     Page page;
     QLineEdit edit;
     controls state;
@@ -118,12 +107,6 @@ class Settings : public QWidget {
         memset(&req, 0, sizeof req);
         req.action = action;
         req.level = action == QUERY ? (page == Sounds ? 1 : 0) : level;
-#ifdef WITH_ROM
-        if (action == SET_CLOCK) {
-            req.utc = civil_to_utc(&local);
-            applying = true;
-        }
-#endif
 #if !defined(WITH_WIFI_SCAN) && !defined(WITH_WLAN_DRIVER)
         if (action == JOIN) {
 #ifdef WITH_WIFI_JOIN
@@ -150,9 +133,6 @@ class Settings : public QWidget {
         busy = fd >= 0 && action != QUERY;
         if (fd < 0) {
             online = false;
-#ifdef WITH_ROM
-            applying = false;
-#endif
         }
 #if !defined(WITH_WIFI_SCAN) && !defined(WITH_WLAN_DRIVER)
         else if (action == JOIN)
@@ -174,14 +154,6 @@ class Settings : public QWidget {
         busy = false;
         online = n == sizeof reply && reply.version == CONTROL_VERSION &&
                  reply.count <= NETWORK_LIMIT && reply.selected.length <= 32;
-#ifdef WITH_ROM
-        if (applying) {
-            applying = false;
-            invalid = !online || reply.clock_mode != CONFIRMED;
-            if (!invalid)
-                navigate(clockBack);
-        }
-#endif
         if (online) {
             state = reply;
             if (page == Password)
@@ -203,12 +175,6 @@ class Settings : public QWidget {
             QEvent closePanel(QEvent::CloseSoftwareInputPanel);
             QApplication::sendEvent(&edit, &closePanel);
         }
-#ifdef WITH_ROM
-        if (to == LocalTime) {
-            clockBack = page;
-            civil_from_utc(&local, (uint32_t)time(NULL));
-        }
-#endif
         bool changeAudioFocus = page == Sounds || to == Sounds;
         page = to;
         if (changeAudioFocus)
@@ -358,42 +324,10 @@ class Settings : public QWidget {
         text(p, QRect(28, 565, 418, 37), label("Dims after 1 minute of inactivity", "闲置 1 分钟后自动调暗"), 20, gray());
         text(p, QRect(28, 621, 430, 50), state.gpu ? QString("Adreno 630  /  Turnip") :
              label("CPU scaling", "CPU 缩放"), 26);
-#ifdef WITH_ROM
-        pill(p, QRect(28, 675, 424, 60), state.clock_mode == CONFIRMED ?
-             label("Date and time", "日期和时间") : label("Confirm local time", "请确认日期和时间"), online);
-#else
         text(p, QRect(28, 672, 425, 70), label("Settings last until restart", "重启后不保留设置和密码"), 21, gray());
-#endif
         pill(p, QRect(70, 761, 340, 64), label("Done", "完成"));
     }
 
-#ifdef WITH_ROM
-    void showClock(QPainter &p) {
-        text(p, QRect(25, 95, 430, 48), label("Shanghai  UTC+8", "上海时间  UTC+8"), 28);
-        text(p, QRect(25, 145, 430, 46), state.clock_mode == CONFIRMED ?
-             label("Applies until restart", "仅本次启动有效") :
-#ifdef WITH_EMBEDDED
-             label("Check the date and time", "请核对日期和时间"), 22, gray());
-#else
-             label("Set the time before using HTTPS", "浏览网页前请先校时"), 22, gray());
-#endif
-        const QString labels[] = {label("Year", "年"), label("Month", "月"), label("Day", "日"),
-                                  label("Hour", "时"), label("Minute", "分")};
-        for (int i = 0; i < FIELDS; ++i) {
-            int y = 209 + 91*i;
-            p.fillRect(0, y, 480, 89, Qt::white);
-            text(p, QRect(25, y, 119, 89), labels[i], 25);
-            pill(p, QRect(149, y+12, 75, 65), QString("-"), !busy);
-            text(p, QRect(224, y, 155, 89), QString("%1").arg(local.field[i], 2, 10, QLatin1Char('0')),
-                 33, ink(), Qt::AlignCenter);
-            pill(p, QRect(379, y+12, 75, 65), QString("+"), !busy);
-        }
-        text(p, QRect(22, 675, 436, 65), invalid ? label("Unable to set time", "校时未成功") :
-             label("Hardware clock stays unchanged", "不会写入硬件时钟，重启后需重新确认"), 21, gray());
-        pill(p, QRect(23, 766, 206, 60), label("Cancel", "取消"), !busy);
-        pill(p, QRect(250, 766, 206, 60), label("Set time", "确认时间"), online && !busy);
-    }
-#endif
 
     void sounds(QPainter &p) {
         const QString names[] = {label("Chat alert", "聊天提示"), label("Nokia tune", "诺基亚铃声"),
@@ -578,8 +512,8 @@ class Settings : public QWidget {
                  .arg(state.seconds_left), 21, gray(), Qt::AlignRight);
 #elif defined(WITH_WIFI)
         pill(p, QRect(23, 770, 206, 60), label("Back", "返回"));
-        pill(p, QRect(250, 770, 206, 60), state.clock_mode == NEEDS_TIME ?
-             label("Set time", "确认时间") : label("Read web", "网页阅读"), online && state.link == CONNECTED);
+        pill(p, QRect(250, 770, 206, 60), label("Read web", "网页阅读"),
+             online && state.link == CONNECTED);
 #else
         pill(p, QRect(70, 770, 340, 60), label("Back", "返回"));
 #endif
@@ -676,9 +610,6 @@ protected:
         p.fillRect(0, 0, 480, 854, paper());
         p.fillRect(0, 0, 480, 83, blue());
         text(p, QRect(25, 5, 263, 74), page == Device ? DEVICE_TITLE :
-#ifdef WITH_ROM
-             page == LocalTime ? label("Date and time", "日期和时间") :
-#endif
              page == Sounds ? label("Sounds", "声音") : page == Address || page == Article ?
              label("Reader", "网页阅读") : networkTitle(), 36, Qt::white);
         int left = state.seconds_left;
@@ -691,10 +622,6 @@ protected:
             networks(p);
         else if (page == Sounds)
             sounds(p);
-#ifdef WITH_ROM
-        else if (page == LocalTime)
-            showClock(p);
-#endif
 #ifdef WITH_WEB
         else if (page == Address || page == Article)
             web(p);
@@ -770,24 +697,6 @@ protected:
                          state.link != RADIO_STARTING)
                     navigate(Sounds);
             }
-#ifdef WITH_ROM
-            if (online && QRect(28, 675, 424, 60).contains(e->pos()))
-                navigate(LocalTime);
-        } else if (page == LocalTime) {
-            if (busy)
-                return;
-            if (QRect(23, 766, 206, 60).contains(e->pos()))
-                navigate(clockBack);
-            else if (QRect(250, 766, 206, 60).contains(e->pos()) && online)
-                issue(SET_CLOCK);
-            else if (y >= 209 && y < 664 && (y-209)%91 >= 12 && (y-209)%91 < 77) {
-                if ((x >= 149 && x < 224) || (x >= 379 && x < 454)) {
-                    civil_step(&local, (y-209)/91, x < 224 ? -1 : 1);
-                    invalid = false;
-                    update();
-                }
-            }
-#endif
         } else if (page == Sounds) {
             if (QRect(70, 766, 340, 62).contains(e->pos()))
                 navigate(Device);
@@ -855,11 +764,6 @@ protected:
                     QRect(250, 770, 206, 60).contains(start))
                     issue(ENABLE_WIFI);
             } else if (QRect(250, 770, 206, 60).contains(e->pos()) && online && state.link == CONNECTED) {
-#ifdef WITH_ROM
-                if (state.clock_mode == NEEDS_TIME)
-                    navigate(LocalTime);
-                else
-#endif
                     navigate(Address);
             }
 #endif
@@ -926,11 +830,6 @@ protected:
 public:
     Settings() : page(Device), edit(this), fd(-1), ticks(0), age(0), offset(0),
                  online(false), invalid(false), busy(false), expired(false) {
-#ifdef WITH_ROM
-        civil_from_utc(&local, (uint32_t)time(NULL));
-        applying = false;
-        clockBack = Device;
-#endif
         memset(&state, 0, sizeof state);
         memset(&chosen, 0, sizeof chosen);
         memset(&pressed, 0, sizeof pressed);
@@ -967,10 +866,6 @@ public:
         QImage sample(size(), QImage::Format_RGB32);
         if (sample.isNull())
             return 3;
-#ifdef WITH_ROM
-        if (!session_time(civil_to_utc(&local)) || state.clock_mode == FROM_HOST)
-            return 18;
-#endif
 #ifdef WITH_RADIO_TEST
         page = Networks;
         render(&sample);
@@ -1000,8 +895,6 @@ public:
         }
 #endif
         const int last = Article;
-#elif defined(WITH_ROM)
-        const int last = LocalTime;
 #else
         const int last = Sounds;
 #endif

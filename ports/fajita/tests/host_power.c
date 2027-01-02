@@ -20,26 +20,14 @@
 
 static int grant, revoked, lost, failed, connected = 1, unsafe;
 #ifdef WCN739_RESIDENT
-static int wlan_request[2] = {22, 23}, contact, local, request, pending = -1;
+static int wlan_request = 22, contact, local, request, pending = -1;
 static pid_t hardware_service;
 static int marker_fd = -1;
-#ifdef WCN739_DAILY
 static int cellular, bluetooth, wlan;
 static int first = 0x44;
 #define SWITCH_ON first
 #define SWITCH_OFF (first & 0xf0)
-#else
-#define SWITCH_ON 1
-#define SWITCH_OFF 0
-#endif
 static long current = 9000;
-#ifndef WCN739_DAILY
-static int guest_access(const char *name, int mode) {
-    assert(mode == F_OK && !strcmp(name, "/run/wcn-connected"));
-    return -1;
-}
-#define access guest_access
-#endif
 #endif
 #ifdef INSTALLED_DESKTOP
 static int resident_supply_ok(void) { return connected; }
@@ -81,7 +69,6 @@ static int guest_open(const char *name, int mode, ...) {
         return 12;
     }
 #ifdef WCN739_RESIDENT
-#ifdef WCN739_DAILY
     if (!strcmp(name, "/run/cellular-request") || !strcmp(name, "/run/bluetooth-request") ||
         !strcmp(name, "/run/wlan-request")) {
         assert(mode == (O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW));
@@ -91,7 +78,6 @@ static int guest_open(const char *name, int mode, ...) {
         *item = 1;
         return 13;
     }
-#endif
     if (!strcmp(name, "/run/ui-alive"))
         return 14;
     if (!strcmp(name, "/run/wcn-request")) {
@@ -154,7 +140,7 @@ static ssize_t read_log(int fd, void *dest, size_t n) {
         memcpy(dest, &current, n);
         return n;
     }
-    if (fd == wlan_request[0]) {
+    if (fd == wlan_request) {
         if (pending < 0) {
             errno = EAGAIN;
             return -1;
@@ -193,6 +179,10 @@ static int gauge(struct reading *r, int verbose) {
 #define read read_log
 #define close guest_close
 #define unlink guest_unlink
+#if defined(PR13_OVERLAY) && defined(INSTALLED_DESKTOP)
+/* Local switch cases start after the one-time retail boot request. */
+static int retail_radios;
+#endif
 #include "../host_power.h"
 
 int main(int argc, char **argv) {
@@ -267,11 +257,9 @@ int main(int argc, char **argv) {
         assert(!request && !grant && !host_stop_deadline(1, strlen(report)));
     }
     if (retry) {
-#ifdef WCN739_DAILY
         pending = SWITCH_ON;
         monitor_host_power();
         assert(!request && !grant && !local); /* no reuse of the cancellation touch */
-#endif
         contact = 1;
         pending = SWITCH_ON;
         monitor_host_power();
@@ -285,7 +273,6 @@ int main(int argc, char **argv) {
         assert(!grant && !samples && !host_stop_deadline(1, strlen(report)));
         normal = 1;
     }
-#ifdef WCN739_DAILY
     assert(!wlan && !cellular && !bluetooth);
     if (!strcmp(argv[1], "peer")) {
         contact = 1;
@@ -303,7 +290,6 @@ int main(int argc, char **argv) {
                              !strcmp(argv[1], "ready-off") || !strcmp(argv[1], "cancel-fault");
     if (cancel_after_grant || !strcmp(argv[1], "handover"))
         normal = 1;
-#endif
     if (!strcmp(argv[1], "cancel")) {
         hardware_poll(36000, 1, 'I');
         say("MODEM awaiting=settings\n");

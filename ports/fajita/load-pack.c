@@ -18,30 +18,8 @@
 extern size_t ZSTD_findFrameCompressedSize(const void *, size_t);
 extern unsigned long long ZSTD_getFrameContentSize(const void *, size_t);
 extern size_t ZSTD_decompress(void *, size_t, const void *, size_t);
-#elif defined(WCN739_RESIDENT)
-/* liblzma is linked without headers in the cross sysroot. */
-typedef enum {
-    LZMA_OK = 0,
-    LZMA_STREAM_END = 1,
-    LZMA_NO_CHECK = 2,
-    LZMA_UNSUPPORTED_CHECK = 3,
-    LZMA_GET_CHECK = 4,
-    LZMA_MEM_ERROR = 5,
-    LZMA_MEMLIMIT_ERROR = 6,
-    LZMA_FORMAT_ERROR = 7,
-    LZMA_OPTIONS_ERROR = 8,
-    LZMA_DATA_ERROR = 9,
-    LZMA_BUF_ERROR = 10,
-    LZMA_PROG_ERROR = 11,
-    LZMA_SEEK_NEEDED = 12,
-} lzma_ret;
-typedef struct lzma_allocator lzma_allocator;
-extern lzma_ret lzma_stream_buffer_decode(uint64_t *memlimit, uint32_t flags,
-                                          const lzma_allocator *allocator,
-                                          const uint8_t *in, size_t *in_pos, size_t in_size,
-                                          uint8_t *out, size_t *out_pos, size_t out_size);
 #endif
-#if defined(PR13_LAYER_SECONDS) || (!defined(WCN739_RESIDENT) && !defined(WCN739_DAILY))
+#if defined(PR13_LAYER_SECONDS) || !defined(WCN739_DAILY)
 #include <zlib.h>
 #endif
 #include "pack_limits.h"
@@ -172,13 +150,6 @@ int main(void) {
     if (ZSTD_findFrameCompressedSize(wire, compressed) != compressed ||
         ZSTD_getFrameContentSize(wire, compressed) != total ||
         ZSTD_decompress(raw, total, wire, compressed) != total)
-        return 6;
-#elif defined(WCN739_RESIDENT)
-    uint64_t memlimit = (uint64_t)16 << 20;
-    size_t in_pos = 0, out_pos = 0;
-    if (lzma_stream_buffer_decode(&memlimit, 0, NULL, wire, &in_pos, compressed,
-                                  raw, &out_pos, total) != LZMA_OK ||
-        in_pos != compressed || out_pos != total)
         return 6;
 #else
     z_stream s = {.next_in = wire, .avail_in = compressed, .next_out = raw, .avail_out = total};

@@ -170,6 +170,8 @@ class Pairing(unittest.TestCase):
             self.assertEqual([p.name for p in build.glob('*-requested')], ['wcn-daily-requested'])
             (build/'status').rmdir()
             with self.assertRaises(FileExistsError):
+                pb.main(argv)
+            with self.assertRaises(SystemExit):
                 pb.main([*argv, '--wcn-daily-once'])
             transfer.assert_called_once()
 

@@ -543,40 +543,25 @@ def partition_jobs(retail_jobs: set[str]) -> tuple[list[str], dict[str, Exclusio
     return included, dict(EXCLUDED_JOBS)
 
 
-# Retained only to validate archived pre-booster resident images and their recovery path.
-LEGACY_RESIDENT_ACTIVATIONS = _entries((
-    ('usr/share/dbus-1/services/Com.Nokia.Telephony.CallUi.service', 'hardware-incompatible',
-     'Historical pre-booster resident desktop masked CallUi activation before applauncherd owned daily CallUi.',
-     'New resident builds no longer apply this whiteout.'),
-))
-RESIDENT_ACTIVATIONS: dict[str, Exclusion] = {}
-
-
-def whiteout_paths(retail_paths: set[str] | None = None, *, resident=False, legacy_resident=False) -> list[str]:
+def whiteout_paths(retail_paths: set[str] | None = None) -> list[str]:
     """Return sorted OverlayFS whiteout destinations relative to the guest root."""
     combined = set(EXCLUDED_JOBS) | set(EXCLUDED_DBUS_SYSTEM_CONFS) | set(MASKED_PATHS)
-    if legacy_resident:
-        require(resident, 'legacy resident whiteout requires resident mode')
-        combined.update(LEGACY_RESIDENT_ACTIVATIONS)
     if retail_paths is not None:
         missing = sorted(combined - retail_paths)
         require(not missing, f'whiteout targets absent from retail filesystem: {missing}')
     return sorted(combined)
 
 
-def summary(*, resident=False, legacy_resident=False) -> dict[str, object]:
+def summary() -> dict[str, object]:
     by_category: dict[str, int] = {}
-    if legacy_resident:
-        require(resident, 'legacy resident whiteout requires resident mode')
-    masks = MASKED_PATHS | LEGACY_RESIDENT_ACTIVATIONS if legacy_resident else MASKED_PATHS
     for entry in (*OPTIONAL_GAMES, *EXCLUDED_JOBS.values(),
-                  *EXCLUDED_DBUS_SYSTEM_CONFS.values(), *masks.values()):
+                  *EXCLUDED_DBUS_SYSTEM_CONFS.values(), *MASKED_PATHS.values()):
         by_category[entry.category] = by_category.get(entry.category, 0) + 1
     return {
         'optional_games': len(OPTIONAL_GAMES),
         'excluded_jobs': len(EXCLUDED_JOBS),
         'excluded_dbus_system_confs': len(EXCLUDED_DBUS_SYSTEM_CONFS),
-        'masked_paths': len(masks),
-        'whiteouts': len(whiteout_paths(resident=resident, legacy_resident=legacy_resident)),
+        'masked_paths': len(MASKED_PATHS),
+        'whiteouts': len(whiteout_paths()),
         'by_category': dict(sorted(by_category.items())),
     }

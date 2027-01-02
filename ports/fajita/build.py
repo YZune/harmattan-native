@@ -45,7 +45,7 @@ from toolchain import build_tools, check_elf, SRC
 
 def session_bus(sound, retail=False, *, extended=False, settings=False, phone=False, cell=False,
                 game=True, terminal=True, setup=None, local_actions=False):
-    require(not local_actions or (retail and extended and cell and setup == 'configured' and phone == settings),
+    require(not local_actions or (retail and extended and cell and setup == 'configured' and not (phone or settings)),
             'local actions require a configured desktop')
     data = (SRC/'session.conf').read_bytes()
     if sound and not retail:
@@ -80,7 +80,7 @@ def session_bus(sound, retail=False, *, extended=False, settings=False, phone=Fa
             f'\n    <allow own="{name}"/>'.encode() for name in dict.fromkeys(names)))
         for name in message_bus.SYSTEM_NAMES:
             data = data.replace(f'    <allow own="{name}"/>\n'.encode(), b'')
-    return message_bus.local_policy(data) if local_actions and not phone else data
+    return message_bus.local_policy(data) if local_actions else data
 
 
 def context_provider(wifi, compositor=False):
@@ -149,7 +149,7 @@ def power_flags(device, wait, driver, target):
     return flags
 
 
-def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, ui_check=False, companion_id=None, web=False, settings_check=False, overlay=False):
+def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, ui_check=False, web=False, settings_check=False, overlay=False):
     init = tree.resolve('init')
     bridge = tree.resolve('bin/xbridge')
     require(rid.encode() in init, 'run ID mismatch')
@@ -185,25 +185,21 @@ def verify_mode(tree, rid, device, keyboard, panel=False, *, standalone=False, u
     elif device:
         raise ValueError('retired unpaired replay')
     else:
-        require((b'usb_gadget' in init) == bool(standalone and companion_id)
+        require(b'usb_gadget' not in init
                 and all(s not in init for s in (b'--automatic', b'/dev/ttyGS0', b'/functions/acm.usb0'))
                 and b'--interactive' in init, 'unexpected USB or automation')
         require(b'REPLAY' not in bridge and b'/tmp/screen' not in bridge and
                 'bin/notes-read' not in tree.rows, 'unexpected diagnostic payload')
 
 
-def mode_init_flags(release, compositor, data_check, storage=None):
+def mode_init_flags(release, compositor, data_check):
     """Select init compile flags for the 7.3.9 kernel and MyDocs mode."""
     require(release == linux739.RELEASE, 'mode flags require the 7.3.9 kernel')
-    require(not (data_check and storage), 'use one MyDocs survey or pairing mode')
     flags = []
     if data_check:
         flags.append('-DMYDOCS_CHECK=1')
     if compositor:
         flags.append('-DFAJITA_FB_ACTIVATE=1')
-    if storage:
-        flags.extend(('-DMYDOCS_PIN="' + storage['pin'] + '"',
-                      '-DMYDOCS_CREATE=' + str(int(storage['create']))))
     return flags
 
 
@@ -261,11 +257,8 @@ def assemble(args, stack):
     probe = getattr(args, 'probe', None)
     manual_feedback = getattr(args, 'feedback_test', False)
     companion = getattr(args, 'companion', False)
-    pair = getattr(args, 'companion_pair', None)
-    require((pair is not None) == (companion and boot_a is not None),
-            'standalone --companion requires --companion-pair REHEARSAL')
     require(not companion or (retail_mode and args.chinese and
-            (args.panel_usb or pair is not None) and not
+            args.panel_usb and not resident_mode and not
             (ui_check or probe or performance or args.storage_survey or manual_feedback)),
             '--companion needs a separate paired Chinese offline desktop')
     retina = getattr(args, 'retina', False)
@@ -295,7 +288,7 @@ def assemble(args, stack):
     offline = system_desktop and not wcn
     daily = wcn == 'daily'
     # The merged guest already has every original action and activation file.
-    packed_actions = (offline or daily) and not overlay
+    packed_actions = offline and not overlay
     wireless = (system_desktop and interactive) or daily
     boot_jobs = boot_jobs or offline or wireless
     if offline or daily:
@@ -322,7 +315,7 @@ def assemble(args, stack):
         require(retail_mode and (args.panel_usb or resident_mode) and
                 (replay or modem or offline or wireless) and
                 not any((args.storage_survey, performance, manual_feedback, retina,
-                         companion and not resident_mode, ui_check and not (power_check or core_replay),
+                         companion, ui_check and not (power_check or core_replay),
                          getattr(args, 'camera', None), getattr(args, 'install_plan', None))),
                 '--pr13-upstart requires a desktop, offline replay or dedicated 300 s online panel')
     if layer or overlay:
@@ -462,13 +455,12 @@ def assemble(args, stack):
         flags.append('-DMOTION_CHECK=1')
     rom_source = 'partition' if standalone else 'usb' if args.rehearse_rom else None
     bank = getattr(args, 'system_bank', 0)
-    if overlay and standalone:
-        bank = bank or rom.OVERLAY_BANKS[0]
-        require(resident_mode and bank in rom.OVERLAY_BANKS, 'expected a resident retail bank')
+    if standalone:
+        require(resident_mode and overlay, 'expected a resident OverlayFS candidate')
+        rom.bank_layout(bank)
         flags.append(f'-DRETAIL_BANK={bank}')
-    elif bank:
-        require(standalone and resident_mode and bank == 1, 'second system bank requires a resident A candidate')
-        flags.append('-DSECOND_SYSTEM_BANK=1')
+    else:
+        require(not bank, 'system bank requires a resident A candidate')
     if rom_source:
         require(args.hardware and not args.storage_survey and
                 (not args.rehearse_rom or args.panel_usb), 'ROM mode needs a separate hardware build')
@@ -494,9 +486,6 @@ def assemble(args, stack):
     data_check = getattr(args, 'userdata_check', False)
     require(not data_check or (retail_mode and getattr(args, 'boot_audit', False) and not rescue and not ui_check),
             '--userdata-check needs its own read-only boot audit')
-    data_source = getattr(args, 'mydocs_from', None)
-    require(data_source is None or (standalone and resident_mode and companion and pair is not None),
-            '--mydocs-from requires a paired standalone A companion')
     install_path = getattr(args, 'install_plan', None)
     install = None
     if install_path is not None:
@@ -602,15 +591,9 @@ def assemble(args, stack):
         role = 'ui-check'
     print('Building', role, rid, flush=True)
     tree = Tree()
-    companion_id = None
     if companion:
         import companion_link
-        key = None
-        if pair is not None:
-            companion_id, key = companion_link.rehearsal_pair(
-                pair, args.session_seconds, release=release, lock=lock, station=daily)
-            flags.append('-DDEVICE_ID="'+companion_id+'"')
-        companion_digest = companion_link.stage(tree, destination, key)
+        companion_digest = companion_link.stage(tree, destination)
         flags.append('-DWITH_COMPANION=1')
     flags.append('-DFAJITA_LINUX_739=1')
     if wcn in wcn739.DIRECT:
@@ -631,11 +614,7 @@ def assemble(args, stack):
                 flags.append('-DWCN739_RESIDENT=1')
         if daily or wcn739.mobile_live(wcn, args.session_seconds):
             flags.append('-DWCN739_MOBILE_LIVE=1')
-    storage = None
-    if data_source is not None:
-        storage = resident.mydocs_evidence(*data_source, companion_id,
-                                           release=release, lock=lock, station=daily)
-    init_flags = mode_init_flags(release, bool(gles), data_check, storage)
+    init_flags = mode_init_flags(release, bool(gles), data_check)
     layout(tree, rid, args.chinese, bool(args.hardware), retail_mode, web=network or wcn in wcn739.DATA,
            settings=interactive or wcn in wcn739.CELLULAR_WLAN, phone=wcn in wcn739.HANDSET,
            cell=boot_jobs, setup=setup, local_actions=packed_actions, overlay=overlay)
@@ -663,7 +642,7 @@ def assemble(args, stack):
         if args.hardware:
             hardware.prepare(tree, args.hardware, kernel_path, lock, scratch, False,
                              desktop=retail_mode, modem_check=wcn, web=web, interactive=interactive,
-                             nl80211=probe == 'wlancond', resident=resident_mode)
+                             nl80211=probe == 'wlancond')
         if getattr(args, 'daily_board', False):
             import bluetooth739
             dtb = bluetooth739.uart(dtb)
@@ -707,7 +686,7 @@ def assemble(args, stack):
                 sensors.select(retail, tree, args.ams641rw, lock['hardware'])
                 message_bus.select(retail)
                 if wcn in wcn739.HANDSET:
-                    message_bus.select_phone(retail, daily=wcn == 'daily')
+                    message_bus.select_phone(retail)
                 if bt_modules and not wireless:
                     connectivity.select_networks(retail, cellular=bool(wcn))
                 elif boot_jobs and wcn == 'online':
@@ -715,7 +694,7 @@ def assemble(args, stack):
                 if probe in probe_groups.OFFLINE_ICD:
                     connectivity.select(retail, probe)
                 if wcn in wcn739.CELLULAR_WLAN:
-                    wcn_station.select_mobile(retail, daily=daily, bluetooth=bluetooth)
+                    wcn_station.select_mobile(retail)
                     wcn_settings.select(retail, args.chinese)
                 if wcn == 'station':
                     wcn_station.select(retail, web=network, settings=interactive)
@@ -768,7 +747,7 @@ def assemble(args, stack):
                 import local_actions
                 import media_pack
                 media_pack.select(retail, tree, probe=probe in ('media', 'local_actions'))
-                local_actions.select(retail, tree, daily=daily)
+                local_actions.select(retail, tree)
             retail.install(tree, late=retail_ui.desktop_files(daily_zh=wireless and args.chinese,
                                                               upstart_feedback=defer_photo, setup=setup)
                            if retail_mode else (),
@@ -783,9 +762,7 @@ def assemble(args, stack):
                 if haptics:
                     feedback.install(tree, sound=boot_jobs)
                 retail_ui.sysuid.install(tree)
-                if daily:
-                    tree.file(wcn_station.RADIOS, wcn_station.ram_radios(tree.resolve(wcn_station.ORIGINAL)))
-                elif boot_jobs and not wireless:
+                if boot_jobs and not wireless:
                     defaults = (wcn_station.bluetooth_radios if bluetooth else wcn_station.modem_radios if wcn
                                 else wcn_station.ram_radios if offline else wcn_station.offline_radios)
                     tree.file(wcn_station.RADIOS, defaults(tree.resolve(wcn_station.ORIGINAL)))
@@ -795,18 +772,16 @@ def assemble(args, stack):
                     for action in ('up', 'down'):
                         tree.link('etc/gprs/icd-gprs-'+action+'.sh', '/bin/mobile')
                 if wcn == 'station':
-                    wcn_station.install(tree, web=network, resident=resident_mode)
+                    wcn_station.install(tree, web=network)
                 desktop.install(tree, music=apps_check)
                 if boot_jobs:
                     upstart.install(tree, desktop=True, shell=True, haptics=haptics, policy=True, ohm=True, fifo=True, cell=boot_jobs, hal=boot_jobs, wireless=wireless,
-                                    modem=wcn == 'online' or daily, networks=bool(bt_modules), bluetooth=bluetooth,
+                                    modem=wcn == 'online', networks=bool(bt_modules), bluetooth=bluetooth,
                                     setup=setup, overlay=overlay)
                     if packed_actions:
                         init_flags = (*init_flags, upstart.messaging_standby(tree, setup))
                 if probe == 'media':
                     tree.file('etc/MediaTest.m3u', desktop.MEDIA_LIST)
-                if resident_mode:
-                    resident.install(tree, args.chinese)
         if comparison:
             init_flags = (*init_flags, '-DGLES_COMPARE=1')
         if camera:
@@ -866,7 +841,7 @@ def assemble(args, stack):
                     extra['wcn_settings_check'] = True
             if mute_startup:
                 extra['startup_muted'] = True
-            if bank:
+            if standalone:
                 extra['rom']['bank'] = bank
             if args.storage_survey:
                 extra['storage_survey'] = True
@@ -886,7 +861,7 @@ def assemble(args, stack):
                                 bt_stack=bool(bt_modules), bluetooth=bluetooth, nl80211=probe == 'wlancond',
                                 daily_board=getattr(args, 'daily_board', False), overlay=overlay)
         verify_mode(tree, rid, device, args.keyboard, panel, standalone=standalone, ui_check=ui_check,
-                    companion_id=companion_id, web=web, settings_check=settings_check, overlay=overlay)
+                    web=web, settings_check=settings_check, overlay=overlay)
         require(not any('qemu' in path.lower() for path in tree.rows), 'unexpected emulator file')
         codec = 'xz' if args.organiser or args.chinese else 'gzip'
         data = image.build(tree, kernel, dtb, codec, parallel_xz=parallel_xz, cache=cache,
@@ -931,8 +906,6 @@ def assemble(args, stack):
                 report['screen_dma'] = 1
     if install:
         report['maintenance'] = dict(plan=install, key=sha(key))
-    if data_source is not None:
-        report['mydocs'] = storage
     if rescue:
         report['rescue_copy'] = sha(key)
     if parallel_xz:
@@ -940,8 +913,6 @@ def assemble(args, stack):
     if companion:
         report['companion'] = companion_digest
         report['companion_touch'] = True
-        if companion_id:
-            report['companion_id'] = companion_id
     if trace:
         report['trace_version'] = 2
     if manual_feedback:
@@ -1044,12 +1015,12 @@ def main(argv=None):
                         help='reuse a verified PR1.3 image (default HARMATTAN_PR13_LAYER, PACKAGES/retail.z '
                              'or a private trim of --rootfs cached beside the build)')
     parser.add_argument('--pr13-overlay', action='store_true',
-                        help='boot configured PR1.3 Upstart on OverlayFS (explicit for daily resident upgrades)')
+                        help='boot configured PR1.3 Upstart on OverlayFS')
     parser.add_argument('--overlay-module', type=Path, metavar='KO',
                         help='pinned overlay.ko (default HARMATTAN_OVERLAY_739 or beside kernel bundle)')
     parser.add_argument('--camera', type=Path, metavar='DIR', help='pinned IMX519 modules for offline RAM')
     parser.add_argument('--offline', action='store_true',
-                        help='omit WLAN for isolated debug sessions and resident builds')
+                        help='omit radio drivers for RAM sessions and USB Power')
     parser.add_argument('--wcn-settings-check', action='store_true', help='dedicated WLAN settings and icon replay')
     parser.add_argument('--wcn-web', action='store_true', help='fixed public HTTPS and original browser checks')
     parser.add_argument('--wcn-739', choices=tuple(wcn739.STAGES), help='isolated RAM driver stage')
@@ -1101,15 +1072,15 @@ def main(argv=None):
     replay.add_argument('--power-check', action='store_true',
                         help='exercise all menu confirmations in a non-executing paired rehearsal')
     parser.add_argument('--resident', action='store_true',
-                        help='use the same desktop with a ROM envelope and local power controls. --offline omits radio drivers')
+                        help='daily OverlayFS ROM with local power controls, or offline USB Power replay')
     parser.add_argument('--startup-sound', action='store_true',
                         help='play the original startup melody on the RAM desktop (muted by default)')
     replay.add_argument('--apps-check', action='store_true',
                         help='paired organiser and Events replay with fixed touches and private screenshots')
     parser.add_argument('--crash-review', type=Path, metavar='REQUEST',
                         help=argparse.SUPPRESS)
-    parser.add_argument('--system-bank', type=int, choices=(0, 1, *rom.OVERLAY_BANKS), default=0,
-                        help='fixed system_b bank for a standalone A image (0/1 desktop pack, 2/3 OverlayFS)')
+    parser.add_argument('--system-bank', type=int, choices=(0, *rom.OVERLAY_BANKS), default=0,
+                        help='fixed system_b bank for a standalone A image (0 first install, 2/3 upgrades)')
     parser.add_argument('--daily-board', action='store_true',
                         help='match the daily UART6 device tree for offline storage checks without radio payloads')
     parser.add_argument('--storage-survey', action='store_true',
@@ -1120,8 +1091,6 @@ def main(argv=None):
                              'required for 7.3.9 surveys and rescue')
     parser.add_argument('--userdata-check', action='store_true',
                         help='separate paired boot audit with block-protected read-only F2FS check')
-    parser.add_argument('--mydocs-from', type=Path, nargs=2, metavar=('SURVEY', 'CAPTURE'),
-                        help='opt into persistent MyDocs on the exact F2FS volume verified by the paired survey')
     parser.add_argument('--install-plan', type=Path, metavar='PRIVATE_PLAN',
                         help='build a separate, one-stage RAM tool for commission.py, no device access')
     parser.add_argument('--rescue-copy', action='store_true',
@@ -1143,7 +1112,7 @@ def main(argv=None):
                         help='rehearse the ROM payload through paired RAM, without storage access to system_b')
     usb.add_argument('--panel-usb', type=checked_id, help='interactive display status and paired payload delivery with --hardware')
     parser.add_argument('--companion', action='store_true', help='enable authenticated MyDocs, screen and touch channels')
-    parser.add_argument('--companion-pair', type=Path, help='pin a standalone companion to its paired RAM rehearsal')
+
     parser.add_argument('--panel-state', type=Path, metavar='KO',
                         help=argparse.SUPPRESS)
     parser.add_argument('--ams641rw', type=Path, metavar='KO',
@@ -1172,8 +1141,7 @@ def main(argv=None):
         parser.error(str(error))
     if args.resident and args.wcn_739 == 'daily':
         print('Daily ROM rehearsal with radio power disabled.' if args.rehearse_rom else
-              'Daily OverlayFS with retail MCE defaults. Cellular registration and metered data are possible.'
-              if args.pr13_overlay else 'Daily system with local radio authorization and no USB session timer.', flush=True)
+              'Daily OverlayFS with retail MCE defaults. Cellular registration and metered data are possible.', flush=True)
     elif args.wcn_739 == 'daily':
         print('Daily RAM with Bluetooth and Wi-Fi. A ready China Mobile USIM enables metered data and VoLTE. '
               'Carrier charges may apply.', flush=True)
@@ -1185,7 +1153,7 @@ def main(argv=None):
                 args.resident, args.rehearse_rom, args.retina, args.performance, args.threads,
                 args.storage_survey, args.boot_audit,
                 args.userdata_check, args.rescue_copy, args.install_plan, args.companion,
-                args.companion_pair, args.mydocs_from, args.system_bank, args.feedback_test)):
+                args.system_bank, args.feedback_test)):
             parser.error('--replay-739 needs the default 7.3.9 kernel and the standard RAM replay settings')
         args.session_seconds = retail_ui.CHECK_SECONDS
         args.chinese = args.parallel_xz = True

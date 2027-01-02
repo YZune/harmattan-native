@@ -196,10 +196,6 @@ class Mode:
         return bool(self.info and self.info.get('desktop'))
 
     @property
-    def embedded(self):
-        return bool(self.info and self.info.get('embedded'))
-
-    @property
     def resident(self):
         return bool(self.info and self.info.get('resident'))
 
@@ -244,8 +240,7 @@ class Mode:
         if not self.hardware:
             flags.append('no hardware pack')
         else:
-            for key, label in (('desktop', 'desktop'), ('embedded', 'embedded'),
-                               ('resident', 'resident')):
+            for key, label in (('desktop', 'desktop'), ('resident', 'resident')):
                 if self.info.get(key):
                     flags.append(label)
             if self.wifi:
@@ -270,8 +265,13 @@ def mode_for(release, info=None, *, ams=False, panel_state=False, haptics=False,
             not isinstance(haptics, bool) or not isinstance(kernel_power, bool) or \
             not isinstance(overlay, bool):
         _fail('board: driver selection flags must be booleans')
+    if isinstance(info, dict) and 'embedded' in info:
+        _fail('retired embedded desktop')
     mode = Mode(release, info, ams, panel_state, haptics, kernel_power, nl80211, overlay=overlay)
-    if overlay and (release != linux739.RELEASE or not mode.desktop or (mode.resident and mode.wcn != 'daily') or
+    if mode.resident and not overlay:
+        _fail('resident desktop requires OverlayFS')
+    if overlay and (release != linux739.RELEASE or not mode.desktop or (mode.resident and not mode.wcn and
+                    (info.get('rom') or {}).get('source') != 'usb') or
                     (mode.wcn and mode.wcn != 'daily') or nl80211 or mode.info.get('camera')):
         _fail('overlay requires an offline RAM or daily 7.3.9 desktop')
     if info and 'camera_flash' in info and not (info.get('camera') is True and info['camera_flash'] is True):
@@ -296,14 +296,12 @@ def mode_for(release, info=None, *, ams=False, panel_state=False, haptics=False,
         if info.get('wifi') is not False:
             _fail('7.3.9 offline RAM must disable wireless')
         if any(info.get(key) for key in
-               ('modem_check', 'usb_network', 'acoustic_check', 'embedded', 'manual_wifi',
+               ('modem_check', 'usb_network', 'acoustic_check', 'manual_wifi',
                 'modem_ipa', 'host_recheck', 'wifi_scan_only', 'wifi_driver_only',
                 'wifi_connection_only', 'station_events')):
-            _fail('7.3.9 offline RAM forbids modem, USB network and embedded modes')
+            _fail('7.3.9 offline RAM forbids modem and USB network modes')
         if not ams:
             _fail('7.3.9 requires the external AMS641RW panel driver')
-    elif mode.embedded and (mode.wifi or mode.check or mode.usb_network):
-        _fail('embedded hardware cannot combine wireless or modem tests')
     if mode.check is not None and not isinstance(mode.check, str):
         _fail('board: invalid modem_check value')
     return mode
@@ -726,7 +724,7 @@ def load_plan(mode, groups=None):
         add('init', 'modules/overlay.ko', 'overlay')
     for name in ('gpi', 'rmi_core', 'rmi_i2c', 'bq27xxx_battery', 'bq27xxx_battery_i2c'):
         add('init', name + '.ko', name)
-    if mode.hardware and not mode.embedded:
+    if mode.hardware:
         add('early', 'algif_hash.ko', 'algif_hash')
     if mode.panel_state:
         add('early', 'fajita_panel_state.ko', 'fajita_panel_state')

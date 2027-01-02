@@ -575,23 +575,13 @@ class Overlay(unittest.TestCase):
         expected = b'MasterRadioState=true\n'+b''.join(key+b'RadioState=false\n' for key in keys[1:])
         return raw, expected
 
-    def test_resident_masks_only_the_early_call_history_activation(self):
+    def test_both_callui_activations_remain_visible(self):
         from core.pr13 import exclusions
-        early = 'usr/share/dbus-1/services/Com.Nokia.Telephony.CallUi.service'
-        ram = set(exclusions.whiteout_paths())
-        resident = set(exclusions.whiteout_paths(resident=True))
-        legacy = set(exclusions.whiteout_paths(resident=True, legacy_resident=True))
-        self.assertNotIn(early, ram)
-        self.assertEqual(resident, ram)
-        self.assertEqual(legacy, ram | {early})
-        self.assertEqual(board.mask_counts(resident=True)['whiteouts'], len(ram))
-        self.assertEqual(board.mask_counts(resident=True, legacy_resident=True)['whiteouts'], len(legacy))
-        self.assertEqual(exclusions.summary(resident=True)['whiteouts'], len(ram))
-        self.assertEqual(exclusions.summary(resident=True, legacy_resident=True)['whiteouts'], len(legacy))
-        self.assertNotIn(early.encode(), board._whiteouts(resident=True).splitlines())
-        self.assertIn(early.encode(), board._whiteouts(resident=True, legacy_resident=True).splitlines())
-        self.assertRaises(ValueError, exclusions.whiteout_paths, ram, resident=True, legacy_resident=True)
-        self.assertRaises(ValueError, exclusions.whiteout_paths, legacy_resident=True)
+        masks = set(exclusions.whiteout_paths())
+        self.assertEqual(board.mask_counts()['whiteouts'], len(masks))
+        self.assertEqual(exclusions.summary()['whiteouts'], len(masks))
+        for name in ('Com.Nokia.Telephony.CallUi', 'org.freedesktop.Telepathy.Client.CallUi'):
+            self.assertNotIn(f'usr/share/dbus-1/services/{name}.service', masks)
 
     def test_mce_uses_identical_offline_defaults_and_has_no_initial_state(self):
         raw, expected = self.mce_fixture()
@@ -863,10 +853,9 @@ class Overlay(unittest.TestCase):
         from core.pr13 import first_use, overlay_jobs
         retail = Retail(Path(os.environ['HARMATTAN_TEST_ROOTFS']), board.PIN)
         upstart.check_overlay_targets(retail, daily=True)
-        daily_prestart = board._standby_policy(retail, daily=True)[upstart.PRESTART]
+        daily_prestart = board._standby_policy(retail)[upstart.PRESTART]
         self.assertIn(b'name="call-ui"', daily_prestart)
         self.assertNotIn(b'<allow_lazy_shutdown binary_path="/usr/bin/call-ui"/>', daily_prestart)
-        self.assertEqual(sha(daily_prestart), board.PRESTART_CALL_SHA256)
         files = board._policy_files(retail, daily=True)
         offline = board._policy_files(retail)
         self.assertEqual(daily_prestart, offline[upstart.PRESTART])
@@ -881,23 +870,10 @@ class Overlay(unittest.TestCase):
         for path, data in files.items():
             policy.file(path, data, board._policy_mode(path))
         self.assertEqual(sha(json.dumps(policy.manifest(), sort_keys=True).encode()), board.DAILY_POLICY_SHA256)
-        prior = board._policy_files(retail, daily=True, split_gprs=False)
-        local = board.dbus_subtractive.SYSTEM_LOCAL
-        self.assertEqual([key for key in files if files[key] != prior[key]], [local])
-        self.assertEqual(sha(prior[local]), board.PRE_SPLIT_LOCAL_SHA256)
-        lazy = board._standby_policy(retail, daily=True, call_mode='lazy')[upstart.PRESTART]
-        previous = policy.manifest()
-        previous[upstart.PRESTART] = dict(previous[upstart.PRESTART], size=len(lazy), sha256=sha(lazy))
-        self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.LAZY_CALL_UI_DAILY_POLICY_SHA256)
-        pre_lazy = board._standby_policy(retail, daily=True, call_mode='omitted')[upstart.PRESTART]
-        previous[upstart.PRESTART] = dict(previous[upstart.PRESTART], size=len(pre_lazy), sha256=sha(pre_lazy))
-        self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PRE_LAZY_DAILY_POLICY_SHA256)
-        previous.pop(board.OHM_RESOURCE)
-        self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PRE_DIAL_DAILY_POLICY_SHA256)
-        previous[local] = dict(previous[local], size=len(prior[local]), sha256=sha(prior[local]))
-        self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PRE_SPLIT_DAILY_POLICY_SHA256)
-        previous.pop(board.overlay_jobs.LAUNCHER_SIGNAL)
-        self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PREVIOUS_DAILY_POLICY_SHA256)
+        resident = Tree()
+        for path, data in board._policy_files(retail, daily=True, factory=True).items():
+            resident.file(path, data, board._policy_mode(path))
+        self.assertEqual(sha(json.dumps(resident.manifest(), sort_keys=True).encode()), board.RESIDENT_POLICY_SHA256)
         self.assertIn(b'/bin/ln -s /usr/share/zoneinfo/Asia/Shanghai /etc/localtime', files['etc/init/timeconfig.conf'])
         self.assertIn(b'Asia/Shanghai', files[board.time_service.PROFILE])
         self.assertEqual(board.overlay_counts(daily=True)['upstart_overrides'], len(overlay_jobs.DAILY_INPUTS))
@@ -1030,7 +1006,7 @@ class Overlay(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     board._check_board(t, 'test')
 
-    def test_daily_check_board_separates_pre_dial_and_volte_generations(self):
+    def test_daily_check_board_rejects_retired_policies(self):
         import desktop
         import pulse_service
         import upstart
@@ -1047,17 +1023,9 @@ class Overlay(unittest.TestCase):
             t.file(prefix+name, data, mode)
         ohm_data = b'[resource]\ndefault = accept\n'
         prestart_old = b'<applifed/>\n'
-        prestart_lazy = b'<applifed>\n' + board.CALL_UI_LAZY + b'</applifed>\n'
         prestart_boosted = b'<applifed>\n' + board.CALL_UI_ENTRY + b'</applifed>\n'
-        policy.file(upstart.PRESTART, prestart_old, 0o644)
-        t.file(prefix+upstart.PRESTART, prestart_old, 0o644)
-        pre_dial_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
         policy.file(board.OHM_RESOURCE, ohm_data, 0o644)
-        pre_lazy_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
-        policy.rows.pop(upstart.PRESTART)
-        policy.file(upstart.PRESTART, prestart_lazy, 0o644)
-        lazy_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
-        policy.rows.pop(upstart.PRESTART)
+        del t.rows[wcn_station.ORIGINAL], t.rows[wcn_station.RADIOS]
         policy.file(upstart.PRESTART, prestart_boosted, 0o644)
         boosted_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
         for path in board.MOUNTPOINTS:
@@ -1066,38 +1034,25 @@ class Overlay(unittest.TestCase):
             t.file(prefix+name, data)
         t.file(prefix+board.MACHINE_ID, (sha(b'test')[:32]+'\n').encode())
         t.file(prefix+desktop.MODEL, desktop.MODEL_VALUE)
-        t.file(pulse_service.REFERENCE, b'volume')
-        self.enterContext(patch.object(pulse_service, 'steps', return_value=b'steps'))
-        board._pulse_files(t, b'volume')
+        self.enterContext(patch.object(pulse_service, 'SPEAKER_SHA256', sha(b'volume')))
+        board._pulse_files(t, b'volume', adapted=True)
         board._credential_links(t)
         tokens = [desktop.INFO_SOURCE, '/'+desktop.SYSINFO, '/usr/lib/dbus-1.0/dbus-daemon-launch-helper',
                   'aegis-dbus-launch', 'DBUS_STARTER_BUS_TYPE=system',
                   '/var/run/aegis-session', 'MALLOC_TRIM_THRESHOLD_', 'ulimit.stack_size',
                   '/usr/share/dbus-1/system-services/com.nokia.eap.service']
         t.file(prefix+'usr/bin/aegis-exec', ('\0'.join(tokens)+'\0').encode(), 0o755)
-        with patch.multiple(board, PRE_DIAL_DAILY_POLICY_SHA256=pre_dial_digest,
-                            PRE_LAZY_DAILY_POLICY_SHA256=pre_lazy_digest,
-                            LAZY_CALL_UI_DAILY_POLICY_SHA256=lazy_digest,
-                            DAILY_POLICY_SHA256=boosted_digest):
-            board._check_board(t, 'test', daily=True)
-            t.file(prefix+board.OHM_RESOURCE, ohm_data, 0o644)
-            board._check_board(t, 'test', daily=True)
-            t.rows.pop(prefix+upstart.PRESTART)
-            t.file(prefix+upstart.PRESTART, prestart_lazy, 0o644)
-            board._check_board(t, 'test', daily=True)
-            t.rows.pop(prefix+upstart.PRESTART)
+        with patch.object(board, 'DAILY_POLICY_SHA256', boosted_digest):
+            def check():
+                board._check_board(t, 'test', daily=True, compact=True)
             t.file(prefix+upstart.PRESTART, prestart_boosted, 0o644)
-            board._check_board(t, 'test', daily=True)
-            t.rows.pop(prefix+upstart.PRESTART)
-            t.file(prefix+upstart.PRESTART, prestart_boosted + b'<!--tampered-->\n', 0o644)
-            with self.assertRaisesRegex(ValueError, 'wrong PR1.3 board policy files'):
-                board._check_board(t, 'test', daily=True)
-            t.rows.pop(prefix+upstart.PRESTART)
-            t.file(prefix+upstart.PRESTART, prestart_lazy, 0o644)
-            del t.rows[prefix+board.OHM_RESOURCE]
-            t.file(prefix+board.OHM_RESOURCE, b'[resource]\ndefault = deny\n', 0o644)
-            with self.assertRaisesRegex(ValueError, 'wrong PR1.3 board policy files'):
-                board._check_board(t, 'test', daily=True)
+            self.assertRaisesRegex(ValueError, 'board policy', check)
+            t.file(prefix+board.OHM_RESOURCE, ohm_data, 0o644)
+            check()
+            for bad in (prestart_old, prestart_boosted + b'<!--tampered-->\n'):
+                del t.rows[prefix+upstart.PRESTART]
+                t.file(prefix+upstart.PRESTART, bad, 0o644)
+                self.assertRaisesRegex(ValueError, 'board policy', check)
 
     def test_overlay_lifecycle_is_bound_to_the_worker(self):
         from upstart import verify_overlay_lifecycle
