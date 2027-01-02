@@ -9,6 +9,9 @@ static struct audio_meter {
     volatile int received;
 #endif
     volatile int volume, frames, drained, error, playing, active, starved, interrupted;
+#ifdef WCN739_DAILY
+    volatile int voice_speaker, speaker_open;
+#endif
 #ifdef APPS_CHECK
     volatile int muted_frames;
 #ifdef PR13_UPSTART
@@ -111,6 +114,21 @@ static int pump_pcm(int fd) {
             memset((char *)buf + have, 0, sizeof buf - have);
         }
         have = 0;
+#ifdef WCN739_DAILY
+        /* Yield QUAT_MI2S_RX/TFA9894 while VoiceMMode1 owns the loudspeaker. */
+        if (__atomic_load_n(&meter->voice_speaker, __ATOMIC_SEQ_CST)) {
+            if (s.pcm) {
+                int rc = speaker_close(&s, 0);
+                __atomic_store_n(&meter->speaker_open, 0, __ATOMIC_SEQ_CST);
+                meter->active = 0;
+                if (rc)
+                    return rc;
+                ++meter->drained;
+                quiet = 0;
+            }
+            continue;
+        }
+#endif
         int volume = meter->volume;
         int active = 0;
 #ifdef APPS_CHECK
@@ -137,6 +155,13 @@ static int pump_pcm(int fd) {
             continue;
         }
         if (!s.pcm) {
+#ifdef WCN739_DAILY
+            __atomic_store_n(&meter->speaker_open, 1, __ATOMIC_SEQ_CST);
+            if (__atomic_load_n(&meter->voice_speaker, __ATOMIC_SEQ_CST)) {
+                __atomic_store_n(&meter->speaker_open, 0, __ATOMIC_SEQ_CST);
+                continue;
+            }
+#endif
 #ifdef MUTE_STARTUP
             /* Arm before the first sample, even if video preroll has not
              * been observed yet. Keep buffered audio silent through drain.
@@ -144,8 +169,12 @@ static int pump_pcm(int fd) {
             s.mix.muted = !meter->drained && access("/tmp/mpi-done", F_OK) != 0;
 #endif
             int rc = speaker_open(&s);
-            if (rc)
+            if (rc) {
+#ifdef WCN739_DAILY
+                __atomic_store_n(&meter->speaker_open, 0, __ATOMIC_SEQ_CST);
+#endif
                 return rc;
+            }
         }
         if (period(&s, buf, volume))
             return speaker_close(&s, 8);
@@ -157,6 +186,9 @@ static int pump_pcm(int fd) {
             if (meter->playing)
                 ++meter->interrupted;
             int rc = speaker_close(&s, 0);
+#ifdef WCN739_DAILY
+            __atomic_store_n(&meter->speaker_open, 0, __ATOMIC_SEQ_CST);
+#endif
             meter->active = 0;
             if (rc)
                 return rc;
@@ -208,6 +240,17 @@ static pid_t start_sink(int direct) {
     close(fd);
     return pid;
 }
+
+#ifdef WCN739_DAILY
+void hardware_voice_speaker(int on) {
+    if (meter)
+        __atomic_store_n(&meter->voice_speaker, on ? 1 : 0, __ATOMIC_SEQ_CST);
+}
+
+int hardware_speaker_busy(void) {
+    return meter ? __atomic_load_n(&meter->speaker_open, __ATOMIC_SEQ_CST) : 0;
+}
+#endif
 
 static void start_audio(void) {
     meter = mmap(NULL, sizeof *meter, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);

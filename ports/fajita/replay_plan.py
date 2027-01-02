@@ -2,11 +2,11 @@
 
 import probe_groups
 
-VERSION = 3
+VERSION = 4
 STAGES = ('quick', 'graphics', 'core', 'full', 'targeted')
 
 # V2 moved three cases ahead of the Desktop block. V3 keeps the order
-# and changes the core RAM root. Older batches retain their own contracts.
+# and changes the core RAM root. V4 moves the targeted game to OverlayFS.
 _FIRST = ('appgl', 'motion', 'raster', 'retina', 'interaction', 'navigation_comms',
           'services', 'subscriptions', 'library', 'settings')
 _DESKTOP = ('desktop',) * 4
@@ -14,7 +14,7 @@ _LATE = ('apps', 'wallpaper', 'history')
 _LAST = ('search', 'maps_clean', 'drive_clean', 'feedback', 'density')
 ORDERS = {1: _FIRST + _DESKTOP + _LATE + _LAST,
           2: _FIRST + _LATE + _DESKTOP + _LAST}
-ORDERS[3] = ORDERS[2]
+ORDERS[4] = ORDERS[3] = ORDERS[2]
 
 # Starting points for the affected original clients. These never certify
 # coverage of first use, failure recovery, hardware or a new activation path.
@@ -41,13 +41,22 @@ SECONDS = dict(appgl=92, motion=230, raster=97, retina=97, interaction=146,
                search=188, maps_clean=117, drive_clean=113, feedback=80, density=93, power=195)
 
 
+def overlay_replays(version=VERSION):
+    from retail_ui import CORE_REPLAYS, OVERLAY_REPLAYS
+    if version < 3:
+        return frozenset()
+    return CORE_REPLAYS if version == 3 else OVERLAY_REPLAYS
+
+
 def estimate(cases, *, version=VERSION):
-    from retail_ui import CORE_REPLAYS
     missing = [name for name in cases if name not in SECONDS]
     # The trimmed 345-page layer took about 38 seconds on the paired panel.
-    # This is a planning allowance, independent of the verified receipt.
-    transfer = 38 * sum(k in CORE_REPLAYS for k in cases) if version >= 3 else 0
-    return dict(estimated_device_seconds=None if missing else round(sum(SECONDS[k] for k in cases) + transfer),
+    # The separate OverlayFS Power run returned in 227 seconds, including
+    # the USB envelope and retail layer. Keep older plans on their own times.
+    overlay = overlay_replays(version)
+    transfer = 38 * sum(k in overlay for k in cases)
+    seconds = SECONDS | {'power': 227} if version >= 3 else SECONDS
+    return dict(estimated_device_seconds=None if missing else round(sum(seconds[k] for k in cases) + transfer),
                 unmeasured_cases=missing)
 
 

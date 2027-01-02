@@ -23,7 +23,7 @@ ALLOWED_META = frozenset((
     'qt_im_switcher', 'wait_on_usb', 'kernel_power', 'charge_to', 'bytes', 'sha256',
     'kernel_sha256', 'dtb_sha256', 'retail_sha256', 'sources', 'checked', 'entries',
     'hardware', 'frame_slots', 'system_files', 'page_flip', 'scanout_targets', 'card_cache', 'card_filter',
-    'card_worker', 'screen_dma', 'maintenance', 'mydocs', 'rescue_copy', 'parallel_xz',
+    'card_worker', 'screen_dma', 'maintenance', 'rescue_copy', 'parallel_xz',
     'panel_driver', 'panel_cycle', 'live_session', 'driver_cycle', 'companion', 'pr13_layer', 'pr13_overlay', 'upstart', 'pr13_setup',
     'companion_touch', 'companion_id', 'module_trials', 'trace_version', 'feedback_test',
     'pr13_media', 'pr13_local_actions',
@@ -35,7 +35,7 @@ ALLOWED_META = frozenset((
 DESKTOP_ONLY = frozenset((
     'desktop_check', 'apps_check', 'motion_check', 'power_check', 'performance', 'threads',
     'keyboard_bands', 'keyboard_slide', 'workload', 'trace_version', 'probe', 'retina', 'bilinear', 'feedback', 'feedback_test', 'companion',
-    'angry_birds', 'meego_terminal', 'companion_touch', 'companion_id', 'mydocs', 'system_files', 'page_flip', 'scanout_targets',
+    'angry_birds', 'meego_terminal', 'companion_touch', 'system_files', 'page_flip', 'scanout_targets',
     'card_cache', 'card_filter', 'card_worker', 'screen_dma', 'gles_reference', 'appgl_pixels',
     'appgl_images', 'appgl_uniforms', 'appgl_bindings', 'appgl_protocol', 'appgl_ownership',
 ))
@@ -55,7 +55,7 @@ REPLAY_META = frozenset((
 NON_DESKTOP_OPTIONS = frozenset((
     'ui_check', 'probe', 'desktop_check', 'apps_check', 'motion_check', 'power_check',
     'performance', 'threads', 'workload', 'feedback_test', 'feedback', 'retina',
-    'companion', 'companion_pair', 'mydocs_from', 'system_bank', 'trace_version',
+    'companion', 'system_bank', 'trace_version',
     'page_flip', 'card_cache', 'card_filter', 'card_worker', 'gles_reference', 'compare_gles',
     'app_cycle', 'shell_views', 'wait_on_usb', 'kernel_power', 'replay_739',
 ))
@@ -150,7 +150,7 @@ def overlay_session(args):
     if not _ram_session(args, replay=True):
         return False
     case = retail_ui.replay_case(vars(args), arguments=True)
-    return (case in retail_ui.CORE_REPLAYS and
+    return (case in retail_ui.OVERLAY_REPLAYS and
             getattr(args, 'replay_739', None) in (None, case) and
             bool(getattr(args, 'ui_check', False)) == (case == 'settings'))
 
@@ -158,12 +158,12 @@ def overlay_session(args):
 def desktop_defaults(args):
     """Daily RAM and resident desktops use the settings-capable bundle."""
     args.wcn_interactive = False
+    if args.resident:
+        args.pr13_overlay = True
+        require(not args.offline or (getattr(args, 'power_check', False) and getattr(args, 'rehearse_rom', False)),
+                'offline resident desktops are retired, use the offline RAM desktop')
     if args.offline:
         require(not (args.wcn_739 or args.wcn_web), '--offline conflicts with wireless diagnostics')
-        return
-    # A ROM preview carries the daily system with all radio grants disabled.
-    # Scripted Power uses the radio-free system just like other replays.
-    if getattr(args, 'power_check', False) and not (args.resident and getattr(args, 'pr13_overlay', False)):
         return
     if not args.resident and not getattr(args, 'wcn_settings_check', False) and (
             not ram_desktop(args) or getattr(args, 'startup_sound', False)):
@@ -182,6 +182,7 @@ def desktop_defaults(args):
         args.wcn_interactive = True
     else:
         args.wcn_739 = 'daily'
+        args.pr13_overlay = True
 
 
 def _default_bundle(args):
@@ -256,16 +257,14 @@ def _check_build_args(args):
     seconds = 120 if get('session_seconds') is None else get('session_seconds')
     require(bool(get('panel_usb')) or standalone,
             '7.3.9 requires a paired panel or resident candidate')
-    require(get('companion_pair') is None or standalone,
-            '--companion-pair requires a standalone companion candidate')
-    if get('companion_pair') is not None:
-        require(isinstance(get('companion_pair'), (str, os.PathLike)),
-                'invalid companion rehearsal')
-    source = get('mydocs_from')
-    if source is not None:
-        require(isinstance(source, (tuple, list)) and len(source) == 2 and
-                all(isinstance(item, (str, os.PathLike)) for item in source),
-                'invalid MyDocs survey or capture')
+    if resident and not install:
+        require(retail, 'resident desktop requires --mcompositor PREFIX')
+        require(standalone or rehearse, 'resident rehearsal requires --rehearse-rom')
+    require(not any(get(key) for key in ('companion_pair', 'mydocs_from')), 'resident companion is retired')
+    require(not (resident or get('wcn_739') == 'daily') or get('pr13_overlay'),
+            'daily and resident desktops require PR1.3 OverlayFS')
+    require(not get('system_bank') or (standalone and resident and get('system_bank') in (2, 3)),
+            'invalid resident bank')
 
     def reject_extra(message, keys=NON_DESKTOP_OPTIONS):
         require(not any(get(key) for key in keys), message)
@@ -275,13 +274,12 @@ def _check_build_args(args):
     require(not get('overlay_module') or get('pr13_overlay'), '--overlay-module requires --pr13-overlay')
     if get('pr13_overlay'):
         if resident:
-            # An explicit choice. A USB preview uses the identical daily payload
-            # with the hardware grant writer compiled out, including Power.
-            require(retail and get('wcn_739') == 'daily' and not get('offline') and
+            # Offline Power is a USB-only diagnostic. Never upgrade an offline request to daily.
+            offline_power = get('offline') and get('power_check') and rehearse
+            require(retail and (offline_power or get('wcn_739') == 'daily') and
                     (standalone != rehearse) and get('pr13_setup') in (None, 'configured') and
                     not any(get(key) for key in ('pr13_media', 'pr13_bluetooth', 'camera', 'pr13_policy_recovery',
-                                                 'pr13_graphics_recovery', 'startup_sound', 'ui_check')) and
-                    (not get('system_bank') or standalone and get('system_bank') in (2, 3)),
+                                                 'pr13_graphics_recovery', 'startup_sound', 'ui_check')),
                     'resident OverlayFS needs a dedicated daily candidate or paired USB preview')
             reject_extra('unexpected resident OverlayFS option', NON_DESKTOP_OPTIONS - {'system_bank', 'power_check'})
         else:
@@ -296,7 +294,7 @@ def _check_build_args(args):
     if resident and get('wcn_739') is not None:
         require(get('wcn_739') == 'daily' and not get('wcn_interactive') and retail
                 and not any((survey, install, rescue, audit, data_check, get('wcn_settings_check'),
-                             get('power_check') and not get('pr13_overlay'), get('wcn_web'))) and 120 <= seconds <= 1800,
+                             get('wcn_web'))) and 120 <= seconds <= 1800,
                 'resident radio requires the daily desktop without diagnostics')
     elif get('wcn_739') is not None:
         stage = get('wcn_739')
@@ -309,8 +307,7 @@ def _check_build_args(args):
         require(retail, '7.3.9 standalone candidate requires --mcompositor PREFIX')
         require(resident and not get('panel_usb') and not rehearse and
                 not survey and not audit and not data_check and not install and not rescue and
-                (get('companion_pair') is not None) == bool(get('companion')) and
-                (source is None or (get('companion') and get('companion_pair') is not None)) and
+                not get('companion') and
                 not any(get(key) for key in (
                     'ui_check', 'probe', 'desktop_check', 'apps_check', 'motion_check',
                     'power_check', 'performance', 'threads', 'feedback_test', 'retina',
@@ -345,12 +342,8 @@ def _check_build_args(args):
         require(False, '7.3.9 requires --mcompositor PREFIX, a rescue copy or maintenance build')
     require(not audit and not data_check,
             '7.3.9 userdata check requires --storage-survey --boot-audit')
-    require(not resident or rehearse,
-            '7.3.9 resident rehearsal requires --rehearse-rom and a paired panel build')
     require(not get('power_check') or (resident and not standalone and rehearse),
             '7.3.9 power check requires a paired resident rehearsal')
-    require(source is None,
-            '7.3.9 MyDocs requires a paired standalone companion candidate')
 
 
 def storage_board(meta):
@@ -388,6 +381,7 @@ def check_mode(meta, pins):
         require(release == RELEASE and meta['bilinear'] is True and 'retina' not in meta
                 and meta.get('probe') != 'density', 'invalid bilinear desktop mode')
     if release == LEGACY_RELEASE:
+        require('resident' not in (meta.get('hardware') or {}), 'resident requires 7.3.9 OverlayFS')
         require(not {'camera', 'camera_flash'}.intersection(meta.get('hardware') or {}) and meta.get('probe') != 'camera',
                 'camera requires the 7.3.9 desktop')
         require('angry_birds' not in meta and meta.get('probe') != 'angrybirds',
@@ -419,6 +413,10 @@ def check_mode(meta, pins):
     info = meta.get('hardware')
     require(isinstance(info, dict), '7.3.9 requires the paired hardware pack')
     stage = wcn739.stage(info)
+    if info.get('resident') or stage == 'daily':
+        require('pr13_overlay' in meta and (stage == 'daily' or
+                (info.get('resident') and stage is None and meta.get('power_check') is True
+                 and meta.get('mode') == 'ui-check')), 'expected daily OverlayFS or offline USB Power')
     if stage in wcn739.OBSERVERS:
         require(meta.get('kernel_sha256') == wcn739.KERNEL['vmlinuz'],
                 'baseband observation needs the current radio kernel')
@@ -428,12 +426,11 @@ def check_mode(meta, pins):
         if meta['dtb_sha256'] == bluetooth739.PANEL:
             pins = pins | dict(panel_dtb=bluetooth739.PANEL)
     elif wcn739.resident(info):
-        overlay = 'pr13_overlay' in meta
-        require(stage != 'daily' or (meta.get('upstart') == 'networks' and
+        require((meta.get('upstart') == 'networks' and
                 meta.get('pr13_setup') == 'configured' and ('power_check' not in meta or
-                (overlay and meta['power_check'] is True and wcn739.rehearsal(info) and meta['mode'] == 'ui-check'))),
+                (meta['power_check'] is True and wcn739.rehearsal(info) and meta['mode'] == 'ui-check'))),
                 'resident daily requires the original network group')
-        require(meta.get('feedback') is True and (overlay or meta.get('angry_birds') is True) and
+        require(meta.get('feedback') is True and
                 meta.get('kernel_source') in ('argument', 'environment', 'packages') and
                 not (set(meta) & ((REPLAY_META - {'power_check'}) | {'maintenance', 'rescue_copy'})),
                 'wrong resident radio desktop')
@@ -469,7 +466,9 @@ def check_mode(meta, pins):
     standalone = mode == 'standalone'
     # Historical desktops can predate the game. Trimmed roots omit the optional games.
     if 'angry_birds' in meta or meta.get('probe') == 'angrybirds':
-        require(meta.get('angry_birds') is True and info.get('desktop') is True,
+        require((meta.get('angry_birds') is True or
+                 ('pr13_overlay' in meta and 'angry_birds' not in meta)) and
+                info.get('desktop') is True,
                 'invalid PR1.3 game selection')
     if standalone:
         require(meta.get('usb_id') is None, '7.3.9 standalone image cannot have a USB id')
@@ -482,14 +481,7 @@ def check_mode(meta, pins):
         require(meta.get('companion_touch') is True and isinstance(meta.get('companion'), str)
                 and re.fullmatch('[0-9a-f]{64}', meta['companion']),
                 'invalid 7.3.9 companion channel')
-    if standalone:
-        require(('companion_id' in meta) == companion, 'unexpected 7.3.9 companion identity')
-        if companion:
-            require(isinstance(meta.get('companion_id'), str) and
-                    re.fullmatch('HT6[A-F0-9]{10}', meta['companion_id']),
-                    'invalid 7.3.9 companion identity')
-    else:
-        require('companion_id' not in meta, 'unexpected 7.3.9 companion identity')
+    require('companion_id' not in meta and not (standalone and companion), 'unexpected resident companion')
     desktop = info.get('desktop') is True
     if 'desktop' in info:
         require(desktop, 'invalid 7.3.9 desktop field')
@@ -553,10 +545,7 @@ def check_mode(meta, pins):
                     'userdata_check' not in info, 'unexpected 7.3.9 standalone survey field')
             require(not (set(meta) & (REPLAY_META | {'power_check'})),
                     'unexpected 7.3.9 standalone replay option')
-            if 'mydocs' in meta:
-                require(companion and 'companion_id' in meta, '7.3.9 MyDocs requires a paired companion')
         else:
-            require('mydocs' not in meta, '7.3.9 MyDocs requires the standalone candidate')
             if resident:
                 require(mode in ('panel', 'ui-check'), 'invalid 7.3.9 resident mode')
                 if mode == 'ui-check':
@@ -650,6 +639,8 @@ def configure(args, lock):
     """Apply the only supported 7.3.9 kernel selection and check build args."""
     release = resolve(args)
     path = args.linux_739
+    if getattr(args, 'resident', False):
+        args.pr13_overlay = True
     if overlay_session(args):
         # Named and expanded replay switches, --offline and short radio-free
         # panels reach the same path. Missing inputs must never pick a different root.

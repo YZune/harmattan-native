@@ -157,6 +157,8 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
         for mode, source in [('panel', 'usb'), ('standalone', 'partition')]:
             info = meta['hardware'] | dict(resident=True, rom=dict(source=source))
             resident = meta | dict(mode=mode, hardware=info)
+            self.assertRaisesRegex(ValueError, 'OverlayFS', retail_ui.mode, resident)
+            resident['pr13_overlay'] = dict(boot_files=1)
             self.assertTrue(retail_ui.mode(resident) and feedback.enabled(resident))
         del meta['feedback']
         self.assertTrue(retail_ui.mode(meta))
@@ -323,7 +325,6 @@ Relocation section '.rela__patchable_function_entries' at offset 0x50c0 contains
         tree.file(feedback.MODULE, b'driver', 0o600)
         check(haptics=True)
         self.assertRaisesRegex(ValueError, 'unexpected modules', check)
-        self.assertRaisesRegex(ValueError, 'haptics driver mode', check, haptics=True, embedded=True)
         self.assertRaisesRegex(ValueError, 'unexpected modules', check, haptics=True, resident=True)
         with patch.dict(packages.POWER_MODULES, {'charger': (image.sha(b'power'), b'')}, clear=True):
             tree.file('charger.ko', b'power', 0o600)

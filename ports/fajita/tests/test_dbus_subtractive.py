@@ -235,10 +235,10 @@ class DbusSubtractiveTests(unittest.TestCase):
                                  jobs={}, daily=True, offline=False)
 
     def test_only_live_split_bearer_has_scoped_property_calls(self):
-        for daily, split in ((False, True), (True, False), (True, True)):
-            policy = ET.fromstring(db.build_system_local_conf(offline=not daily, daily=daily, split_gprs=split))
+        for daily in (False, True):
+            policy = ET.fromstring(db.build_system_local_conf(offline=not daily, daily=daily))
             expected = []
-            if daily and split:
+            if daily:
                 for suffix, methods in (('', ('Get', 'GetAll')), ('/context1', ('Set', 'GetAll'))):
                     for member in methods:
                         expected.append(dict(send_type='method_call', send_destination='com.nokia.csd.GPRS',

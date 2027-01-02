@@ -32,7 +32,7 @@ Check the [local search order](guest-inputs.md#check-local-inputs) and look up t
 ## Which kernel should I use?
 
 - For the first offline build select `--offline`, verify `bundle-offline` and export `--bluetooth --overlay` with the matching kernel. If `LLVM_BIN` fails, compare `clang --version` with `CONFIG_CC_VERSION_TEXT` in `fajita.config`. Use upstream LLVM and LLD 22.1.8 from the same release.
-- Daily RAM uses `--wcn-739 --wcn-settings --rmnet --bluetooth --overlay`. New resident builds omit `--overlay`. Both use the `bundle-daily` kernel inventory. The separate `--wcn-739` diagnostic kernel uses `bundle-diagnostic`. Keep the three outputs separate. See [wireless restrictions](../ports/fajita/hardware.md).
+- Daily RAM and resident builds both require `--wcn-739 --wcn-settings --rmnet --bluetooth --overlay` and the `bundle-daily` kernel inventory. The separate `--wcn-739` diagnostic kernel uses `bundle-diagnostic`. Keep the three outputs separate. See [wireless restrictions](../ports/fajita/hardware.md).
 - If Kbuild rejects the path, use a new absolute output path containing only ASCII letters, digits, underscores, dots, slashes and hyphens. Retain prior directories.
 
 ## Do I need a different daily image without a SIM?

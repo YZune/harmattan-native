@@ -24,11 +24,7 @@ static inline int rom_header(const unsigned char *header, unsigned length, const
 
 static inline int rom_slot(const char *cmdline) {
     const char key[] = "androidboot.slot_suffix=";
-#ifdef WITH_RESIDENT
     const char expected[] = "_a";
-#else
-    const char expected[] = "_b";
-#endif
     int found = 0;
     while (*cmdline) {
         cmdline += strspn(cmdline, " \t");
@@ -66,8 +62,8 @@ static int open_system(void) {
         return -1;
     }
 #ifdef RETAIL_BANK
-#if !defined(WITH_RESIDENT) || !defined(PR13_OVERLAY) || defined(SECOND_SYSTEM_BANK) || \
-    (RETAIL_BANK != 2 && RETAIL_BANK != 3)
+#if !defined(WITH_RESIDENT) || !defined(PR13_OVERLAY) || \
+    (RETAIL_BANK != 0 && RETAIL_BANK != 2 && RETAIL_BANK != 3)
 #error Expected a fixed resident OverlayFS bank
 #endif
     _Static_assert(RETAIL_OFFSET(RETAIL_BANK) + RETAIL_BANK_BYTES <= ROM_SIZE, "system_b overflow");
@@ -75,20 +71,15 @@ static int open_system(void) {
         close(fd);
         return -1;
     }
-#if RETAIL_BANK == 2
+#if RETAIL_BANK == 0
+    dprintf(1, "ROM bank=0\n");
+#elif RETAIL_BANK == 2
     dprintf(1, "ROM bank=2\n");
 #else
     dprintf(1, "ROM bank=3\n");
 #endif
-#elif defined(SECOND_SYSTEM_BANK)
-#ifndef WITH_RESIDENT
-#error A second bank requires the original resident A desktop
-#endif
-    if (fd >= 0 && lseek(fd, SYSTEM_BANK_BYTES, SEEK_SET) != SYSTEM_BANK_BYTES) {
-        close(fd);
-        return -1;
-    }
-    dprintf(1, "ROM bank=1\n");
+#else
+#error Missing standalone OverlayFS bank
 #endif
     return fd;
 }

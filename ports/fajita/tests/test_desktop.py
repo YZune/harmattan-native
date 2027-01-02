@@ -370,11 +370,89 @@ class Desktop(unittest.TestCase):
 
         proof = attachment(bands)
         replay.check_keyboard_sources(case+proof)
-        # The band at 30596 is exactly at the 50 ms composition
-        # deadline. A stale source or an earlier display cannot supply it.
-        late = case.replace('key_frame=5 ms=30546', 'key_frame=5 ms=30545')
+        # When Contacts finishes fading after Maliit's penultimate slide
+        # frame (key_ms < book_ms: stamp-key=63 > 50, stamp-book=17 <= 50),
+        # the band passes when the slide frame composited within 50 ms.
+        earlier_key = case.replace('key_frame=5 ms=30546', 'key_frame=5 ms=30533')
+        replay.check_keyboard_sources(earlier_key+proof)
+        # Conversely, when Contacts finishes before Maliit's penultimate slide
+        # frame (book_ms < key_ms: stamp-book=66 > 50, stamp-key=17 <= 50),
+        # the band lag is measured from Maliit (17 ms <= 50 ms), not Contacts.
+        book_first = book_frames[:7] + [
+            (30496, 'bdbdbd,bdbdbd,eeeeef'), (30513, 'b9b9ba,b9b9ba,f0f0f1'),
+            (30520, 'b3b3b4,b3b3b4,f2f2f2'), (30530, old)] + book_frames[11:]
+        key_later = key_frames[:-2] + [(30579, moving), key_frames[-1]]
+        panels_later = display_frames[:8] + [
+            (30530, 'b8b8b9,1c1c1c,f0f0f1'),
+            (30546, 'afb0b0,1c1c1c,f3f3f3'),
+            (30596, still)] + display_frames[13:]
+        proof_later = ''.join(f'WM KS 10 30596 {i} {"".join(row)}\n'
+                              for i, row in enumerate(bands))
+        replay.check_keyboard_sources(
+            report(keys=key_later, books=book_first, displays=panels_later,
+                   samples=[(30818, moving, old, still)] + sample_data[1:]) + proof_later)
+        # End-to-end 50 / 51 ms boundary for the first exact composite of
+        # Maliit's penultimate slide frame (key_ms=30533, stamp=30596).
+        # The frame at 30558 uses an interpolated Contacts background, so it
+        # does not count as an exact composite.
+        key_comp = key_frames[:-2] + [(30533, moving), key_frames[-1]]
+        for comp_ms, should_pass in ((30583, True), (30584, False)):
+            panels_comp = panels[:10] + [
+                (30558, '606060,1c1c1c,f1f1f1'),
+                (comp_ms, '5e5e5f,1c1c1c,f2f2f2'),
+                (30596, still)] + panels[13:]
+            comp_case = report(keys=key_comp, displays=panels_comp,
+                               samples=[(30818, moving, old, still)] + sample_data[1:]) + proof
+            with self.subTest(first_exact_composite_lag=comp_ms - 30533):
+                if should_pass:
+                    replay.check_keyboard_sources(comp_case)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'late keyboard band'):
+                        replay.check_keyboard_sources(comp_case)
+        # End-to-end 50 / 51 ms boundary on band lag after max(key_ms, book_ms).
+        lag_keys = [
+            (30270, 'ff000000,ff000000,ff000000'),
+            (30351, '00000000,00000000,00000000'),
+            (30450, '00000000,02000000,00000000'),
+            (30496, '00000000,ff282828,00000000'),
+            (30513, '01000000,ff1c1c1c,00000000'),
+            (30545, moving),
+            (30615, settled),
+        ]
+        lag_books = book_frames[:9] + [
+            (30538, 'b3b3b4,b3b3b4,f2f2f2'), (30545, old),
+            (30605, 'b3b3b4,b3b3b4,f1f2f2')] + book_frames[12:]
+        lag_samples = [
+            (30818, settled, 'b3b3b4,b3b3b4,f1f2f2', mid),
+            (31302, settled, 'b3b3b4,b3b3b4,f1f2f2', mid),
+            (31523, settled, 'b3b3b4,b3b3b4,f1f2f2', mid),
+            (31740, settled, 'b3b3b4,b3b3b4,f1f2f2', mid),
+        ] + sample_data[4:]
+        for stamp, should_pass in ((30595, True), (30596, False)):
+            lag_panels = panels[:10] + [
+                (30562, '5e5e5f,1c1c1c,f2f2f2'),
+                (30580, '5e5e5f,1c1c1c,f1f2f2'),
+                (stamp, still),
+                (30618, mid)] + panels[14:]
+            lag_proof = ''.join(f'WM KS 12 {stamp} {i} {"".join(row)}\n'
+                                for i, row in enumerate(bands))
+            lag_case = report(keys=lag_keys, books=lag_books, displays=lag_panels,
+                              samples=lag_samples) + lag_proof
+            with self.subTest(band_lag=stamp - 30545):
+                if should_pass:
+                    replay.check_keyboard_sources(lag_case)
+                else:
+                    with self.assertRaisesRegex(ValueError, 'late keyboard band'):
+                        replay.check_keyboard_sources(lag_case)
+        # An additional slide frame after the band timestamp means the band
+        # does not reflect the last painted source.
+        not_last_keys = key_frames[:-2] + [
+            (30546, moving), (30610, 'ff474747,fd0f0f0f,fa000000'), (30630, settled)]
+        not_last_panels = panels[:13] + [(30634, mid)] + panels[14:]
+        not_last_case = report(keys=not_last_keys, displays=not_last_panels,
+                               samples=[(30818, settled, old, mid)] + sample_data[1:])
         with self.assertRaisesRegex(ValueError, 'late keyboard band'):
-            replay.check_keyboard_sources(late+proof)
+            replay.check_keyboard_sources(not_last_case+proof)
         # Alpha 251 also produces 030303 on this background. A
         # different source at either end of the four rows must fail.
         for row in (20, 23):
@@ -2291,3 +2369,25 @@ WM key_edge=8 ms=35130 keys=fe474747,fd0f0f0f,fa000000 book=e0e1e2,e0e1e2,e0e1e2
             replay.check_keyboard_sources(_V574_KEYBOARD_REPORT.replace(
                 'WM display_frame=0 ms=30150 display=000000,000000,000000',
                 'WM display_frame=0 ms=30150 display=070707,070707,070707'))
+
+    def test_events_overlay_rejects_broken_error_icon(self):
+        def paint(rgb, x0, y0, x1, y1, color):
+            for y in range(y0, y1):
+                for x in range(x0, x1):
+                    offset = (y*480 + x)*3
+                    rgb[offset:offset+3] = color
+
+        base = bytearray(480*854*3)
+        paint(base, 20, 55, 100, 85, bytes((230, 230, 230)))  # date pixels
+        # Without overlay=True, only date + empty bottom is checked.
+        replay.check_render('events', base, overlay=False)
+        # Overlay requires a bright weather widget with zero red error pixels.
+        with self.assertRaisesRegex(ValueError, 'broken or missing Events weather widget'):
+            replay.check_render('events', base, overlay=True)
+        good = base.copy()
+        paint(good, 360, 60, 420, 90, bytes((90, 90, 90)))
+        replay.check_render('events', good, overlay=True)
+        broken = good.copy()
+        paint(broken, 380, 65, 395, 80, bytes((200, 30, 30)))
+        with self.assertRaisesRegex(ValueError, 'broken or missing Events weather widget'):
+            replay.check_render('events', broken, overlay=True)

@@ -113,6 +113,10 @@ class StartupAudio(unittest.TestCase):
                 late = early+last
                 self.assertTrue(startup.inspect_overlay_animation(late)['desktop'])
                 self.assertEqual(startup.check_overlay_animation(late, replay=True)['textures'], 6)
+                preview = late.replace('[OK] Offline final ', '[OK] Modem final ')
+                self.assertEqual(startup.check_overlay_animation(preview, replay=True, preview=True)['textures'], 6)
+                self.assertRaises(ValueError, startup.check_overlay_animation, late, replay=True, preview=True)
+                self.assertRaises(ValueError, startup.check_overlay_animation, preview, replay=True)
                 self.assertRaises(ValueError, startup.check_overlay_animation, late)
                 for bad in (early, late.replace(first, ''), late.replace(last, last.replace('=0', '=1')),
                             early.replace('UP control=final ', last+'UP control=final '), late.replace(controls, '')+controls):

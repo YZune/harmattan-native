@@ -285,7 +285,9 @@ class Motion(unittest.TestCase):
         self.assertEqual(launcher_grid.tile('MAPS_APP'), (69, 544))
         self.assertEqual(launcher_grid.tile('ANGRY_BIRDS_APP'), (183, 840))
         self.assertEqual(launcher_grid.tile('TERMINAL_APP'), (297, 840))
-        self.assertEqual(launcher_grid.tile('POWER_APP'), (411, 840))
+        with self.assertRaises(ValueError):
+            launcher_grid.tile('POWER_APP')
+        self.assertEqual(launcher_grid.tile('POWER_APP', overlay=True), (69, 1284))
 
     def test_retail_targets_and_motion_button_are_visible(self):
         for role, point in [('CONTACTS_APP', (183, 100)), ('GALLERY_APP', (183, 396)),
@@ -705,6 +707,68 @@ class Motion(unittest.TestCase):
                     '\n'.join(s for s in log.splitlines() if 'shown=contacts' not in s or 'tag=50' in s)):
             with self.subTest(bad=bad[:50]), self.assertRaises(ValueError):
                 motion.continuous_entries(bad)
+
+    def test_clock_coalesced_terminal_fade_handoff(self):
+        def make_log(*, fade_delay=2935, fade_flip_offset=1, fade_page_tag=901,
+                     fade_gap=32000, drop_contacts_terminal=False, dup_intermediate=True,
+                     skip_15=True, drop_extra_unique=False, drop_first=False, drop_all_flips=False,
+                     coalesce_clock=True):
+            lines = []
+            for i, app in enumerate(('clock', 'contacts')):
+                base = 1000000 + i * 8000000
+                n = 100 + i * 50
+                lines.append(f'WM shown={app} flip={n} read={base-45000} us={base-41000} tag=42 ok=1')
+                flip = n
+                for j, t in enumerate(range(0, 289, 16)):
+                    stamp = base + t * 1000
+                    x = int(480000 * (1 - t / 300) ** 5) if j < 18 else 0
+                    tag = 500 + (j - 1 if (app == 'clock' and dup_intermediate and j == 15) else j)
+                    lines.append(f'WM flow={app} swap={n+j} us={stamp} milli={x} tag={tag}')
+                    skip = ((app == 'clock' and drop_all_flips) or
+                            (app == 'clock' and drop_first and j == 0) or
+                            (app == 'clock' and coalesce_clock and j == 18) or
+                            (app == 'clock' and skip_15 and not drop_first and j == 15) or
+                            (app == 'clock' and drop_extra_unique and j == 10) or
+                            (app == 'contacts' and drop_contacts_terminal and j == 18))
+                    if not skip:
+                        flip += 1
+                        lines.append(f'WM shown={app} flip={flip} read={stamp+3000} us={stamp+20000} tag={tag} ok=1')
+                if app == 'clock':
+                    end_stamp = base + 18 * 16000
+                    last_end = base + 17 * 16000 + 20000
+                    fade_us = end_stamp + fade_delay
+                    fade_end = last_end + fade_gap
+                    lines.append(f'WM fade=clock swap={n+18} us={end_stamp} milli=0 tag=518 sum=957618')
+                    lines.append(f'WM fade=clock swap={n+19} us={fade_us} milli=0 tag=901 sum=955275')
+                    lines.append(f'WM fade_page={flip+fade_flip_offset} us={fade_end} tag={fade_page_tag} sum=955275 ok=1')
+            return '\n'.join(lines)
+
+        # Coalesced terminal Clock swap is diagnosed distinctly, never passed.
+        with self.assertRaisesRegex(ValueError, '^terminal clock swap coalesced into crossfade$'):
+            motion.continuous_entries(make_log())
+
+        # Reviewer repro: missing swap 0 AND swap 18 with no duplicates must NOT
+        # be mislabeled as coalesced terminal swap, and must fail strictly.
+        with self.assertRaisesRegex(ValueError, '^missing, stalled or reordered active pages clock$'):
+            motion.continuous_entries(make_log(dup_intermediate=False, skip_15=False, drop_first=True))
+
+        # P3: no matched flips at all must raise ValueError, never IndexError.
+        with self.assertRaisesRegex(ValueError, '^missing, stalled or reordered active pages clock$'):
+            motion.continuous_entries(make_log(drop_all_flips=True))
+
+        for label, kwargs in (
+            ('contacts_missing_terminal', dict(coalesce_clock=False, drop_contacts_terminal=True)),
+            ('late_fade_swap', dict(fade_delay=16667)),
+            ('wrong_fade_flip_number', dict(fade_flip_offset=2)),
+            ('wrong_fade_tag', dict(fade_page_tag=999)),
+            ('wide_fade_gap', dict(fade_gap=42001)),
+            ('non_dup_skipped', dict(dup_intermediate=False, skip_15=True)),
+            ('extra_unique_skipped', dict(drop_extra_unique=True)),
+        ):
+            with self.subTest(case=label), self.assertRaisesRegex(
+                ValueError, '^missing, stalled or reordered active pages (clock|contacts)$'
+            ):
+                motion.continuous_entries(make_log(**kwargs))
 
     def test_status_pixmap_follows_clock_rollover_and_app_coverage(self):
         old, new = bytearray(SIZE), bytearray(SIZE)

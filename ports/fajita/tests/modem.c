@@ -265,6 +265,9 @@ int baseband_tick(int64_t now, uint32_t local, int permit) {
     return permit == 1;
 }
 #endif
+/* Keep the real build guards above. This host harness isolates radio
+ * requests from Linux-only network mount operations. */
+#undef PR13_OVERLAY
 #include "../modem.h"
 
 static int get(const char *path, char *buf, size_t len) {

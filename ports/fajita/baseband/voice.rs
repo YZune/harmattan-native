@@ -82,13 +82,126 @@ fn calls(info: Option<&[u8]>) -> Result<impl Iterator<Item = Call> + '_> {
 enum Step {
     Notify,
     Idle,
-    #[cfg(not(inbound))]
+    #[cfg(any(not(inbound), daily))]
     Dial,
     #[cfg(inbound)]
     Answer,
     Observe,
     Hangup,
     Release,
+}
+
+#[cfg(any(test, daily))]
+pub fn valid_dial_number(digits: &[u8]) -> bool {
+    let rest = digits.strip_prefix(b"+").unwrap_or(digits);
+    (1..=20).contains(&rest.len()) && rest.iter().all(u8::is_ascii_digit)
+}
+
+#[cfg(any(test, daily))]
+pub fn dial_packet(digits: &[u8], txn: u16, out: &mut [u8; 31]) -> Result<usize> {
+    if txn == 0 || !valid_dial_number(digits) {
+        return Err("voice-target");
+    }
+    let len = digits.len();
+    let [lo, hi] = txn.to_le_bytes();
+    out[..10].copy_from_slice(&[0, lo, hi, 0x20, 0, (len + 3) as u8, 0, 1, len as u8, 0]);
+    out[10..10 + len].copy_from_slice(digits);
+    Ok(10 + len)
+}
+
+#[cfg(any(test, daily))]
+pub mod audio_policy {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Route {
+        Earpiece,
+        Speaker,
+    }
+
+    pub const SPEAKER_WAIT_MS: i64 = 800;
+    const EARPIECE_GAINS: [i32; 6] = [64, 74, 78, 81, 84, 88];
+
+    pub fn clamp_volume(raw: i32) -> u8 {
+        raw.clamp(0, 5) as u8
+    }
+
+    /// WCD934x RX0 Digital Volume starts at -84 dB in 1 dB steps.
+    /// Map PR1.3's 6 steps (0..=5) to [-20, -10, -6, -3, 0, +4] dB.
+    pub fn earpiece_gain(step: u8) -> i32 {
+        EARPIECE_GAINS[usize::from(step.min(5))]
+    }
+
+    /// Scale step 0..=5 across a TFA9894 Playback Volume range when available.
+    /// Returns None when the container exposes only a single vstep (max <= 0).
+    pub fn speaker_volume_step(step: u8, max: i32) -> Option<i32> {
+        if max <= 0 {
+            return None;
+        }
+        let s = i32::from(step.min(5));
+        Some((s * max + 2) / 5)
+    }
+
+    pub fn route_from_flag(flag: u8) -> Option<Route> {
+        match flag {
+            0 => Some(Route::Earpiece),
+            1 => Some(Route::Speaker),
+            _ => None,
+        }
+    }
+
+    pub fn should_claim_speaker(audio_on: bool, active: Route, desired: Route) -> bool {
+        audio_on && (active == Route::Speaker || desired == Route::Speaker)
+    }
+}
+
+#[cfg(any(test, daily))]
+pub mod outgoing {
+    use super::{dial_packet, valid_dial_number};
+    use crate::{Buffer, Result};
+
+    pub struct Dial {
+        digits: Buffer<21>,
+        len: usize,
+    }
+
+    impl Dial {
+        pub const fn new() -> Self {
+            Self {
+                digits: Buffer([0; 21]),
+                len: 0,
+            }
+        }
+
+        pub fn pending(&self) -> bool {
+            self.len > 0
+        }
+
+        pub fn queue(&mut self, digits: &[u8]) -> Result<()> {
+            if self.len > 0 || !valid_dial_number(digits) {
+                return Err("voice-target");
+            }
+            self.digits.0[..digits.len()].copy_from_slice(digits);
+            self.len = digits.len();
+            Ok(())
+        }
+
+        pub fn take_frame(&mut self, txn: u16, out: &mut [u8; 31]) -> Result<usize> {
+            if self.len == 0 {
+                return Err("voice-target");
+            }
+            let res = dial_packet(&self.digits.0[..self.len], txn, out);
+            self.clear();
+            res
+        }
+
+        pub fn clear(&mut self) {
+            for byte in &mut self.digits.0 {
+                // SAFETY: byte is a live, exclusively owned byte. Erase the
+                // dialed target immediately on consume, cancel, or drop.
+                unsafe { core::ptr::write_volatile(byte, 0) };
+            }
+            self.len = 0;
+        }
+    }
 }
 
 #[cfg(any(test, all(phone, not(inbound))))]
@@ -135,6 +248,18 @@ fn destination() -> Result<[u8; 11]> {
 pub struct Session {
     #[cfg(daily)]
     sms: crate::sms::Session,
+    #[cfg(daily)]
+    outgoing: bool,
+    #[cfg(daily)]
+    dial: outgoing::Dial,
+    #[cfg(daily)]
+    desired_route: audio_policy::Route,
+    #[cfg(daily)]
+    active_route: audio_policy::Route,
+    #[cfg(daily)]
+    speaker_wait: Option<i64>,
+    #[cfg(daily)]
+    volume: u8,
     #[cfg(all(phone, not(inbound)))]
     target: [u8; 11],
     #[cfg(phone)]
@@ -179,6 +304,18 @@ impl Session {
         Self {
             #[cfg(daily)]
             sms: crate::sms::Session::new(),
+            #[cfg(daily)]
+            outgoing: false,
+            #[cfg(daily)]
+            dial: outgoing::Dial::new(),
+            #[cfg(daily)]
+            desired_route: audio_policy::Route::Earpiece,
+            #[cfg(daily)]
+            active_route: audio_policy::Route::Earpiece,
+            #[cfg(daily)]
+            speaker_wait: None,
+            #[cfg(daily)]
+            volume: 4,
             #[cfg(all(phone, not(inbound)))]
             target: [0; 11],
             #[cfg(phone)]
@@ -221,6 +358,17 @@ impl Session {
         }
     }
 
+    fn is_outgoing(&self) -> bool {
+        #[cfg(daily)]
+        {
+            self.outgoing
+        }
+        #[cfg(not(daily))]
+        {
+            !cfg!(inbound)
+        }
+    }
+
     pub fn observe(&mut self, status: &Status) {
         if matches!(status, Status::Network { cs: "attached", .. }) {
             self.observed |= 8;
@@ -240,6 +388,8 @@ impl Session {
         // Only one VOICE exchange is outstanding. Continue polling past
         // the first 65535 replies on a resident phone, skipping reserved 0.
         self.txn = crate::timing::next_transaction(self.txn).ok_or("voice-txn")?;
+        #[cfg(daily)]
+        let mut dial_buf = Buffer([0u8; 31]);
         let bytes: &[u8] = match step {
             Step::Notify => &numbered(NOTIFY, self.txn),
             Step::Idle | Step::Observe | Step::Release => &numbered(LIST, self.txn),
@@ -252,6 +402,11 @@ impl Session {
                     self.txn,
                 )
                 .ok_or("answer")?,
+            #[cfg(daily)]
+            Step::Dial => {
+                let n = self.dial.take_frame(self.txn, &mut dial_buf.0)?;
+                &dial_buf.0[..n]
+            }
             #[cfg(all(phone, not(inbound)))]
             Step::Dial => &to_mobile(&self.target, self.txn)?,
             #[cfg(not(phone))]
@@ -261,14 +416,14 @@ impl Session {
         io.send(Channel::Status, self.peer.ok_or("voice-peer")?, bytes)?;
         self.step = step;
         self.deadline = now + 5000;
-        #[cfg(not(inbound))]
+        #[cfg(any(not(inbound), daily))]
         if step == Step::Dial {
             self.deadline = now + 15_000;
         }
         match step {
             #[cfg(inbound)]
             Step::Answer => io.report(format_args!("VOICE answer=sent\n")),
-            #[cfg(not(inbound))]
+            #[cfg(any(not(inbound), daily))]
             Step::Dial => io.report(format_args!("VOICE dial=sent\n")),
             Step::Hangup => io.report(format_args!("VOICE hangup=sent\n")),
             _ => Ok(()),
@@ -277,18 +432,28 @@ impl Session {
 
     pub fn abort(&mut self, io: &mut impl Io, _: &Inventory) {
         #[cfg(daily)]
-        self.sms.close(io);
+        {
+            self.dial.clear();
+            self.desired_route = audio_policy::Route::Earpiece;
+            self.active_route = audio_policy::Route::Earpiece;
+            self.speaker_wait = None;
+            self.sms.close(io);
+        }
         #[cfg(phone)]
         {
             #[cfg(inbound)]
             let _ = self.meter.close();
             let _ = self.audio.close();
+            #[cfg(daily)]
+            unsafe {
+                crate::handset::hardware_voice_speaker(0);
+            }
             self.client.close();
         }
         #[cfg(inbound)]
         {
             self.pickup.close();
-            if !self.line.answered() {
+            if !self.is_outgoing() && !self.line.answered() {
                 return;
             }
         }
@@ -306,6 +471,10 @@ impl Session {
             #[cfg(inbound)]
             self.meter.close()?;
             let restored = self.audio.close();
+            #[cfg(daily)]
+            unsafe {
+                crate::handset::hardware_voice_speaker(0);
+            }
             if self.audio_on && restored.is_ok() {
                 io.report(format_args!("PHONE audio=closed\n"))?;
             }
@@ -326,7 +495,13 @@ impl Session {
         #[cfg(daily)]
         {
             self.active = false;
+            self.outgoing = false;
+            self.dial.clear();
+            self.desired_route = audio_policy::Route::Earpiece;
+            self.active_route = audio_policy::Route::Earpiece;
+            self.speaker_wait = None;
             self.offer = None;
+            self.line.clear();
             self.answer_after = None;
             self.closing = false;
             self.audio_on = false;
@@ -347,7 +522,7 @@ impl Session {
         if self.waiting || (cfg!(daily) || self.id.is_some()) && self.step == Step::Observe {
             #[cfg(inbound)]
             self.meter.poll(io)?;
-            #[cfg(inbound)]
+            #[cfg(all(inbound, not(daily)))]
             if let Some(reason) = self.client.ui_exit() {
                 self.pickup.exited = true;
                 io.report(format_args!("PHONE ui-exit={reason}\n"))?;
@@ -355,6 +530,10 @@ impl Session {
             #[cfg(daily)]
             self.sms
                 .poll(io, &self.client, now, crate::timing::LIVE_END)?;
+            #[cfg(daily)]
+            if self.audio_on {
+                self.sync_daily_audio(io, now)?;
+            }
             loop {
                 #[cfg(not(daily))]
                 let Some(event) = self.client.command()? else {
@@ -375,6 +554,41 @@ impl Session {
                                 crate::timing::LIVE_END,
                                 command,
                             )?;
+                            continue;
+                        }
+                        [b'a', mode] => {
+                            if let Some(route) = audio_policy::route_from_flag(*mode) {
+                                self.desired_route = route;
+                                if audio_policy::should_claim_speaker(
+                                    self.audio_on,
+                                    self.active_route,
+                                    self.desired_route,
+                                ) {
+                                    unsafe { crate::handset::hardware_voice_speaker(1) };
+                                } else {
+                                    self.speaker_wait = None;
+                                    unsafe { crate::handset::hardware_voice_speaker(0) };
+                                }
+                            }
+                            continue;
+                        }
+                        [b'd', digits @ ..] => {
+                            if self.waiting
+                                || self.step != Step::Observe
+                                || self.id.is_some()
+                                || self.offer.is_some()
+                                || self.dial.pending()
+                                || now >= crate::timing::LIVE_END.saturating_sub(15_000)
+                                || self.dial.queue(digits).is_err()
+                            {
+                                self.client.notify(b"N")?;
+                                continue;
+                            }
+                            if self.deadline == 0 {
+                                io.report(format_args!("PHONE stage=create\n"))?;
+                                self.send(io, Step::Dial, now)?;
+                                return Ok(false);
+                            }
                             continue;
                         }
                         [event] => *event,
@@ -401,6 +615,7 @@ impl Session {
                     b'B' => "bus",
                     b'M' => "manager",
                     b'T' => {
+                        #[cfg(not(daily))]
                         self.client.start_ui()?;
                         "account"
                     }
@@ -437,9 +652,27 @@ impl Session {
                         continue;
                     }
                     b'H' if self.id.is_some() => {
+                        #[cfg(daily)]
+                        if self.step != Step::Observe {
+                            continue;
+                        }
                         self.closing = true;
                         self.end_at = now;
+                        #[cfg(daily)]
+                        if self.deadline == 0 {
+                            self.due = now;
+                        }
                         "release"
+                    }
+                    #[cfg(daily)]
+                    b'H' => {
+                        if self.dial.pending() {
+                            self.dial.clear();
+                            self.client.notify(b"N")?;
+                        } else if self.step == Step::Dial {
+                            self.closing = true;
+                        }
+                        continue;
                     }
                     n @ 1..=31 => {
                         io.report(format_args!("PHONE diagnostic={n}\n"))?;
@@ -501,7 +734,7 @@ impl Session {
             Step::Notify => 3,
             #[cfg(inbound)]
             Step::Answer => 0x22,
-            #[cfg(not(inbound))]
+            #[cfg(any(not(inbound), daily))]
             Step::Dial => 0x20,
             Step::Hangup => 0x21,
             _ => 0x2f,
@@ -519,6 +752,15 @@ impl Session {
         }
         if error != 0 {
             io.report(format_args!("VOICE rejected={}\n", qmi::rejection(error)))?;
+            #[cfg(daily)]
+            if self.step == Step::Dial {
+                self.deadline = 0;
+                self.step = Step::Observe;
+                self.due = now + 400;
+                self.closing = false;
+                self.client.notify(b"N")?;
+                return Ok(false);
+            }
             if self.id.is_some() {
                 return Err("voice-release");
             }
@@ -556,16 +798,35 @@ impl Session {
                 io.report(format_args!("VOICE answer=accepted\n"))?;
                 self.send(io, Step::Observe, now)?;
             }
-            #[cfg(not(inbound))]
+            #[cfg(any(not(inbound), daily))]
             Step::Dial => {
                 let Some(&[id]) = info else {
                     return Err("voice-id");
                 };
                 self.id = Some(id);
+                #[cfg(daily)]
+                {
+                    self.outgoing = true;
+                }
                 self.step = Step::Observe;
                 // Leave time for a network fallback and the confirmed release
                 // before the IMS PDN is torn down.
-                self.end_at = (now + 45_000).min(174_000);
+                self.end_at = if cfg!(daily) {
+                    #[cfg(daily)]
+                    {
+                        if self.closing {
+                            now
+                        } else {
+                            crate::timing::LIVE_END
+                        }
+                    }
+                    #[cfg(not(daily))]
+                    {
+                        (now + 45_000).min(174_000)
+                    }
+                } else {
+                    (now + 45_000).min(174_000)
+                };
                 io.report(format_args!("VOICE dial=accepted\n"))?;
                 #[cfg(phone)]
                 self.client.notify(b"O")?;
@@ -576,11 +837,16 @@ impl Session {
                     self.reason = self.reason.or_else(|| end_reason(fields[0x18]?, id));
                 }
                 #[cfg(inbound)]
-                if self.step == Step::Observe {
+                if self.step == Step::Observe && !self.is_outgoing() {
                     // A fresh call list after the UI action must still name the same
                     // single incoming offer. Never answer waiting or reused calls.
                     match self.line.observe(info)? {
                         Some(incoming::Event::Coming(instance)) => {
+                            #[cfg(daily)]
+                            if self.dial.pending() {
+                                self.dial.clear();
+                                self.client.notify(b"N")?;
+                            }
                             let call = calls(info)?.find(|c| c.state == 2).ok_or("offer")?;
                             self.id = Some(call.id);
                             self.offer = Some(instance);
@@ -613,6 +879,16 @@ impl Session {
                         _ => (),
                     }
                     if self.id.is_none() {
+                        #[cfg(daily)]
+                        if self.dial.pending() {
+                            if now < crate::timing::LIVE_END.saturating_sub(15_000) {
+                                io.report(format_args!("PHONE stage=create\n"))?;
+                                self.send(io, Step::Dial, now)?;
+                                return Ok(false);
+                            }
+                            self.dial.clear();
+                            self.client.notify(b"N")?;
+                        }
                         if now >= self.end_at {
                             #[cfg(daily)]
                             self.sms.close(io);
@@ -628,7 +904,7 @@ impl Session {
                 let Some(call) = calls(info)?.find(|c| Some(c.id) == self.id) else {
                     return self.released(io);
                 };
-                if call.direction != if cfg!(inbound) { 2 } else { 1 }
+                if call.direction != if self.is_outgoing() { 1 } else { 2 }
                     || !matches!(call.kind, 0 | 2)
                     || call.multiparty
                 {
@@ -646,7 +922,23 @@ impl Session {
                             self.client.notify(b"C")?;
                         }
                         if matches!(call.state, 3 | 5) && !self.audio_on {
-                            match self.audio.open() {
+                            #[cfg(daily)]
+                            let open_result = {
+                                let vol = audio_policy::clamp_volume(unsafe {
+                                    crate::handset::hardware_volume()
+                                });
+                                let res = self
+                                    .audio
+                                    .open_route(audio_policy::Route::Earpiece, vol);
+                                if res.is_ok() {
+                                    self.active_route = audio_policy::Route::Earpiece;
+                                    self.volume = vol;
+                                }
+                                res
+                            };
+                            #[cfg(not(daily))]
+                            let open_result = self.audio.open();
+                            match open_result {
                                 Ok(()) => {
                                     self.audio_on = true;
                                     io.report(format_args!("PHONE audio=duplex\n"))?;
@@ -674,7 +966,8 @@ impl Session {
                 }
                 if self.step == Step::Observe {
                     #[cfg(inbound)]
-                    if call.state == 2
+                    if !self.is_outgoing()
+                        && call.state == 2
                         && self.answer_after.is_none()
                         && now < self.end_at
                         && self.pickup.requested()?
@@ -684,7 +977,8 @@ impl Session {
                         io.report(format_args!("PHONE stage=pickup\n"))?;
                     }
                     #[cfg(inbound)]
-                    if call.state == 2
+                    if !self.is_outgoing()
+                        && call.state == 2
                         && self.answer_after.is_some_and(|before| before != self.txn)
                         && !self.line.answered()
                         && now < self.end_at
@@ -734,7 +1028,7 @@ impl Session {
                     }
                     #[cfg(phone)]
                     if self.active
-                        && now >= self.end_at - 3000
+                        && now >= self.end_at.saturating_sub(3000)
                         && now < self.end_at
                         && !self.closing
                     {
@@ -748,7 +1042,7 @@ impl Session {
                     }
                     if now >= self.end_at {
                         #[cfg(inbound)]
-                        if !self.line.answered() && !self.closing {
+                        if !self.is_outgoing() && !self.line.answered() && !self.closing {
                             self.pickup.close();
                             return Err("offer-expired");
                         }
@@ -771,6 +1065,88 @@ impl Session {
             }
         }
         Ok(false)
+    }
+
+    #[cfg(daily)]
+    fn sync_daily_audio(&mut self, io: &mut impl Io, now: i64) -> Result<()> {
+        use audio_policy::{Route, SPEAKER_WAIT_MS, clamp_volume};
+        let vol = clamp_volume(unsafe { crate::handset::hardware_volume() });
+        if self.desired_route != self.active_route {
+            match self.desired_route {
+                Route::Speaker => {
+                    unsafe { crate::handset::hardware_voice_speaker(1) };
+                    if unsafe { crate::handset::hardware_speaker_busy() } != 0 {
+                        let deadline = *self.speaker_wait.get_or_insert(now + SPEAKER_WAIT_MS);
+                        if now < deadline {
+                            return Ok(());
+                        }
+                        self.speaker_wait = None;
+                        unsafe { crate::handset::hardware_voice_speaker(0) };
+                        self.desired_route = Route::Earpiece;
+                        io.report(format_args!("PHONE audio=speaker-busy\n"))?;
+                        return Ok(());
+                    }
+                    self.speaker_wait = None;
+                    let _ = self.audio.close();
+                    match self.audio.open_route(Route::Speaker, vol) {
+                        Ok(()) => {
+                            self.active_route = Route::Speaker;
+                            self.volume = vol;
+                            io.report(format_args!("PHONE audio=speaker\n"))?;
+                        }
+                        Err(e) => {
+                            io.report(format_args!(
+                                "PHONE audio=speaker-failed step={} cause={e}\n",
+                                self.audio.step
+                            ))?;
+                            let _ = self.audio.close();
+                            unsafe { crate::handset::hardware_voice_speaker(0) };
+                            self.desired_route = Route::Earpiece;
+                            self.active_route = Route::Earpiece;
+                            if self.audio.open_route(Route::Earpiece, vol).is_ok() {
+                                self.volume = vol;
+                            } else {
+                                self.audio_on = false;
+                                self.end_at = now;
+                            }
+                        }
+                    }
+                    return Ok(());
+                }
+                Route::Earpiece => {
+                    self.speaker_wait = None;
+                    let _ = self.audio.close();
+                    unsafe { crate::handset::hardware_voice_speaker(0) };
+                    if self.audio.open_route(Route::Earpiece, vol).is_ok() {
+                        self.active_route = Route::Earpiece;
+                        self.volume = vol;
+                        io.report(format_args!("PHONE audio=earpiece\n"))?;
+                    } else {
+                        let _ = self.audio.close();
+                        self.audio_on = false;
+                        self.end_at = now;
+                    }
+                    return Ok(());
+                }
+            }
+        }
+        if self.desired_route == self.active_route
+            && !audio_policy::should_claim_speaker(
+                self.audio_on,
+                self.active_route,
+                self.desired_route,
+            )
+        {
+            self.speaker_wait = None;
+            unsafe { crate::handset::hardware_voice_speaker(0) };
+        }
+        if vol != self.volume {
+            if self.audio.set_volume(vol)? {
+                self.volume = vol;
+                io.report(format_args!("PHONE volume={vol}\n"))?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -880,6 +1256,10 @@ pub mod incoming {
         }
         pub fn answered(&self) -> bool {
             self.current.as_ref().is_some_and(|c| c.answered)
+        }
+        #[cfg(any(daily, test))]
+        pub fn clear(&mut self) {
+            self.current = None;
         }
         /// Accept only the Call Information field from a validated Get All
         /// Call Info reply. Never retain remote names, numbers or subaddresses.
@@ -1111,6 +1491,88 @@ mod incoming_tests {
 
     use super::incoming::{Action::*, Event::*, Line};
     #[test]
+    fn daily_audio_policy_bounds() {
+        use super::audio_policy::*;
+        assert_eq!(clamp_volume(-3), 0);
+        assert_eq!(clamp_volume(0), 0);
+        assert_eq!(clamp_volume(3), 3);
+        assert_eq!(clamp_volume(5), 5);
+        assert_eq!(clamp_volume(99), 5);
+        assert_eq!(
+            (0..=5).map(earpiece_gain).collect::<Vec<_>>(),
+            vec![64, 74, 78, 81, 84, 88]
+        );
+        assert_eq!(earpiece_gain(9), 88);
+        assert_eq!(speaker_volume_step(3, 0), None);
+        assert_eq!(speaker_volume_step(3, -1), None);
+        assert_eq!(speaker_volume_step(0, 10), Some(0));
+        assert_eq!(speaker_volume_step(5, 10), Some(10));
+        assert_eq!(speaker_volume_step(3, 10), Some(6));
+        assert_eq!(route_from_flag(0), Some(Route::Earpiece));
+        assert_eq!(route_from_flag(1), Some(Route::Speaker));
+        assert_eq!(route_from_flag(2), None);
+        // Rapid enable -> cancel before switch completes must release speaker claim.
+        assert!(!should_claim_speaker(false, Route::Earpiece, Route::Speaker));
+        assert!(should_claim_speaker(true, Route::Earpiece, Route::Speaker));
+        assert!(!should_claim_speaker(true, Route::Earpiece, Route::Earpiece));
+        assert!(should_claim_speaker(true, Route::Speaker, Route::Earpiece));
+        assert!(should_claim_speaker(true, Route::Speaker, Route::Speaker));
+        assert!(SPEAKER_WAIT_MS > 0);
+    }
+
+    #[test]
+    fn daily_dial_packet_and_queue_erase_digits() {
+        let mut out = [0u8; 31];
+        let n = super::dial_packet(b"10086", 0x1234, &mut out).unwrap();
+        assert_eq!(n, 15);
+        assert_eq!(&out[..n], b"\0\x34\x12\x20\0\x08\0\x01\x05\010086");
+        let n = super::dial_packet(b"+8610086", 1, &mut out).unwrap();
+        assert_eq!(n, 18);
+        assert_eq!(&out[..n], b"\0\x01\x00\x20\0\x0b\0\x01\x08\0+8610086");
+        assert_eq!(super::dial_packet(b"10086", 0, &mut out), Err("voice-target"));
+        for good in [
+            b"10086".as_slice(),
+            b"+8610086",
+            b"13800138000",
+            b"114",
+            b"12345678901234567890",
+            b"+12345678901234567890",
+        ] {
+            assert!(super::valid_dial_number(good), "{good:?}");
+        }
+        for bad in [
+            b"".as_slice(),
+            b"+",
+            b"++10086",
+            b"10086#",
+            b"*10086",
+            b"10086a",
+            b"100 86",
+            b"123456789012345678901",
+            b"+123456789012345678901",
+        ] {
+            assert!(!super::valid_dial_number(bad), "{bad:?}");
+            assert_eq!(super::dial_packet(bad, 1, &mut out), Err("voice-target"));
+        }
+        let mut dial = super::outgoing::Dial::new();
+        assert!(!dial.pending());
+        assert_eq!(dial.take_frame(1, &mut out), Err("voice-target"));
+        assert!(dial.queue(b"10086#").is_err());
+        assert!(!dial.pending());
+        dial.queue(b"10086").unwrap();
+        assert!(dial.pending());
+        assert_eq!(dial.queue(b"10010"), Err("voice-target"));
+        let n = dial.take_frame(7, &mut out).unwrap();
+        assert!(!dial.pending());
+        assert_eq!(&out[..n], b"\0\x07\x00\x20\0\x08\0\x01\x05\010086");
+        assert_eq!(dial.take_frame(8, &mut out), Err("voice-target"));
+        dial.queue(b"10010").unwrap();
+        dial.clear();
+        assert!(!dial.pending());
+        assert_eq!(dial.take_frame(9, &mut out), Err("voice-target"));
+    }
+
+    #[test]
     fn paired_target_is_exact() {
         let number = b"13000000000";
         let frame = super::to_mobile(number, 0x1234).unwrap();
@@ -1184,5 +1646,23 @@ mod incoming_tests {
         };
         assert!(line.observe(Some(&[1])).is_err());
         assert_eq!(line.command(old, Answer, 2), None);
+    }
+
+    #[test]
+    fn clear_drops_stale_offer_without_spurious_ended_event() {
+        let mut line = Line::default();
+        let Some(Coming(first)) = line.observe(Some(OFFER)).unwrap() else {
+            panic!()
+        };
+        assert_eq!(first.slot(), 1);
+        line.clear();
+        assert_eq!(line.observe(None), Ok(None));
+        assert_eq!(line.command(first, Answer, 1), None);
+        assert_eq!(line.command(first, Release, 2), None);
+        let Some(Coming(second)) = line.observe(Some(OFFER)).unwrap() else {
+            panic!()
+        };
+        assert_ne!(second, first);
+        assert_eq!(second.slot(), 2);
     }
 }

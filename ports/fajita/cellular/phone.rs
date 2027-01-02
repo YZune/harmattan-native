@@ -72,7 +72,15 @@ fn report(v: u8) -> Result<()> {
         Err(22)
     }
 }
-#[cfg(not(all(daily, pr13_overlay)))]
+#[cfg(daily)]
+fn send_packet(bytes: &[u8]) -> Result<()> {
+    if unsafe { send(0, bytes.as_ptr(), bytes.len(), 0x4040) } == bytes.len() as isize {
+        Ok(())
+    } else {
+        Err(22)
+    }
+}
+#[cfg(not(daily))]
 fn spawn(path: Text, acl: bool) -> Result<i32> {
     let pid = unsafe { fork() };
     if pid == 0 {
@@ -139,7 +147,7 @@ fn mission(session: &Bus, current: i32) -> Result<i32> {
     activated(session, name, current).ok_or(36)
 }
 
-#[cfg(all(daily, pr13_overlay))]
+#[cfg(daily)]
 fn program(owner: i32, expected: Text) -> bool {
     unsafe extern "C" {
         fn snprintf(out: *mut c_char, size: usize, fmt: Str, ...) -> i32;
@@ -158,7 +166,62 @@ fn program(owner: i32, expected: Text) -> bool {
     }
 }
 
-#[cfg(all(daily, pr13_overlay))]
+#[cfg(daily)]
+fn boosted_call_ui(owner: i32) -> bool {
+    unsafe extern "C" {
+        fn snprintf(out: *mut c_char, size: usize, fmt: Str, ...) -> i32;
+        fn fopen(path: Str, mode: Str) -> Ptr;
+        fn fgets(buf: *mut c_char, len: i32, file: Ptr) -> *mut c_char;
+        fn fclose(file: Ptr) -> i32;
+        fn strstr(s: Str, needle: Str) -> Str;
+        fn strchr(s: Str, c: i32) -> Str;
+        fn strcmp(a: Str, b: Str) -> i32;
+    }
+    if owner <= 1 || !program(owner, c"/usr/bin/applauncherd.bin") {
+        return false;
+    }
+    let mut path = [0; 48];
+    let mut line = [0; 512];
+    // SAFETY: fixed /proc path fits a ten-digit PID and fgets NUL-terminates.
+    unsafe {
+        snprintf(path.as_mut_ptr(), path.len(), c"/proc/%d/maps".as_ptr(), owner);
+        let f = fopen(path.as_ptr(), c"r".as_ptr());
+        if f.is_null() {
+            return false;
+        }
+        let mut app = false;
+        let mut booster = false;
+        while !fgets(line.as_mut_ptr(), line.len() as i32, f).is_null() {
+            let name = strchr(line.as_ptr(), b'/' as i32);
+            if name.is_null() || strstr(line.as_ptr(), c" r-xp ".as_ptr()).is_null() {
+                continue;
+            }
+            app |= strcmp(name, c"/usr/bin/call-ui\n".as_ptr()) == 0;
+            booster |= strcmp(name, c"/usr/lib/applauncherd/libmbooster.so\n".as_ptr()) == 0;
+            if app && booster {
+                break;
+            }
+        }
+        fclose(f);
+        app && booster
+    }
+}
+
+#[cfg(daily)]
+fn call_ui_service(session: &Bus) -> Result<i32> {
+    unsafe extern "C" {
+        fn dbus_bus_get_unix_user(bus: Ptr, name: Str, error: Ptr) -> core::ffi::c_ulong;
+    }
+    let owner = activated(session, UI, 0).ok_or(38)?;
+    let uid = unsafe { dbus_bus_get_unix_user(session.0, UI.as_ptr(), null_mut()) };
+    if uid == 1000 && boosted_call_ui(owner) && pid(session, UI.as_ptr()) == Ok(owner) {
+        Ok(owner)
+    } else {
+        Err(38)
+    }
+}
+
+#[cfg(daily)]
 fn ring_service(session: &Bus, current: i32) -> Result<i32> {
     unsafe extern "C" {
         fn dbus_bus_get_unix_user(bus: Ptr, name: Str, error: Ptr) -> core::ffi::c_ulong;
@@ -171,7 +234,7 @@ fn ring_service(session: &Bus, current: i32) -> Result<i32> {
     })
 }
 
-#[cfg(all(daily, pr13_overlay))]
+#[cfg(daily)]
 fn wait_for_csd() -> Result<()> {
     let clock = || unsafe { g_get_monotonic_time() };
     let deadline = clock() + crate::timing::PHONE_READY_MS * 1000;
@@ -246,7 +309,7 @@ fn wait_for_csd() -> Result<()> {
         .ok_or(126)
 }
 
-#[cfg(all(daily, pr13_overlay))]
+#[cfg(daily)]
 fn activate_ring(args: [&CStr; 3]) -> i32 {
     unsafe extern "C" {
         fn getenv(key: Str) -> Str;
@@ -384,6 +447,28 @@ fn session_events(session: &Bus, seen: &mut u32) -> Result<()> {
             {
                 29
             }
+            4 if cfg!(daily)
+                && unsafe {
+                    dbus_message_is_signal(
+                        m.0,
+                        c"org.maemo.Playback.Manager".as_ptr(),
+                        c"PrivacyOverride".as_ptr(),
+                    )
+                } != 0 =>
+            {
+                #[cfg(daily)]
+                {
+                    let mut mode = 0u32;
+                    if unsafe {
+                        dbus_message_get_args(m.0, null_mut(), b'b' as i32, &mut mode, 0)
+                    } != 0
+                        && let Some(on) = crate::privacy_speaker(mode)
+                    {
+                        send_packet(&[b'a', u8::from(on)])?;
+                    }
+                }
+                continue;
+            }
             _ => continue,
         };
         if *seen & (1 << code) == 0 {
@@ -403,11 +488,29 @@ fn instance(m: Message) -> Result<Message> {
 }
 fn status(bus: &Bus, state: u32) -> Result<()> {
     let m = Message::signal(LINE, INST, c"CallStatus")?;
-    let cause = if state == 9 { 3u32 } else { 0 };
-    if unsafe { dbus_message_append_args(m.0, UINT, &state, UINT, &0u32, UINT, &cause, 0) } == 0 {
+    let (causetype, cause) = if cfg!(daily) {
+        #[cfg(daily)]
+        {
+            crate::call_status_cause(state)
+        }
+        #[cfg(not(daily))]
+        {
+            (if state == 9 { 1u32 } else { 0 }, if state == 9 { 3u32 } else { 0 })
+        }
+    } else if state == 9 {
+        (1u32, 3u32)
+    } else {
+        (0u32, 0u32)
+    };
+    if unsafe { dbus_message_append_args(m.0, UINT, &state, UINT, &causetype, UINT, &cause, 0) }
+        == 0
+    {
         return Err(26);
     }
     bus.send(m)
+}
+fn terminated(bus: &Bus) -> Result<()> {
+    bus.send(Message::signal(LINE, INST, c"Terminated")?)
 }
 fn created(bus: &Bus, incoming: bool, target: &CStr) -> Result<()> {
     let m = instance(Message::signal(
@@ -418,7 +521,7 @@ fn created(bus: &Bus, incoming: bool, target: &CStr) -> Result<()> {
     bus.send(m.strings(target, None)?)
 }
 struct Bridge {
-    digits: [u8; 12],
+    digits: [u8; 22],
     ring: i32,
     permitted: bool,
     sending: bool,
@@ -429,8 +532,20 @@ struct Bridge {
     released: bool,
 }
 impl Bridge {
+    fn clear_digits(&mut self) {
+        for byte in &mut self.digits {
+            // SAFETY: byte is a live, exclusively owned byte. Erase dialed
+            // numbers once the call finishes, fails, or is replaced.
+            unsafe { core::ptr::write_volatile(byte, 0) };
+        }
+    }
     fn target(&self) -> Result<&CStr> {
-        CStr::from_bytes_with_nul(&self.digits).map_err(|_| 52)
+        let target = CStr::from_bytes_until_nul(&self.digits).map_err(|_| 52)?;
+        if target.to_bytes().is_empty() {
+            Err(52)
+        } else {
+            Ok(target)
+        }
     }
     fn handle(&mut self, bus: &Bus, check: &Bus, m: Message) -> Result<()> {
         let msg = if !cfg!(pr13_upstart)
@@ -469,6 +584,60 @@ impl Bridge {
             && !self.offered
         {
             array(&m, c"(oubbbbbs)", |_| Ok(()))?
+        } else if cfg!(daily) && m.matches(bus, CALL, ROOT) && m.method(CALL, c"CreateWith", c"su") {
+            let from = unsafe { dbus_message_get_sender(m.0) };
+            if from.is_null() || pid(check, from) != Ok(self.ring) {
+                m.error(c"org.freedesktop.DBus.Error.AccessDenied")?
+            } else if !self.permitted || self.ended || self.sending || self.offered {
+                m.error(c"com.nokia.csd.Call.Error.NotAvailable")?
+            } else {
+                let mut number: Str = null();
+                let mut flags = 0u32;
+                if unsafe {
+                    dbus_message_get_args(
+                        m.0,
+                        null_mut(),
+                        STRING,
+                        &mut number,
+                        UINT,
+                        &mut flags,
+                        0,
+                    )
+                } == 0
+                    || number.is_null()
+                {
+                    m.error(c"com.nokia.csd.Call.Error.InvalidAddress")?
+                } else if flags != 0 {
+                    report(30)?;
+                    m.error(c"com.nokia.csd.Call.Error.NotAllowed")?
+                } else {
+                    #[cfg(daily)]
+                    {
+                        let bytes = unsafe { CStr::from_ptr(number) }.to_bytes();
+                        if !crate::dial_number(bytes) {
+                            report(31)?;
+                            m.error(c"com.nokia.csd.Call.Error.InvalidAddress")?
+                        } else {
+                            self.clear_digits();
+                            self.digits[..bytes.len()].copy_from_slice(bytes);
+                            self.sending = true;
+                            self.released = false;
+                            self.pending = Some(m);
+                            let mut frame = [0u8; 22];
+                            frame[0] = b'd';
+                            frame[1..1 + bytes.len()].copy_from_slice(bytes);
+                            let res = send_packet(&frame[..1 + bytes.len()]);
+                            for byte in &mut frame {
+                                // SAFETY: erase dialed digits from the stack buffer.
+                                unsafe { core::ptr::write_volatile(byte, 0) };
+                            }
+                            return res;
+                        }
+                    }
+                    #[cfg(not(daily))]
+                    m.error(c"com.nokia.csd.Call.Error.NotAvailable")?
+                }
+            }
         } else if m.matches(bus, CALL, ROOT)
             && m.method(CALL, c"CreateWith", c"su")
             && !cfg!(inbound)
@@ -496,15 +665,20 @@ impl Bridge {
             m.error(c"org.freedesktop.DBus.Error.AccessDenied")?
         } else if m.matches(bus, CALL, LINE)
             && !self.ended
-            && !self.released
             && (self.sending || self.offered)
             && pid(check, unsafe { dbus_message_get_sender(m.0) }) == Ok(self.ring)
         {
-            if self.offered && !self.answered && m.method(INST, c"Answer", c"") {
+            if cfg!(daily) && self.released && m.method(INST, c"Release", c"") {
+                m.reply()?
+            } else if !self.released
+                && self.offered
+                && !self.answered
+                && m.method(INST, c"Answer", c"")
+            {
                 self.answered = true;
                 report(b'A')?;
                 m.reply()?
-            } else if m.method(INST, c"Release", c"") {
+            } else if !self.released && m.method(INST, c"Release", c"") {
                 self.released = true;
                 report(b'H')?;
                 m.reply()?
@@ -523,7 +697,23 @@ impl Bridge {
                 created(bus, false, self.target()?)?;
                 status(bus, 1)?;
             }
+            #[cfg(daily)]
+            b'N' => {
+                if let Some(m) = self.pending.take() {
+                    bus.send(m.error(c"com.nokia.csd.Call.Error.NotAvailable")?)?;
+                }
+                self.sending = false;
+                self.released = false;
+                self.ended = false;
+                self.clear_digits();
+            }
             b'I' => {
+                #[cfg(daily)]
+                if let Some(m) = self.pending.take() {
+                    bus.send(m.error(c"com.nokia.csd.Call.Error.NotAvailable")?)?;
+                    self.sending = false;
+                    self.clear_digits();
+                }
                 self.offered = true;
                 created(bus, true, c"")?;
                 status(bus, 2)?;
@@ -533,14 +723,26 @@ impl Bridge {
             b'C' => status(bus, 8)?,
             b'X' => {
                 self.ended = true;
-                status(bus, if self.released { 9 } else { 10 })?;
-                status(bus, 15)?;
-                status(bus, 0)?;
+                #[cfg(daily)]
+                let pending = self.pending.take();
+                #[cfg(not(daily))]
+                let pending: Option<Message> = None;
+                if let Some(m) = pending {
+                    bus.send(m.error(c"com.nokia.csd.Call.Error.NotAvailable")?)?;
+                } else {
+                    status(bus, if self.released { 9 } else { 10 })?;
+                    status(bus, 15)?;
+                    status(bus, 0)?;
+                    terminated(bus)?;
+                }
                 if cfg!(daily) {
+                    self.sending = false;
                     self.offered = false;
                     self.answered = false;
                     self.released = false;
                     self.ended = false;
+                    self.pending = None;
+                    self.clear_digits();
                 }
             }
             _ => return Err(28),
@@ -578,16 +780,24 @@ fn run() -> Result<()> {
         unsafe { dbus_bus_add_match(session.0, rule.as_ptr(),null_mut()) };
     }
     #[cfg(daily)]
+    unsafe {
+        dbus_bus_add_match(
+            session.0,
+            c"type='signal',sender='org.maemo.Playback.Manager',interface='org.maemo.Playback.Manager',member='PrivacyOverride'".as_ptr(),
+            null_mut(),
+        );
+    }
+    #[cfg(daily)]
     let mut messages = sms::Service::open(&bus)?;
     report(b'B')?;
     // Only the full RAM root has the retail ring activation declaration.
     // Publish Call and SMS before joining or activating the manager.
-    #[cfg(all(daily, pr13_overlay))]
+    #[cfg(daily)]
     let ring = ring_service(&session, 0)?;
-    #[cfg(not(all(daily, pr13_overlay)))]
+    #[cfg(not(daily))]
     let ring = spawn(c"/usr/lib/telepathy/telepathy-ring", false)?;
     let mut bridge = Bridge {
-        digits: [0; 12],
+        digits: [0; 22],
         ring,
         permitted: false,
         sending: false,
@@ -607,6 +817,7 @@ fn run() -> Result<()> {
     let mut repeated = false;
     let mut seen = 0;
     let mut path = None;
+    let mut started_ui = false;
     let mut ready = 0;
     let mut next = 0;
     loop {
@@ -648,6 +859,7 @@ fn run() -> Result<()> {
             n if n >= 2 && v[0] == b's' && n != 4 => {
                 messages.update(&bus, &check, ring, &v[1..n as usize])?
             }
+            #[cfg(not(daily))]
             4 if ui == -1 => {
                 ui = i32::from_le_bytes([v[0], v[1], v[2], v[3]]);
                 if ui <= 1 {
@@ -659,7 +871,8 @@ fn run() -> Result<()> {
                 && bridge.digits[0] == 0
                 && v[..11].iter().all(u8::is_ascii_digit) =>
             {
-                bridge.digits.copy_from_slice(&v[..12])
+                bridge.digits[..11].copy_from_slice(&v[..11]);
+                bridge.digits[11] = 0;
             }
             1 => match v[0] {
                 #[cfg(inbound)]
@@ -714,18 +927,17 @@ fn run() -> Result<()> {
                 chirp = -1;
             }
         }
+        #[cfg(not(daily))]
         if ui > 0 && path.is_some() && !bridge.ended && !owner(&session, UI) {
             report(18)?;
             ui = -2;
         }
         // Recheck activated services on the same tick as supervised children.
-        #[cfg(all(daily, pr13_overlay))]
+        #[cfg(daily)]
         ring_service(&session, ring)?;
-        #[cfg(all(daily, not(pr13_overlay)))]
-        let children = [(ring, 35)];
         #[cfg(not(daily))]
         let children = [(ring, 35), (mc, 36)];
-        #[cfg(not(all(daily, pr13_overlay)))]
+        #[cfg(not(daily))]
         for (id, code) in children {
             let mut status = 0;
             if id > 0 && unsafe { waitpid(id, &mut status, 1) } == id {
@@ -760,15 +972,25 @@ fn run() -> Result<()> {
                 return Err(36);
             }
             report(b'T')?;
-            ui = -1;
+            #[cfg(daily)]
+            {
+                ui = call_ui_service(&session)?;
+            }
+            #[cfg(not(daily))]
+            {
+                ui = -1;
+            }
         } else if ui > 0 && path.is_none() && owner(&session, UI) && owner(&session, CLIENT) {
             if pid(&session, UI.as_ptr()) != Ok(ui) || pid(&session, CLIENT.as_ptr()) != Ok(ui) {
                 return Err(38);
             }
-            report(b'U')?;
-            path = Some(ui_path(&session).ok_or(39)?);
-            report(b'P')?;
-            ready = if cfg!(daily) { now } else { now + 2_200_000 };
+            if !started_ui {
+                report(b'U')?;
+                path = Some(ui_path(&session).ok_or(39)?);
+                report(b'P')?;
+                ready = if cfg!(daily) { now } else { now + 2_200_000 };
+                started_ui = true;
+            }
         } else if let Some(path) = path {
             if !bridge.permitted && now >= ready {
                 bridge.permitted = true;
@@ -784,7 +1006,7 @@ fn run() -> Result<()> {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn main(_argc: i32, _argv: *const Str) -> i32 {
-    #[cfg(all(daily, pr13_overlay))]
+    #[cfg(daily)]
     {
         // SAFETY: glibc supplies argc valid NUL-terminated argument strings.
         let arg = |index: usize| unsafe { CStr::from_ptr(*_argv.add(index)) };

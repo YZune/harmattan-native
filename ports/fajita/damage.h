@@ -82,10 +82,14 @@ static const char *motion_path, *stream_app, *fade;
 static unsigned fade_start;
 static struct entry_end {
     unsigned tag, us, state;
+    unsigned last_tag, last_us, fade_count;
+    unsigned fade_tags[4], fade_us[4];
 } entry_end;
-_Static_assert(sizeof entry_end == 12, "Rust motion entry");
+_Static_assert(sizeof entry_end == 56, "Rust motion entry");
 _Bool scanout_entry_terminal(struct entry_end *, unsigned tag, unsigned us);
-_Bool scanout_entry_page(struct entry_end *, unsigned tag, unsigned us);
+_Bool scanout_entry_fade(struct entry_end *, unsigned tag, unsigned us);
+_Bool scanout_entry_is_fade(const struct entry_end *, unsigned tag, unsigned us);
+unsigned scanout_entry_page(struct entry_end *, unsigned tag, unsigned us);
 
 static void observe_swap(const XClientMessageEvent *event) {
     swap_serial = (unsigned)event->data.l[0];
@@ -109,9 +113,13 @@ static void observe_swap(const XClientMessageEvent *event) {
         if (strcmp(fade, "opening_calc") && strcmp(fade, "clock"))
             fade = NULL;
     }
-    if (fade && stamp - fade_start <= 420000)
+    if (fade && stamp - fade_start <= 420000) {
         printf("WM fade=%s swap=%u us=%u milli=%d tag=%u sum=%u\n",
                fade, swap_serial, stamp, milli, swap_tag, (unsigned)event->data.l[4]);
+        if (!motion_path && scanout_entry_fade(&entry_end, swap_tag, stamp) &&
+            stream_app && !strcmp(fade, stream_app))
+            stream_app = NULL;
+    }
     if (!motion_path || (!motion_points && !milli))
         return;
     if (stream_app)

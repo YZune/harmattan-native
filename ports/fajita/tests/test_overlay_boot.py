@@ -175,25 +175,32 @@ class BootFiles(unittest.TestCase):
                                      overlay=True, **options)
 
     def test_daily_phone_clients_use_the_mounted_guest(self):
+        import pr13_layer
         daily = dict(boot.upstart.overlay_bindings(daily=True))
         offline = dict(boot.upstart.overlay_bindings())
         for name in ('bin/mobile', 'bin/telephony', 'usr/lib/libfajita-call-pixmap.so'):
             self.assertEqual(daily[name], name)
             self.assertNotIn(name, offline)
         self.assertFalse({'usr/bin/call-ui', 'usr/lib/telepathy/telepathy-ring'} & daily.keys())
-        args = (b'/proc/1/root', b'/bin/mobile', b'/bin/telephony', b'/usr/bin/call-ui',
-                b'DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus',
-                b'DBUS_SYSTEM_BUS_ADDRESS=unix:path=/var/run/dbus/system_bus_socket',
-                b'PULSE_SERVER=unix:/run/pulse/native', b'LD_PRELOAD=/usr/lib/libfajita-call-pixmap.so')
+        common = (b'/proc/1/root', b'/bin/mobile', b'/bin/telephony',
+                  b'DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus',
+                  b'DBUS_SYSTEM_BUS_ADDRESS=unix:path=/var/run/dbus/system_bus_socket')
+        manual_args = common + (b'/usr/bin/call-ui', b'PULSE_SERVER=unix:/run/pulse/native',
+                                b'LD_PRELOAD=/usr/lib/libfajita-call-pixmap.so')
         ring = (b'/usr/lib/telepathy/telepathy-ring', b'org.freedesktop.Telepathy.ConnectionManager.ring',
                 b'/proc/%d/exe', b'dbus_bus_start_service_by_name', b'dbus_bus_get_unix_user',
                 b'dbus_message_has_sender', b'/bin/telephony', b'--activate-ring', b'AddMatch', b'NameHasOwner',
                 b'NameOwnerChanged', b'DBUS_STARTER_BUS_TYPE', b'DBUS_STARTER_ADDRESS', b'GetConnectionUnixUser',
                 b"arg0='com.nokia.csd.SMS'", b'execv')
+        boosted_ring = ring + (b'/usr/bin/applauncherd.bin', b'/usr/bin/call-ui\n',
+                               b'/usr/lib/applauncherd/libmbooster.so\n')
+        session_boosted = (b'/usr/bin/call-ui', b'/usr/lib/libfajita-call-pixmap.so', b'fajita_call_pixmap_create')
+        peer_boosted = (b'/usr/bin/call-ui\n',)
+        pixmap_boosted = (b'fajita_call_pixmap_create',)
         login = (b'export LD_PRELOAD=/usr/lib/libfajita-call-peer.so\n'
                  b'exec dbus-daemon --session --nofork --print-address=5 --print-pid=6\0')
 
-        def check(fields, *, daily=True, client=ring, command=None):
+        def check(fields, *, daily=True, client=ring, command=None, session=(), peer=(), pixmap=(), prestart=None):
             tree = Tree()
             if command is None:
                 command = login if daily else b''
@@ -201,21 +208,49 @@ class BootFiles(unittest.TestCase):
             tree.file('bin/hardware', b'\0'.join(fields)+b'\0')
             if daily:
                 tree.file('bin/telephony', b'\0'.join(client)+b'\0')
+                tree.file('usr/lib/libfajita-session.so', b'\0'.join(session)+b'\0')
+                tree.file('usr/lib/libfajita-call-peer.so', b'\0'.join(peer)+b'\0')
+                tree.file('usr/lib/libfajita-call-pixmap.so', b'\0'.join(pixmap)+b'\0')
+                if prestart is not None:
+                    tree.file(pr13_layer.BOARD_DIR+'/'+boot.upstart.PRESTART, prestart)
             boot.upstart.verify_overlay_phone(tree, daily=daily)
 
-        check(args)
+        # Boosted CallUi (current daily/resident OverlayFS).
+        check(common, client=boosted_ring, session=session_boosted, peer=peer_boosted,
+              pixmap=pixmap_boosted, prestart=pr13_layer.CALL_UI_ENTRY)
+        self.assertRaises(ValueError, check, manual_args, client=ring, prestart=b'<applifed/>\n')
         check((), daily=False)
-        self.assertRaises(ValueError, check, args, daily=False)
+        self.assertRaises(ValueError, check, manual_args, daily=False)
         self.assertRaises(ValueError, check, (), daily=False, command=login)
-        self.assertRaises(ValueError, check, args, command=b'')
-        self.assertRaises(ValueError, check, args, command=login.replace(b'--session', b'--system'))
-        self.assertRaises(ValueError, check, args, client=ring+(b'setenv',))
-        for i in range(len(ring)):
-            with self.subTest(activation=ring[i]), self.assertRaises(ValueError):
-                check(args, client=ring[:i]+ring[i+1:])
-        for i in range(len(args)):
-            with self.subTest(binding=args[i]), self.assertRaises(ValueError):
-                check(args[:i]+args[i+1:])
+        self.assertRaises(ValueError, check, manual_args, command=b'')
+        self.assertRaises(ValueError, check, manual_args, command=login.replace(b'--session', b'--system'))
+        self.assertRaises(ValueError, check, manual_args, client=ring+(b'setenv',))
+        # Cross-generation mixes must all be rejected.
+        self.assertRaises(ValueError, check, manual_args, client=boosted_ring, session=session_boosted,
+                          peer=peer_boosted, pixmap=pixmap_boosted, prestart=pr13_layer.CALL_UI_ENTRY)
+        self.assertRaises(ValueError, check, common, client=ring, session=session_boosted,
+                          peer=peer_boosted, pixmap=pixmap_boosted, prestart=pr13_layer.CALL_UI_ENTRY)
+        self.assertRaises(ValueError, check, common, client=boosted_ring, session=(),
+                          peer=peer_boosted, pixmap=pixmap_boosted, prestart=pr13_layer.CALL_UI_ENTRY)
+        self.assertRaises(ValueError, check, common, client=boosted_ring, session=session_boosted,
+                          peer=(), pixmap=pixmap_boosted, prestart=pr13_layer.CALL_UI_ENTRY)
+        self.assertRaises(ValueError, check, common, client=boosted_ring, session=session_boosted,
+                          peer=peer_boosted, pixmap=(), prestart=pr13_layer.CALL_UI_ENTRY)
+        self.assertRaises(ValueError, check, common, client=boosted_ring, session=session_boosted,
+                          peer=peer_boosted, pixmap=pixmap_boosted, prestart=b'<applifed/>\n')
+        self.assertRaises(ValueError, check, common+(b'PHONE stage=ui-restart\n',), client=boosted_ring,
+                          session=session_boosted, peer=peer_boosted, pixmap=pixmap_boosted,
+                          prestart=pr13_layer.CALL_UI_ENTRY)
+        self.assertRaises(ValueError, check, manual_args, client=ring, peer=peer_boosted, prestart=b'<applifed/>\n')
+        valid = dict(session=session_boosted, peer=peer_boosted, pixmap=pixmap_boosted)
+        self.assertRaises(ValueError, check, common, client=boosted_ring, **valid)
+        valid['prestart'] = pr13_layer.CALL_UI_ENTRY
+        for i in range(len(boosted_ring)):
+            with self.subTest(activation=boosted_ring[i]), self.assertRaises(ValueError):
+                check(common, client=boosted_ring[:i]+boosted_ring[i+1:], **valid)
+        for i in range(len(common)):
+            with self.subTest(binding=common[i]), self.assertRaises(ValueError):
+                check(common[:i]+common[i+1:], client=boosted_ring, **valid)
 
 
 class References(unittest.TestCase):

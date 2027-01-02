@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SRC = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SRC))
@@ -22,6 +23,35 @@ def manifest(probe):
 
 
 class ProbeTests(unittest.TestCase):
+    def test_game_launch_requires_the_unique_icon_at_the_layer_clamp(self):
+        home = bytes(854*1440)
+        report = 'UI_TEST image=4 label=game_scrolled front=home\n'
+        icon = b'\x81\x70\x61'*80
+        self.enterContext(patch.object(probes, 'GAME_ICON', retail_ui.sha(icon*80)))
+
+        def paint(frame, y):
+            for row in range(y-40, y+40):
+                start = row*1440 + (411-40)*3
+                frame[start:start+len(icon)] = icon
+
+        for trimmed, y, other in ((False, 628, 776), (True, 776, 628)):
+            frame = bytearray(home)
+            paint(frame, y)
+            tile = f'WM tile=angrybirdsfreemagic y={y}\n'
+            probes.check_game_scroll(frame, home, report+tile, trimmed=trimmed)
+            for bad in (report, tile+report, report+tile+tile, report+tile.replace(str(y), str(other))):
+                with self.subTest(report=bad), self.assertRaises(ValueError):
+                    probes.check_game_scroll(frame, home, bad, trimmed=trimmed)
+            self.assertRaises(ValueError, probes.check_game_scroll, frame, home, report+tile, trimmed=not trimmed)
+            for row in (36, y):
+                damaged = frame.copy()
+                damaged[row*1440+411*3] ^= 1
+                with self.subTest(row=row), self.assertRaises(ValueError):
+                    probes.check_game_scroll(damaged, home, report+tile, trimmed=trimmed)
+            paint(frame, other)
+            with self.assertRaisesRegex(ValueError, 'ambiguous'):
+                probes.check_game_scroll(frame, home, report+tile, trimmed=trimmed)
+
     def test_music_booster_is_first_observed_on_the_song_and_reused(self):
         slot = retail_ui.launcher.ALL_APPS.index('usr/bin/music-suite')+1
         photo = 'MEDIA action=1\nWM media=next_photo pid=31\n'

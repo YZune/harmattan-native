@@ -55,10 +55,8 @@ BOARD_EVENTS = dict(session='fajita-session-requested', mode='fajita-mode-ready'
 # contents of the deterministic output, including unchanged parent directories.
 LEGACY_POLICY_SHA256 = '8df72bebf6efc5223f13455b1a23e3b0426773a875ff6136c863010a76bfc408'
 PREVIOUS_POLICY_SHA256 = '88ea71dfb70aa86eb391095356b4f1e761d849eb6120ee7172fc17bcff350aeb'
-PREVIOUS_DAILY_POLICY_SHA256 = 'c94dd60b11b318594514dae521c846194eeace0392dcde0c0d155358a908e071'
-POLICY_SHA256 = 'e4c711bb6c07c71d43ad219e47e52c6f93f280e03d09fa6b20e30e61d63e2651'
-PRE_SPLIT_DAILY_POLICY_SHA256 = '4ab2c8d59f78e0dace0de997cea0d86ec0aea8045a1345283e39ad46ce4ee1b9'
-DAILY_POLICY_SHA256 = '4b2ff36eb022f030a2275fc3463a5be2320ed1b4036eab84b28c86e67d5b170b'
+POLICY_SHA256 = '9fbec57edf8b094f3f86186c34b20eb2322f4c77f7a56627ac5ebd72931e1a2d'
+DAILY_POLICY_SHA256 = 'ef7a277f7ed4f432f435416e1fefbcb47ea8dfd79763203c43a7b58cc487ddd1'
 DBUS_TRANSLATED = 43
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
@@ -261,7 +259,25 @@ def _ohm_policy(retail):
     return {path: sysuid.rules(retail.read(f'cat "/{path}"').encode())}
 
 
-def _standby_policy(retail, *, daily):
+OHM_RESOURCE = 'etc/ohm/plugins.d/resource.ini'
+OHM_RESOURCE_SHA256 = 'd6cd25bf765d41f92f88cff41373527aac18460e1c4c09eed9100388a8cc2691'
+
+
+def _ohm_resource(retail):
+    """Omit the retail call credential rule so daily RAM uses default = accept."""
+    entry = retail.lookup('/'+OHM_RESOURCE)
+    require(OHM_RESOURCE in exclusions.DAILY_ADAPTATIONS and entry and entry[1] == 0o100644,
+            'unexpected OHM resource policy')
+    data = retail.read(f'cat "/{OHM_RESOURCE}"').encode()
+    require(sha(data) == OHM_RESOURCE_SHA256 and data.count(b'\nclasses = call\ncall = creds:Cellular\n') == 1,
+            'changed retail OHM resource policy')
+    return {OHM_RESOURCE: data.replace(b'\nclasses = call\ncall = creds:Cellular\n', b'\n', 1)}
+
+
+CALL_UI_ENTRY = b'    <application name="call-ui" service="Com.Nokia.Telephony.CallUi" priority="1"/>\n'
+
+
+def _standby_policy(retail):
     """Keep the retail priority order, invoker and D-Bus activation files."""
     from core.pr13 import first_use
     import upstart
@@ -272,28 +288,46 @@ def _standby_policy(retail, *, daily):
     require(path in exclusions.STANDBY_ADAPTATIONS and entry and entry[1:] == (0o100644, size),
             'missing retail standby declaration')
     data = retail.read(f'cat "{source}"').encode()
-    call = b'    <application name="call-ui" service="Com.Nokia.Telephony.CallUi" priority="1"/>\n'
-    require(sha(data) == digest and data.count(call) == 1, 'unexpected retail standby applications')
+    require(sha(data) == digest and data.count(CALL_UI_ENTRY) == 1, 'unexpected retail standby applications')
     entries = upstart.standby_entries(data)
-    if daily:
-        # The daily voice client starts CallUi itself after its account
-        # handoff, using the separate telephone group and raster adapter.
-        entries = entries.replace(call, b'')
-    else:
-        # Both retail names select the same prestarted M-booster client.
-        # Neither the activation files nor the client need a board copy.
-        for name in ('Com.Nokia.Telephony.CallUi', 'org.freedesktop.Telepathy.Client.CallUi'):
-            service = '/usr/share/dbus-1/services/'+name+'.service'
-            command = f'[D-BUS Service]\nName={name}\nExec=/usr/bin/invoker --type=m /usr/bin/call-ui -prestart\n'
-            require(retail.read(f'cat "{service}"') == command, 'wrong CallUi standby activation')
+    # Both retail names select the same prestarted M-booster client.
+    # Neither the activation files nor the client need a board copy.
+    for name in ('Com.Nokia.Telephony.CallUi', 'org.freedesktop.Telepathy.Client.CallUi'):
+        service = '/usr/share/dbus-1/services/'+name+'.service'
+        command = f'[D-BUS Service]\nName={name}\nExec=/usr/bin/invoker --type=m /usr/bin/call-ui -prestart\n'
+        require(retail.read(f'cat "{service}"') == command, 'wrong CallUi standby activation')
     return {path: entries}
 
 
-def _policy_files(retail, *, standby=True, daily=False, factory=False, split_gprs=True):
+GRAPHICS_LINKS = {
+    'usr/lib/libEGL.so': ('libEGL_r125.so', 'APP_EGL'),
+    'usr/lib/libGLESv2.so': ('libGLESv2_r125.so', 'APP_ADAPTER'),
+}
+
+
+def _check_graphics_links(retail):
+    """Verify the locked retail PowerVR SGX symlinks redirected to Adreno app GL."""
+    require(set(GRAPHICS_LINKS) == exclusions.GRAPHICS_ADAPTATIONS.keys(),
+            'unregistered GLES2 graphics link adaptation')
+    for path, (target, _) in GRAPHICS_LINKS.items():
+        entry = retail.lookup('/'+path)
+        require(entry and entry[1] == 0o120777 and retail.read(f'stat "/{path}"').find(f'"{target}"') >= 0,
+                'unexpected retail graphics symlink '+path)
+
+
+def _graphics_links(tree):
+    import compositor
+    targets = {'APP_EGL': compositor.APP_EGL, 'APP_ADAPTER': compositor.APP_ADAPTER}
+    for path, (_, attr) in GRAPHICS_LINKS.items():
+        tree.link(BOARD_DIR+'/'+path, '/'+targets[attr])
+
+
+def _policy_files(retail, *, standby=True, daily=False, factory=False, excluded_games=()):
     """Project the registered 6T overrides onto the retail layer."""
     _check_job_guards(retail, daily=daily)
     _session_inputs(retail)
-    for path in exclusions.whiteout_paths(resident=factory):
+    _check_graphics_links(retail)
+    for path in exclusions.whiteout_paths(excluded_games=excluded_games):
         parent, name = path.rsplit('/', 1)
         require(name in retail.listing('/'+parent), 'missing retail exclusion '+path)
     import upstart
@@ -308,8 +342,7 @@ def _policy_files(retail, *, standby=True, daily=False, factory=False, split_gpr
     _system_info_inputs(retail)
     _touchsense_input(retail)
     bus = dbus_subtractive.project_dbus_tree(_read_dbus_tree(retail), jobs=jobs, offline=not daily,
-                                             daily=daily, system_info=True, volume_keys=standby,
-                                             split_gprs=split_gprs)
+                                             daily=daily, system_info=True, volume_keys=standby)
     require(dbus_subtractive.NETWORK_MANAGER_POLICY in bus and
             dbus_subtractive.NETWORK_MANAGER_POLICY in exclusions.DBUS_ADAPTATIONS,
             'missing offline ICD2 NetworkManager owner handoff')
@@ -321,6 +354,7 @@ def _policy_files(retail, *, standby=True, daily=False, factory=False, split_gpr
         scripts.update(_ohm_policy(retail))
     if daily:
         scripts.update({path: _csd_switch(retail, path) for path in DAILY_CSD})
+        scripts.update(_ohm_resource(retail))
         grants = dbus_subtractive.DAILY_CELLULAR | {dbus_subtractive.SYSTEM_D+'aegis.mce.conf'}
         require(grants <= bus.keys() and grants <= exclusions.DAILY_ADAPTATIONS.keys(),
                 'missing radio policy handoff')
@@ -328,27 +362,26 @@ def _policy_files(retail, *, standby=True, daily=False, factory=False, split_gpr
         scripts[RING_ACTIVATION] = _check_ring_activation(retail)
         require(path in exclusions.DAILY_ADAPTATIONS, 'unregistered Mission Control handoff')
         scripts[path] = upstart.mission_activation(retail.read(f'cat "/{path}"').encode())
-    standby_files = _standby_policy(retail, daily=daily) if standby else {}
+    standby_files = _standby_policy(retail) if standby else {}
     return jobs | accounts | bus | scripts | _offline_mce(retail, factory=factory) | standby_files
 
 
-def _whiteouts(*, resident=False):
-    return ('\n'.join(exclusions.whiteout_paths(resident=resident))+'\n').encode('ascii')
+def _whiteouts(excluded_games=()):
+    return ('\n'.join(exclusions.whiteout_paths(excluded_games=excluded_games))+'\n').encode('ascii')
 
 
-def mask_counts(*, resident):
-    masks = _whiteouts(resident=resident)
+def mask_counts(excluded_games=()):
+    masks = _whiteouts(excluded_games)
     return dict(whiteouts=masks.count(b'\n'), whiteouts_sha256=sha(masks))
 
 
-def overlay_counts(*, daily=False, lifecycle=True, resident=False):
+def overlay_counts(*, daily=False, lifecycle=True, excluded_games=()):
     """The manifest cannot select its own policy inventory."""
-    return dict(**mask_counts(resident=resident),
+    return dict(**mask_counts(excluded_games),
                 dbus_translated=DBUS_TRANSLATED, dbus_overrides=DBUS_TRANSLATED + 4,
                 upstart_overrides=len(overlay_jobs.DAILY_INPUTS if daily else overlay_jobs.INPUTS)-int(not lifecycle))
 
 
-PRE_SPLIT_LOCAL_SHA256 = '4470703d38ab44389a3d3c86c3ba2a16e38850251d309b822e15b5df5dbed8b9'
 
 
 def verify_original(rootfs, meta):
@@ -358,10 +391,9 @@ def verify_original(rootfs, meta):
     retail = Retail(rootfs, PIN)
     daily = upstart.daily_desktop(meta)
     upstart.check_overlay_targets(retail, daily=daily, slide=meta.get('keyboard_slide', False))
-    local = meta['entries'].get(BOARD_DIR+'/'+dbus_subtractive.SYSTEM_LOCAL, {})
-    files = _policy_files(retail, daily=daily, split_gprs=local.get('sha256') != PRE_SPLIT_LOCAL_SHA256,
-                          factory=(meta.get('hardware') or {}).get('resident', False),
-                          standby=meta['pr13_overlay'].get('boot_files') == 1)
+    games = (meta.get('pr13_layer') or {}).get('excluded_games', ())
+    files = _policy_files(retail, daily=daily, factory=daily and (meta.get('hardware') or {}).get('resident', False),
+                          standby=meta['pr13_overlay'].get('boot_files') == 1, excluded_games=games)
     if not lifecycle(meta):
         files = {path: data for path, data in files.items() if path != overlay_jobs.LAUNCHER_SIGNAL}
     entries = meta['entries']
@@ -385,8 +417,7 @@ def _credential_links(tree):
         tree.link(BOARD_DIR+path, '/'+BOARD_DIR+'/usr/bin/aegis-exec', relative=True)
 
 
-PRE_SPLIT_RESIDENT_POLICY_SHA256 = 'dd13649e713985db2297efcd4470ad593616c11aa08a8ec22455794315f3cecb'
-RESIDENT_POLICY_SHA256 = '9248ba69c740994f58f1152b888f4e2811255e41ffa9c4c1b7276a44642e3407'
+RESIDENT_POLICY_SHA256 = '407a8b723bf7df661adbd9ac0f7f7b604a83f274822aec47b6a7cfc21a8a79d2'
 
 
 def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, current=True, power=None):
@@ -396,7 +427,7 @@ def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, curr
     import upstart
     _check_job_guards(daily=daily)
     require(ACTD_MARKER not in tree.rows and AEGIS_STATE not in tree.rows, 'preloaded PR1.3 session state')
-    _check_offline_mce(tree, compact=compact, factory=power is not None)
+    _check_offline_mce(tree, compact=compact, factory=daily and power is not None)
     policy = Tree()
     expected = Tree()
     prefix = BOARD_DIR+'/'
@@ -409,17 +440,18 @@ def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, curr
             require(entry.mode == 0o100000 | mode, 'invalid PR1.3 board policy type '+name)
             policy.file(name[len(prefix):], entry.data, mode)
             expected.file(name, entry.data, mode)
-    live = daily and current and b'/usr/share/dbus-1/system-services/com.nokia.eap.service' in tree.resolve(
-        prefix+'usr/bin/aegis-exec')
+    require(not daily or (current and standby and compact and
+                          b'/usr/share/dbus-1/system-services/com.nokia.eap.service' in
+                          tree.resolve(prefix+'usr/bin/aegis-exec')), 'invalid daily policy')
     if power is not None:
         import resident
-        require(current and daily and compact, 'invalid resident policy')
+        require(current and compact, 'invalid resident policy')
         resident.install_overlay(expected, power, program=tree.resolve(resident.PROGRAM))
-        pin = RESIDENT_POLICY_SHA256 if live else PRE_SPLIT_RESIDENT_POLICY_SHA256
+        pin = RESIDENT_POLICY_SHA256 if daily else POLICY_SHA256
     elif current:
-        pin = DAILY_POLICY_SHA256 if live else PRE_SPLIT_DAILY_POLICY_SHA256 if daily else POLICY_SHA256
+        pin = DAILY_POLICY_SHA256 if daily else POLICY_SHA256
     else:
-        pin = PREVIOUS_DAILY_POLICY_SHA256 if daily else PREVIOUS_POLICY_SHA256 if standby else LEGACY_POLICY_SHA256
+        pin = PREVIOUS_POLICY_SHA256 if standby else LEGACY_POLICY_SHA256
     require(sha(json.dumps(policy.manifest(), sort_keys=True).encode()) == pin,
             'wrong PR1.3 board policy files')
     for path in MOUNTPOINTS:
@@ -436,6 +468,8 @@ def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, curr
     else:
         _pulse_files(expected, tree.resolve(pulse_service.REFERENCE))
     _credential_links(expected)
+    if current:
+        _graphics_links(expected)
     # The ARM ABI and executable header are checked in upstart.verify_overlay.
     shim = prefix+'usr/bin/aegis-exec'
     require(shim in tree.rows and all(value.encode() in tree.rows[shim].data for value in (
@@ -586,17 +620,18 @@ def stage_overlay(source, folder, tree, retail, *, overlay_module: Path, offline
 
     layer_info = stage(source, folder, tree, observe=observe)
     import resident
-    factory = resident.PROGRAM in tree.rows
-    whiteouts = _whiteouts(resident=factory)
+    factory = not offline and resident.PROGRAM in tree.rows
+    games = layer_info.get('excluded_games', ())
+    whiteouts = _whiteouts(games)
     tree.file(WHITEOUTS, whiteouts, 0o400)
-    require(not factory or not offline, 'resident overlay requires the daily adapters')
-    overrides = _policy_files(retail, daily=not offline, factory=factory)
+    overrides = _policy_files(retail, daily=not offline, factory=factory, excluded_games=games)
     tree.directory(BOARD_DIR, 0o755)
     for rel, content in sorted(overrides.items()):
         tree.file(f'{BOARD_DIR}/{rel}', content, _policy_mode(rel))
     _check_offline_mce(tree, compact=True, factory=factory)
     _pulse_files(tree, retail.read(f'cat "/{pulse_service.REFERENCE}"').encode())
     _credential_links(tree)
+    _graphics_links(tree)
     tree.file(f'{BOARD_DIR}/{MACHINE_ID}', tree.resolve(MACHINE_ID))
     # The retail SystemInfo process reads this one public key in its own
     # /var. Neither the N9 CAL partition nor the board's /var is mounted.
@@ -664,7 +699,8 @@ def _validated_layer(meta):
             ('media' not in layer or layer['media'] == list(mounts(probe))) and
             meta.get('kernel_release') == linux739.RELEASE and
             meta.get('retail_sha256') == PIN and hw.get('desktop') and hw.get('mcompositor') and
-            hw.get('wifi') is False and (daily or set(hw) <= linux739.DESKTOP_INFO | {'startup_muted'}) and
+            hw.get('wifi') is False and
+            (daily or set(hw) <= linux739.DESKTOP_INFO | ({'resident', 'rom'} if hw.get('resident') else {'startup_muted'})) and
             not any(key in meta for key in ('companion', 'live_session', 'hot_time',
                                             'maintenance', 'rescue_copy', 'performance', 'camera')) and
             layer.get('retail_sha256') == PIN and
@@ -688,7 +724,7 @@ def _validated_layer(meta):
     desc = hw.get('rom', {})
     if hw.get('resident'):
         import rom
-        require(daily and overlay is not None and lifecycle(meta) and lock == TRIMMED and
+        require((daily or meta.get('power_check')) and overlay is not None and lifecycle(meta) and lock == TRIMMED and
                 layer['bytes'] <= rom.OVERLAY_SIZE - rom.BANK_SIZE and
                 (layer['bytes'], layer['sha256']) == (desc.get('layer_bytes'), desc.get('layer_sha256')),
                 'resident ROM requires a matching trimmed retail layer')
@@ -696,7 +732,9 @@ def _validated_layer(meta):
         require('layer_bytes' not in desc and 'layer_sha256' not in desc, 'unexpected ROM lower')
     if overlay is not None:
         import packages
-        counts = overlay_counts(daily=daily, lifecycle=lifecycle(meta), resident=hw.get('resident', False))
+        require(not daily or lifecycle(meta), 'missing daily lifecycle')
+        counts = overlay_counts(daily=daily, lifecycle=lifecycle(meta),
+                                excluded_games=layer.get('excluded_games', ()))
         slim = 'boot_files' in overlay
         # Earlier overlay images paired only a radio-free panel. The five UI
         # scripts and the daily panel require the current outer file layout.
@@ -756,7 +794,7 @@ def verify(folder, tree, meta):
         ov = meta['pr13_overlay']
         require(sha(tree.resolve(OVERLAY_MODULE)) == ov['overlay_module_sha256'] and
                 tree.rows[WHITEOUTS].mode == 0o100400 and
-                tree.resolve(WHITEOUTS) == _whiteouts(resident=meta['hardware'].get('resident', False)) and
+                tree.resolve(WHITEOUTS) == _whiteouts(ov.get('excluded_games', ())) and
                 b'/usr/lib/csd/csd.sh\0' in tree.resolve('init') and
                 b'PR13 overlay=1 ' in tree.resolve('bin/load-pack'),
                 'PR1.3 OverlayFS files or loader mismatch')

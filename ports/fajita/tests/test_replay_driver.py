@@ -11,6 +11,7 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import acceptance
 import replay_driver as driver
+import retail_ui
 
 
 class ReplayDriver(unittest.TestCase):
@@ -51,7 +52,7 @@ class ReplayDriver(unittest.TestCase):
         case = name.split('-', 1)[1]
         payload = driver.rom.NAME if case == 'power' else driver.hardware.NAME
         files = ('boot.img', 'manifest.json', payload)
-        if case in driver.retail_ui.CORE_REPLAYS:
+        if case == 'power' or case in retail_ui.OVERLAY_REPLAYS:
             files += ('retail.z',)
         if step == 'build':
             folder.mkdir()
@@ -91,8 +92,17 @@ class ReplayDriver(unittest.TestCase):
         self.assertEqual(self.returned.call_count, 2)
         self.assertEqual(self.returned.call_args.kwargs['expected_ab'], self.phone['ab'])
 
+    def test_game_only_batch_includes_the_layer_in_both_builds(self):
+        self.batch(cases=['angrybirds'])
+        driver.main([*self.args, '--pr13-layer', 'trim.z', '--overlay-module', 'overlay.ko'])
+        commands = {step: cmd for _, step, cmd in self.calls}
+        for step in ('build', 'cold'):
+            self.assertTrue({'--pr13-layer', '--overlay-module', '--replay-739', 'angrybirds'} <= set(commands[step]))
+        self.assertIn('--compare-with', commands['cold'])
+        self.returned.assert_called_once()
+
     def test_running_batch_stops_before_pairing_another_root(self):
-        self.batch(cases=['apps', 'desktop'])
+        self.batch(cases=['apps', 'angrybirds'])
         self.profile.side_effect = [dict(pr13_sha256='a'*64), dict(pr13_sha256='b'*64)]
         with self.assertRaisesRegex(ValueError, 'changed PR1.3 layer'):
             driver.main(self.args)
@@ -100,11 +110,12 @@ class ReplayDriver(unittest.TestCase):
 
     def test_power_is_a_separate_usb_rehearsal(self):
         self.batch('power')
-        driver.main(self.args)
+        driver.main([*self.args, '--pr13-layer', 'trim.z', '--overlay-module', 'overlay.ko'])
         commands = {step: cmd for _, step, cmd in self.calls}
         self.assertIn('--require-hardware', commands['capture'])
         for step in ('build', 'cold'):
-            self.assertTrue({'--offline', '--power-check', '--resident', '--rehearse-rom'} <= set(commands[step]))
+            self.assertTrue({'--offline', '--power-check', '--resident', '--rehearse-rom',
+                             '--pr13-layer', '--overlay-module'} <= set(commands[step]))
             self.assertNotIn('--build-cache', commands[step])
         self.assertFalse(any('--replay-739' in cmd for cmd in commands.values()))
 

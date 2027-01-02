@@ -1,11 +1,9 @@
 /* Only the paired reader receives a readable USB descriptor, once.
- * Standalone reads one fixed slot or uses built-in files. No privileged shell. */
+ * Standalone reads one fixed slot. No privileged shell. */
 #include "hardware_events.h"
 static pid_t loader;
 static int events[2];
-#ifndef WITH_EMBEDDED
 static long pack_deadline;
-#endif
 
 static pid_t start_hardware_child(const char *path, int input) {
     pid_t pid = fork();
@@ -41,10 +39,6 @@ static void start_loaded_hardware(pid_t *service) {
         say("SUPPLY unavailable\n");
         return;
     }
-#ifdef MYDOCS_PIN
-    if (check_userdata())
-        reboot_loader();
-#endif
 #endif
     int fd = open("/run/loaded", O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
     if (fd >= 0) {
@@ -90,7 +84,7 @@ void up_audio_poll(void) {
 #endif
 
 #if defined(FAJITA_LINUX_739) && defined(WITH_USB) && !defined(WITH_RESIDENT) && \
-    !defined(WITH_EMBEDDED) && (defined(WCN739_DAILY) || (defined(PR13_SETUP) && defined(WCN739_ONLINE)) || \
+    (defined(WCN739_DAILY) || (defined(PR13_SETUP) && defined(WCN739_ONLINE)) || \
                                 (defined(UI_CHECK) && !defined(DESKTOP_CHECK)))
 /* Transfer during panel observation. Only the post-sample poll can start drivers. */
 #define EARLY_UI_PACK 1
@@ -98,17 +92,6 @@ static void request_hardware(void) {
 #else
 static void monitor_hardware(void) {
 #endif
-#ifdef WITH_EMBEDDED
-    /* Already in the boot archive, with no second transport or loader. */
-    if (!loader) {
-        loader = -1;
-        if (pipe2(events, O_CLOEXEC | O_NONBLOCK))
-            return;
-        say("HARDWARE session=" UI_SECONDS_TEXT " wifi=" RADIO_TEXT "\n");
-        say("ROM embedded\n");
-        start_loaded_hardware(&hardware_service);
-    }
-#else
 #ifdef WITH_STANDALONE
     int source = -1;
     if (!loader) {
@@ -128,8 +111,6 @@ static void monitor_hardware(void) {
             say("ROM system_b\n");
 #ifdef WCN739_DAILY
             say("WCN739 stage=daily\n");
-#elif defined(WCN739_RESIDENT)
-            say("WCN739 stage=station\n");
 #endif
 #else
             say("PACK ready\n");
@@ -250,7 +231,6 @@ static void monitor_hardware(void) {
                 start_loaded_hardware(&hardware_service);
         }
     }
-#endif
     read_hardware_events();
     static pid_t music_check;
 #ifndef WITH_RETAIL_UI
@@ -285,20 +265,11 @@ static void monitor_hardware(void) {
          * Leave Home visible for the three reception observations. */
         !access("/run/registration-done", F_OK) &&
 #endif
-#ifdef WCN739_RESIDENT
-        !access("/run/wcn-request", F_OK) &&
-#endif
         strstr(report, "\nPANEL controls=ready\n") &&
         strstr(report, "\nEXIT music-check=0\n") && strstr(report, "\nAUDIO pcm=2 rate=48000 ")) {
         panel_check = 1;
         const char *dcp = "/usr/bin/duicontrolpanel.launch";
-        int owner = 0;
-#ifdef WCN739_RESIDENT
-        /* Leave an open Internet applet on its current page. */
-        app_processes("", &dcp, &owner, 1);
-#endif
-        if (!owner)
-            owner = launch("/tmp/wcn-panel.log", (char *[]){"/usr/bin/invoker", "--type=m",
+        int owner = launch("/tmp/wcn-panel.log", (char *[]){"/usr/bin/invoker", "--type=m",
                 "--splash=/usr/share/themes/blanco/meegotouch/images/splash/meegotouch-settings-splash.jpg",
                 (char *)dcp, "-outprocess", NULL});
         say("WCN739 settings=%d\n", owner > 1);

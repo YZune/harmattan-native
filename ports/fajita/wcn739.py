@@ -130,11 +130,7 @@ def duration(value, seconds, web=False, *, interactive=False):
 
 
 def resident(info):
-    return info.get('resident') is True and info.get('wcn739') in ('station', 'daily')
-
-
-def legacy_station(info):
-    return resident(info) and info['wcn739'] == 'station'
+    return info.get('resident') is True and info.get('wcn739') == 'daily'
 
 
 def rehearsal(info):
@@ -153,17 +149,7 @@ def stage(info):
                      'wcn_settings_check', 'baseband_causes', 'baseband_gw', 'baseband_rf'}.intersection(info), 'unexpected WCN option')
         return None
     value = info['wcn739']
-    if legacy_station(info):
-        # The phone supplies its own access point through conndlgs. A USB
-        # rehearsal carries the identical files and no host IAP reader.
-        require(info.get('wcn_settings') is True and info.get('wifi') is False
-                and all(info.get(k) is True for k in ('desktop', 'mcompositor', 'retail_ui'))
-                and type(info.get('seconds')) is int and 120 <= info['seconds'] <= 1800
-                and isinstance(info.get('rom'), dict) and info['rom'].get('source') in ('partition', 'usb')
-                and set(info) == {'resident', 'rom', 'wcn739', 'wcn_settings', 'desktop', 'mcompositor',
-                                  'retail_ui', 'wifi', 'seconds', 'sha256', 'bytes'},
-                'invalid resident WLAN desktop')
-        return value
+    require(not info.get('resident') or value == 'daily', 'invalid resident radio desktop')
     extra = set()
     if 'baseband_causes' in info:
         require(value in OBSERVERS and info['baseband_causes'] is True, 'unexpected baseband status format')

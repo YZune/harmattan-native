@@ -170,6 +170,8 @@ class Pairing(unittest.TestCase):
             self.assertEqual([p.name for p in build.glob('*-requested')], ['wcn-daily-requested'])
             (build/'status').rmdir()
             with self.assertRaises(FileExistsError):
+                pb.main(argv)
+            with self.assertRaises(SystemExit):
                 pb.main([*argv, '--wcn-daily-once'])
             transfer.assert_called_once()
 
@@ -260,6 +262,19 @@ class Pairing(unittest.TestCase):
             pb.replay_summary('media', result)
         ui['upstart'] = self.configured()
         self.assertIn('configured Upstart through INIT_DONE', pb.replay_summary('media', result))
+
+    def test_game_summary_requires_configured_upstart_only_on_overlay(self):
+        ui = dict(frames=14, compositor=dict(renderer='FD630'), diagnostic='angrybirds')
+        result = dict(retail_ui=ui, hardware=dict(presentation=dict(scanout=dict(readbacks=15, flips=1000))),
+                      paired_return=dict(slots_unchanged=True, elapsed=170))
+        self.assertIn('diagnostic only', pb.replay_summary('angrybirds', result))
+        for chain in ({}, self.configured(), self.configured() | dict(overlay=True, replay_after='BASE_BOOT_DONE')):
+            ui['upstart'] = chain
+            with self.assertRaisesRegex(ValueError, 'configured Upstart'):
+                pb.replay_summary('angrybirds', result, layer=True)
+        ui['upstart'] = self.configured() | dict(overlay=True)
+        self.assertIn('angrybirds replay, configured Upstart through INIT_DONE on OverlayFS',
+                      pb.replay_summary('angrybirds', result, layer=True))
 
     def test_comparison_requires_explicit_pairing_and_capture_flags(self):
         meta, _ = self.ram_replay()

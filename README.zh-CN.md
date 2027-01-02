@@ -102,7 +102,7 @@ python3 -B scripts/check-public-tree.py
 
 符合条件的[日常 RAM 会话](ports/fajita/hardware.zh-CN.md#日常-ram-联网)统一使用包含蓝牙和 Wi-Fi 的镜像。ICD2 启动无需等待蜂窝注册。卡槽 1 有就绪的中国移动 USIM 时，[同一镜像](ports/fajita/hardware.zh-CN.md#wi-fi中国移动蜂窝数据和-volte)可提供 CMNET，网络选择由原版连接设置决定。适配层不发起测试请求，使用蜂窝数据仍可能计费。请等蜂窝账户上线后再打开[「信息」](ports/fajita/services.zh-CN.md#日常-ram-桌面短信)。发送短信可能产生费用，历史记录重启后丢失。重要通话和短信请使用其他手机。
 
-[常驻安装](ports/fajita/resident.zh-CN.md)会覆盖现有系统的部分内容，须另行获得授权、核验备份并演练恢复。设置和应用数据库只保存在内存中。只有专门配置的 [MyDocs 挂载](ports/fajita/resident.zh-CN.md#mydocs-持久化)可以保留导入文件。重要文件请另行备份。
+[常驻安装](ports/fajita/resident.zh-CN.md)会覆盖现有系统的部分内容，须另行获得授权、核验备份并演练恢复。设置、应用数据库和 MyDocs 只保存在内存中。重要文件请另行备份。
 
 ## 分享修改
 

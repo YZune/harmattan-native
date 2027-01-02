@@ -11,7 +11,7 @@ Use Python 3.14 with `compression.zstd` and SQLite serialization for full covera
 | Dependency | Used by |
 | --- | --- |
 | Host C and C++ compilers (`cc`, `c++`), Rust with edition 2024 and its host standard library | Native helpers, graphics models and C ABI tests. The reference Rust version is 1.100.1. Set `FAJITA_RUSTC` to an existing compiler if needed. |
-| `clang`, `ld.lld`, `xz`, host zlib and liblzma | Build cache, parallel compression and the resident XZ decoder test. |
+| `clang`, `ld.lld`, `xz`, host zlib | Build cache, parallel compression and display capture tests. |
 | `pkg-config`, GLib development files, libcurl ≥ 7.85 | Touch and companion tests, WLAN socket callbacks. |
 | `e2fsprogs` (`mke2fs`, `debugfs`, `e2fsck`, `resize2fs`, `e2image`, `dumpe2fs`) | Six tests build synthetic ext4 images to check trimming and inode timestamps. They must run in public CI. |
 | `cpio` | Initramfs verification in the host tests. |

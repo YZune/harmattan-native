@@ -287,53 +287,44 @@ int main() {
                 for k, v in rule.items())]
             self.assertEqual(matches[-1], expected, message)
         self.assertEqual({r.get('send_destination') for r in rules}, {'*', 'com.nokia.Messaging'})
-        daily = configured | dict(settings=True, phone=True)
-        self.assertEqual(build.session_bus(True, True, **daily),
-                         build.session_bus(True, True, local_actions=True, **daily))
-        for change in (dict(setup='fresh'), dict(phone=True), dict(settings=True), dict(extended=False)):
+        for change in (dict(setup='fresh'), dict(phone=True), dict(settings=True),
+                       dict(phone=True, settings=True), dict(extended=False)):
             with self.assertRaises(ValueError):
                 build.session_bus(True, True, local_actions=True, **(configured | change))
 
-    def test_messaging_activation_uses_one_service_and_keeps_telepathy_daily(self):
+    def test_offline_messaging_has_one_service_without_telepathy(self):
         from core.pr13 import local_actions as local, media_actions as media
-        for daily in (False, True):
-            tree, sources = image.Tree(), {}
-            meta = dict(sources=sources)
-            pins = {}
-            for path in bus.SMS:
-                data = (f'Name={local.MESSAGING}\nInterface=com.nokia.MessagingIf\n'.encode()
-                        if path == local.MESSAGING_SERVICE else f'Name={bus.SMS_NAMES[0]}\n'.encode())
-                pins[path] = image.sha(data)
-                if daily:
-                    tree.file(path, data)
-                    sources[path] = dict(source='/'+path, sha256=pins[path])
-            with patch.dict(bus.SMS, pins):
-                bus.verify_messaging(tree, meta, daily=daily)
-                if not daily:
-                    path = local.MESSAGING_SERVICE
-                    tree.file(path, f'Name={local.MESSAGING}\nInterface=com.nokia.MessagingIf\n'.encode())
-                    sources[path] = dict(source='/'+path, sha256=pins[path])
-                    with self.assertRaises(ValueError):
-                        bus.verify_messaging(tree, meta, daily=False)
-                meta['pr13_local_actions'] = True
-                service = local.SERVICES[local.CONTACTS][1]
-                tree.file(service, f'Name={local.CONTACTS}\nInterface={local.CONTACTS}Interface\n'.encode())
-                for name in local.APP_NAMES.values():
-                    tree.file(media.BUS+name+'.service', f'Name={name}\n'.encode())
-                bus.verify_messaging(tree, meta, daily=daily)
+        tree, sources = image.Tree(), {}
+        meta = dict(sources=sources)
+        path = local.MESSAGING_SERVICE
+        data = f'Name={local.MESSAGING}\nInterface=com.nokia.MessagingIf\n'.encode()
+        with patch.dict(bus.SMS, {path: image.sha(data)}):
+            bus.verify_messaging(tree, meta)
+            tree.file(path, data)
+            sources[path] = dict(source='/'+path, sha256=image.sha(data))
+            with self.assertRaises(ValueError):
+                bus.verify_messaging(tree, meta)
+            meta['pr13_local_actions'] = True
+            service = local.SERVICES[local.CONTACTS][1]
+            tree.file(service, f'Name={local.CONTACTS}\nInterface={local.CONTACTS}Interface\n'.encode())
+            for name in local.APP_NAMES.values():
+                tree.file(media.BUS+name+'.service', f'Name={name}\n'.encode())
+            bus.verify_messaging(tree, meta)
+            with patch.dict(tree.rows):
+                tree.file(bus.SMS_SERVICE, b'unexpected')
                 with self.assertRaises(ValueError):
-                    bus.verify_messaging(tree, meta, daily=not daily)
-                other = media.BUS+'unexpected.service'
-                for entry in ('Name = '+local.CONTACTS, 'Name='+local.MESSAGING, 'Name=com.nokia.messaging-ui',
-                              'Interface = com.nokia.MessagingIf', 'Name='+bus.SMS_NAMES[0],
-                              'Name=com.nokia.Messaging.Context'):
-                    tree.file(other, entry.encode())
-                    with self.assertRaisesRegex(ValueError, 'ambiguous session activation'):
-                        bus.verify_messaging(tree, meta, daily=daily)
-                    del tree.rows[other]
-                del sources[local.MESSAGING_SERVICE]
-                with self.assertRaises(ValueError):
-                    bus.verify_messaging(tree, meta, daily=daily)
+                    bus.verify_messaging(tree, meta)
+            other = media.BUS+'unexpected.service'
+            for entry in ('Name = '+local.CONTACTS, 'Name='+local.MESSAGING, 'Name=com.nokia.messaging-ui',
+                          'Interface = com.nokia.MessagingIf', 'Name='+bus.SMS_NAMES[0],
+                          'Name=com.nokia.Messaging.Context'):
+                tree.file(other, entry.encode())
+                with self.assertRaisesRegex(ValueError, 'ambiguous session activation'):
+                    bus.verify_messaging(tree, meta)
+                del tree.rows[other]
+            del sources[local.MESSAGING_SERVICE]
+            with self.assertRaises(ValueError):
+                bus.verify_messaging(tree, meta)
 
     def test_retail_system_transport_and_policy(self):
         original = b'''<busconfig>

@@ -11,11 +11,11 @@
 
 两种会话都从 [PR1.3 OverlayFS 根目录](pr13-layer.zh-CN.md)启动，由 [PR1.3 原版 Upstart](upstart.zh-CN.md) 管理两条总线、桌面、设备锁和网络组。Upstart 启动 `bluetoothd` 和 `icd2`，沿已完成首启设置的路径运行到 `INIT_DONE`。日常版向 SSC 和 CSNet 提供真实基带状态。[实体基带诊断](upstart.zh-CN.md#实体基带与原版-sim1-插件)另行验证掉网与重新注册。移植过程见 [PR1.3 差异审计](pr13-audit.zh-CN.md)和[移植方案](../../docs/pr13-port-plan.zh-CN.md)。
 
-[硬件指南](hardware.zh-CN.md)介绍配对、显示、音频和[独立无线诊断](hardware.zh-CN.md#配对的-739-无线诊断)。[Wi-Fi 公网检查](hardware.zh-CN.md#公网检查)需另行启用。USB 网络和麦克风实验仍禁用。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，曾有三次会话在基带启动后进入 Qualcomm CrashDump Mode。请遵守[真机边界](#真机边界)。RAM 启动不能安装 ROM。新[常驻构建](hardware.zh-CN.md#常驻版联网)开机时 Wi-Fi、蜂窝和蓝牙均关闭，任一设备的 MCE 请求均可触发共用驱动启动。
+[硬件指南](hardware.zh-CN.md)介绍配对、显示、音频和[独立无线诊断](hardware.zh-CN.md#配对的-739-无线诊断)。[Wi-Fi 公网检查](hardware.zh-CN.md#公网检查)需另行启用。USB 网络和麦克风实验仍禁用。包括[被动扫描测试](hardware.zh-CN.md#被动扫描测试失败)在内，曾有三次会话在基带启动后进入 Qualcomm CrashDump Mode。请遵守[真机边界](#真机边界)。RAM 启动不能安装 ROM。[已安装的常驻版](hardware.zh-CN.md#常驻版联网)开机时按零售版 MCE 默认值（掩码 7）请求蜂窝和 Wi-Fi，蓝牙按需开启。手机可能注册入网并产生流量费用。USB 演练不授予无线供电许可。
 
 [常驻桌面](resident.zh-CN.md)使用当前的 A 启动链。电源菜单只能从桌面的「电源管理」图标打开。长按实体键不会调出这个菜单。设备专用安装器和 RAM 启动器分开，临时验证不改变已安装的旧版本。
 
-仅使用 `--companion` 构建的[Mac 助手版](mac/README.zh-CN.md)增加独立的 USB 数据和触控接口。用助手连接已配对的常驻版或启动临时桌面，可管理 MyDocs、导入媒体、投屏和截屏。投屏时可开启鼠标和触控板操控。
+仅使用 `--companion` 构建的[Mac 助手版](mac/README.zh-CN.md)增加独立的 USB 数据和触控接口。用助手启动临时 RAM 桌面，可管理 MyDocs、导入媒体、投屏和截屏。投屏时可开启鼠标和触控板操控。
 
 ## 使用范围
 
@@ -34,7 +34,7 @@
 
 参考[原版服务与驱动适配](services.zh-CN.md)，按启动依赖检查设备接口、系统总线、会话服务和原版客户端。文中列出仍需补齐的接口和验证方法。
 
-[构建程序](build.py) 核对原始文件摘要，用 debugfs 只读提取程序、动态库、语言包、字体和主题，生成包含新 PID 1 的 initramfs。内核、设备树和驱动来自由锁定源码输入、仓库内板级源码和工具链构建的已核验 7.3.9 内核包。Nokia ARM32 使用原版 glibc 和 Qt 4，AArch64 辅助程序使用 musl。桌面和应用以 UID 1000 运行。根目录和用户主目录在内存中。[配对常驻版](resident.zh-CN.md#mydocs-持久化)可单独挂载 MyDocs。
+[构建程序](build.py) 核对原始文件摘要，用 debugfs 只读提取程序、动态库、语言包、字体和主题，生成包含新 PID 1 的 initramfs。内核、设备树和驱动来自由锁定源码输入、仓库内板级源码和工具链构建的已核验 7.3.9 内核包。Nokia ARM32 使用原版 glibc 和 Qt 4，AArch64 辅助程序使用 musl。桌面和应用以 UID 1000 运行。根目录和用户主目录在内存中。
 
 本机 PR1.3 Xorg 的画布为 854 × 480。XComposite、焦点和层级由原版窗口管理器负责。[显示桥](bridge.c)观察窗口变化、映射触摸坐标，将已合成的画面旋转并缩放至 1080 × 1922，居中显示在 1080 × 2340 面板上。[双槽队列](scanout.zh-CN.md)轮换使用三块 Vulkan 缓冲区，由 KMS 直接送显。核验时将活动显示页像素与独立的 CPU 参考逐一比对。
 
@@ -101,9 +101,9 @@ fajita_hardware_build --offline --linux-739 "$D/k739/bundle" \
 python3.12 -B "$P/verify.py" "$D/interactive" --rootfs "$D/retail/retail-rootfs.ext4" --check-shader
 ```
 
-常驻版和终端专项包含 [Nokia Terminal](services.zh-CN.md#nokia-terminal)。将应用列表滑到底，点第六行第三格的 Terminal。单独验收时使用新的输出目录，将上面的 `--session-seconds 1800` 换为 `--replay-739 terminal`。
+终端专项包含 [Nokia Terminal](services.zh-CN.md#nokia-terminal)。将应用列表滑到底，点第六行第三格的 Terminal。单独验收时使用新的输出目录，将上面的 `--session-seconds 1800` 换为 `--replay-739 terminal`。
 
-常驻版和游戏专项包含来自锁定版 PR1.3 文件系统的 [Angry Birds Free with Magic](services.zh-CN.md#angry-birds-free-with-magic)。单独验收游戏时，使用新输出目录，把上面的 `--session-seconds 1800` 换成 `--replay-739 angrybirds`，配合该镜像的私有配对文件回放。
+常驻版默认剥离三款大型游戏。游戏专项包含来自锁定版 PR1.3 文件系统的 [Angry Birds Free with Magic](services.zh-CN.md#angry-birds-free-with-magic)。单独验收游戏时，使用新输出目录，把上面的 `--session-seconds 1800` 换成 `--replay-739 angrybirds`，配合该镜像的私有配对文件回放。
 
 构建过程会对 ELF 依赖、内核模块、设备树、启动头、解压后的归档、原版文件和模式隔离进行检查。构建器通过 inode 提取文件，验证器的 `--rootfs` 选项会按原始路径再次提取并比对每个已选文件。用同一工具链和 `--run-id` 在新目录重建可比较原始镜像与清单。实际传输时只在一次性副本中写入 UTC。主机优先使用独立的写时复制文件（APFS 或 Linux FICLONE），只改写 512 字节的命令行区域。文件系统不支持时分块复制。写入 USB 请求记录前核对完整基础镜像摘要，并逐字节检查传输副本。常驻候选的 RAM 试启动使用未经修改的独立副本。两条路径均不通过硬链接写入。请勿公开固件、SDK、字体、构建物、序列号、个人数据或设备记录。
 

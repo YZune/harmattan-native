@@ -113,34 +113,22 @@ class WCNSettings(unittest.TestCase):
             self.assertFalse(any('bluetooth' in p or 'nfc' in p or 'gprs' in p or
                                  'libconcelldui' in p for p in fake.index))
 
-    def test_daily_bluetooth_applet_matches_each_board_policy(self):
-        retail_obj = _Retail()
-        wcn_station.select_mobile(retail_obj, daily=True, bluetooth=True)
-        for name in wcn_settings.BLUETOOTH:
-            self.assertEqual(retail_obj.index[name], ('/'+name, name, name.endswith('.so')))
+    def test_daily_rejects_additive_layouts(self):
         for marker in (b'/var/lib/mce/radio_states.online', b'/run/wlan-request'):
             tree, meta = _Tree(), _meta(False, False)
             meta['hardware']['wcn739'] = 'daily'
             tree.rows['init'] = image.Entry(stat.S_IFREG | 0o755, marker)
-            lookup = _populate(tree, meta)
-            name = wcn_settings.GPRS_IAP
-            additions = {name: (40796, '4cd191e505b700d2dd065bcbf02e70e01489ba31e741eef8b440148170b049d9'),
-                         **wcn_settings.BLUETOOTH}
-            mapping = {}
-            for name, (size, digest) in additions.items():
-                _add(tree, meta, name, '/'+name, size, digest, name.endswith('.so'), mapping)
-            def digest(blob):
-                return mapping.get(blob.split(b'\0', 1)[0]) or lookup(blob)
-            with patch.object(wcn_settings, 'sha', side_effect=digest):
+            with self.assertRaisesRegex(ValueError, 'OverlayFS'):
                 wcn_settings.verify(tree, meta, False)
-                for name in wcn_settings.BLUETOOTH:
-                    entry = tree.rows.pop(name)
-                    with self.assertRaisesRegex(ValueError, 'changed PR1.3'):
-                        wcn_settings.verify(tree, meta, False)
-                    tree.rows[name] = entry
-                meta['hardware']['wcn739'] = 'mobile'
-                with self.assertRaisesRegex(ValueError, 'unexpected Bluetooth'):
-                    wcn_settings.verify(tree, meta, False)
+            with self.assertRaisesRegex(ValueError, 'OverlayFS'):
+                wcn_station.verify(tree, meta, False)
+        tree, meta = _Tree(), _meta(False, False)
+        meta['hardware']['wcn739'] = 'mobile'
+        for name in wcn_settings.BLUETOOTH:
+            tree.rows[name] = image.Entry(stat.S_IFREG | 0o644, b'')
+            with self.assertRaisesRegex(ValueError, 'unexpected Bluetooth'):
+                wcn_settings.verify(tree, meta, False)
+            del tree.rows[name]
 
     def test_policy_only_adds_dialog_names_once(self):
         root = ET.Element('busconfig')

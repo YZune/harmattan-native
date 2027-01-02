@@ -46,16 +46,15 @@ static int open_partition(const char *name, uint64_t *size) {
 }
 
 #define WITH_STANDALONE 1
-#ifdef SECOND_SYSTEM_BANK
 #define WITH_RESIDENT 1
+#define PR13_OVERLAY 1
 static int seeks, fail_seek;
 static off_t seek_test(int fd, off_t offset, int whence) {
-    assert(fd == 32 && whence == SEEK_SET && offset == (128 << 20));
+    assert(fd == 32 && whence == SEEK_SET && offset == (RETAIL_BANK == 0 ? 0 : RETAIL_BANK == 2 ? 256 << 20 : 896 << 20));
     seeks++;
-    return fail_seek ? 0 : offset;
+    return fail_seek ? -1 : offset;
 }
 #define lseek seek_test
-#endif
 #define open open_line
 #define read read_line
 #define close close_test
@@ -66,11 +65,7 @@ static off_t seek_test(int fd, off_t offset, int whence) {
 
 static void test_standalone(void) {
     assert(open_system() < 0);
-#ifdef SECOND_SYSTEM_BANK
     cmdline = "quiet androidboot.slot_suffix=_b\n";
-#else
-    cmdline = "quiet androidboot.slot_suffix=_a\n";
-#endif
     assert(open_system() < 0);
     cmdline = "androidboot.slot_suffix=_b androidboot.slot_suffix=_a\n";
     assert(open_system() < 0);
@@ -80,11 +75,7 @@ static void test_standalone(void) {
     long_line[sizeof long_line-1] = 0;
     cmdline = long_line;
     assert(open_system() < 0 && !probes);
-#ifdef SECOND_SYSTEM_BANK
     cmdline = "quiet androidboot.slot_suffix=_a ro\n";
-#else
-    cmdline = "quiet androidboot.slot_suffix=_b ro\n";
-#endif
     assert(open_system() < 0 && !opens);
     match = -1; /* ambiguous */
     assert(open_system() < 0 && !opens);
@@ -96,26 +87,16 @@ static void test_standalone(void) {
     assert(open_system() < 0 && closes == 2);
     bytes = ROM_SIZE;
     assert(open_system() == 32 && closes == 2);
-#ifdef SECOND_SYSTEM_BANK
     assert(seeks == 1);
     fail_seek = 1;
     assert(open_system() < 0 && closes == 3 && seeks == 2);
-#endif
     cmdline = NULL;
 }
 
 int main(void) {
     test_standalone();
-#ifdef SECOND_SYSTEM_BANK
     assert(rom_slot("androidboot.slot_suffix=_a"));
     assert(!rom_slot("androidboot.slot_suffix=_b"));
-#else
-    assert(rom_slot("androidboot.slot_suffix=_b"));
-    assert(rom_slot("foo=before \tandroidboot.slot_suffix=_b bar=after  "));
-    assert(!rom_slot("foo=androidboot.slot_suffix=_b"));
-    assert(!rom_slot("androidboot.slot_suffix=_bb"));
-    assert(!rom_slot("androidboot.slot_suffix=_a"));
-#endif
     assert(!rom_slot("androidboot.slot_suffix=b"));
     assert(!rom_slot("androidboot.slot_suffix=_b androidboot.slot_suffix=_a"));
     assert(!rom_slot("androidboot.slot_suffix=_b androidboot.slot_suffix=_b"));

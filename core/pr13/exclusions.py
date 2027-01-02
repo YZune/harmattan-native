@@ -42,6 +42,33 @@ def _entries(items):
     return result
 
 
+GRAPHICS_ADAPTATIONS: dict[str, Exclusion] = _entries((
+    ('usr/lib/libEGL.so', 'hardware-incompatible',
+     'Retail PowerVR SGX r125 EGL symlink cannot drive Adreno 630; redirect to fajita-app-gl/libEGL.so '
+     'so DT_RPATH=/usr/lib and direct GLES2 clients use the Adreno application adapter.',
+     'Never applicable on Adreno hardware.'),
+    ('usr/lib/libGLESv2.so', 'hardware-incompatible',
+     'Retail PowerVR SGX r125 GLESv2 symlink cannot drive Adreno 630; redirect to fajita-app-gl/libGLESv2.so '
+     'so DT_RPATH=/usr/lib and direct GLES2 clients use the Adreno application adapter.',
+     'Never applicable on Adreno hardware.'),
+))
+
+# Orphaned launcher/service entries belonging to each optional preinstalled game.
+# Masked via OverlayFS whiteouts only when the corresponding /opt game directory is trimmed.
+OPTIONAL_GAME_ENTRIES: dict[str, tuple[str, ...]] = {
+    'opt/realgolf2011': (
+        'usr/share/applications/realgolf2011.desktop',
+    ),
+    'opt/gof2': (
+        'usr/share/applications/gof2.desktop',
+        'usr/share/dbus-1/services/com.ngi.gof2.service',
+    ),
+    'opt/ea-mobile-nfsshift': (
+        'usr/share/applications/ea-mobile-nfsshift.desktop',
+        'opt/usr/bin/ea-mobile-nfsshift',
+    ),
+}
+
 # Three preinstalled /opt games totaling 780,185,999 bytes by path.
 # Separated by default from the RAM OverlayFS baseline so the full remaining
 # PR1.3 filesystem transfers and mounts at roughly half the cost.
@@ -273,11 +300,16 @@ DAILY_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('usr/share/dbus-1/services/org.freedesktop.Telepathy.MissionControl5.service', 'aegis-security',
      'Pass the existing cellular credential adapter to every activation of the original Mission Control.',
      'Restore the declaration when the original cellular credential check works on this kernel.'),
+    ('etc/ohm/plugins.d/resource.ini', 'aegis-security',
+     'Retail call = creds:Cellular fails libohm_auth.so creds_gettask() without the N9 Aegis LSM on mainline 7.3.9, '
+     'blocking OHM volume_mode=call and call-route policy. Omit classes = call and call = creds:Cellular in daily '
+     'mode so libohm_resource.so uses its existing default = accept.',
+     'Restore classes = call and call = creds:Cellular when the kernel enforces Aegis credentials.'),
 ))
 
 SCRIPT_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('etc/init.d/rcS', 'board-superseded-early',
-     'Keep the retail utmp setup and BASE_OK. The board owns mounts, devices, kernel settings and networking.',
+     'Keep the retail utmp setup, /var/run mode 1777 and BASE_OK. The board owns mounts, devices, kernel settings and networking.',
      'Restore the omitted actions only if the guest can own them without affecting the board or rescue path.'),
     ('usr/lib/csd/csd.sh', 'radio-policy',
      'Remove N9 cmt-reset on a stale PID and the OOM write already owned by Upstart.',
@@ -296,9 +328,9 @@ OHM_ADAPTATIONS: dict[str, Exclusion] = _entries((
 
 STANDBY_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('etc/prestart/nokia.conf', 'hardware-incompatible',
-     'Camera prestart covers Home. Daily desktops also omit CallUi because their voice client starts the same '
-     'program after telephone account setup.',
-     'Restore Camera when it stays in the background and daily CallUi when its booster owns the voice handoff.'),
+     'Camera prestart covers Home. Offline, daily and resident desktops keep the original CallUi prestart '
+     'priority 1 entry so applifed, applauncherd (invoker --type=m) and D-Bus own its lifecycle.',
+     'Restore Camera when it stays in the background.'),
 ))
 
 CLOCK_ADAPTATIONS: dict[str, Exclusion] = _entries((
@@ -538,36 +570,31 @@ def partition_jobs(retail_jobs: set[str]) -> tuple[list[str], dict[str, Exclusio
     return included, dict(EXCLUDED_JOBS)
 
 
-RESIDENT_ACTIVATIONS = _entries((
-    ('usr/share/dbus-1/services/Com.Nokia.Telephony.CallUi.service', 'hardware-incompatible',
-     'On the resident desktop the original Call History client can request CallUi before the 6T phone '
-     'adapter starts it in the telephone group. Suppress only this duplicate activation, not the name or UI.',
-     'Restore when both the original booster and the voice client share one telephone group handoff.'),
-))
-
-
-def whiteout_paths(retail_paths: set[str] | None = None, *, resident=False) -> list[str]:
+def whiteout_paths(retail_paths: set[str] | None = None, *, excluded_games=()) -> list[str]:
     """Return sorted OverlayFS whiteout destinations relative to the guest root."""
-    combined = set(EXCLUDED_JOBS) | set(EXCLUDED_DBUS_SYSTEM_CONFS) | set(MASKED_PATHS)
-    if resident:
-        combined.update(RESIDENT_ACTIVATIONS)
+    known_games = {item.path for item in OPTIONAL_GAMES}
+    extra: set[str] = set()
+    for game in excluded_games:
+        require(game in known_games, f'unknown optional game exclusion: {game!r}')
+        extra.update(OPTIONAL_GAME_ENTRIES[game])
+    combined = set(EXCLUDED_JOBS) | set(EXCLUDED_DBUS_SYSTEM_CONFS) | set(MASKED_PATHS) | extra
     if retail_paths is not None:
         missing = sorted(combined - retail_paths)
         require(not missing, f'whiteout targets absent from retail filesystem: {missing}')
     return sorted(combined)
 
 
-def summary(*, resident=False) -> dict[str, object]:
+def summary() -> dict[str, object]:
     by_category: dict[str, int] = {}
-    masks = MASKED_PATHS | RESIDENT_ACTIVATIONS if resident else MASKED_PATHS
     for entry in (*OPTIONAL_GAMES, *EXCLUDED_JOBS.values(),
-                  *EXCLUDED_DBUS_SYSTEM_CONFS.values(), *masks.values()):
+                  *EXCLUDED_DBUS_SYSTEM_CONFS.values(), *MASKED_PATHS.values()):
         by_category[entry.category] = by_category.get(entry.category, 0) + 1
     return {
         'optional_games': len(OPTIONAL_GAMES),
+        'graphics_adaptations': len(GRAPHICS_ADAPTATIONS),
         'excluded_jobs': len(EXCLUDED_JOBS),
         'excluded_dbus_system_confs': len(EXCLUDED_DBUS_SYSTEM_CONFS),
-        'masked_paths': len(masks),
-        'whiteouts': len(whiteout_paths(resident=resident)),
+        'masked_paths': len(MASKED_PATHS),
+        'whiteouts': len(whiteout_paths()),
         'by_category': dict(sorted(by_category.items())),
     }

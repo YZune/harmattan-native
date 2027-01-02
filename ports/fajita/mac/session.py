@@ -57,11 +57,7 @@ def serve(channel):
     def ordinary():
         try:
             while True:
-                try:
-                    job = jobs.get(timeout=2 if channel.resident else None)
-                except queue.Empty:
-                    channel.request('ping')
-                    continue
+                job = jobs.get()
                 if job is None:
                     return
                 try:
@@ -75,7 +71,7 @@ def serve(channel):
 
     worker = threading.Thread(target=ordinary, daemon=True)
     worker.start()
-    emit('ready', persistent=channel.persistent)
+    emit('ready')
     with open(os.dup(sys.stdin.fileno()), 'rb') as source:
         while line := source.readline(16384):
             if failed.is_set():
@@ -100,27 +96,9 @@ def serve(channel):
     worker.join()
 
 
-def resident_link(config, failure):
-    # Direct connection has no boot operation, fastboot or image dependency.
-    pair = config['resident']
-    key = link.read_key(Path(pair['build']), pair)
-    return link.Link(key, serve, failure, resident=True)
-
-
-def attach(config):
-    def failure(error):
-        traceback.print_exception(error)
-        emit('lost')
-
-    channel = resident_link(config, failure)
-    channel.attach(config['resident']['device'])
-
-
 def run(config, check_only):
     build, profile, meta, phone = checked(config)
     if check_only:
-        if 'resident' in config:
-            resident_link(config, None)
         emit('checked')
         return
     folder = Path(tempfile.mkdtemp(dir=config['sessions'], prefix='usb-'))
@@ -144,7 +122,7 @@ def run(config, check_only):
             ending.set()
             emit('ending')
 
-    channel = link.Link(link.read_key(build, meta), serve, failure, resident=bool(meta['hardware'].get('resident')))
+    channel = link.Link(link.read_key(build, meta), serve, failure)
     emit('checking')
     before, after, elapsed = phone.boot_once(build, meta, lambda: emit('booted'),
         panel_out=session, progress=progress, companion=channel)
@@ -171,23 +149,18 @@ if __name__ == '__main__':
     os.umask(0o077)
     with contextlib.redirect_stdout(sys.stderr):
         try:
-            require(len(sys.argv) == 3 and sys.argv[2] in ('check', 'boot', 'attach'), 'choose check, boot or attach')
+            require(len(sys.argv) == 3 and sys.argv[2] in ('check', 'boot'), 'choose check or boot')
             config = json.loads(Path(sys.argv[1]).read_bytes())
             # A signed application bundle is never a writable checkout.
             host_work.REGISTRY = Path(config['sessions']).resolve()/'.harmattan-tmp'
-            host_work.durable(Path(config['sessions']), Path(config['build']), Path(config['fastboot']),
-                              Path(config['resident']['build']) if 'resident' in config else None)
+            host_work.durable(Path(config['sessions']), Path(config['build']), Path(config['fastboot']))
             host_work.check(clean=True)
-            if sys.argv[2] == 'attach':
-                attach(config)
-            else:
-                run(config, sys.argv[2] == 'check')
+            run(config, sys.argv[2] == 'check')
         except Exception as error:
             traceback.print_exception(error)
             messages = {'paired 6T not found in fastboot': '未找到已配对的 6T，请检查 USB 连接和 fastboot 模式。',
                         'battery voltage outside the test range': '电压不在 3750 至 4500 mV 范围内，已停止启动。',
                         'changed input': '配对文件或镜像有变动，请用核验过的构建重新打包助手。',
-                        'resident ports unavailable': '未找到配对的常驻桌面，请检查 USB 连接和手机系统版本。',
                         'changed fastboot': 'fastboot 已变更，请核对版本并重新打包助手。'}
             emit('failed', message=messages.get(str(error), '配对或会话校验失败，已停止。请检查本次记录。'))
             sys.exit(1)

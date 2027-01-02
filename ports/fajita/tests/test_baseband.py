@@ -138,7 +138,8 @@ class Baseband(unittest.TestCase):
             self.assertRaises(ValueError, baseband.check_daily, current+'MOBILE request\n')
             if reason == 'locked':
                 self.assertRaises(ValueError, baseband.check_daily, current.replace('cards=pin', 'cards=ready'))
-        text = '\n'+monitor+'0\nMOBILE wlan-started\n'+report+'\n'+monitor+'276000\n'
+        text = '\n'+monitor+'0\nMOBILE wlan-ready\n'+report+'\n'+monitor+'276000\n'
+        self.assertRaises(ValueError, baseband.check_daily, text.replace('wlan-ready', 'wlan-started'))
         result = baseband.check_daily(text)
         self.assertFalse(result['mobile']['sim_present'])
         self.assertFalse(result['voice']['listening'])
@@ -161,7 +162,7 @@ class Baseband(unittest.TestCase):
         for events, label, detail in (
                 (searching, 'Ok', 'card=Ready net=Pending service=None registration=Searching coverage=NoCoverage'),
                 (locked, 'PINRequired', 'card=PinRequired net=None service=None registration=Unknown coverage=Unknown')):
-            current = text.replace(report, events).replace('MOBILE wlan-started', 'MOBILE wlan-ready')
+            current = text.replace(report, events)
             current = current.partition('HAL phase=final ')[0] + 'HAL phase=final ' + prefix.partition('status=')[0]
             current += 'status='+label+' modem=Normal power=PowerOn phonet=None radios=15 '+detail+'\n'
             self.assertFalse(upstart.daily_serving_receipt(current, 12, 13, 11, plugin, bluetooth=True)['registered'])
@@ -565,12 +566,12 @@ class Baseband(unittest.TestCase):
         present = logo+b'PRESENT updates=1 contacts=0\n'
         desktop = present+b'MODE desktop=ready\n'
         ims = desktop+b'IMSD registration=ok state=registered access=wwan\n'
-        data = ims+b'MOBILE libconic\n'
-        report = data+b'PHONE stage=listen\nMOBILE libconic\n'
+        data = ims+b'MOBILE wlan-ready\nMOBILE profile\nMOBILE connected\n'
+        report = data+b'PHONE stage=listen\nMOBILE connected\n'
         times = [(1, len(logo)-1), (2, len(logo)), (3, len(present)-1), (4, len(present)),
                  (5, len(desktop)), (6, len(ims)), (7, len(data)), (8, len(report))]
         self.assertEqual(baseband.daily_startup_ms(report, times),
-                         dict(logo=2, present=4, desktop=5, data=7, ims=6, incoming=8))
+                         dict(logo=2, present=4, desktop=5, data=7, gprs=7, ims=6, incoming=8))
         for field in (b'readback=1', b'updates=1'):
             self.assertRaises(ValueError, baseband.daily_startup_ms, report.replace(field, field+b'0'), times)
         self.assertRaises(ValueError, baseband.daily_startup_ms, report, times[:-1])
@@ -600,20 +601,15 @@ class Baseband(unittest.TestCase):
         for flag in '10':
             text = text.replace('ipa=1 link_down='+flag, 'ipa=1 link_down='+flag+' wlfw=1')
         text = text.replace('BASEBAND data=dpm\nBASEBAND data=qmap4\n',
-                            'MOBILE wlan-started\nMOBILE wlan-owner\nMOBILE profile\nMOBILE icd2\n'
-                            'IMSD pdn=dpm\nIMSD pdn=qmap4\nIMSD link=up\nIMSD pdn=up\nMOBILE dial\n')
-        text = text.replace('BASEBAND data=https1', 'MOBILE connected\nMOBILE libconic\n'
+                            'MOBILE wlan-ready\nMOBILE profile\nMOBILE icd2\n'
+                            'IMSD pdn=dpm\nIMSD pdn=qmap4\nIMSD link=up\nIMSD pdn=up\n'
+                            'MOBILE create\nMOBILE apn\nMOBILE dial\n')
+        text = text.replace('BASEBAND data=https1', 'MOBILE connected\n'
                             'IMSD registration=ok state=registered access=wwan\n'
                             'PHONE stage=listen\nBASEBAND data=https1')
         text = text.replace('BASEBAND stable=1', 'MOBILE disconnected\nMOBILE deleted\n'
                             'IMSD pdn=stopped\nIMSD stopped=1\nBASEBAND stable=1')
-        return text
-
-    def managed_daily_report(self):
-        text = self.daily_report().replace('MOBILE wlan-started\nMOBILE wlan-owner', 'MOBILE wlan-ready')
-        text = text.replace('MOBILE dial', 'MOBILE create\nMOBILE apn\nMOBILE dial')
-        text = text.replace('MOBILE libconic\n', '').replace('BASEBAND data=traffic tx=1 rx=1',
-                                                            'BASEBAND data=traffic tx=0 rx=0')
+        text = text.replace('BASEBAND data=traffic tx=1 rx=1', 'BASEBAND data=traffic tx=0 rx=0')
         for probe in ('https1', 'https2'):
             text = text.replace('BASEBAND data='+probe+' status=0\n', '')
         return text
@@ -643,7 +639,7 @@ class Baseband(unittest.TestCase):
                      fixture.process('SSCDriver', '/usr/sbin/sscd', 110, 'libfajita-ssc.so') +
                      fixture.process('InternetGPRS', '/usr/sbin/icd2', icd, 'libicd_network_gprs.so'))
         text = text.replace(modules(False), modules(True)+additions)
-        radio = ''.join(line for line in self.managed_daily_report().splitlines(keepends=True)
+        radio = ''.join(line for line in self.daily_report().splitlines(keepends=True)
                         if not line.startswith(('OWNER ', 'VIEWER_EXIT=')))
         end = int(radio.rsplit('MODEM monitor ', 1)[1].splitlines()[0].split('ms=')[1])
         radio += ''.join(f'SERVING ms={ms} mode=2 ready=1 registration=1 bars=4 detached=0\n'
@@ -668,8 +664,9 @@ class Baseband(unittest.TestCase):
         text = text.partition('[OK] Modem final ')[0]+radio+final+network+tail
         result = u.receipt(text, meta)
         self.assertTrue(result['modem']['registered'] and result['networks']['powered'])
-        with self.assertRaisesRegex(ValueError, 'unexpected standby CallUi'):
-            u.receipt(text.replace('SETUP marker=', fixture.standby_call()+'SETUP marker='), meta)
+        for marker in ('', fixture.standby_call()*2):
+            with self.assertRaisesRegex(ValueError, 'wrong overlay process count StandbyCall'):
+                u.receipt(text.replace(fixture.standby_call(), marker), meta)
         self.assertEqual(result['networks']['delay_ms'], 1010)
         for invalid in (text.replace(peer, ''), text.replace(peer, peer+peer),
                         text.replace(peer, peer.replace('pid=102', 'pid=100')),
@@ -697,7 +694,7 @@ class Baseband(unittest.TestCase):
 
     def test_overlay_transfer_precedes_the_entire_daily_radio_window(self):
         info = stage_meta('daily')['hardware'] | dict(seconds=300)
-        text = self.managed_daily_report()
+        text = self.daily_report()
         modules = ''.join(f'WLAN inserting={i}\nWLAN inserted={i}\n' for i in range(1, 8))
         text = text.replace('MODEM ready=', modules+'MODEM ready=')
         data = bytearray()
@@ -726,7 +723,7 @@ class Baseband(unittest.TestCase):
             self.assertRaises(ValueError, verify.check_timeline, out, info, transfer_ms=38_000)
 
     def test_daily_waits_for_icd2_and_never_probes(self):
-        text = self.managed_daily_report()
+        text = self.daily_report()
         idle = '\n'.join(row for row in text.split('\n') if
                          (not row.startswith('BASEBAND data=') or row == 'BASEBAND data=begin') and
                          row not in ('MOBILE dial', 'MOBILE connected', 'MOBILE disconnected',
@@ -734,6 +731,7 @@ class Baseband(unittest.TestCase):
         for count, log in enumerate((idle, text)):
             receipt = baseband.check_daily(log)
             self.assertFalse(receipt['mobile']['libconic'])
+            self.assertEqual(receipt['voice'], dict(listening=True))
             self.assertEqual(receipt['baseband']['data'], dict(ipv4=bool(count), dns=bool(count),
                              https=0, released=True, contexts=count))
             for bad in ('MOBILE request', 'MOBILE restore-request', 'MOBILE scan', 'MOBILE libconic',
@@ -741,6 +739,109 @@ class Baseband(unittest.TestCase):
                 self.assertRaises(ValueError, baseband.check_daily, log+'\n'+bad+'\n')
         self.assertRaises(ValueError, baseband.check_daily, text.replace('MOBILE create\n', ''))
         self.assertRaises(ValueError, baseband.check_daily, idle.replace('MOBILE profile\n', ''))
+
+    def test_daily_outgoing_call_lifecycle(self):
+        base = self.daily_report()
+        call = ('PHONE stage=create\n'
+                'VOICE dial=sent\n'
+                'VOICE dial=accepted\n'
+                'VOICE state=originating mode=lte type=ip\n'
+                'PHONE audio=duplex\n'
+                'VOICE state=alerting mode=lte type=ip\n'
+                'VOICE state=active mode=lte type=ip\n'
+                'PHONE stage=release\n'
+                'VOICE hangup=sent\n'
+                'VOICE hangup=accepted\n'
+                'PHONE audio=closed\n'
+                'VOICE end=local\n'
+                'VOICE idle=after\n')
+        with_call = base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + call, 1)
+        self.assertEqual(baseband.check_daily(with_call)['voice'], dict(listening=True, outgoing=1))
+        routed = call.replace('VOICE state=active mode=lte type=ip\n',
+                              'VOICE state=active mode=lte type=ip\n'
+                              'PHONE volume=2\n'
+                              'PHONE audio=speaker\n'
+                              'PHONE volume=5\n'
+                              'PHONE audio=earpiece\n', 1)
+        with_route = base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + routed, 1)
+        self.assertEqual(baseband.check_daily(with_route)['voice'], dict(listening=True, outgoing=1))
+        with_respawn = base.replace(
+            'PHONE stage=listen\n',
+            'PHONE stage=listen\n' + call +
+            'PHONE ui-exit=killed\nPHONE diagnostic=18\nPHONE stage=ui-restart\nPHONE stage=ui-ready\n' + call,
+            1)
+        with self.assertRaisesRegex(ValueError, 'manual CallUi'):
+            baseband.check_daily(with_respawn)
+        two_calls = base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + call + call, 1)
+        self.assertEqual(baseband.check_daily(two_calls)['voice'], dict(listening=True, outgoing=2))
+        rejected = base.replace('PHONE stage=listen\n',
+                                'PHONE stage=listen\nPHONE stage=create\nVOICE dial=sent\n'
+                                'VOICE rejected=call-failed\n', 1)
+        self.assertEqual(baseband.check_daily(rejected)['voice'], dict(listening=True, outgoing=1))
+        # Incoming calls (answered, missed, and following an outgoing call).
+        answered_in = ('VOICE state=incoming mode=lte type=ip\n'
+                       'PHONE stage=answer\n'
+                       'VOICE answer=sent\n'
+                       'VOICE answer=accepted\n'
+                       'VOICE state=active mode=lte type=ip\n'
+                       'PHONE audio=duplex\n'
+                       'PHONE volume=3\n'
+                       'PHONE stage=release\n'
+                       'VOICE hangup=sent\n'
+                       'VOICE hangup=accepted\n'
+                       'PHONE audio=closed\n'
+                       'VOICE end=local\n'
+                       'VOICE idle=after\n')
+        missed_in = ('VOICE state=incoming mode=lte type=ip\n'
+                     'VOICE end=no-answer\n'
+                     'VOICE idle=after\n')
+        self.assertEqual(
+            baseband.check_daily(base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + answered_in, 1))['voice'],
+            dict(listening=True, incoming=1))
+        self.assertEqual(
+            baseband.check_daily(base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + missed_in, 1))['voice'],
+            dict(listening=True, incoming=1))
+        self.assertEqual(
+            baseband.check_daily(base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + call + answered_in, 1))['voice'],
+            dict(listening=True, outgoing=1, incoming=1))
+        # Answer intent followed by remote hangup before VOICE answer=sent is valid.
+        for tail in (
+            'VOICE end=normal\nVOICE idle=after\n',
+            'VOICE state=disconnecting mode=lte type=ip\nVOICE end=normal\nVOICE idle=after\n',
+            'VOICE idle=after\n',
+        ):
+            early_end = 'VOICE state=incoming mode=lte type=ip\nPHONE stage=answer\n' + tail
+            with self.subTest(early_end=tail):
+                self.assertEqual(
+                    baseband.check_daily(base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + early_end, 1))['voice'],
+                    dict(listening=True, incoming=1))
+        # Notifications/idle=before emitted before listen remain allowed.
+        prefixed = 'VOICE notifications=enabled\nVOICE idle=before\n' + with_call
+        self.assertEqual(baseband.check_daily(prefixed)['voice'], dict(listening=True, outgoing=1))
+        unanswered_active = answered_in.replace(
+            'PHONE stage=answer\nVOICE answer=sent\nVOICE answer=accepted\n', '')
+        unanswered_audio_only = answered_in.replace(
+            'PHONE stage=answer\nVOICE answer=sent\nVOICE answer=accepted\nVOICE state=active mode=lte type=ip\n', '')
+        for bad in (
+            with_call.replace('VOICE idle=after\n', ''),
+            with_call.replace('PHONE audio=closed\n', ''),
+            with_call.replace('PHONE stage=create\n', ''),
+            with_call.replace('VOICE dial=accepted\n', 'VOICE dial=accepted number=10086\n'),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + call.replace(
+                'VOICE state=active mode=lte type=ip\n',
+                'VOICE state=active mode=lte type=ip\nPHONE stage=answer\nVOICE answer=sent\nVOICE answer=accepted\n'), 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + answered_in.replace('VOICE answer=accepted\n', ''), 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + answered_in.replace('VOICE answer=sent\nVOICE answer=accepted\n', ''), 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + answered_in.replace('PHONE stage=answer\n', ''), 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + unanswered_active, 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + unanswered_audio_only, 1),
+            base.replace('IMSD registration=', call + 'IMSD registration=', 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\nPHONE audio=speaker\n', 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\nPHONE volume=3\n', 1),
+            base.replace('IMSD registration=', 'PHONE stage=ui-restart\nIMSD registration=', 1),
+            rejected.replace('call-failed', '10086'),
+        ):
+            self.assertRaises(ValueError, baseband.check_daily, bad)
 
     def test_daily_serving_reads_must_follow_the_same_two_providers(self):
         import upstart
@@ -773,7 +874,7 @@ class Baseband(unittest.TestCase):
         text = self.daily_report()
         self.assertTrue(baseband.check_daily(text)['voice']['listening'])
         resumed = text.replace('IMSD pdn=stopped',
-                               'MOBILE dial\nBASEBAND data=resume\nBASEBAND data=mux\n'
+                               'MOBILE create\nMOBILE apn\nMOBILE dial\nBASEBAND data=resume\nBASEBAND data=mux\n'
                                'BASEBAND data=ipv4\nBASEBAND data=started\nBASEBAND data=up dns=1 route=1\n'
                                'MOBILE connected\nBASEBAND data=traffic tx=1 rx=1\n'
                                'BASEBAND data=stopped link_down=1\nMOBILE disconnected\n'
@@ -783,8 +884,9 @@ class Baseband(unittest.TestCase):
         self.assertRaises(ValueError, baseband.check_daily, resumed.replace('data=resume', 'data=begin'))
         self.assertRaises(ValueError, baseband.check_daily, text+'MOBILE resolver=wlan\n')
         for old, new in [('IMSD pdn=qmap4', 'IMSD pdn=qmap4\nBASEBAND data=qmap4'),
-                         ('access=wwan', 'access=wlan'), ('https2 status=0', 'https2 status=60'),
-                         ('MOBILE libconic', 'MOBILE fault=36'), ('wlan-owner', 'wlan-error'),
+                         ('access=wwan', 'access=wlan'), ('MOBILE apn', 'MOBILE fault=36'),
+                         ('MOBILE wlan-ready', 'MOBILE wlan-started\nMOBILE wlan-owner'),
+                         ('MOBILE connected', 'MOBILE connected\nMOBILE libconic'),
                          ('IMSD pdn=stopped', 'IMSD pdn=rejected'), ('stage=listen', 'stage=ui')]:
             self.assertRaises(ValueError, baseband.check_daily, text.replace(old, new))
 
@@ -1267,18 +1369,18 @@ BASEBAND complete=1 queries=9\n"""
         # No system call here can change the host process root or credentials.
         src = (SRC/'baseband/mobile.rs').read_text()
         start = src.index('    fn spawn_app(')
-        spawn = src[start:src.index('    #[cfg(phone)]', start)]
+        spawn = src[start:src.index('    #[cfg(all(phone, not(daily)))]', start)]
         calls = r'''
 use std::{ffi::{c_char, CStr}, ptr::null};
 fn mode() -> String { std::env::args().nth(1).unwrap() }
 fn fork() -> i32 { if mode() == "parent" { 23 } else { 0 } }
-#[cfg(all(daily, pr13_overlay))]
+#[cfg(daily)]
 fn chroot(path: *const c_char) -> i32 {
     assert_eq!(unsafe { CStr::from_ptr(path) }, c"/proc/1/root");
     print!("root ");
     i32::from(mode() == "root")
 }
-#[cfg(all(daily, pr13_overlay))]
+#[cfg(daily)]
 fn chdir(path: *const c_char) -> i32 {
     assert_eq!(unsafe { CStr::from_ptr(path) }, c"/");
     print!("cwd ");
@@ -1293,7 +1395,9 @@ fn dup2(src: i32, dst: i32) -> i32 { print!("{src}>{dst} "); 0 }
 fn setgroups(n: usize, groups: *const u32) -> i32 { assert!(n == 0 && groups.is_null()); print!("clear "); 0 }
 fn setgid(gid: u32) -> i32 { print!("gid={gid} "); 0 }
 fn setuid(uid: u32) -> i32 { print!("uid={uid} "); 0 }
+#[cfg(not(daily))]
 fn sched_getaffinity(_: i32, _: usize, mask: &mut u64) -> i32 { *mask = 6; 0 }
+#[cfg(not(daily))]
 fn sched_setaffinity(_: i32, _: usize, mask: &u64) -> i32 { assert_eq!(*mask, 2); 0 }
 unsafe fn execve(path: *const c_char, _: *const *const c_char, _: *const *const c_char) {
     println!("{}", unsafe { CStr::from_ptr(path) }.to_str().unwrap());
@@ -1304,7 +1408,7 @@ fn main() { println!("pid={}", spawn_app(7, mode() == "ui", mode() == "voice"));
 '''
         with tempfile.TemporaryDirectory() as tmp:
             exe = Path(tmp)/'spawn'
-            for switches in ((), ('daily',), ('pr13_overlay',), ('daily', 'pr13_overlay')):
+            for switches in ((), ('daily', 'pr13_overlay')):
                 flags = [part for name in ('inbound', *switches) for part in ('--cfg', name)]
                 subprocess.run([toolchain.rustc(), '--edition=2024', '-Dwarnings', *flags, '-', '-o', exe],
                                check=True, input=calls+spawn, text=True)
@@ -1317,7 +1421,10 @@ fn main() { println!("pid={}", spawn_app(7, mode() == "ui", mode() == "voice"));
                     self.assertEqual(observed('root'), 'root exit=93')
                     self.assertEqual(observed('cwd'), 'root cwd exit=93')
                     prefix = 'root cwd '
-                self.assertEqual(observed('ui'), prefix+'9>0 9>1 9>2 clear gid=6086 uid=1000 /usr/bin/call-ui')
+                    # Daily OverlayFS ignores ui=true; applauncherd owns CallUi.
+                    self.assertEqual(observed('ui'), prefix+'7>0 9>1 9>2 clear gid=1000 uid=1000 /bin/mobile')
+                else:
+                    self.assertEqual(observed('ui'), prefix+'9>0 9>1 9>2 clear gid=6086 uid=1000 /usr/bin/call-ui')
                 for mode, path in (('voice', 'telephony'), ('data', 'mobile')):
                     self.assertEqual(observed(mode), prefix+'7>0 9>1 9>2 clear gid=1000 uid=1000 /bin/'+path)
 

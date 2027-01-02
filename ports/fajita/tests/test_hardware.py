@@ -28,7 +28,7 @@ class Hardware(unittest.TestCase):
         self.assertEqual(chinese, normal | {retail.CHINESE_IME: retail.CHINESE_IME_PIN})
         self.assertEqual(hw.DAILY_ZH_RAW - hw.MOBILE_RAW,
                          hw.CHINESE_FONT_SIZE + retail.CHINESE_IME_PIN["size"]
-                         + sum(file["size"] for file in retail_ui.RESIDENT_LATE.values()))
+                         + sum(file["size"] for file in retail_ui.FEEDBACK_LATE.values()))
         font = dict(size=hw.CHINESE_FONT_SIZE, sha256=hw.CHINESE_FONT_SHA256)
         assets = {hw.CHINESE_FONT: font}
         self.assertEqual(hw.raw_limit('daily', True, None, assets, True), hw.DAILY_ZH_RAW)
@@ -351,46 +351,14 @@ class Hardware(unittest.TestCase):
                     hw.verify(tree, out, info, pins)
                 tree.rows[path] = entry
 
-    def test_self_contained_file_lock_and_no_loader(self):
+    def test_embedded_payload_is_retired(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             tree, pins, _ = self.sample(folder, False)
-            info = dict(embedded=True, seed=rom.MIN_SEED, seconds=120, wifi=False)
-            for name in ('init', 'bin/load-pack', 'bin/hardware', hw.BOOT):
-                tree.rows.pop(name)
-            tree.file('init', f'CLOCK source=seed value={rom.MIN_SEED}\nROM embedded\n'
-                      'HARDWARE session=120 wifi=0\n'.encode())
-            tree.file('bin/hardware', b'/run/clock-set')
-            for name in hw.paths(False):
-                tree.file(name, b'test:' + name.encode(), hw.permissions(name))
-            hw.verify(tree, folder, info, pins, standalone=True)
-            with self.assertRaises(ValueError):
-                hw.verify(tree, folder, info, pins, standalone=False)
-            with self.assertRaisesRegex(ValueError, 'standalone'):
-                hw.transfer_bytes(folder, info)
-            with self.assertRaisesRegex(ValueError, 'standalone'):
-                receiver.Sender(dict(mode='panel', hardware=info), b'test', 123)
-            for change in (dict(embedded=1), dict(seed=rom.MAX_SEED), dict(seconds=121),
-                           dict(storage_survey=True), dict(wifi=True), dict(rom={}), dict(acoustic_check=True)):
-                with self.assertRaises(ValueError):
-                    hw.verify(tree, folder, info | change, pins, standalone=True)
-            for path in ('bin/load-pack', hw.BOOT, 'bin/rmtfs', 'modules/qcom_q6v5_mss.ko',
-                         hw.QUALCOMM+'modem.mbn'):
-                tree.file(path, b'unexpected')
-                with self.assertRaises(ValueError):
+            for value in (True, False, 1):
+                info = dict(embedded=value, seed=rom.MIN_SEED, seconds=120, wifi=False)
+                with self.assertRaisesRegex(ValueError, 'retired embedded desktop'):
                     hw.verify(tree, folder, info, pins, standalone=True)
-                tree.rows.pop(path)
-            for name in ('init', 'bin/hardware', 'modules/q6core.ko', hw.QUALCOMM+'adsp.mbn'):
-                saved = tree.rows.pop(name)
-                tree.file(name, saved.data + b'/sys/class/block', saved.mode)
-                with self.assertRaises(ValueError):
-                    hw.verify(tree, folder, info, pins, standalone=True)
-                tree.rows[name] = saved
-            path = 'modules/q6core.ko'
-            old = tree.rows.pop(path)
-            tree.file(path, old.data, 0o755)
-            with self.assertRaisesRegex(ValueError, 'wrong embedded file'):
-                hw.verify(tree, folder, info, pins, standalone=True)
 
     def test_self_contained_build_rejects_mixed_options_before_creating_output(self):
         import build
@@ -557,13 +525,22 @@ class Hardware(unittest.TestCase):
         sampled = ready.ljust(5060, b'x') + b'\nDEVICES_SAMPLED\n'
         final = sampled + b'PACK result=0\nEarly return: power key\n'
         middle = begin + sampled + end
-        for tail in (b'', begin+ready, b'---PNG '+rid+b' 0 100---\n'+bytes(20)):
-            parts = iter([begin+ready+end, middle[:4096], middle[4096:]+begin, final+end+tail, b''])
+        png = b'---PNG '+rid+b' 0 100---\n'+bytes(20)
+        for tail, remaining, reason in (
+                (b'', [b''], None),
+                (begin+ready, [b''], 'partial record at EOF'),
+                (png, [b''], 'partial record at EOF, pending PNG bytes=80'),
+                (png, [OSError(5, 'private port')], 'partial record at OS error 5, pending PNG bytes=80'),
+                (png, [bytes(5), BlockingIOError(), bytes(15), b''], 'partial record at EOF, pending PNG bytes=60')):
+            parts = iter([begin+ready+end, middle[:4096], middle[4096:]+begin, final+end+tail, *remaining])
             writes = iter([BlockingIOError(), 2, len(payload)-2])
             events = []
             def read(fd, length):
                 events.append('read')
-                return next(parts)
+                part = next(parts)
+                if isinstance(part, OSError):
+                    raise part
+                return part
             def write(fd, data):
                 events.append('write')
                 count = next(writes)
@@ -577,17 +554,21 @@ class Hardware(unittest.TestCase):
                     patch.object(receiver.tty, 'setraw'), patch.object(receiver.os, 'open', return_value=91), \
                     patch.object(receiver.os, 'close'), patch.object(receiver.os, 'read', side_effect=read), \
                     patch.object(receiver.os, 'write', side_effect=write), \
-                    patch.object(receiver.select, 'select', side_effect=lambda r, w, x, t: (r, w, x)):
+                    patch.object(receiver.select, 'select', side_effect=lambda r, w, x, t: (r, w, x)) as poll:
                 def listen():
                     receiver.listen(meta, Path(tmp), expected_utc=123, wire=payload, host_mode='ui-check',
                                     progress=lambda line: None)
-                if tail:
-                    with self.assertRaisesRegex(receiver.CaptureError, 'partial record'):
+                if reason:
+                    with self.assertRaisesRegex(receiver.CaptureError, reason) as failure:
                         listen()
+                    self.assertNotIn('private port', str(failure.exception))
                 else:
                     listen()
                 self.assertEqual((Path(tmp)/'report.txt').read_bytes(), final)
-                self.assertEqual(events, ['read'] + ['write', 'read']*3 + ['read'])
+                self.assertEqual(events, ['read'] + ['write', 'read']*3 + ['read']*len(remaining))
+                # Once the payload is in flight, only EAGAIN needs another poll.
+                self.assertEqual(poll.call_count, 4 + (tail != png) +
+                                 sum(isinstance(item, BlockingIOError) for item in remaining))
 
     def test_pairing_requires_pack_and_calibration_policy(self):
         ab = dict(**{'current-slot': 'a'})
@@ -679,8 +660,8 @@ class Hardware(unittest.TestCase):
         self.run_native('civil')
 
     def test_rom_slot_and_header(self):
-        self.run_native('rom')
-        self.run_native('rom', '-DSECOND_SYSTEM_BANK=1')
+        for bank in (0, 2, 3):
+            self.run_native('rom', f'-DRETAIL_BANK={bank}')
 
     def test_hardware_event_fragments(self):
         self.run_native('events')
@@ -1030,6 +1011,123 @@ WIFI supplicant=1 scan=started
                     quiet + 'MODEM calibration_ram=1 driver=1\n'):
             with self.assertRaises(ValueError):
                 hw.check_radio_start(bad)
+
+    def test_daily_tfa98xx_module_param(self):
+        harness = r"""
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#ifndef SYS_finit_module
+#define SYS_finit_module 273
+#endif
+static int calls;
+static char seen[2][64];
+static FILE *fake_fopen(const char *path, const char *mode) {
+    assert(!strcmp(path, "/etc/modules.audio") && !strcmp(mode, "re"));
+    FILE *f = tmpfile();
+    assert(f);
+    fputs("/modules/snd-soc-sdm845.ko\n/modules/snd-soc-tfa98xx.ko\n", f);
+    rewind(f);
+    return f;
+}
+static int fake_open(const char *path, int flags) {
+    assert(flags == (O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    assert(!strcmp(path, "/modules/snd-soc-sdm845.ko") ||
+           !strcmp(path, "/modules/snd-soc-tfa98xx.ko"));
+    return 42;
+}
+static int fake_close(int fd) {
+    assert(fd == 42);
+    return 0;
+}
+static int fake_dprintf(int fd, const char *fmt, ...) {
+    assert(fd == 1);
+    (void)fmt;
+    return 0;
+}
+static long fake_syscall(long num, int fd, const char *params, int flags) {
+    assert(num == SYS_finit_module && fd == 42 && flags == 0 && calls < 2);
+    assert(strlen(params) < sizeof seen[calls]);
+    strcpy(seen[calls++], params);
+    return 0;
+}
+#define fopen fake_fopen
+#define open fake_open
+#define close fake_close
+#define dprintf fake_dprintf
+#define syscall fake_syscall
+#include "module_loader.h"
+#undef syscall
+#undef dprintf
+#undef close
+#undef open
+#undef fopen
+int main(void) {
+    assert(modules("audio") == 1 && calls == 2);
+    assert(!strcmp(seen[0], ""));
+#ifdef WCN739_DAILY
+    assert(!strcmp(seen[1], "pcm_no_constraint=1"));
+#else
+    assert(!strcmp(seen[1], ""));
+#endif
+    return 0;
+}
+"""
+        for flags in ([], ['-DWCN739_DAILY=1']):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as tmp:
+                cfile = Path(tmp) / 'loader_test.c'
+                exe = Path(tmp) / 'loader_test'
+                cfile.write_text(harness)
+                subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                                '-I', str(SRC), *flags, str(cfile), '-o', str(exe)],
+                               check=True)
+                subprocess.run([str(exe)], check=True)
+
+    def test_daily_volte_generation_rejects_mixed_capabilities(self):
+        import pr13_layer
+        base_service = (
+            b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1\n'
+            b'IMSD published=1\nBASEBAND baseband_tick\n'
+        )
+        dial_tokens = (b'VOICE dial=sent\n', b'PHONE audio=speaker\n', b'pcm_no_constraint=1')
+        tel_tokens = (b'PrivacyOverride\0', b'Terminated\0')
+        ohm_path = pr13_layer.BOARD_DIR + '/' + pr13_layer.OHM_RESOURCE
+        info = dict(
+            wifi=True, seconds=1800, wcn739='daily',
+            desktop=True, mcompositor=True,
+        )
+        def make_tree(present, with_ohm, client_tokens):
+            t = image.Tree()
+            t.file('init', (
+                b'/bin/load-pack HARDWARE session=1800 wifi=1\n'
+                b'WCN739 stage=daily\nMOBILE_DESK ready=1\n'
+            ))
+            t.file('bin/mobile', b'mobile')
+            t.file('bin/telephony', b'CreateWith\0' + b''.join(client_tokens))
+            t.file('etc/nsswitch.conf', b'passwd: files\ngroup: files\nhosts: files dns\n')
+            t.file('bin/hardware', base_service + b''.join(present))
+            if with_ohm:
+                t.file(ohm_path, b'[resource]\ndefault = accept\n')
+            return t
+        cases = (
+            ((dial_tokens[0],), False, ()),
+            ((dial_tokens[0], dial_tokens[1]), True, tel_tokens),
+            ((), True, tel_tokens),
+            (dial_tokens, False, tel_tokens),
+            ((), False, tel_tokens),
+            (dial_tokens, True, ()),
+            (dial_tokens, True, (tel_tokens[0],)),
+        )
+        with patch.object(hw.rom, 'verify'), patch.object(hw.wcn739, 'stage', return_value='daily'):
+            for present, with_ohm, client_tokens in cases:
+                with self.subTest(present=present, with_ohm=with_ohm, client_tokens=client_tokens):
+                    t = make_tree(present, with_ohm, client_tokens)
+                    with self.assertRaisesRegex(ValueError, 'mixed daily VoLTE generation'):
+                        hw.verify(t, Path('.'), info, {}, board_check=dict(overlay=True), overlay=True)
 
     def test_radio_free_pack_and_sound_server(self):
         self.assertNotIn(b'tcp', hw.PULSE)

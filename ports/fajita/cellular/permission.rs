@@ -57,7 +57,7 @@ fn next(name: &CStr) -> Ptr {
 // root-owned executable and mappings used by launch_process.h on the
 // live Unix peer. No command line, caller-supplied name or window title.
 #[cfg(all(acl_peer, daily))]
-fn messaging(pid: i32) -> bool {
+fn boosted_cellular(pid: i32) -> bool {
     unsafe extern "C" {
         fn snprintf(buf: *mut c_char, len: usize, format: Str, ...) -> i32;
         fn readlink(path: Str, buf: *mut c_char, len: usize) -> isize;
@@ -91,7 +91,8 @@ fn messaging(pid: i32) -> bool {
             if name.is_null() || strstr(line.as_ptr(), c" r-xp ".as_ptr()).is_null() {
                 continue;
             }
-            app |= strcmp(name, c"/usr/bin/messaging-ui\n".as_ptr()) == 0;
+            app |= strcmp(name, c"/usr/bin/messaging-ui\n".as_ptr()) == 0
+                || strcmp(name, c"/usr/bin/call-ui\n".as_ptr()) == 0;
             booster |= strcmp(name, c"/usr/lib/applauncherd/libmbooster.so\n".as_ptr()) == 0;
             if app && booster {
                 break;
@@ -113,10 +114,10 @@ unsafe extern "C" fn creds_getpeer(fd: i32) -> Ptr {
         return null_mut();
     }
     #[cfg(daily)]
-    let messages = p.uid == 1000 && p.gid == 1000 && messaging(p.pid);
+    let cellular_client = p.uid == 1000 && p.gid == 1000 && boosted_cellular(p.pid);
     #[cfg(not(daily))]
-    let messages = false;
-    if p.uid != 1000 || (p.gid != 6086 && !messages) {
+    let cellular_client = false;
+    if p.uid != 1000 || (p.gid != 6086 && !cellular_client) {
         let orig = next(c"creds_getpeer");
         if orig.is_null() {
             return null_mut();

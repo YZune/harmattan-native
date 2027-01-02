@@ -8,15 +8,15 @@ use core::{ffi::c_char, ptr::null};
 unsafe extern "C" {
     fn socketpair(family: i32, kind: i32, protocol: i32, fds: *mut i32) -> i32;
     fn fork() -> i32;
-    #[cfg(all(daily, pr13_overlay))]
+    #[cfg(daily)]
     fn chroot(path: *const c_char) -> i32;
-    #[cfg(all(daily, pr13_overlay))]
+    #[cfg(daily)]
     fn chdir(path: *const c_char) -> i32;
-    #[cfg(inbound)]
+    #[cfg(all(inbound, not(daily)))]
     fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
-    #[cfg(inbound)]
+    #[cfg(all(inbound, not(daily)))]
     fn sched_getaffinity(pid: i32, size: usize, mask: *mut u64) -> i32;
-    #[cfg(inbound)]
+    #[cfg(all(inbound, not(daily)))]
     fn sched_setaffinity(pid: i32, size: usize, mask: *const u64) -> i32;
     fn dup2(old: i32, new: i32) -> i32;
     fn close(fd: i32) -> i32;
@@ -35,9 +35,9 @@ unsafe extern "C" {
 pub struct Client {
     fd: i32,
     voice: bool,
-    #[cfg(phone)]
+    #[cfg(all(phone, not(daily)))]
     launched: bool,
-    #[cfg(inbound)]
+    #[cfg(all(inbound, not(daily)))]
     ui_pid: i32,
     #[cfg(mobile)]
     pub requested: bool,
@@ -49,9 +49,9 @@ impl Client {
         Self {
             fd: -1,
             voice: cfg!(phone) && !cfg!(daily),
-            #[cfg(phone)]
+            #[cfg(all(phone, not(daily)))]
             launched: false,
-            #[cfg(inbound)]
+            #[cfg(all(inbound, not(daily)))]
             ui_pid: 0,
             #[cfg(mobile)]
             requested: false,
@@ -66,15 +66,20 @@ impl Client {
             ..Self::new()
         }
     }
-    fn spawn_app(source: i32, ui: bool, voice: bool) -> i32 {
-        // The stock UI is the sole member of the isolated call group.
+    fn spawn_app(source: i32, _ui: bool, voice: bool) -> i32 {
+        #[cfg(daily)]
+        let ui = false;
+        #[cfg(not(daily))]
+        let ui = _ui;
+        // On non-overlay stages the stock UI is the sole member of the
+        // isolated call group. On daily OverlayFS applauncherd owns CallUi.
         // No shell, caller-selected executable, environment, or arguments.
         unsafe {
             let pid = fork();
             if pid == 0 {
                 // Hardware shares Upstart's PID namespace but keeps the board
                 // mounts. Only its ARM client enters PID 1's mounted guest.
-                #[cfg(all(daily, pr13_overlay))]
+                #[cfg(daily)]
                 if chroot(c"/proc/1/root".as_ptr()) != 0 || chdir(c"/".as_ptr()) != 0 {
                     _exit(93);
                 }
@@ -90,7 +95,7 @@ impl Client {
                 }
                 // Match Phone's single-core ARM execution for the incoming
                 // call widget. This happens before Qt starts any workers.
-                #[cfg(inbound)]
+                #[cfg(all(inbound, not(daily)))]
                 if ui {
                     let mut allowed = 0u64;
                     if sched_getaffinity(0, 8, &mut allowed) != 0 || allowed == 0 {
@@ -101,9 +106,17 @@ impl Client {
                         _exit(92);
                     }
                 }
+                #[cfg(not(daily))]
                 let exe = if ui {
                     c"/usr/bin/call-ui"
                 } else if voice {
+                    c"/bin/telephony"
+                } else {
+                    c"/bin/mobile"
+                }
+                .as_ptr();
+                #[cfg(daily)]
+                let exe = if voice {
                     c"/bin/telephony"
                 } else {
                     c"/bin/mobile"
@@ -138,12 +151,15 @@ impl Client {
                     c"QT_PLUGIN_PATH=/usr/lib/qt4/plugins".as_ptr(),
                     c"DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus".as_ptr(),
                     c"DBUS_SYSTEM_BUS_ADDRESS=unix:path=/var/run/dbus/system_bus_socket".as_ptr(),
+                    #[cfg(not(daily))]
                     if ui && cfg!(inbound) {
                         c"PULSE_SERVER=unix:/run/pulse/native".as_ptr()
                     } else {
                         null()
                     },
+                    #[cfg(not(daily))]
                     c"M_USE_SOFTWARE_RENDERING=1".as_ptr(),
+                    #[cfg(not(daily))]
                     c"LD_PRELOAD=/usr/lib/libfajita-call-pixmap.so".as_ptr(),
                     null(),
                 ];
@@ -153,7 +169,7 @@ impl Client {
             pid
         }
     }
-    #[cfg(phone)]
+    #[cfg(all(phone, not(daily)))]
     pub fn start_ui(&mut self) -> Result<()> {
         if self.launched {
             return Err("duplicate-ui");
@@ -170,7 +186,7 @@ impl Client {
         self.notify(&pid.to_le_bytes())
     }
 
-    #[cfg(inbound)]
+    #[cfg(all(inbound, not(daily)))]
     pub fn ui_exit(&mut self) -> Option<&'static str> {
         let mut status = 0;
         if self.ui_pid < 2 || unsafe { waitpid(self.ui_pid, &mut status, 1) } != self.ui_pid {

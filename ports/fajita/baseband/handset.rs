@@ -24,6 +24,8 @@ unsafe extern "C" {
     fn mixer_get_ctl_by_name(m: Ptr, name: *const c_char) -> Ptr;
     fn mixer_ctl_get_value(c: Ptr, id: u32) -> i32;
     fn mixer_ctl_set_value(c: Ptr, id: u32, v: i32) -> i32;
+    #[cfg(daily)]
+    fn mixer_ctl_get_range_max(c: Ptr) -> i32;
     fn mixer_ctl_get_num_enums(c: Ptr) -> u32;
     fn mixer_ctl_get_enum_string(c: Ptr, id: u32) -> *const c_char;
     fn pcm_open(card: u32, device: u32, flags: u32, config: *const Config) -> Ptr;
@@ -33,6 +35,14 @@ unsafe extern "C" {
     fn pcm_get_file_descriptor(p: Ptr) -> i32;
     fn ioctl(fd: i32, op: u32, ...) -> i32;
 }
+#[cfg(all(daily, not(test)))]
+unsafe extern "C" {
+    pub fn hardware_volume() -> i32;
+    pub fn hardware_voice_speaker(on: i32);
+    pub fn hardware_speaker_busy() -> i32;
+}
+#[cfg(daily)]
+pub use crate::voice::audio_policy::Route;
 #[derive(Clone, Copy)]
 enum Setting {
     Level(i32),
@@ -64,6 +74,26 @@ const ROUTE: &[(Text, Setting)] = &[
     (c"ADC MUX7", Source(c"AMIC")),
     (c"AMIC MUX7", Source(c"ADC4")),
 ];
+#[cfg(daily)]
+const SPEAKER_ROUTE: &[(Text, Setting)] = &[
+    (c"ADC4 Volume", Level(16)),
+    (TX_VOLUME, Level(TX_LEVEL)),
+    (c"MultiMedia2 Mixer SLIMBUS_0_TX", Level(1)),
+    (c"QUAT_MI2S_RX Voice Mixer VoiceMMode1", Level(1)),
+    (c"VoiceMMode1 Capture Mixer SLIMBUS_0_TX", Level(1)),
+    (c"AIF1_CAP Mixer SLIM TX7", Level(1)),
+    (c"CDC_IF TX7 MUX", Source(c"DEC7")),
+    (c"AMIC4_5 SEL", Source(c"AMIC4")),
+    (c"ADC MUX7", Source(c"AMIC")),
+    (c"AMIC MUX7", Source(c"ADC4")),
+];
+#[cfg(daily)]
+const AMP_PROFILE: Text = c"mono Profile";
+#[cfg(daily)]
+const AMP_VOICE_PROFILE: Text = c"VOICE_48000";
+#[cfg(daily)]
+const AMP_VOICE_VOLUME: Text = c"mono VOICE_48000 Playback Volume";
+const MAX_SAVED: usize = 16;
 // Native AArch64 sound/asound.h. VoiceMMode1 is a hostless PCM. No
 // userspace audio buffer is transferred to or from this device.
 const FORWARD: u32 = 0x40084149;
@@ -103,7 +133,11 @@ fn running(pcm: Ptr) -> Result<()> {
 pub struct Handset {
     mixer: Ptr,
     pcm: [Ptr; 2],
-    saved: [(Ptr, i32); ROUTE.len()],
+    saved: [(Ptr, i32); MAX_SAVED],
+    #[cfg(daily)]
+    route: Route,
+    #[cfg(daily)]
+    volume: u8,
     pub step: usize,
 }
 impl Handset {
@@ -111,15 +145,38 @@ impl Handset {
         Self {
             mixer: null_mut(),
             pcm: [null_mut(); 2],
-            saved: [(null_mut(), 0); ROUTE.len()],
+            saved: [(null_mut(), 0); MAX_SAVED],
+            #[cfg(daily)]
+            route: Route::Earpiece,
+            #[cfg(daily)]
+            volume: 4,
             step: 0,
         }
     }
+    fn enum_index(ctl: Ptr, label: Text) -> Result<i32> {
+        (0..unsafe { mixer_ctl_get_num_enums(ctl) })
+            .find(|&n| {
+                let s = unsafe { mixer_ctl_get_enum_string(ctl, n) };
+                !s.is_null() && unsafe { CStr::from_ptr(s) } == label
+            })
+            .ok_or("enum")
+            .map(|n| n as i32)
+    }
+    #[cfg(inbound)]
     fn controls(&mut self, route: &[(Text, Setting)]) -> Result<()> {
+        self.controls_with(route, None, false)
+    }
+    fn controls_with(
+        &mut self,
+        route: &[(Text, Setting)],
+        ear_override: Option<i32>,
+        amp_voice: bool,
+    ) -> Result<()> {
         self.mixer = unsafe { mixer_open(0) };
         if self.mixer.is_null() {
             return Err("mixer");
         }
+        let mut slot = 0usize;
         for (i, &(name, target)) in route.iter().enumerate() {
             self.step = i + 1;
             // SAFETY: the mixer owns its controls and their enum strings until close.
@@ -128,25 +185,54 @@ impl Handset {
                 return Err("control");
             }
             let wanted = match target {
-                Level(value) => value,
-                Source(label) => (0..unsafe { mixer_ctl_get_num_enums(ctl) })
-                    .find(|&n| {
-                        let s = unsafe { mixer_ctl_get_enum_string(ctl, n) };
-                        !s.is_null() && unsafe { CStr::from_ptr(s) } == label
-                    })
-                    .ok_or("enum")? as i32,
+                Level(value) => {
+                    if let Some(level) = ear_override
+                        && name == EAR_VOLUME
+                    {
+                        level
+                    } else {
+                        value
+                    }
+                }
+                Source(label) => Self::enum_index(ctl, label)?,
             };
             let old = unsafe { mixer_ctl_get_value(ctl, 0) };
             if old < 0 {
                 return Err("read");
             }
-            if old != wanted {
-                self.saved[i] = (ctl, old);
-                if !set(ctl, wanted) {
-                    return Err("write");
+            let track_ear = ear_override.is_some() && name == EAR_VOLUME;
+            if (old != wanted || track_ear) && slot < self.saved.len() {
+                self.saved[slot] = (ctl, old);
+                slot += 1;
+            }
+            if old != wanted && !set(ctl, wanted) {
+                return Err("write");
+            }
+        }
+        #[cfg(daily)]
+        if amp_voice && slot < self.saved.len() {
+            let ctl = unsafe { mixer_get_ctl_by_name(self.mixer, AMP_PROFILE.as_ptr()) };
+            if !ctl.is_null()
+                && let Ok(wanted) = Self::enum_index(ctl, AMP_VOICE_PROFILE)
+            {
+                let old = unsafe { mixer_ctl_get_value(ctl, 0) };
+                if old >= 0 && old != wanted {
+                    self.saved[slot] = (ctl, old);
+                    slot += 1;
+                    let _ = set(ctl, wanted);
+                }
+            }
+            if slot < self.saved.len() {
+                let vol_ctl = unsafe { mixer_get_ctl_by_name(self.mixer, AMP_VOICE_VOLUME.as_ptr()) };
+                if !vol_ctl.is_null() {
+                    let old = unsafe { mixer_ctl_get_value(vol_ctl, 0) };
+                    if old >= 0 {
+                        self.saved[slot] = (vol_ctl, old);
+                    }
                 }
             }
         }
+        let _ = amp_voice;
         Ok(())
     }
     // Playback-only diagnostics must leave the voice stream as the sole
@@ -163,8 +249,76 @@ impl Handset {
         }
         Ok(())
     }
+    #[cfg(not(daily))]
     pub fn open(&mut self) -> Result<()> {
-        self.controls(ROUTE)?;
+        self.open_pcm(ROUTE, None, false)
+    }
+    #[cfg(daily)]
+    pub fn open_route(&mut self, route: Route, volume: u8) -> Result<()> {
+        use crate::voice::audio_policy::{clamp_volume, earpiece_gain};
+        let vol = clamp_volume(i32::from(volume));
+        match route {
+            Route::Earpiece => {
+                self.open_pcm(ROUTE, Some(earpiece_gain(vol)), false)?;
+            }
+            Route::Speaker => {
+                self.open_pcm(SPEAKER_ROUTE, None, true)?;
+                let _ = self.apply_speaker_volume(vol);
+            }
+        }
+        self.route = route;
+        self.volume = vol;
+        Ok(())
+    }
+    #[cfg(daily)]
+    fn apply_speaker_volume(&self, volume: u8) -> Result<()> {
+        use crate::voice::audio_policy::speaker_volume_step;
+        if self.mixer.is_null() {
+            return Err("mixer");
+        }
+        let ctl = unsafe { mixer_get_ctl_by_name(self.mixer, AMP_VOICE_VOLUME.as_ptr()) };
+        if ctl.is_null() {
+            return Ok(());
+        }
+        let max = unsafe { mixer_ctl_get_range_max(ctl) };
+        if let Some(level) = speaker_volume_step(volume, max)
+            && !set(ctl, level)
+        {
+            return Err("write");
+        }
+        Ok(())
+    }
+    #[cfg(daily)]
+    pub fn set_volume(&mut self, volume: u8) -> Result<bool> {
+        use crate::voice::audio_policy::{clamp_volume, earpiece_gain};
+        let vol = clamp_volume(i32::from(volume));
+        if self.mixer.is_null() || vol == self.volume {
+            return Ok(false);
+        }
+        match self.route {
+            Route::Earpiece => {
+                let ctl = unsafe { mixer_get_ctl_by_name(self.mixer, EAR_VOLUME.as_ptr()) };
+                if ctl.is_null() {
+                    return Err("control");
+                }
+                if !set(ctl, earpiece_gain(vol)) {
+                    return Err("write");
+                }
+            }
+            Route::Speaker => {
+                self.apply_speaker_volume(vol)?;
+            }
+        }
+        self.volume = vol;
+        Ok(true)
+    }
+    fn open_pcm(
+        &mut self,
+        route: &[(Text, Setting)],
+        ear_override: Option<i32>,
+        amp_voice: bool,
+    ) -> Result<()> {
+        self.controls_with(route, ear_override, amp_voice)?;
         let cfg = Config {
             channels: 1,
             rate: 8000,
@@ -174,7 +328,7 @@ impl Handset {
             thresholds: [0; 5],
         };
         for (i, flags) in [0, 0x10000000].into_iter().enumerate() {
-            self.step = ROUTE.len() + i + 1;
+            self.step = route.len() + i + 1;
             // SAFETY: tinyalsa copies pcm_config. Keep ownership on all error paths.
             let pcm = unsafe { pcm_open(0, 6, flags, &cfg) };
             self.pcm[i] = pcm;
@@ -186,7 +340,7 @@ impl Handset {
             }
         }
         for (i, &pcm) in self.pcm.iter().enumerate() {
-            self.step = ROUTE.len() + 3 + i;
+            self.step = route.len() + 3 + i;
             start(pcm, i == 0)?;
         }
         Ok(())
@@ -215,6 +369,10 @@ impl Handset {
             }
             unsafe { mixer_close(self.mixer) };
             self.mixer = null_mut();
+        }
+        #[cfg(daily)]
+        {
+            self.route = Route::Earpiece;
         }
         if clean {
             Ok(())

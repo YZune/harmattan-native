@@ -14,11 +14,12 @@
 #define RESTORE_SYSTEM 6
 
 enum { BOOT_BYTES = 67108864 };
-#if defined(UPGRADE_BANK) && UPGRADE_BANK >= 2
-enum { MAX_PAYLOAD = RETAIL_BANK_BYTES, SYSTEM_BASE = RETAIL_OFFSET(UPGRADE_BANK) };
+#ifdef UPGRADE_BANK
+enum { SYSTEM_BASE = RETAIL_OFFSET(UPGRADE_BANK) };
 #else
-enum { MAX_PAYLOAD = SYSTEM_BANK_BYTES };
+enum { SYSTEM_BASE = 0 };
 #endif
+enum { MAX_PAYLOAD = RETAIL_BANK_BYTES };
 #define SYSTEM_BYTES 2998927360ULL
 struct install_plan {
     uint32_t length;
@@ -66,12 +67,8 @@ static inline int accept_a(struct boot_gpt *g, int retries) {
 /* The enlarged ceiling applies only at the compiled retail offset.
  * The only other extent in the same operation is the complete A boot. */
 static inline int valid_extent(unsigned size, unsigned base) {
-#if defined(UPGRADE_BANK) && UPGRADE_BANK >= 2
     return (!base && size == BOOT_BYTES) ||
            (base == SYSTEM_BASE && size > SYSTEM_BANK_BYTES && size <= MAX_PAYLOAD && !(size % GPT_PAGE));
-#else
-    return (!base || base == SYSTEM_BANK_BYTES) && size >= GPT_PAGE && size <= MAX_PAYLOAD && !(size % GPT_PAGE);
-#endif
 }
 
 /* A rehearsal passes only descriptors for anonymous in-memory files.

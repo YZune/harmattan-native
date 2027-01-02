@@ -25,6 +25,12 @@ static int load_modules(const char *group, int (*allow)(void *), void *context) 
         if (allow)
             dprintf(1, "WLAN inserting=%d\n", count + 1);
 #endif
+#ifdef WCN739_DAILY
+        /* VoiceMMode1 is 8 kHz while QUAT_MI2S_RX is fixed to 48 kHz in BE fixup. */
+        const char *params = !strcmp(path, "/modules/snd-soc-tfa98xx.ko") ? "pcm_no_constraint=1" : "";
+#else
+        const char *params = "";
+#endif
         if (allow && !allow(context))
             error = ECANCELED;
 #ifdef BT_PROTOCOL_MODULES
@@ -32,7 +38,7 @@ static int load_modules(const char *group, int (*allow)(void *), void *context) 
         else if (allow && !strcmp(path, "/modules/rfkill.ko") && !access("/sys/module/rfkill", F_OK))
             error = 0;
 #endif
-        else if (syscall(SYS_finit_module, fd, "", 0))
+        else if (syscall(SYS_finit_module, fd, params, 0))
             error = errno;
         close(fd);
         if (error)

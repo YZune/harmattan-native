@@ -39,6 +39,7 @@ CORE_REPLAYS = frozenset(('motion', 'interaction', 'settings', 'desktop', 'apps'
 # The consumer checks are additional to the eight core runs. The older
 # read-only media layer never used the configured desktop.
 CONFIGURED_REPLAYS = CORE_REPLAYS | {'media', 'local_actions'}
+OVERLAY_REPLAYS = CORE_REPLAYS | {'angrybirds'}
 
 
 def action_inputs(meta):
@@ -56,8 +57,9 @@ def replay_case(fields, *, arguments=False):
 
 
 def core_replay(meta):
+    allowed = OVERLAY_REPLAYS if 'pr13_overlay' in meta else CONFIGURED_REPLAYS
     return (meta.get('mode') == 'ui-check' and not meta.get('power_check') and
-            not meta.get('performance') and replay_case(meta) in CONFIGURED_REPLAYS and
+            not meta.get('performance') and replay_case(meta) in allowed and
             action_inputs(meta))
 
 
@@ -118,17 +120,17 @@ LATE = json.loads(Path(__file__).with_name('inputs.json').read_bytes())['retail_
 LEGACY_DESKTOP_FILES = (LATE | desktop.LATE | sysuid.LATE | xserver.LATE | sensors.LATE |
                         pulse_service.LATE | xsession.LATE | startup_audio.LATE)
 DESKTOP_FILES = LEGACY_DESKTOP_FILES | angrybirds.LATE
-# The station ROM and the offline Upstart feedback replay both need the
-# boot space. Photo detection first runs after the authenticated pack loads.
-RESIDENT_LATE = {
+# Save boot space on the offline Upstart feedback replay. Photo detection
+# first runs after the authenticated pack loads.
+FEEDBACK_LATE = {
     'lib/libnokia_facedetection.so.1': dict(size=1241792,
         sha256='e5ccdb37f1354e6a2294f7a0c077fb73e2bd84c302bd1a3f112024d41f6c2c9e'),
 }
 
 
-def desktop_files(*, station_rom=False, upstart_feedback=False, setup=None, daily_zh=False):
+def desktop_files(*, upstart_feedback=False, setup=None, daily_zh=False):
     from core.pr13 import first_use, retail
-    files = DESKTOP_FILES | RESIDENT_LATE if station_rom or upstart_feedback else DESKTOP_FILES
+    files = DESKTOP_FILES | FEEDBACK_LATE if upstart_feedback else DESKTOP_FILES
     if daily_zh:
         # The verified pack is present before the IM server can start.
         files = files | {retail.CHINESE_IME: retail.CHINESE_IME_PIN}
@@ -217,6 +219,9 @@ def mode(meta):
     require(not extended or (info.get('retail_ui') is True and info['desktop'] is True),
             'invalid offline desktop mode')
     installed = info.get('resident', False)
+    if installed:
+        import overlay_boot
+        require(overlay_boot.compact(meta), 'resident requires PR1.3 OverlayFS')
     if 'bilinear' in meta:
         require(meta['bilinear'] is True and extended and meta.get('kernel_release') == linux739.RELEASE
                 and 'retina' not in meta and meta.get('probe') != 'density', 'invalid bilinear desktop mode')
@@ -483,11 +488,9 @@ def verify(tree, meta, *, samples=None):
         return
     plugins = {PLUGIN+'lib'+k+'.so' for k in APPLETS}
     desktops = {'usr/lib/duicontrolpanel/'+k+'.desktop' for row in APPLETS.values() for k in row}
-    if (meta.get('hardware') or {}).get('wcn_settings') or (meta.get('hardware') or {}).get('wcn739') in ('mobile', 'daily'):
+    info = meta.get('hardware') or {}
+    if info.get('wcn_settings') or info.get('wcn739') == 'mobile':
         plugins |= wcn_settings.DCP_FILES
-        import wcn_station
-        if wcn_station.independent_radios(tree, meta):
-            plugins.update(k for k in wcn_settings.BLUETOOTH if k.startswith('usr/lib/duicontrolpanel/'))
     require({k for k in tree.rows if k.startswith('usr/lib/duicontrolpanel/') and k.endswith(('.so', '.desktop'))}
             == plugins | desktops and plugins | desktops <= meta['sources'].keys(),
             'unexpected control panel applet')

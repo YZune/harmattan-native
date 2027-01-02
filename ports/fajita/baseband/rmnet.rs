@@ -230,7 +230,7 @@ impl Link {
         if self.child == 0 {
             return Err("rmnet-index");
         }
-        #[cfg(all(daily, pr13_overlay))]
+        #[cfg(daily)]
         if !self.ims && !crate::net_attrs::counters(true) {
             return Err("counters");
         }
@@ -426,7 +426,7 @@ impl Link {
             Message::state(self.parent, false).ack("ipa-down")?;
         }
         if self.child != 0 {
-            #[cfg(all(daily, pr13_overlay))]
+            #[cfg(daily)]
             if !self.ims && !crate::net_attrs::counters(false) {
                 return Err("counters");
             }

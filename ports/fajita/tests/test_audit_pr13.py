@@ -271,7 +271,7 @@ class OverlayFixture:
         text = self.change_job(text, 'final', 'xsession/applifed', 'start/running, process 307')
         standby = (self.process('Invoker', '/usr/bin/invoker', 307, u.OVERLAY_FIFO_LIBC) +
                    self.process('ApplicationLife', '/usr/bin/applauncherd.bin', 308, '/usr/bin/applifed.x') +
-                   ('' if daily else self.standby_call()) +
+                   self.standby_call() +
                    'SETUP memory=10000 used=6000 watch=8500 system=9000\n')
         text = text.replace('SETUP marker=', standby+'SETUP marker=')
         text = text.replace('MODE desktop=', 'MPI cell-wait=observed first_boot=1\n'
@@ -511,6 +511,11 @@ class OverlayJobReceipt(unittest.TestCase):
         stop = stop.replace('launcher=-', owner)
         summary = 'UP shutdown-events=1 matched=34 order=complete bus=post-stop\n'
         current = stop.replace('UP control=power ', summary+'UP control=power ')
+        if case == 'power':
+            for malformed in ('', 'ROM rehearsal\nROM rehearsal\n', 'ROM system_b\n'):
+                self.assertRaises(ValueError, check, stop.replace('ROM rehearsal\n', malformed),
+                                  lifecycle=True, **options)
+            self.assertRaises(ValueError, check, stop, lifecycle=True, daily=True, **options)
         if case != 'desktop':
             self.assertTrue(check(stop, lifecycle=True, **options))
             self.assertRaises(ValueError, check, current, lifecycle=True, **options)
@@ -532,6 +537,13 @@ class OverlayJobReceipt(unittest.TestCase):
                     current.replace('power rc=0', 'power rc=1'), current.replace('UP end=stopped', 'UP end=final'),
                     stop.replace('UP control=shutdown ', summary+'UP control=shutdown ')):
             self.assertRaises(ValueError, check, bad, lifecycle=True, **options)
+
+    def test_offline_power_requires_the_usb_rehearsal_and_complete_lifecycle(self):
+        text, _ = self.fixture.configured()
+        gate = ('PANEL controls=ready\nWM overlay_init_ms=39670\nWM replay_after=INIT_DONE\n'
+                'UI_TEST image=0 label=home\nEXIT screen-service=0\n')
+        log = 'UI_CHECK isolated=1\nROM rehearsal\n'+text.replace('EXIT bridge=', gate+'EXIT bridge=')
+        self.check_session_stop(log, 'power')
 
     def test_overlay_core_replays_wait_for_observed_init_done(self):
         import launcher
@@ -1326,8 +1338,8 @@ class OverlayTest(unittest.TestCase):
             path: exclusions.Exclusion(path, 'board-superseded-early', 'Synthetic lost trigger', 'Restore in fixture')
             for path in ('etc/init/sysconfig-early.conf', 'etc/init/group-console.conf', 'etc/init/runlevel-switch.conf')
         }))
-        self.masks = exclusions.whiteout_paths()
         self.games = sorted(e.path for e in exclusions.OPTIONAL_GAMES)
+        self.masks = exclusions.whiteout_paths(excluded_games=self.games)
         self.service = 'usr/share/dbus-1/services/sample.service'
         self.policy = 'etc/dbus-1/session.d/sample.conf'
         self.target = media.APPS+'sample.desktop'
@@ -1708,6 +1720,9 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(cov['whiteout_paths'], 1)
         self.assertEqual(cov['effective_paths'], 1)
         self.assertIsNone(audit.overlay_coverage(retail, {}))
+        facts['overlay']['whiteouts'] = len(audit.exclusions.whiteout_paths()) + 1
+        with self.assertRaisesRegex(ValueError, 'whiteout count'):
+            audit.overlay_coverage(retail, facts)
 
 
 if __name__ == '__main__':

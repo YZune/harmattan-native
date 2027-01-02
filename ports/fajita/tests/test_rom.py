@@ -24,22 +24,26 @@ class Candidate(unittest.TestCase):
         self.info = dict(wifi=True, seconds=120, bytes=len(self.wire), sha256=image.sha(self.wire))
 
     def make(self, path, standalone):
-        desc = rom.save(path, self.wire, self.info, source='partition' if standalone else 'usb',
+        self.enterContext(mock.patch.object(rom, 'BANK_SIZE', 32768))
+        info = self.info | dict(resident=True, wcn739='daily', wifi=False)
+        desc = rom.save(path, self.wire, info, layer=bytes(40000), source='partition' if standalone else 'usb',
                         seed=rom.MIN_SEED if standalone else None)
-        return self.info | dict(rom=desc)
+        if standalone:
+            desc['bank'] = 0
+        return info | dict(rom=desc)
 
     def test_alternate_location_is_pinned_only_in_resident_boot(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             info = self.make(folder, True) | dict(resident=True, wifi=False)
-            info['rom']['bank'] = 1
+            info['rom']['bank'] = 3
             self.assertEqual(rom.read(folder, info), (folder/rom.NAME).read_bytes())
             with self.assertRaises(ValueError):
                 rom.read(folder, info | dict(resident=False))
-            for bad in (dict(bank=True), dict(bank=2), dict(bank=0), dict(source='usb')):
+            for bad in (dict(bank=True), dict(bank=1), dict(bank=4), dict(source='usb')):
                 with self.assertRaises(ValueError):
                     rom.read(folder, info | dict(rom=info['rom'] | bad))
-            self.assertEqual(rom.MAX_WIRE+image.PAGE, rom.BANK_SIZE)
+            self.assertEqual(rom.MAX_WIRE+image.PAGE, 128 << 20)
 
     def test_only_the_ram_desktop_uses_the_larger_transfer_limit(self):
         self.assertEqual(hardware.RAM_DESKTOP_WIRE, 144 << 20)
@@ -89,15 +93,10 @@ class Candidate(unittest.TestCase):
             raw = hardware.transfer_bytes(Path(a), trial)
             self.assertEqual(raw, rom.read(Path(b), native))
             self.assertEqual(trial['rom']['sha256'], native['rom']['sha256'])
-            meta = dict(mode='panel', hardware=trial)
-            sender = receiver.Sender(meta, raw, 123)
-            ready = b'report\nHARDWARE session=120 wifi=1\nPACK ready\n'
-            self.assertFalse(sender.pending(ready))
-            self.assertTrue(sender.pending(ready+b'ROM rehearsal\n'))
-            with self.assertRaises(ValueError):
-                receiver.Sender(meta, self.wire, 123)
-            with self.assertRaises(ValueError):
-                receiver.Sender(dict(mode='panel', hardware=native), raw, 123)
+            self.assertEqual(trial['rom']['layer_sha256'], native['rom']['layer_sha256'])
+            self.assertNotIn('bank', trial['rom'])
+            self.assertEqual(native['rom']['bank'], 0)
+            self.assertRaises(ValueError, rom.save, Path(a), self.wire, trial, source='usb', seed=None)
             with self.assertRaises(ValueError):
                 hardware.transfer_bytes(Path(b), native)
             with self.assertRaisesRegex(ValueError, 'standalone'):
@@ -114,7 +113,8 @@ class Candidate(unittest.TestCase):
             desc = rom.save(root, self.wire, info, source='usb', seed=None, layer=layer)
             info['rom'] = desc
             raw = rom.read(root, info)
-            meta = dict(mode='panel', hardware=info, pr13_layer=dict(bytes=len(layer), sha256=image.sha(layer)),
+            meta = dict(mode='panel', hardware=info, pr13_overlay=dict(boot_files=1),
+                        pr13_layer=dict(bytes=len(layer), sha256=image.sha(layer)),
                         page_flip=True, card_cache=True, card_filter=True, card_worker=True, keyboard=True,
                         organiser=True, ams641rw=True, chinese=True, system_ui=True,
                         upstart='networks', pr13_setup='configured', kernel_release=linux739.RELEASE,
@@ -156,7 +156,8 @@ class Candidate(unittest.TestCase):
                      'var/lib/dbus/machine-id':dict(mode='0o100644', size=33, sha256=image.sha(data)),
                      'bin/hardware':dict(mode='0o100755', sha256='9'*64),
                      'bin/xbridge':dict(mode='0o100755', sha256='7'*64)}
-            return dict(run_id=identity, hardware=self.info, entries=files,
+            files['pr13-board/var/lib/dbus/machine-id'] = files['var/lib/dbus/machine-id']
+            return dict(run_id=identity, hardware=self.info, entries=files, pr13_overlay=dict(boot_files=1),
                         kernel_release=linux739.RELEASE, kernel_sha256='a'*64,
                         dtb_sha256='b'*64)
 
@@ -164,8 +165,7 @@ class Candidate(unittest.TestCase):
         self.assertEqual(check_rom.compare_sessions(target, tested), 2)
         paired = target | dict(companion_id='paired', companion='1'*64)
         trial = tested | dict(usb_id='paired', companion='1'*64)
-        self.assertEqual(check_rom.compare_sessions(paired, trial), 2)
-        for other in [tested, trial | dict(usb_id='other'), trial | dict(companion='2'*64)]:
+        for other in [tested, trial, trial | dict(usb_id='other'), trial | dict(companion='2'*64)]:
             with self.assertRaisesRegex(ValueError, 'companion pairing'):
                 check_rom.compare_sessions(paired, other)
         with self.assertRaisesRegex(ValueError, 'time limit'):
@@ -179,10 +179,13 @@ class Candidate(unittest.TestCase):
                 check_rom.compare_sessions(target, tested | dict(entries=tested['entries'] | {name:changed}))
         with self.assertRaisesRegex(ValueError, 'program'):
             check_rom.compare_sessions(target, target)
-        # Historical manifests without a release still compare as 6.16.7 by both digests.
+        # Rehearsals of retired layouts cannot authorize an install.
         old = {key: value for key, value in target.items() if key != 'kernel_release'}
         old_trial = {key: value for key, value in tested.items() if key != 'kernel_release'}
-        self.assertEqual(check_rom.compare_sessions(old, old_trial), 2)
+        with self.assertRaisesRegex(ValueError, 'OverlayFS'):
+            check_rom.compare_sessions(old, old_trial)
+        with self.assertRaisesRegex(ValueError, 'OverlayFS'):
+            check_rom.compare_sessions(target, {k: v for k, v in tested.items() if k != 'pr13_overlay'})
         # Missing identity fields and mismatched kernels are rejected fail-closed.
         missing = {key: value for key, value in target.items()
                    if key not in ('kernel_release', 'kernel_sha256', 'dtb_sha256')}
@@ -214,20 +217,20 @@ class Candidate(unittest.TestCase):
 
     def test_evidence_is_specific_to_inactive_pair_and_same_payload(self):
         with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
-            base = dict(bytes=59000000, sha256='0'*64, kernel_sha256='a'*64, dtb_sha256='b'*64)
+            base = dict(pr13_layer={}, pr13_overlay={}, bytes=59000000, sha256='0'*64, kernel_sha256='a'*64, dtb_sha256='b'*64)
             candidate = base | dict(mode='standalone', hardware=self.make(Path(a), True))
             rehearsal = base | dict(mode='panel', hardware=self.make(Path(b), False))
             cap = {key: rom.BOOT_CAPACITY if 'boot' in key else rom.CAPACITY for key in layout.SIZES}
             survey = {key: dict(bytes=n, type='android' if 'boot' in key else 'ext') for key, n in cap.items()}
             result = rom.feasibility(candidate, rehearsal, survey, cap, 'a')
-            self.assertEqual(result['boot_b_spare'], rom.BOOT_CAPACITY-base['bytes'])
+            self.assertEqual(result['boot_a_spare'], rom.BOOT_CAPACITY-base['bytes'])
             for changed in (candidate | dict(bytes=image.LIMIT+1), candidate | dict(kernel_sha256='c'*64),
                             candidate | dict(mode='panel')):
                 with self.assertRaises(ValueError):
                     rom.feasibility(changed, rehearsal, survey, cap, 'a')
             for slot, fastboot, kernel in [('b', cap, survey), ('a', cap | dict(system_b=4096), survey),
                                            ('a', cap, survey | dict(super={})),
-                                           ('a', cap, survey | dict(boot_b=dict(bytes=rom.BOOT_CAPACITY,
+                                           ('a', cap, survey | dict(boot_a=dict(bytes=rom.BOOT_CAPACITY,
                                                                                type='unknown')))]:
                 with self.assertRaises(ValueError):
                     rom.feasibility(candidate, rehearsal, kernel, fastboot, slot)

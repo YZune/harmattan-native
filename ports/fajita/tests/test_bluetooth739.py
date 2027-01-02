@@ -85,7 +85,7 @@ class Bluetooth(unittest.TestCase):
                 self.assertEqual(len(values), 1)
                 return re.fullmatch(pattern, values[0])
             if daily:
-                return upstart.wireless_receipt(text, owners, lambda *args: 21, once, daily=True, bluetooth=radio)
+                return upstart.wireless_receipt(text, owners, lambda *args: 21, once, daily=True, bluetooth=radio, overlay=True)
             return upstart.network_receipt(text, owners, lambda *args: 21, once,
                                            cellular=radio, bluetooth=radio)
 
@@ -103,17 +103,14 @@ class Bluetooth(unittest.TestCase):
             if radio:
                 drivers_once = ''.join(f'module /modules/{n}.ko loaded\n' for n in bt.extra(True, wlan=True))
                 wifi = valid.replace(drivers, drivers_once).replace('active=0 wlancond=0 context=disconnected', 'wlancond=1')
-                for card, events in [(True, 'MOBILE profile\nMOBILE icd2\nMOBILE libconic\n'),
-                                     (False, 'MOBILE wlan-started\nBASEBAND cellular=absent\n')]:
+                wifi = wifi.replace('FIFO VIDEO_END=1\n',
+                                    'CELL_WAIT first_boot=1 start=100 deadline=110 check=120 stamp=130 root=1 allowed=1\n'
+                                    'MPI cell-wait=observed 1\nNETWORK begin=20.14\n')
+                wifi = wifi.replace('CELL cell=2 lock=1 done=20.14', 'UP init=final 1')
+                for events in ('MOBILE profile\nMOBILE icd2\nMOBILE libconic\n',
+                               'MOBILE wlan-started\nBASEBAND cellular=absent\n'):
                     live = wifi.replace('NETWORK event=', events+'NETWORK event=')
-                    receipt = verify(live, True, daily=True)
-                    self.assertTrue(receipt['powered'])
-                    self.assertEqual(receipt['gprs'], card)
-                    for bad in [live.replace('powered=1', 'powered=0', 1),
-                                live.replace('icd=21', 'icd=20', 1),
-                                live.replace('wlancond=1', 'wlancond=0', 1),
-                                live.replace(drivers_once, drivers), live.replace(events, '')]:
-                        self.assertRaises(ValueError, verify, bad, True, daily=True)
+                    self.assertRaises(ValueError, verify, live, True, daily=True)
                 owners[upstart.WLAN] = (111, 22)
                 managed = wifi.replace('wlancond=1', 'wlancond=1 wlan_pid=22')+'MOBILE wlan-ready\n'
                 for events in ('', 'MOBILE profile\nMOBILE icd2\n'):
@@ -121,6 +118,11 @@ class Bluetooth(unittest.TestCase):
                     self.assertEqual(verify(log, True, daily=True)['gprs'], bool(events))
                     self.assertRaises(ValueError, verify, log.replace('wlan_pid=22', 'wlan_pid=23', 1),
                                       True, daily=True)
+                for bad in [managed.replace('powered=1', 'powered=0', 1),
+                            managed.replace('icd=21', 'icd=20', 1),
+                            managed.replace('wlancond=1', 'wlancond=0', 1),
+                            managed.replace(drivers_once, drivers), managed.replace('MOBILE wlan-ready', '')]:
+                    self.assertRaises(ValueError, verify, bad, True, daily=True)
                 del owners[upstart.WLAN]
             result = verify(valid, radio)
             self.assertEqual(result['delay_ms'], 1040)

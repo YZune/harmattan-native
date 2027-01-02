@@ -78,3 +78,22 @@ unsafe extern "C" fn handle(_p: Object) -> u32 {
     // Never pass a process-local pointer or X11 resource as a PowerVR handle.
     0
 }
+
+// Unambiguous C-callable entry points for libfajita-session.so when
+// applauncherd.bin has already prelinked libQtMeeGoGraphicsSystemHelper.so.4.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn fajita_call_pixmap_create(w: i32, h: i32, format: i32) -> Object {
+    unsafe { create(w, h, format) }
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn fajita_call_pixmap_lock(p: Object, fence: Object) -> Object {
+    unsafe { lock(p, fence) }
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn fajita_call_pixmap_release(p: Object, image: Object) {
+    unsafe { release(p, image) }
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn fajita_call_pixmap_handle(p: Object) -> u32 {
+    unsafe { handle(p) }
+}

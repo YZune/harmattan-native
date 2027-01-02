@@ -113,6 +113,7 @@ def rcs(data: bytes) -> bytes:
         'grep -q " /dev/shm " /proc/self/mounts\n'
         'test -d /var/run\n'
         'test ! -L /var/run\n'
+        'chmod 1777 /var/run\n'
         'test -f /var/run/utmp\n'
         'test ! -L /var/run/utmp\n'
         ': > /var/run/utmp')}).encode()

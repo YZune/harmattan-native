@@ -10,10 +10,10 @@ The only resident target is a verified `boot_a` candidate with a fixed, read-onl
 
 ## Read-only survey
 
-For the two-file plan, prepare the function and directories from the [hardware instructions](hardware.md). The builds below run offline. Use fresh paths for every build, rehearsal and capacity record.
+For the two-file plan, prepare the function and directories from the [hardware instructions](hardware.md). Set `HARMATTAN_WCN_739` to the same 7.3.9 settings bundle for the survey, candidate and rehearsal. The builds below run offline. Use fresh paths for every build, rehearsal and capacity record.
 
 ```sh
-fajita_hardware_build --offline --mcompositor "$D/mesa/install/usr" --out "$D/survey" --panel-usb "$PANEL_USB_ID" --storage-survey --boot-audit
+fajita_hardware_build --offline --daily-board --linux-739 "$HARMATTAN_WCN_739" --mcompositor "$D/mesa/install/usr" --out "$D/survey" --panel-usb "$PANEL_USB_ID" --storage-survey --boot-audit
 python3.12 -B "$P/verify.py" "$D/survey" --check-shader --rootfs "$D/retail/retail-rootfs.ext4"
 ```
 
@@ -30,30 +30,30 @@ python3.12 -B "$P/paired_boot.py" "$D/survey" --profile "$SURVEY_PROFILE" \
 
 ## Candidate and rehearsal
 
-The example below targets a first installation. For an [upgrade](resident.md#system-resources-and-upgrades) select the other location with `--system-bank` on the standalone candidate only. Use the same duration and features for both builds. This example uses the offline 7.3.9 bundle throughout. The [WLAN candidate](hardware.md#resident-wi-fi) requires its own matching kernel, survey and rehearsal. Never reuse offline installation evidence for it. Keep `SEED` and both run IDs locally for reproduction in fresh directories.
+First installation defaults to bank 0. For an [upgrade](resident.md#system-resources-and-upgrades), set `--system-bank` only on the standalone candidate. Supply the matching Bluetooth modules, `overlay.ko` and trimmed retail layer. Use identical features and durations for both desktops. Keep `SEED` and both run IDs locally for reproduction in fresh directories.
 
 ```sh
 SEED="$(date -u +%s)"
-fajita_hardware_build --offline --mcompositor "$D/mesa/install/usr" --resident --out "$D/candidate" --standalone-a "$SEED" --session-seconds 180
-fajita_hardware_build --offline --mcompositor "$D/mesa/install/usr" --resident --out "$D/rehearsal" --panel-usb "$PANEL_USB_ID" --rehearse-rom --session-seconds 180
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/candidate" --standalone-a "$SEED" --session-seconds 150
+fajita_hardware_build --mcompositor "$D/mesa/install/usr" --resident --out "$D/rehearsal" --panel-usb "$PANEL_USB_ID" --rehearse-rom --session-seconds 150
 python3.12 -B "$P/verify.py" "$D/candidate" --check-shader --rootfs "$D/retail/retail-rootfs.ext4" &&
 python3.12 -B "$P/verify.py" "$D/rehearsal" --check-shader --rootfs "$D/retail/retail-rootfs.ext4" &&
 cmp "$D/candidate/system_b.img" "$D/rehearsal/system_b.img"
 ```
 
-Use a separate private pairing profile with the hardware fields, plus `rom_sha256` pinned to the verified digest of the complete `system_b.img`. For a paired RAM boot use **only the rehearsal directory** and `$D/rehearsal-status`. The host supplies the same complete envelope over USB. This exercises header, digest, decompression and application checks in RAM **without reading the actual system_b or switching slots**. After a full session run this offline comparison.
+Use a separate private pairing profile with the hardware fields, plus `upstart="networks"`, `pr13_sha256` for the verified `retail.z` and `rom_sha256` for the complete `system_b.img`. For a paired RAM boot use **only the rehearsal directory** and `$D/rehearsal/status`. The host supplies the same complete envelope over USB. This exercises header, digest, decompression and application checks in RAM **without reading the actual system_b or switching slots**. After a full session run this offline comparison.
 
 ```sh
 python3.12 -B "$P/check_rom.py" "$D/candidate" --rootfs "$D/retail/retail-rootfs.ext4" \
-  --rehearsal "$D/rehearsal" --capture "$D/rehearsal-status" \
+  --rehearsal "$D/rehearsal" --capture "$D/rehearsal/status" \
   --survey "$D/survey" --survey-capture "$D/survey-status" --sizes "$D/checked-sizes.log"
 ```
 
-The [checker](check_rom.py) compares kernel, device tree, original files, payload, configuration, time limit, paired return and both capacity readings. All file entries must match except for the transport and clock specific `init` and `bin/load-pack` and the run-derived D-Bus machine ID. The radio-free plan reports false for Wi-Fi inclusion, scanning and address acquisition. Keep complete evidence locally and all pairing data and images outside Git.
+The [checker](check_rom.py) compares kernel, device tree, original files, payload, configuration, time limit, paired return and both capacity readings. All file entries must match except for the transport and clock specific `init` and `bin/load-pack` and both copies of the run-derived D-Bus machine ID. The daily package includes Wi-Fi. The USB rehearsal must keep the modem and WLAN off, with no scan or address acquisition. Keep complete evidence locally and all pairing data and images outside Git.
 
 ## Before standalone use
 
 1. Establish a recoverable original boot chain with the correct device-specific recovery material. Neither slot was marked successful in the initial survey. The [Android A/B boot contract](https://source.android.com/docs/core/architecture/bootloader/updating) allows an unconfirmed slot to run out of retries. The [postmarketOS SDM845 work](https://gitlab.com/postmarketOS/pmaports/-/merge_requests/3190) illustrates the need for OS-side acknowledgement. Neither design on this page marks a slot successful. The original survey did not establish a usable fallback.
 2. Independently verify the bootloader's actual slot arguments, [AVB](https://source.android.com/docs/security/features/verifiedboot/avb), device tree and rollback behavior. Retain an independently checked recovery plan. A RAM rehearsal cannot cover these steps or rule out another full crash like the [earlier radio incidents](hardware.md#failed-passive-scan).
-3. The [MyDocs option](resident.md#persistent-mydocs) covers files only. Saving Notes and Calendar would require a separate data area and explicit authorization. Exclude network keys, calibration, input history and recordings. These databases remain in RAM. The [host rehearsal](tests/run_calendar.py) uses SQLite backup and two alternating records with the commit marker last. Run `python3.12 -B "$P/tests/run_calendar.py" --rootfs "$D/retail/retail-rootfs.ext4"` with SQLite serialization support. This copies only the pinned empty factory calendar and uses synthetic entries. It checks interrupted updates, corruption, deletion and capacity in memory. Actual storage durability, encryption and PR1.3 application restore remain untested.
+3. MyDocs lives in RAM. Saving Notes and Calendar would require a separate data area and explicit authorization. Exclude network keys, calibration, input history and recordings. These databases remain in RAM. The [host rehearsal](tests/run_calendar.py) uses SQLite backup and two alternating records with the commit marker last. Run `python3.12 -B "$P/tests/run_calendar.py" --rootfs "$D/retail/retail-rootfs.ext4"` with SQLite serialization support. This copies only the pinned empty factory calendar and uses synthetic entries. It checks interrupted updates, corruption, deletion and capacity in memory. Actual storage durability, encryption and PR1.3 application restore remain untested.
 4. Installation, slot selection, marking success and writing a data area require an explicit user request covering those changes. No such operations are issued here.

@@ -194,11 +194,7 @@ static int share_ramfs_admit(int root, uint64_t size) {
     return 1;
 }
 
-/* Existing clients read bytes from a 32-bit field. New clients explicitly
- * negotiate KiB on persistent volumes, keeping even large disks in range. */
-static unsigned share_capacity(uint64_t available, int kib) {
-    if (kib)
-        available >>= 10;
+static unsigned share_capacity(uint64_t available) {
     return available > UINT32_MAX ? UINT32_MAX : (unsigned)available;
 }
 

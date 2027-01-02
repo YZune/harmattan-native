@@ -95,10 +95,7 @@ def local_policy(data):
     return data.replace(anchor, anchor+rules.encode())
 
 
-def select_phone(retail, *, daily=False):
-    if daily:
-        for path in SMS:
-            retail.include('/'+path)
+def select_phone(retail):
     for path in PHONE:
         retail.include('/'+path, executable=path.startswith(('usr/lib/', 'usr/bin/')))
 
@@ -290,13 +287,13 @@ def verify(tree, meta):
     probe = meta.get('probe')
     wcn_driver = (meta.get('hardware') or {}).get('wcn739') in wcn739.DRIVERS
     station = (meta.get('hardware') or {}).get('wcn739') == 'station'
-    mobile = (meta.get('hardware') or {}).get('wcn739') in ('mobile', 'daily')
+    mobile = (meta.get('hardware') or {}).get('wcn739') == 'mobile'
     phone = (meta.get('hardware') or {}).get('wcn739') in wcn739.HANDSET
     for entry in ('bin/telephony', 'usr/lib/libfajita-call-mc.so', 'usr/lib/libfajita-call-peer.so'):
         require((entry in tree.rows) == phone, 'wrong call adapter '+entry)
     require(('usr/lib/libfajita-call-pixmap.so' in tree.rows) ==
-            ((meta.get('hardware') or {}).get('wcn739') in ('incoming', 'daily')), 'wrong CallUi raster adapter')
-    verify_messaging(tree, meta, daily=mobile and phone)
+            ((meta.get('hardware') or {}).get('wcn739') == 'incoming'), 'wrong CallUi raster adapter')
+    verify_messaging(tree, meta)
     if phone:
         for path, pin in PHONE.items():
             require(meta['sources'].get(path) == dict(source='/'+path, sha256=pin) and
@@ -320,8 +317,7 @@ def verify(tree, meta):
     require(tree.resolve(SYSTEM) == system_bus(tree.resolve(ORIGINAL), haptics=haptics, probe=probe, wcn_driver=wcn_driver,
                                                station=station, settings=settings, mobile=mobile, phone=phone, cell=cell, hal=hal, networks=networks, bluetooth=bluetooth, setup=meta.get("pr13_setup"),
                                                managed=original.WLAN_JOB in tree.rows, sound=upstart.supervised_audio(meta),
-                                               startup_signals=upstart.signal_inputs(tree, meta),
-                                               radio_settings=wcn_station.independent_radios(tree, meta)) and
+                                               startup_signals=upstart.signal_inputs(tree, meta)) and
             'etc/bus.conf' not in tree.rows and 'usr/share/dbus-1/services/gconf.service' not in tree.rows and
             {p for p in tree.rows if p.startswith('usr/share/dbus-1/system-services/')} ==
             activation, 'unexpected system bus or activation policy')
@@ -350,11 +346,11 @@ def verify_activations(tree, expected, field='Name'):
         require(matches == ([service] if service else []), 'ambiguous session activation '+name)
 
 
-def verify_messaging(tree, meta, *, daily):
+def verify_messaging(tree, meta):
     packed = meta.get('pr13_local_actions') is True
     sources = meta.get('sources', {})
     for path, pin in SMS.items():
-        enabled = daily or (packed and path == local.MESSAGING_SERVICE)
+        enabled = packed and path == local.MESSAGING_SERVICE
         require((path in tree.rows) == enabled, 'wrong Messaging activation '+path)
         if packed:
             require((path in sources) == enabled and (not enabled or tree.rows[path].mode == 0o100644),
@@ -365,7 +361,7 @@ def verify_messaging(tree, meta, *, daily):
     if packed:
         names = {name: service for name, (_, service) in local.SERVICES.items()}
         names.update({name: media.BUS+name+'.service' for name in local.APP_NAMES.values()})
-        names.update({SMS_CLIENT: SMS_SERVICE if daily else None, SMS_CONTEXT: None})
+        names.update({SMS_CLIENT: None, SMS_CONTEXT: None})
         verify_activations(tree, names)
         verify_activations(tree, {method.rpartition('.')[0]: names[name]
                                   for name, method, _, _ in local.ACTIONS.values()}, 'Interface')

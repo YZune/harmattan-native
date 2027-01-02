@@ -181,6 +181,13 @@ int main(void) {
     truncated();
     lifecycle();
     exchange();
+    assert(app_hub_peer_ok(1000, 1000, 0));
+    assert(app_hub_peer_ok(1000, 1000, 2));
+    assert(app_hub_peer_ok(1000, 1000, 42));
+    assert(!app_hub_peer_ok(1000, 1000, 1));
+    assert(!app_hub_peer_ok(1000, 1000, -1));
+    assert(!app_hub_peer_ok(0, 1000, 0));
+    assert(!app_hub_peer_ok(0, 1000, 42));
     fclose(f);
     return 0;
 }

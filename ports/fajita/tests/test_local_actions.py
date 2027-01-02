@@ -1,4 +1,4 @@
-"""The offline desktop and daily share the same two hidden PR1.3 actions."""
+"""The offline RAM pack supplies two hidden PR1.3 actions."""
 from dataclasses import replace
 from pathlib import Path
 import sys
@@ -50,33 +50,29 @@ class LocalActions(unittest.TestCase):
         with self.assertRaises(ValueError):
             local.check(self.texts | {media.BUS+'other.service': 'Name=other\nInterface=com.nokia.MessagingIf'})
 
-    def retail(self, daily):
+    def retail(self):
         index = dict.fromkeys(self.texts.keys()-local.INPUTS.keys())
         index[local.PLUGIN] = None
         for program, _ in local.SERVICES.values():
             index[program] = None
-        if daily:
-            index[local.MESSAGING_SERVICE] = ('/'+local.MESSAGING_SERVICE, 1, 1, False)
         calls = []
         return SimpleNamespace(index=index, include=calls.append, resolve=lambda path: (path,)), calls
 
-    def test_daily_reuses_the_single_phone_activation(self):
-        for daily in (False, True):
-            retail, calls = self.retail(daily)
-            pack.select(retail, image.Tree(), daily=daily)
-            expected = {'/'+path for path in local.INPUTS}
-            if daily:
-                expected.remove('/'+local.MESSAGING_SERVICE)
-            self.assertCountEqual(calls, expected)
-            with self.assertRaises(ValueError):
-                pack.select(retail, image.Tree(), daily=not daily)
-            del retail.index[local.TRACKER]
-            with self.assertRaises(ValueError):
-                pack.select(retail, image.Tree(), daily=daily)
-        retail, _ = self.retail(False)
+    def test_offline_activation_requires_one_original_source(self):
+        retail, calls = self.retail()
+        pack.select(retail, image.Tree())
+        self.assertCountEqual(calls, {'/'+path for path in local.INPUTS})
+        retail.index[local.MESSAGING_SERVICE] = ('/'+local.MESSAGING_SERVICE, 1, 1, False)
+        with self.assertRaises(ValueError):
+            pack.select(retail, image.Tree())
+        retail, _ = self.retail()
+        del retail.index[local.TRACKER]
+        with self.assertRaises(ValueError):
+            pack.select(retail, image.Tree())
+        retail, _ = self.retail()
         retail.resolve = lambda path: ('/elsewhere',)
         with self.assertRaises(ValueError):
-            pack.select(retail, image.Tree(), daily=False)
+            pack.select(retail, image.Tree())
 
     def test_archive_modes_markers_and_origins(self):
         tree = image.Tree()

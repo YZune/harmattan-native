@@ -13,7 +13,6 @@ import bluetooth739
 import camera739
 import moduleinfo
 import retail_ui
-import resident_xz
 import rom
 import sensors
 import startup_audio
@@ -42,7 +41,7 @@ MOBILE_RAW = DESKTOP_RAW + (4 << 20)
 # Reserve exactly the locked font, IM engine and deferred face detection
 # library in a Chinese daily desktop. The USB wire limit is unchanged.
 DAILY_ZH_RAW = (MOBILE_RAW + CHINESE_FONT_SIZE + CHINESE_IME_PIN['size']
-                + sum(pin['size'] for pin in retail_ui.RESIDENT_LATE.values()))
+                + sum(pin['size'] for pin in retail_ui.FEEDBACK_LATE.values()))
 
 
 def daily_extra(*, sound=False):
@@ -264,16 +263,14 @@ HEADERS = ('zlib-dev', 'tinyalsa-dev', 'vulkan-headers', 'mpg123-dev', 'pulseaud
 WEB_HEADERS = ('curl-dev', 'libxml2-dev')
 
 
-def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_network=False,
+def prepare(tree, cache, kernel, lock, scratch, wifi, *, usb_network=False,
             modem_check=None, scan_only=False, connection_only=False, desktop=False, nl80211=False, web=False,
-            interactive=False, resident=False):
+            interactive=False):
     pins = lock['hardware']
     selections = files(wifi, usb_network, modem_check, scan_only=scan_only, connection_only=connection_only,
                        desktop=desktop, web=web, interactive=interactive)
-    if resident and modem_check == 'station':
-        selections['xz-libs'] = {'usr/lib/liblzma.so.5.8.5': 'xl/lib/liblzma.so.5'}
     if nl80211:
-        require(desktop and not (wifi or modem_check or usb_network or embedded), 'mixed nl80211 payload')
+        require(desktop and not (wifi or modem_check or usb_network), 'mixed nl80211 payload')
         selections['wireless-regdb'] = {name: name for name in REGDB}
     if desktop:
         sensors.prepare(tree, cache, pins, scratch)
@@ -317,7 +314,7 @@ def prepare(tree, cache, kernel, lock, scratch, wifi, *, embedded=False, usb_net
                     'wrong FastRPC ABI')
             tree.file(sensors.MODULE, data, 0o600)
             tree.file('etc/modules.sensors', sensors.MODULES, 0o600)
-        early = {} if embedded else {'boot': ['algif_hash']}
+        early = {'boot': ['algif_hash']}
         wcd = 'snd-soc-wcd-common.ko' in pins['modules']
         for group, modules in (early | groups(wifi, modem_check, wcd_common=wcd)).items():
             paths = []
@@ -477,7 +474,8 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
          interactive=False, upstart_feedback=False, live_icd=False, setup=None, bt_stack=False, bluetooth=False,
          write_product=image_store.write_product, overlay=False, resident_layer=None):
     require(bool(mcompositor) == bool(retail), 'invalid compositor pack')
-    require(not resident or (retail and rom_source in ('partition', 'usb')), 'invalid resident pack')
+    require(not resident or (retail and overlay and (rom_source == 'usb' or
+            (rom_source == 'partition' and wcn == 'daily'))), 'invalid resident pack')
     if retail:
         require(not (wifi or modem_check or usb_network or (rom_source and not resident) or scan_only or driver_only or
                      connection_only), 'mixed retail UI pack')
@@ -510,8 +508,7 @@ def pack(tree, out, wifi, seconds, *, rom_source=None, seed=None, usb_network=Fa
             selected.extend(bluetooth739.files(bluetooth, wlan=wcn == 'daily'))
         selected.extend(sensors.PACK)
         if not overlay:
-            selected.extend(retail_ui.desktop_files(station_rom=resident and wcn == 'station',
-                                                    daily_zh=daily_zh(wcn, resources, upstart_feedback, live_icd),
+            selected.extend(retail_ui.desktop_files(daily_zh=daily_zh(wcn, resources, upstart_feedback, live_icd),
                                                     upstart_feedback=upstart_feedback, setup=setup))
         selected.extend(startup_audio.DECODER)
     if mcompositor:
@@ -708,24 +705,12 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             import board
             board.verify(tree=tree, records=(), info=None, **board_check)
         return
-    embedded = info.get('embedded', False)
-    if 'embedded' in info:
-        require(embedded is True and standalone and set(info) == {'embedded', 'seed', 'wifi', 'seconds'}
-                and info['wifi'] is False and rom.seed_ok(info['seed']), 'invalid embedded configuration')
-        require(BOOT not in tree.rows and 'bin/load-pack' not in tree.rows and
-                b'ROM embedded\n' in init and b'PACK ready' not in init and
-                f'CLOCK source=seed value={info["seed"]}\n'.encode() in init and
-                b'/run/clock-set' in tree.resolve('bin/hardware') and
-                all(s not in init and s not in tree.resolve('bin/hardware')
-                    for s in (b'androidboot.slot', b'/sys/class/block', b'/dev/ttyGS0',
-                              b'/dev/block/', b'HARMATTAN_UTC=', b'system_b')),
-                'unexpected embedded loader or clock')
-    else:
-        rom.verify(tree, info, standalone)
+    require('embedded' not in info, 'retired embedded desktop')
+    rom.verify(tree, info, standalone)
     wifi = info['wifi']
     require(type(wifi) is bool and type(info['seconds']) is int and 120 <= info['seconds'] <= 1800,
             'invalid hardware options')
-    require((b'/bin/load-pack' in init) == (not embedded) and
+    require(b'/bin/load-pack' in init and
             (f'HARDWARE session={info["seconds"]} wifi={int(wifi)}\n').encode() in init,
             'wrong hardware mode')
     if not info.get('desktop'):
@@ -776,7 +761,10 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             (b'WCN739 stage=voice\n' in init) == (stage == 'voice') and
             (b'WCN739 stage=phone\n' in init) == (stage == 'phone') and
             (b'WCN739 stage=incoming\n' in init) == (stage == 'incoming') and
-            (b'VOICE dial=sent\n' in service) == (stage in ('voice', 'phone')) and
+            (stage == 'daily' or (
+                (b'VOICE dial=sent\n' in service) == (stage in ('voice', 'phone')) and
+                b'PHONE audio=speaker\n' not in service and
+                b'pcm_no_constraint=1' not in service)) and
             (b'WCN739 stage=online\n' in init) == (stage == 'online') and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1\n' in service) == (stage in ('online', 'voice', 'ims', 'phone', 'incoming')) and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1\n' in service) ==
@@ -801,6 +789,13 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             and (b'/run/wcn-request' in init) == (b'/run/wcn-request' in service) == on_device
             and (b'WCN_DESK preview=1\n' in init) == (on_device and not standalone),
             'wrong resident WLAN authorization')
+    if stage == 'daily':
+        dial_tokens = (b'VOICE dial=sent\n', b'PHONE audio=speaker\n', b'pcm_no_constraint=1')
+        import pr13_layer
+        require(overlay and pr13_layer.BOARD_DIR + '/' + pr13_layer.OHM_RESOURCE in tree.rows
+                and all(tok in service for tok in dial_tokens) and 'bin/telephony' in tree.rows
+                and all(tok in tree.resolve('bin/telephony') for tok in (b'PrivacyOverride\0', b'Terminated\0')),
+                'mixed daily VoLTE generation')
     if stage == 'daily' and on_device:
         require((b'/run/wlan-request' in init) == (b'/run/wlan-request' in service) and
                 all(path in init for path in (b'/run/up-radio', b'/run/wcn-local', b'/run/bluetooth-request')) and
@@ -971,8 +966,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     data_check = info.get('userdata_check', False)
     require(type(data_check) is bool and (not data_check or audit and info.get('mcompositor')
             and 'etc/rescue' not in tree.rows) and (b'MYDOCS ro=' in init) == data_check
-            and (b'nodiscard,background_gc=off' in init) == (data_check or
-                 (standalone and b'MYDOCS-A/' in init)),
+            and (b'nodiscard,background_gc=off' in init) == data_check,
             'wrong userdata check policy')
     if station:
         require(tree.resolve('etc/wpa.conf') == WPA, 'unexpected station configuration')
@@ -996,32 +990,21 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     combined = stage == 'daily' and setup
     if not wifi:
         forbidden = set(paths(True)) - set(paths(False))
-        if wcn739.legacy_station(info):
-            # The authenticated payload is decoded before any pack file exists.
-            name = 'xl/lib/liblzma.so.5'
-            forbidden.remove(name)
-            item = tree.rows.get(name)
-            require(item and item.mode == stat.S_IFREG | 0o755 and
-                    pins['files'][name]['size'] == len(item.data) and sha(item.data) == pins['files'][name]['sha256']
-                    and b'lzma_stream_buffer_decode' in tree.resolve('bin/load-pack'), 'wrong XZ decoder')
         require(not forbidden.intersection(tree.rows),
                 'wireless input in a radio-free image')
-    if not embedded:
-        wire = wire_bytes(folder, info)
-        limit = DESKTOP_RAW if overlay else raw_limit(stage, info.get('desktop'), setup, resources, upstart_feedback, live_icd=live_icd)
-        if wcn739.legacy_station(info):
-            raw = resident_xz.decompress(wire, limit)
-        elif combined:
-            raw = daily_pack(wire, limit, decode=True)
-        else:
-            stream = zlib.decompressobj(31)
-            raw = stream.decompress(wire, limit + 1)
-            require(stream.eof and not stream.unused_data and 0 < len(raw) <= limit, 'bad hardware stream')
+    wire = wire_bytes(folder, info)
+    limit = DESKTOP_RAW if overlay else raw_limit(stage, info.get('desktop'), setup, resources, upstart_feedback, live_icd=live_icd)
+    if combined:
+        raw = daily_pack(wire, limit, decode=True)
+    else:
+        stream = zlib.decompressobj(31)
+        raw = stream.decompress(wire, limit + 1)
+        require(stream.eof and not stream.unused_data and 0 < len(raw) <= limit, 'bad hardware stream')
     records, offset = [], 0
     wcd = 'snd-soc-wcd-common.ko' in pins['modules']
     selected = paths(wifi, usb_network, check or stage, scan_only=scan or driver, connection_only=connection,
                      desktop=info.get('desktop', False), wcd_common=wcd, web=info.get('wcn_web', False),
-                     interactive=info.get('wcn_interactive', False) or wcn739.legacy_station(info))
+                     interactive=info.get('wcn_interactive', False))
     if combined:
         selected.remove(DAILY_DECODER)
         decoder = tree.rows.get(DAILY_DECODER)
@@ -1035,16 +1018,11 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             continue
         expected = pins['modules'][name.split('/')[-1]] if name.endswith('.ko') else pins['files'][name]['sha256']
         length = pins['lengths'][name] if name.endswith('.ko') else pins['files'][name]['size']
-        if embedded:
-            entry = tree.rows.get(name)
-            require(entry and entry.mode == stat.S_IFREG | permissions(name) and
-                    len(entry.data) == length and sha(entry.data) == expected, 'wrong embedded file '+name)
-        else:
-            data = raw[offset:offset+length]
-            require(len(data) == length and sha(data) == expected and name not in tree.rows,
-                    'wrong packed file '+name)
-            offset += length
-            records.append((name, data))
+        data = raw[offset:offset+length]
+        require(len(data) == length and sha(data) == expected and name not in tree.rows,
+                'wrong packed file '+name)
+        offset += length
+        records.append((name, data))
     enabled = info.get('camera', False)
     require(('etc/modules.camera' in tree.rows) == ('bin/camss' in tree.rows) ==
             (b'/bin/camss' in service) == ('usr/lib/libfajita-camera.so' in tree.rows) ==
@@ -1062,7 +1040,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             records.append((path, camera739.checked(name, raw[offset:offset+length])))
             offset += length
     if board_check and board_check.get('bt_stack'):
-        require(info.get('desktop') and not embedded, 'invalid Bluetooth extension')
+        require(info.get('desktop'), 'invalid Bluetooth extension')
         for name, (size, digest) in bluetooth739.files(board_check.get('bluetooth'), wlan=stage == 'daily').items():
             data = raw[offset:offset+size]
             require(name not in tree.rows and len(data) == size and sha(data) == digest,
@@ -1070,7 +1048,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             records.append((name, data))
             offset += size
     if info.get('desktop'):
-        require(not embedded and sensors.registry(tree) == pins['registry'] and
+        require(sensors.registry(tree) == pins['registry'] and
                 tree.resolve('etc/modules.sensors') == sensors.MODULES and
                 set(sensors.PACK) == set(pins['sensors']) | set(sensors.DRIVERS), 'incomplete sensor transport')
         for name in sensors.PACK:
@@ -1082,7 +1060,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             offset += len(data)
     late = {}
     if info.get('retail_ui'):
-        require(not (embedded or wifi or check or usb_network) and
+        require(not (wifi or check or usb_network) and
                 ('rom' in info) == info.get('resident', False) and (not standalone or 'rom' in info),
                 'mixed retail UI extension')
         files = retail_ui.LATE
@@ -1091,7 +1069,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
         elif info.get('desktop'):
             # Earlier captures either omitted the game or carried its code
             # in the boot archive. Their pack order remains verifiable.
-            files = (retail_ui.desktop_files(station_rom=wcn739.legacy_station(info), upstart_feedback=upstart_feedback,
+            files = (retail_ui.desktop_files(upstart_feedback=upstart_feedback,
                                              daily_zh=daily_zh(stage, resources, upstart_feedback, live_icd), setup=setup)
                      if game and angrybirds.BINARY not in tree.rows
                      else retail_ui.LEGACY_DESKTOP_FILES) | startup_audio.DECODER
@@ -1106,7 +1084,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
     if 'mcompositor' in info:
         import compositor
         require(info['mcompositor'] is True and info.get('desktop') and info.get('retail_ui') and
-                not embedded and (not standalone or info.get('resident')), 'unexpected ES2 driver pack')
+                (not standalone or info.get('resident')), 'unexpected ES2 driver pack')
         drivers = compositor.ARCHIVED_DRIVERS if archived_graphics else compositor.DRIVERS
         for name, (length, digest) in drivers.items():
             data = raw[offset:offset+length]
@@ -1121,9 +1099,8 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             records.append((name, data))
             late[name] = data
             offset += len(data)
-    if not embedded:
-        require(offset == len(raw) and tree.resolve(BOOT) == descriptor(wire, records) and
-                tree.rows[BOOT].mode == stat.S_IFREG | 0o600, 'wrong RAM extension plan')
+    require(offset == len(raw) and tree.resolve(BOOT) == descriptor(wire, records) and
+            tree.rows[BOOT].mode == stat.S_IFREG | 0o600, 'wrong RAM extension plan')
     for name in BASE_FILES:
         require(sha(tree.resolve(name)) == pins['files'][name]['sha256'], 'changed graphics input '+name)
     for group, modules in groups(wifi, check or stage, wcd_common=wcd).items():

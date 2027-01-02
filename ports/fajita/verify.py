@@ -301,7 +301,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                 not set(hardware.paths(True)).intersection(tree.rows), 'unexpected crash review image')
     require(extra is None or (panel and ams and meta.get('system_ui') and meta.get('power_context')
                                and (touch or retail_ui.mode(meta))), 'unexpected hardware extension')
-    embedded = bool(extra and extra.get('embedded'))
+    require(not extra or 'embedded' not in extra, 'retired desktop target')
     import transport_dev
     lock = transport_dev.with_driver(lock, meta.get('live_session', {}).get('mode'))
     bt_stack = upstart.bluetooth_jobs(meta)
@@ -309,7 +309,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     import bluetooth739
     daily_board = linux739.storage_board(meta) and meta['dtb_sha256'] == bluetooth739.PANEL
     packages.verify_payload(tree, lock, kernel[:-len(dtb)], dtb, meta.get('kernel_power'), state, ams,
-                            extra is not None, bool(extra and extra.get('acoustic_check')), embedded=embedded,
+                            extra is not None, bool(extra and extra.get('acoustic_check')),
                             resident=with_charger, desktop=retail_ui.mode(meta), trials=meta.get('module_trials'),
                             live_display=meta.get('live_session', {}).get('mode') == 'display',
                             panel_driver=meta.get('panel_driver', False), haptics=retail_ui.feedback.enabled(meta),
@@ -343,7 +343,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
     if 'pr13_overlay' in meta:
         upstart.verify_overlay_bindings(tree, late, daily=upstart.daily_desktop(meta),
                                         slide=meta.get('keyboard_slide', False))
-    for name in (*angrybirds.LATE, *retail_ui.RESIDENT_LATE, CHINESE_IME):
+    for name in (*angrybirds.LATE, *retail_ui.FEEDBACK_LATE, CHINESE_IME):
         if name in late:
             tree.file(name, late[name], 0o755)
     copy = meta.get('rescue_copy')
@@ -438,7 +438,7 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
                 (ui or b'libpulse-simple.so.0' in tree.resolve('bin/alert')) and
                 b'libmpg123.so.0' in tree.resolve('bin/music'), 'missing hardware clients')
     verify_mode(tree, meta['run_id'], meta['usb_id'], meta['keyboard'], panel,
-                standalone=standalone, ui_check=ui_check, companion_id=meta.get('companion_id'),
+                standalone=standalone, ui_check=ui_check,
                 web=(meta.get('hardware') or {}).get('wcn_web', False),
                 settings_check=(meta.get('hardware') or {}).get('wcn_settings_check', False), overlay=compact)
     bridge = tree.resolve('bin/xbridge')
@@ -506,7 +506,6 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
         require(meta['keyboard'], 'Qt input switcher without keyboard')
         required['usr/lib/qt4/plugins/inputmethods/libqimsw-multi.so'] = (
             'b7e1b0622b1669bb3e82e6fde9a6564271661acd8c324d11f5f14859db0fec86')
-    require(not embedded, 'retired desktop target')
     require(all((name in tree.rows) == (bool(meta.get('organiser')) and not compact) for name in ORGANISER),
             'organiser mode mismatch')
     if meta.get('organiser'):
@@ -569,10 +568,8 @@ def compare_retail(meta, rootfs):
     import overlay_boot
     if retail_ui.mode(meta) and not overlay_boot.compact(meta):
         import upstart
-        late = (retail_ui.desktop_files(station_rom=wcn739.legacy_station(meta['hardware']),
-                                        daily_zh=(upstart.live_icd(meta) or (upstart.wireless_desktop(meta) and
-                                                  meta['hardware'].get('wcn739') == 'daily')) and meta.get('chinese'), upstart_feedback=upstart.feedback_pack(meta),
-                                        setup=meta.get('pr13_setup'))
+        late = (retail_ui.desktop_files(daily_zh=upstart.live_icd(meta) and meta.get('chinese'),
+                                        upstart_feedback=upstart.feedback_pack(meta), setup=meta.get('pr13_setup'))
                 if meta['hardware'].get('desktop') else retail_ui.LATE)
     entries = meta['entries'] | late | meta.get('system_files', {})
     requests = []
@@ -1433,8 +1430,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
                 result['retail_ui'] = probes.check_session(session, text, meta, phone_trace=phone_trace)
             elif meta.get('power_check'):
                 import power_replay
-                result['retail_ui'] = power_replay.check_session(
-                    session, text, game=game, terminal=terminal, bilinear=filtered, overlay='pr13_overlay' in meta)
+                result['retail_ui'] = power_replay.check_session(session, text, bilinear=filtered)
             elif meta.get('motion_check'):
                 import motion_replay
                 require(motion is not None, 'missing verified Swipe reference')
@@ -1481,11 +1477,11 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             linux739.check_ime_damage(text, desktop=bool(meta.get('desktop_check')))
             linux739.check_launch_metrics(text)
             linux739.check_boost(text, replay=(meta['mode'] == 'ui-check'),
-                                 standby_only=meta.get('power_check') and meta.get('pr13_setup') == 'configured')
+                                 standby_only=launcher.standby_only(meta))
         if 'pr13_overlay' in meta:
             animation = startup_audio.check_overlay_animation(
                 text, replay=meta['mode'] == 'ui-check', panel_lifecycle=upstart.offline_panel_lifecycle(meta),
-                preview=upstart.resident_desktop(meta))
+                preview=wcn739.rehearsal(meta['hardware']))
         else:
             animation = startup_audio.check_animation(
                 text, dispatched=meta.get('mpi_stop_dispatch', False), supervised=meta.get('upstart') in upstart.SHELL_MODES,
@@ -1588,8 +1584,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             if info.get('wcn739') == 'daily':
                 import baseband
                 result['daily_startup_ms'] = baseband.daily_startup_ms(report, radio_times)
-                if (('pr13_overlay' in meta or 'usr/share/telepathy/clients/Messaging.client' in meta.get('sources', {})) and
-                        b'\nBASEBAND cellular=' not in report):
+                if b'\nBASEBAND cellular=' not in report:
                     result['sms'] = baseband.check_sms(text)
             if info.get('wcn_settings_check'):
                 import wcn_ui
@@ -1922,32 +1917,17 @@ def compare_ram(candidate, meta, ram, other):
             'expected the matching configured RAM desktop and ROM build')
     import overlay_boot
     from wcn_station import RADIOS
-    overlay = overlay_boot.compact(meta)
-    require(overlay == overlay_boot.compact(other), 'different desktop layouts')
-    common = ('chinese', 'retail_sha256', 'sources')
-    for key in common + (('pr13_layer',) if overlay else ('system_files',)):
+    import pr13_layer
+    require(overlay_boot.compact(meta) and overlay_boot.compact(other), 'different desktop layouts')
+    for key in ('chinese', 'retail_sha256', 'sources', 'pr13_layer'):
         require(key in meta and meta[key] == other.get(key), 'different desktop '+key)
-    if overlay:
-        # Both lower filesystems and their page plans have been verified.
-        # Only the reviewed resident service masks and MCE defaults differ.
-        import pr13_layer
-
-        def projection(build, resident):
-            ov = build['pr13_overlay'].copy()
-            for key, value in pr13_layer.mask_counts(resident=resident).items():
-                require(ov.pop(key, None) == value, 'wrong desktop masks')
-            return ov
-
-        require(projection(meta, True) == projection(other, False), 'different desktop overlay')
-        seed = 'pr13-board/'+RADIOS
-        require(upstart.daily_desktop(meta) and seed not in meta['entries'] and seed in other['entries'],
-                'wrong overlay radio defaults')
-        prefix, init, mce = 'pr13-board/etc/init', 'pr13-board/etc/init.conf', 'pr13-board/etc/init/mce.conf'
-    else:
-        if upstart.daily_desktop(meta):
-            require(RADIOS in meta['entries'] and meta['entries'][RADIOS] == other['entries'].get(RADIOS),
-                    'different MCE radio defaults')
-        prefix, init, mce = 'etc/board-', 'etc/board-init.conf', 'etc/board-jobs/mce.conf'
+    require(meta['pr13_overlay'] == other['pr13_overlay'], 'different desktop overlay')
+    for key, value in pr13_layer.mask_counts(meta['pr13_layer'].get('excluded_games', ())).items():
+        require(meta['pr13_overlay'].get(key) == value, 'wrong desktop masks')
+    seed = 'pr13-board/'+RADIOS
+    require(upstart.daily_desktop(meta) and seed not in meta['entries'] and seed in other['entries'],
+            'wrong overlay radio defaults')
+    prefix, init, mce = 'pr13-board/etc/init', 'pr13-board/etc/init.conf', 'pr13-board/etc/init/mce.conf'
 
     def jobs(build):
         return {p: entry for p, entry in build['entries'].items() if p.startswith(prefix)}

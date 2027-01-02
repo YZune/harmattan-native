@@ -1,4 +1,4 @@
-"""Retired 6.16.7 launch paths stay offline-readable and recoverable, never launchable."""
+"""Retired 6.16.7 records are read-only, including recovery operations."""
 from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
@@ -49,7 +49,7 @@ def panel_fixture():
 
 def plan_for(action='boot'):
     return ({k: sha(k.encode()) for k in commission.HASHES} |
-            dict(length=40960, flags=63, action=action))
+            dict(length=(128 << 20) + 4096, flags=63, action=action))
 
 
 def write_manifest(folder, data):
@@ -149,12 +149,10 @@ class RetiredBoot(RetiredCase):
         rehearse, unknown = plan_for('rehearse'), plan_for('unlock')
         invoke(legacy, None, 'retired', service=False)
         invoke(planned(legacy, rehearse), rehearse, 'retired')
-        for meta, plan in ((planned(legacy, restore_boot), restore_boot),
-                           (planned(legacy, restore_system), restore_system),
-                           (planned(current, rehearse), rehearse),
-                           (planned(current, restore_boot), restore_boot)):
-            with self.subTest(action=plan['action'], release=meta.get('kernel_release')):
-                invoke(meta, plan)
+        for plan in (restore_boot, restore_system):
+            invoke(planned(legacy, plan), plan, 'retired')
+        for plan in (rehearse, restore_boot, restore_system):
+            invoke(planned(current, plan), plan)
         mismatches = (
             (planned(legacy, restore_boot), None),
             ({'kernel_release': LEGACY, 'maintenance': {'key': 'a'*64}}, restore_boot),
@@ -184,9 +182,10 @@ class RetiredMaintenance(RetiredCase):
         compare.assert_not_called(); handset.assert_not_called()
         return build
 
-    def perform_archived_recovery(self, root, action, release):
-        build, plan, meta, profile, paths = tool_fixture(root, action, release)
-        write_manifest(paths.candidate, dict(kernel_sha256=meta['kernel_sha256'], dtb_sha256=meta['dtb_sha256']))
+    def perform_current_recovery(self, root, action):
+        build, plan, meta, profile, paths = tool_fixture(root, action, 'current')
+        write_manifest(paths.candidate, dict(kernel_release=CURRENT, kernel_sha256=meta['kernel_sha256'],
+                                             dtb_sha256=meta['dtb_sha256']))
         with mock.patch.object(verify, 'check_build', return_value=meta), \
                 mock.patch.object(verify, 'compare_retail', return_value=1) as compare, \
                 mock.patch.object(pb, 'PairedPhone',
@@ -206,7 +205,7 @@ class RetiredMaintenance(RetiredCase):
                 with self.subTest(entry='context', action=action, case=label), \
                         self.assertRaisesRegex(error, pattern):
                     commission.checked_context(context, action, 63)
-            for action in ('rehearse', 'system', 'boot', 'accept-a'):
+            for action in commission.ACTIONS:
                 for label in BAD_RELEASE_CASES:
                     context_check(action, label, release_meta({}, label), ValueError, 'retired|unrecognized')
             compare.assert_not_called()
@@ -214,10 +213,6 @@ class RetiredMaintenance(RetiredCase):
             compare.side_effect = RuntimeError('compare reached')
             with self.assertRaisesRegex(RuntimeError, 'compare reached'):
                 commission.checked_context(context, 'rehearse', 63)
-            for action in commission.RECOVERY:
-                for label in ('unmarked', 'legacy'):
-                    context_check(action, label, release_meta({}, label), RuntimeError, 'compare reached')
-                context_check(action, 'unknown', {'kernel_release': 'other'}, ValueError, 'unrecognized')
         write_manifest(candidate, release_meta({}, 'legacy'))
         plan_file = self.root/'plan.json'
         with mock.patch.object(sys, 'argv', ['commission.py', '--context', str(context),
@@ -228,7 +223,7 @@ class RetiredMaintenance(RetiredCase):
             commission.main()
         compare.assert_not_called()
         self.assertFalse(plan_file.exists())
-        for action in ('rehearse', 'system', 'boot', 'accept-a'):
+        for action in commission.ACTIONS:
             for label in BAD_RELEASE_CASES:
                 with self.subTest(entry='perform', action=action, case=label):
                     tool_root = self.folder('perform-'+action+'-'+label)
@@ -238,22 +233,21 @@ class RetiredMaintenance(RetiredCase):
                     self.assertFalse((build/'profile.json').exists())
                     self.assertFalse((build/'stage-requested').exists())
 
-    def test_commission_allows_only_matching_archived_recovery(self):
+    def test_commission_allows_only_matching_current_recovery(self):
         for action in commission.RECOVERY:
-            for label in ('legacy', 'unmarked'):
-                with self.subTest(action=action, release=label):
-                    root = self.folder('recover-'+action+'-'+label)
-                    build = self.perform_archived_recovery(root, action, label)
-                    self.assertFalse((root/'history'/action).exists())
-                    self.assertFalse((build/'stage-requested').exists())
-        bad = ((dict(kernel_sha256='c'*64, dtb_sha256='b'*64),
+            with self.subTest(action=action):
+                root = self.folder('recover-'+action)
+                build = self.perform_current_recovery(root, action)
+                self.assertFalse((root/'history'/action).exists())
+                self.assertFalse((build/'stage-requested').exists())
+        bad = ((dict(kernel_release=CURRENT, kernel_sha256='c'*64, dtb_sha256='b'*64),
                 'maintenance inputs did not match'),
                (dict(kernel_release='other', kernel_sha256='a'*64, dtb_sha256='b'*64),
                 'unrecognized kernel release'))
         for index, (manifest, pattern) in enumerate(bad):
             with self.subTest(reject=pattern):
                 root = self.folder('reject-'+str(index))
-                self.perform_rejects(root, 'restore-boot', 'legacy', manifest, pattern)
+                self.perform_rejects(root, 'restore-boot', 'current', manifest, pattern)
 
     def test_archived_legacy_receipt_still_matches_with_same_kernel_checks(self):
         build, plan, meta, profile, _ = tool_fixture(self.folder('tool'), 'boot')
@@ -343,12 +337,10 @@ class RetiredDesktopAndImage(RetiredCase):
         from mac import make_app
         build = write_build(self.root)
 
-        def rejects(pattern, out, *, meta=None, checked=None, resident=None):
+        def rejects(pattern, out, *, meta=None):
             argv = ['make_app.py', str(build), '--fastboot', str(self.root/'fastboot'), '--out', str(out)]
-            if resident:
-                argv += ['--resident', str(resident)]
             with mock.patch.object(make_app.platform, 'system', return_value='Darwin'), \
-                    mock.patch.object(make_app.verify, 'check_build', return_value=meta, side_effect=checked), \
+                    mock.patch.object(make_app.verify, 'check_build', return_value=meta), \
                     mock.patch.object(make_app.subprocess, 'run') as run, mock.patch.object(sys, 'argv', argv), \
                     self.assertRaisesRegex(ValueError, pattern):
                 make_app.main()
@@ -359,18 +351,9 @@ class RetiredDesktopAndImage(RetiredCase):
                 rejects('retired|unrecognized', self.root/('package-'+label+'.app'),
                         meta=release_meta({}, label))
         rejects('companion', self.root/'current.app', meta={'kernel_release': CURRENT})
-        meta = self.meta | {'kernel_release': CURRENT, 'companion_touch': True}
-        (build/'profile.json').write_text(json.dumps(self.profile))
-        resident = self.folder('resident')
-        for label in ('legacy', 'unmarked'):
-            candidate_meta = release_meta(meta, label)
-
-            def checked(path, *, check_shader=False, candidate_meta=candidate_meta):
-                return meta if path == build.resolve() else candidate_meta
-
-            with self.subTest(mode='resident', case=label):
-                rejects('retired', self.root/('resident-'+label+'.app'),
-                        checked=checked, resident=resident)
+        with mock.patch.object(sys, 'argv', ['make_app.py', str(build), '--fastboot', 'fastboot',
+                                             '--out', str(self.root/'app'), '--resident', 'old']), self.assertRaises(SystemExit):
+            make_app.main()
 
 
 class RetiredLaunchCLI(RetiredCase):

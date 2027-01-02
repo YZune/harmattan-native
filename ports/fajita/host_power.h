@@ -333,12 +333,7 @@ static int radio_marker(const char *path, int create) {
  * peer supplies a single checked change. Neither alone authorizes power. */
 static int resident_request(void) {
     static long until;
-#ifndef WCN739_DAILY
-    static int accepted;
-    if (!access("/run/wcn-connected", F_OK))
-        return 1;
-#endif
-    if (wlan_request[0] < 0)
+    if (wlan_request < 0)
         return 1;
     long now = ms();
     if (!unlink("/run/wcn-contact")) {
@@ -356,8 +351,7 @@ static int resident_request(void) {
         until = 0;
     }
     unsigned char state;
-    ssize_t n = read(wlan_request[0], &state, 1);
-#ifdef WCN739_DAILY
+    ssize_t n = read(wlan_request, &state, 1);
     if (n == 1) {
         if (!state)
             return 0;
@@ -373,52 +367,17 @@ static int resident_request(void) {
     else
         return 0;
 #ifdef INSTALLED_DESKTOP
-#ifdef PR13_OVERLAY
     if (retail_radios) {
         extern int up_radio_boot(struct radio_requests *, int (*)(const char *, int));
         retail_radios = 0;
         if (!up_radio_boot(&radios, radio_marker))
             return 0;
     }
-#endif
     return up_radio_poll(&radios, state, host_granted, daily_driver_ready, radio_marker);
 #else
     /* Never link the installed marker writer into a USB rehearsal. */
     if (state)
         say("WCN_DESK preview=1\n");
-    return 1;
-#endif
-#else
-    if (n < 0)
-        return errno == EAGAIN || errno == EINTR;
-    if (n != 1 || state > 1)
-        return 0;
-    if (!state && accepted) {
-        /* The user switched WLAN back off during the quiet period. */
-        if (unlink("/run/wcn-request"))
-            return 0;
-        accepted = 0;
-        if (host_granted) {
-            revoke_host_power();
-            return 0;
-        }
-        say("WCN_DESK switch=0\n");
-    }
-    if (!state || accepted || !until)
-        return 1;
-    if (unlink("/run/wcn-local"))
-        return 0;
-    until = 0;
-#ifdef INSTALLED_DESKTOP
-    int fd = open("/run/wcn-request", O_CREAT | O_EXCL | O_WRONLY | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (fd < 0 || close(fd))
-        return 0;
-    accepted = 1;
-    say("WCN_DESK switch=1\n");
-#else
-    /* The USB rehearsal has no path to create a driver request. */
-    say("WCN_DESK preview=1\n");
-#endif
     return 1;
 #endif
 }

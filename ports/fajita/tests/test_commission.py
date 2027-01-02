@@ -23,12 +23,12 @@ import verify
 
 class Commission(unittest.TestCase):
     def setUp(self):
-        self.base = {k: sha(k.encode()) for k in commission.HASHES} | dict(length=40960, flags=63, action='rehearse')
+        self.base = {k: sha(k.encode()) for k in commission.HASHES} | dict(length=rom.BANK_SIZE+4096, flags=63, action='rehearse')
 
     def test_only_unpowered_resident_rehearsals_qualify(self):
         offline = dict(boot_a_spare=1, original_files=1, wifi_included=False, wifi_scan=False, ipv4_lease=False)
         station = offline | dict(wifi_included=True, resident_wlan_idle=True)
-        commission.check_rehearsal(offline)
+        self.assertRaises(ValueError, commission.check_rehearsal, offline)
         commission.check_rehearsal(station)
         for bad in (offline | dict(wifi_included=True), offline | dict(resident_wlan_idle=True),
                     station | dict(ipv4_lease=True), station | dict(wifi_scan=True),
@@ -51,15 +51,15 @@ class Commission(unittest.TestCase):
                     commission.encode(plan | dict(flags=55))
         for bad in (dict(flags=127, action='accept-a'), dict(flags=191), dict(flags=7), dict(flags=58),
                     dict(action='unlock'), dict(target='userdata'), dict(new_boot=self.base['old_boot']),
-                    dict(new_system='A'*64), dict(length=8191), dict(length=rom.BANK_SIZE+4096)):
+                    dict(new_system='A'*64), dict(length=8191), dict(length=rom.BANK_SIZE)):
             with self.assertRaises(ValueError):
                 commission.encode(self.base | bad)
         self.assertEqual(commission.compile_flags(self.base)[0], '-DINSTALL_STAGE=1')
         self.assertEqual(commission.compile_flags(self.base | dict(action='accept-a'))[0], '-DINSTALL_STAGE=4')
 
     def test_upgrade_plan_binds_one_bank_without_slot_changes(self):
-        for bank in (0, 1):
-            plan = self.base | dict(bank=bank, flags=127, length=rom.BANK_SIZE)
+        for bank in rom.OVERLAY_BANKS:
+            plan = self.base | dict(bank=bank, flags=127)
             for action in commission.ACTIONS:
                 if action == 'accept-a':
                     with self.assertRaises(ValueError):
@@ -72,16 +72,16 @@ class Commission(unittest.TestCase):
                 self.assertIn('-DUPGRADE_BANK='+str(bank), commission.compile_flags(step))
                 self.assertEqual(commission.expected_ab(step), rescue.RESIDENT)
                 self.assertEqual(commission.expected_ab(step, after=True), rescue.RESIDENT)
-            for bad in (dict(flags=63), dict(flags=119), dict(bank=2), dict(bank=True), dict(bank=-1)):
+            for bad in (dict(flags=63), dict(flags=119), dict(bank=0), dict(bank=1), dict(bank=True), dict(bank=-1)):
                 with self.assertRaises(ValueError):
                     commission.encode(plan | bad)
         with self.assertRaises(ValueError):
             commission.encode(self.base | dict(flags=127))
 
     def test_only_bounded_retail_upgrades_can_use_the_larger_banks(self):
-        for bank, mib in ((0, 0), (1, 128), (2, 256), (3, 896)):
+        for bank, mib in ((0, 0), (2, 256), (3, 896)):
             offset, capacity = rom.bank_layout(bank)
-            self.assertEqual((offset, capacity), (mib << 20, (640 if bank >= 2 else 128) << 20))
+            self.assertEqual((offset, capacity), (mib << 20, 640 << 20))
             self.assertLessEqual(offset + capacity, rom.CAPACITY)
         for bank in rom.OVERLAY_BANKS:
             plan = self.base | dict(bank=bank, flags=127, length=rom.OVERLAY_SIZE)
@@ -112,7 +112,14 @@ class Commission(unittest.TestCase):
                 subprocess.run([exe], check=True)
 
     def test_upgrade_preserves_the_live_bank_and_tail(self):
-        size = 1 << 20
+        from tools.host import retail_layer
+        import pr13_layer
+        size = 32768
+        table = retail_layer.RECORD.pack(size, bytes(32), bytes(32))
+        self.enterContext(mock.patch.dict(pr13_layer.TRIMMED, raw_bytes=retail_layer.PAGE))
+        self.enterContext(mock.patch.object(retail_layer, 'inspect', return_value=(table, None)))
+        self.enterContext(mock.patch.object(rescue, 'original_table_digest', side_effect=lambda data: self.base['table']))
+        self.enterContext(mock.patch.object(rom, 'OVERLAY_SIZE', 5*size))
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rom, 'BANK_SIZE', size), \
                 mock.patch.object(rom, 'BOOT_CAPACITY', 8192):
             root = Path(tmp)
@@ -120,40 +127,49 @@ class Commission(unittest.TestCase):
             backup.mkdir()
             old = b'old payload'
             envelope = rom.wrap(old, dict(bytes=len(old), sha256=sha(old)))
+            envelope += bytes(size + 4096)
             system = rom.wrap(b'new', dict(bytes=3, sha256=sha(b'new')))
-            (root/'boot.img').write_bytes(b'ANDROID!'.ljust(4096, b'b'))
+            system += bytes(size + 4096)
+            (root/'boot.img').write_bytes(b'ANDROID!'.ljust(4096, b'\0'))
             (root/rom.NAME).write_bytes(system)
             header = (b'ANDROID!'+struct.pack('<III', 4, 32768, 4)).ljust(48, b'\0')
             (backup/'boot_a.img').write_bytes(header + bytes(16))
             tree = Tree()
             tree.file('init', b'CLOCK source=seed')
             tree.file('etc/hardware.list', f'{sha(old)} {len(old)} {len(old)}\n'.encode())
-            for bank in (0, 1):
-                base = bank * size
-                previous = self.base | dict(action='boot', length=len(envelope), new_prefix=sha(envelope),
-                                            flags=127, bank=1-bank)
-                original = bytearray(b'a' * size + b'b' * size + b'after both banks')
-                original[size-base:size-base+len(envelope)] = envelope
+            tree.file(pr13_layer.PLAN, table)
+            (backup/'boot.gpt').write_bytes(b'original')
+            verified = {'boot.gpt':self.base['table'], 'boot_a.img':self.base['old_boot'], rom.NAME:self.base['old_system']}
+            ext = bytearray(13*size)
+            ext[1080:1082] = b'\x53\xef'
+            (backup/rom.NAME).write_bytes(ext)
+            initial = commission.derive(root, backup, verified, action='system', flags=63)
+            self.assertNotIn('bank', initial)
+            self.assertEqual(initial['new_system'], sha(system+ext[len(system):]))
+            for old_bank, bank in ((0, 3), (2, 3), (3, 2)):
+                old_base = rom.bank_layout(old_bank)[0]
+                base = rom.bank_layout(bank)[0]
+                previous = self.base | dict(action='boot', length=len(envelope), new_prefix=sha(envelope))
+                if old_bank:
+                    previous.update(flags=127, bank=old_bank)
+                original = bytearray(b'a' * (13*size) + b'after both banks')
+                original[old_base:old_base+len(envelope)] = envelope
                 (backup/rom.NAME).write_bytes(original)
                 previous['new_system'] = sha(original)
                 verified = {'boot.gpt':previous['table'], 'boot_a.img':previous['new_boot'],
                             rom.NAME:previous['new_system']}
                 tree.rows.pop('bin/load-pack', None)
                 tree.file('bin/load-pack', b'HARMATTAN-6T/1 androidboot.slot_suffix=' +
-                          (b'ROM bank=1' if not bank else b''))
+                          f'ROM bank={old_bank}\n'.encode())
                 with mock.patch('image.verified_tree', return_value=tree):
                     args = dict(action='rehearse', flags=127, previous=previous, bank=bank)
-                    (backup/'boot_a.img').write_bytes(header + b'b'*16)
-                    with self.assertRaisesRegex(ValueError, 'fresh boot tag'):
-                        commission.derive(root, backup, verified, **args)
-                    (backup/'boot_a.img').write_bytes(header + bytes(16))
                     plan = commission.derive(root, backup, verified, **args)
                     expected = original[:base]+system+original[base+len(system):]
                     self.assertEqual(plan['new_system'], sha(expected))
                     payload = list(commission.data_for(plan, root, backup))
                     self.assertEqual(payload[1][0], original[base:base+len(system)])
                     self.assertEqual([sha(data) for data, _ in payload[:2]], [pin for _, pin in payload[:2]])
-                    for bad in (dict(bank=1-bank), dict(flags=63), dict(action='accept-a'),
+                    for bad in (dict(bank=5-bank), dict(bank=0), dict(bank=1), dict(flags=63), dict(action='accept-a'),
                                 dict(previous=previous | dict(new_boot=sha(b'other'))),
                                 dict(previous=previous | dict(new_system=sha(b'changed'))),
                                 dict(previous=previous | dict(table=sha(b'other gpt'))),
@@ -162,7 +178,7 @@ class Commission(unittest.TestCase):
                             commission.derive(root, backup, verified, **(args | bad))
                     tree.rows.pop('bin/load-pack')
                     tree.file('bin/load-pack', b'HARMATTAN-6T/1 androidboot.slot_suffix=' +
-                              (b'ROM bank=1' if bank else b''))
+                              f'ROM bank={bank}\n'.encode())
                     with self.assertRaisesRegex(ValueError, 'loader'):
                         commission.derive(root, backup, verified, **args)
 

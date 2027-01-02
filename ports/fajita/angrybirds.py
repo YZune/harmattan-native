@@ -137,15 +137,24 @@ def verify(tree, meta, enabled):
 
 def verify_profile(tree, meta):
     """Tie the original files, driver aliases and the probe to the same build."""
+    overlay = 'pr13_overlay' in meta
     enabled = meta.get('angry_birds', False)
     probe = meta.get('probe') == 'angrybirds'
     verify(tree, meta, enabled)
     init, bridge = tree.resolve('init'), tree.resolve('bin/xbridge')
     pack = tree.resolve('bin/load-pack') if 'bin/load-pack' in tree.rows else b''
-    require((('/'+DATA_DIR).encode() in init) == (b'angrybirdsfreemagic' in bridge) ==
-            (('/'+DATA+'/').encode() in pack) == enabled, 'wrong Free with Magic desktop components')
-    require((not probe or enabled) and ('bin/game-audio' in tree.rows) == (b'/run/game-view' in init) ==
+    if overlay:
+        require(('/'+DATA_DIR).encode() not in init and ('/'+DATA+'/').encode() not in pack
+                and (b'angrybirdsfreemagic' in bridge) == probe,
+                'wrong Free with Magic OverlayFS components')
+    else:
+        require((('/'+DATA_DIR).encode() in init) == (b'angrybirdsfreemagic' in bridge) ==
+                (('/'+DATA+'/').encode() in pack) == enabled, 'wrong Free with Magic desktop components')
+    require((not probe or enabled or overlay) and ('bin/game-audio' in tree.rows) == (b'/run/game-view' in init) ==
             (b'/run/game-view' in bridge) == probe, 'wrong game probe profile')
     for alias, driver in DRIVERS.items():
-        require((alias in tree.rows and stat.S_ISLNK(tree.rows[alias].mode)
-                 and tree.target(alias) == driver) == enabled, 'wrong application driver alias '+alias)
+        if overlay:
+            require(alias not in tree.rows, 'unexpected outer driver alias '+alias)
+        else:
+            require((alias in tree.rows and stat.S_ISLNK(tree.rows[alias].mode)
+                     and tree.target(alias) == driver) == enabled, 'wrong application driver alias '+alias)

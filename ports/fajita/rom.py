@@ -11,17 +11,17 @@ BOOT_CAPACITY = 67_108_864
 # limit includes the header and page padding, unlike the compressed size.
 BANK_SIZE = 128 << 20
 MAX_WIRE = BANK_SIZE - PAGE
-# The two historical envelopes are never reinterpreted as a larger bank.
-# Place the new pair after them. Only a verified upgrade can select either.
+# First installation replaces the ext header at byte zero. Its full extent
+# overlaps bank 2, so only bank 3 can follow it. Upgrades then alternate 2/3.
 OVERLAY_SIZE = 640 << 20
 OVERLAY_BANKS = (2, 3)
 
 
 def bank_layout(bank):
-    require(type(bank) is int and bank in (0, 1, *OVERLAY_BANKS), 'wrong system bank')
+    require(type(bank) is int and bank in (0, *OVERLAY_BANKS), 'wrong system bank')
     if bank in OVERLAY_BANKS:
         return 2 * BANK_SIZE + (bank - 2) * OVERLAY_SIZE, OVERLAY_SIZE
-    return bank * BANK_SIZE, BANK_SIZE
+    return 0, OVERLAY_SIZE
 
 
 def envelope_bytes(length):
@@ -51,14 +51,14 @@ def save(folder, wire, info, *, source, seed, write_product=image_store.write_pr
     require((source == 'partition' and seed_ok(seed)) or (source == 'usb' and seed is None),
             'unexpected ROM source or clock seed')
     data = wrap(wire, info)
-    if layer is not None:
-        require(info.get('resident') is True and info.get('wcn739') == 'daily' and
-                BANK_SIZE < len(layer) <= OVERLAY_SIZE - BANK_SIZE, 'invalid resident retail layer')
-        data += padded(layer, PAGE)
+    require(info.get('resident') is True and layer is not None and
+            (info.get('wcn739') == 'daily' or source == 'usb' and 'wcn739' not in info) and
+            BANK_SIZE < len(layer) <= OVERLAY_SIZE - BANK_SIZE, 'invalid resident retail layer')
+    data += padded(layer, PAGE)
     write_product(folder/NAME, data)
     return dict(target=TARGET, capacity=CAPACITY, source=source, seed=seed,
                 bytes=len(data), sha256=sha(data),
-                **(dict(layer_bytes=len(layer), layer_sha256=sha(layer)) if layer is not None else {}))
+                layer_bytes=len(layer), layer_sha256=sha(layer))
 
 
 def read(folder, info):
@@ -71,19 +71,17 @@ def read(folder, info):
     size = end + (-end % PAGE)
     fields = {'target', 'capacity', 'source', 'seed', 'bytes', 'sha256'}
     split = size
-    if 'layer_bytes' in desc:
-        fields.update(('layer_bytes', 'layer_sha256'))
-        n = desc['layer_bytes']
-        require(info.get('resident') is True and info.get('wcn739') == 'daily' and
-                type(n) is int and BANK_SIZE < n <= OVERLAY_SIZE - BANK_SIZE and
-                ((desc['source'] == 'partition' and desc.get('bank') in OVERLAY_BANKS) or
-                 (desc['source'] == 'usb' and 'bank' not in desc)), 'invalid resident layer bounds')
-        size += n + (-n % PAGE)
-    if 'bank' in desc:
-        require(desc['source'] == 'partition' and info.get('resident') is True and
-                type(desc['bank']) is int and (desc['bank'] in OVERLAY_BANKS if split != size else desc['bank'] == 1),
-                'invalid system bank')
+    fields.update(('layer_bytes', 'layer_sha256'))
+    n = desc.get('layer_bytes')
+    require(info.get('resident') is True and type(n) is int and BANK_SIZE < n <= OVERLAY_SIZE - BANK_SIZE and
+            (info.get('wcn739') == 'daily' or desc.get('source') == 'usb' and 'wcn739' not in info),
+            'invalid resident layer bounds')
+    size += n + (-n % PAGE)
+    if desc.get('source') == 'partition':
+        bank_layout(desc.get('bank'))
         fields.add('bank')
+    else:
+        require(desc.get('source') == 'usb', 'invalid resident source')
     require(set(desc) == fields and
             desc['target'] == TARGET and desc['capacity'] == CAPACITY and
             type(desc['bytes']) is int and size == desc['bytes'] <= CAPACITY and
@@ -93,9 +91,8 @@ def read(folder, info):
     require(len(data) == size and sha(data) == desc['sha256'] and
             data[:PAGE] == header(info) and data[end:split] == bytes(split - end) and
             sha(data[PAGE:end]) == info['sha256'], 'wrong ROM envelope')
-    if split != size:
-        require(sha(memoryview(data)[split:split+n]) == desc['layer_sha256'] and
-                data[split+n:] == bytes(-n % PAGE), 'wrong resident layer or padding')
+    require(sha(memoryview(data)[split:split+n]) == desc['layer_sha256'] and
+            data[split+n:] == bytes(-n % PAGE), 'wrong resident layer or padding')
     return data
 
 
@@ -103,9 +100,13 @@ def verify(tree, info, standalone):
     init = tree.resolve('init')
     loader = tree.resolve('bin/load-pack')
     desc = info.get('rom')
-    bank = desc.get('bank', 0) if desc else 0
-    require(all((f'ROM bank={i}\n'.encode() in loader) == (bank == i) for i in (1, *OVERLAY_BANKS)) and
-            (not desc or ('layer_bytes' in desc) == (b'/etc/pr13.pages' in loader)) and
+    bank = desc.get('bank') if desc else None
+    if standalone:
+        bank_layout(bank)
+    else:
+        require(not desc or 'bank' not in desc, 'unexpected USB bank')
+    require(all((f'ROM bank={i}\n'.encode() in loader) == (bank == i) for i in (0, 1, *OVERLAY_BANKS)) and
+            (not desc or ('layer_bytes' in desc and b'/etc/pr13.pages' in loader)) and
             (b'HARMATTAN-6T/1' in loader) == bool(desc) and
             (b'androidboot.slot_suffix=' in loader) == standalone and
             (b'/sys/class/block' in loader) == standalone and
@@ -134,16 +135,18 @@ def feasibility(standalone, rehearsal, survey, fastboot, current):
     require(set(fastboot) == set(layout.SIZES) and
             all(layout.size_ok(fastboot[k]) and fastboot[k] == survey[k]['bytes']
                 for k in layout.SIZES), 'inconsistent partition capacities')
-    boot = 'boot_a' if standalone['hardware'].get('resident') else 'boot_b'
+    boot = 'boot_a'
+    bank = standalone['hardware']['rom'].get('bank')
+    bank_layout(bank)
     require(current == 'a' and fastboot[boot] == BOOT_CAPACITY and
             fastboot[TARGET] == CAPACITY and survey[boot]['type'] == 'android' and
-            (survey[TARGET]['type'] == 'ext' or
-             (boot == 'boot_a' and survey[TARGET]['type'] == 'harmattan')) and
+            survey[TARGET]['type'] == ('ext' if bank == 0 else 'harmattan') and
             'super' not in survey, 'unsupported candidate layout')
     s, r = standalone['hardware'], rehearsal['hardware']
     require(standalone['mode'] == 'standalone' and rehearsal['mode'] == 'panel' and
             s['rom']['source'] == 'partition' and r['rom']['source'] == 'usb' and
             s['rom']['sha256'] == r['rom']['sha256'] and s['sha256'] == r['sha256'] and
+            'pr13_overlay' in standalone and 'pr13_layer' in standalone and
             standalone.get('pr13_layer') == rehearsal.get('pr13_layer') and
             standalone.get('pr13_overlay') == rehearsal.get('pr13_overlay') and
             s['wifi'] is r['wifi'] and linux739.same_kernel(standalone, rehearsal),

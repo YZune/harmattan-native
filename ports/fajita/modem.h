@@ -456,6 +456,11 @@ static int wlan_guard(void *context) {
 #ifdef WCN739_BASEBAND
 extern int baseband_tick(int64_t now, uint32_t local, int permit);
 #endif
+#ifdef WCN739_DAILY
+int hardware_volume(void) {
+    return state.volume;
+}
+#endif
 
 #if defined(WCN739_DAILY) && defined(PR13_OVERLAY)
 #include <linux/mount.h>

@@ -71,12 +71,14 @@ class Acceptance(unittest.TestCase):
         self.assertEqual(runs[10:17], ['11-apps', '12-wallpaper', '13-history', '14-desktop',
                                       '15-desktop', '16-desktop', '17-desktop'])
         self.assertEqual(jobs.plan('full', version=2)['estimated_device_seconds'], 3768)
-        self.assertEqual(jobs.plan('full', version=2)['retained_mib'], 8832)
-        self.assertEqual(jobs.plan('full')['estimated_device_seconds'], 3768 + 8*38)
-        self.assertEqual(jobs.plan('full')['retained_mib'], 8832 + 1280)
+        self.assertEqual(jobs.plan('full', version=2)['retained_mib'], 8832 + 1280 + 512)
+        self.assertEqual(jobs.plan('power', version=2)['estimated_device_seconds'], 195)
+        self.assertEqual(jobs.plan('power')['estimated_device_seconds'], 227)
+        self.assertEqual(jobs.plan('full')['estimated_device_seconds'], 3768 - 195 + 227 + 8*38)
+        self.assertEqual(jobs.plan('full')['retained_mib'], 8832 + 1280 + 512)
         for stage, expected in [('quick', 2), ('graphics', 4), ('power', 1)]:
             self.assertEqual(len(jobs.plan(stage)['runs']), expected)
-            layer = 0 if stage == 'power' else 1280
+            layer = 1280 + 512 if stage == 'power' else 1280
             self.assertEqual(jobs.plan(stage, 3)['retained_mib'], (expected+3)*384 + layer)
             self.assertEqual(jobs.plan(stage, 3)['work_mib'], 512 + layer)
 
@@ -142,6 +144,26 @@ class Acceptance(unittest.TestCase):
                 self.assertEqual(plan['impact'], [name])
                 with self.assertRaisesRegex(ValueError, 'coverage'):
                     jobs.checked_plan(plan | dict(topics=[]))
+
+    def test_targeted_game_uses_overlay_without_changing_the_full_checklist(self):
+        current = jobs.plan('targeted', cases=['angrybirds'])
+        self.assertEqual(current['sessions'], {'01-angrybirds': 'configured-overlay'})
+        self.assertEqual((current['retained_mib'], current['work_mib']), (384 + 1280, 512 + 1280))
+        self.assertEqual(jobs.plan('full') | dict(checklist_version=3), jobs.plan('full', version=3))
+        old = jobs.plan('targeted', cases=['angrybirds'], version=3)
+        self.assertEqual(jobs.checked_plan(old)['sessions'], {'01-angrybirds': 'isolated-ram'})
+        self.assertEqual((old['retained_mib'], old['work_mib']), (384, 512))
+        with self.assertRaisesRegex(ValueError, 'changed replay checklist'):
+            jobs.checked_plan(current | dict(sessions=old['sessions']))
+        base = dict(mode='ui-check', chinese=True, probe='angrybirds', trace_version=2,
+                    hardware=dict(wifi=False, seconds=150, desktop=True, retail_ui=True, mcompositor=True))
+        overlay = base | configured_overlay(b'game')
+        jobs.check_session(overlay, 'angrybirds')
+        jobs.check_session(base, 'angrybirds', version=3)
+        with self.assertRaisesRegex(ValueError, 'expected OverlayFS'):
+            jobs.check_session(base, 'angrybirds')
+        with self.assertRaisesRegex(ValueError, 'unexpected layer'):
+            jobs.check_session(overlay, 'angrybirds', version=3)
 
     def test_media_uses_the_configured_desktop_without_repeating_apps(self):
         plan = jobs.plan('targeted', impact=['media', 'player'], cases=['media'])
@@ -610,6 +632,7 @@ with host_work.session(root, 'batch') as batch:
     def test_resident_generated_envelopes_share_storage_but_keys_remain_private(self):
         from image import sha
         import rom
+        self.enterContext(patch.object(rom, 'BANK_SIZE', 32768))
         objects = self.root/jobs.image_store.DIRECTORY
         for standalone in (False, True):
             args = self.replay()
@@ -617,16 +640,16 @@ with host_work.session(root, 'batch') as batch:
             args.out = self.root/('candidate' if standalone else 'rehearsal')
             args.standalone_a = rom.MIN_SEED if standalone else None
             args.rehearse_rom = not standalone
-            args.companion = True
             with jobs.image_output(args) as build:
                 build.out.mkdir()
+                # A stray private key must never enter the shared image store.
                 key = args.out/'companion.key'
                 key.write_bytes(b'key')
                 key.chmod(0o600)
                 build.write_product(build.out/'boot.img', b'boot')
-                hw = dict(sha256=sha(b'pack'), bytes=4, resident=True)
+                hw = dict(sha256=sha(b'pack'), bytes=4, resident=True, wcn739='daily')
                 hw['rom'] = rom.save(build.out, b'pack', hw, source='partition' if standalone else 'usb',
-                                     seed=args.standalone_a, write_product=build.write_product)
+                                     seed=args.standalone_a, layer=bytes(40000), write_product=build.write_product)
                 jobs.record(build.out/'manifest.json', dict(hardware=hw, sha256=sha(b'boot'),
                                                             mode='standalone' if standalone else 'panel'))
             self.assertEqual(key.stat().st_nlink, 1)

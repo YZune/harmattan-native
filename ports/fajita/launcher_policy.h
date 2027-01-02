@@ -32,7 +32,7 @@ static int launch_target(const char *name) {
 #ifdef PR13_SETUP
         if (!strcmp(name, "/usr/bin/applifed.x"))
             return APPLIFED;
-#if defined(PR13_OVERLAY) && defined(PR13_OFFLINE_DESKTOP) && !defined(WCN739_DAILY)
+#if defined(PR13_OVERLAY) && (defined(PR13_OFFLINE_DESKTOP) || defined(WCN739_DAILY))
         if (!strcmp(name, "/usr/bin/call-ui"))
             return CALL_UI;
 #endif

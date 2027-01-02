@@ -33,12 +33,9 @@ class Selection(unittest.TestCase):
         self.assertEqual(sum(k.startswith('hw-cache/') and k.endswith('.apk') for k in offline), 52)
         self.assertNotIn('packages/x11pkg/xvfb.apk', offline)
         self.assertNotIn('packages/kernel.apk', offline)
-        self.assertEqual(set(resident) - set(offline), {'hw-cache/'+n+'.apk' for n in (
-            'ca-certificates-bundle', 'wireless-regdb', 'rmtfs', 'linux-firmware-ath10k', 'xz-libs')})
-        self.assertEqual(set(resident) - set(daily), {'hw-cache/xz-libs.apk'})
-        self.assertEqual(set(daily) - set(resident), {'hw-cache/'+n+'.apk' for n in (
-            'c-ares', 'curl-dev', 'libcrypto3', 'libcurl', 'libidn2', 'libpsl', 'libssl3', 'libunistring',
-            'nghttp2-libs')})
+        self.assertEqual(resident, daily)
+        self.assertNotIn('hw-cache/xz-libs.apk', resident)
+        self.assertEqual(len(set(resident) - set(offline)), 13)
         self.assertEqual(set(rows('wlancond')) - set(offline), {'hw-cache/wireless-regdb.apk'})
         self.assertEqual(len(dep.plan('resident')), len(resident))
         for f in resident.values():

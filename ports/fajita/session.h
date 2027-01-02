@@ -1,6 +1,13 @@
 #include "locale_mode.h"
 #include "../../adapters/graphics/canvas.h"
 static pid_t xpid, cpid, bridge;
+#ifdef WITH_CHINESE
+static int set_chinese_language(void) {
+    return run("Set Chinese",
+               (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s", "/meegotouch/i18n/language",
+                          SESSION_CATALOG, 0}, NULL);
+}
+#endif
 #ifndef PR13_SETUP
 static pid_t mapper;
 #ifdef WITH_RETAIL_UI
@@ -138,7 +145,7 @@ static int menu_input = -1;
 #endif
 #ifdef WCN739_RESIDENT
 /* Only the MCE input adapter gets the write end. No terminal or USB input. */
-static int wlan_request[2] = {-1, -1};
+static int wlan_request = -1;
 #endif
 #if defined(WCN739_STATION) || defined(WCN739_DAILY) || defined(PR13_NETWORKS)
 #include <sys/prctl.h>
@@ -360,11 +367,6 @@ static pid_t launch(const char *name, char *const args[]) {
              setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-peer.so", 1) ||
              setenv("BOOTSTATE", "USER", 1)))
             _exit(125);
-#ifdef WCN739_RESIDENT
-        if (!strcmp(args[0], MCE_PROGRAM) &&
-            (dup2(wlan_request[1], 73) < 0 || fcntl(73, F_SETFD, 0)))
-            _exit(125);
-#endif
         if (!strcmp(args[0], MCE_PROGRAM) &&
             (getuid() != 1000 || setenv("LD_PRELOAD", "/usr/lib/libfajita-mode-input.so", 1)))
             _exit(125);
@@ -732,6 +734,15 @@ static int start_buses(void) {
     if (config_pid <= 1 || setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
         return 0;
 #ifdef PR13_UPSTART
+#if defined(PR13_OVERLAY) && defined(WITH_CHINESE)
+    /* group-dbus has started gconfd on the system bus. The xsession/dbus
+     * login shell reads this key once in /etc/profile.d/language.sh, then
+     * the session daemon passes LANG to each directly activated client. */
+    if (!set_chinese_language() ||
+        !run("GConf locale", (char *[]){"/usr/bin/gconftool-2", "-g", "/meegotouch/i18n/language", 0},
+             SESSION_CATALOG "\n"))
+        return 0;
+#endif
     if (!up_desktop())
         return 0;
     session_bus_pid = up_owners[2];
@@ -864,10 +875,9 @@ static void start_view(void) {
         "/apps/camera-ui/settings/stillFaceTrackingEnabled", "false", 0}, NULL);
 #endif
 #ifdef WITH_CHINESE
-    run("Set Chinese",
-        (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s", "/meegotouch/i18n/language",
-                   SESSION_CATALOG, 0},
-        NULL);
+#ifndef PR13_OVERLAY
+    set_chinese_language();
+#endif
     run("Set dates",
         (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s", "/meegotouch/i18n/lc_time",
                    SESSION_LANG, 0},
@@ -1032,10 +1042,6 @@ static void start_view(void) {
     if (timed_pid <= 0)
         return;
 #endif
-#if defined(WCN739_RESIDENT) && !defined(PR13_UPSTART)
-    if (pipe2(wlan_request, O_CLOEXEC | O_NONBLOCK))
-        return;
-#endif
 #ifdef PR13_UPSTART
     if (!up_sample_devices() || !up_start_policy())
         return;
@@ -1044,10 +1050,6 @@ static void start_view(void) {
     sensor_pid = up_owners[UP_SENSOR];
 #else
     mce_pid = launch("/tmp/mce.log", (char *[]){MCE_PROGRAM, "--force-stderr", "--quiet", NULL});
-#ifdef WCN739_RESIDENT
-    close(wlan_request[1]);
-    wlan_request[1] = -1;
-#endif
     if (mce_pid <= 0)
         return;
     sensor_pid = launch("/tmp/sensord.log", (char *[]){"/usr/sbin/sensord", NULL});
@@ -1076,15 +1078,16 @@ static void start_view(void) {
      * prewarming. Limit write access to this RAM directory to startup. */
 #ifdef PR13_OVERLAY
     int guest_run = up_open_run();
-    if (guest_run < 0)
-        return;
-    if (fchown(guest_run, 0, 1000) || fchmod(guest_run, 01770)) {
-        fchown(guest_run, 0, 0);
-        close(guest_run);
+    struct stat run_stat;
+    if (guest_run < 0 || fstat(guest_run, &run_stat) || !S_ISDIR(run_stat.st_mode) ||
+        run_stat.st_uid || run_stat.st_gid || (run_stat.st_mode & 07777) != 01777) {
+        if (guest_run >= 0)
+            close(guest_run);
         return;
     }
     start_indicator(guest_run);
-    theme_pid = mpi_pid > 1 ? up_graphics(UP_THEME) : 0;
+    int run_closed = !close(guest_run);
+    theme_pid = run_closed && mpi_pid > 1 ? up_graphics(UP_THEME) : 0;
 #else
     if (chown("/var/run", 0, 1000) || chmod("/var/run", 01770))
         return;
@@ -1110,14 +1113,10 @@ static void start_view(void) {
             break;
         }
     }
-#ifdef PR13_OVERLAY
-    int reset = fchmod(guest_run, 0755);
-    int owner = fchown(guest_run, 0, 0);
-    if (close(guest_run) || reset || owner)
-#else
+#ifndef PR13_OVERLAY
     if (chmod("/var/run", 0755) || chown("/var/run", 0, 0))
-#endif
         return;
+#endif
     say("THEME pid=%d ready=%d\n", theme_pid, ready);
     if (theme_pid <= 0 || !ready) {
 #ifdef UI_CHECK
@@ -1874,11 +1873,12 @@ static void check_view(void) {
 #ifdef PROBE_ANGRYBIRDS
     char game_id[32];
     if (checked && !get("/run/game-view", game_id, sizeof game_id)) {
-        int pid = 0;
-        if (unlink("/run/game-view") || !number(game_id, &pid) || pid <= 1) {
+        int inner = 0;
+        if (unlink("/run/game-view") || !number(game_id, &inner) || inner <= 1) {
             say("UI_TEST failed=game-owner\n");
             return;
         }
+        int pid = inner;
         process_report(pid, "GameGL", "/usr/lib/fajita-app-gl/libGLESv2.so");
         process_report(pid, "GameQt", "libqmeegographicssystem.so");
         process_report(pid, "GameConnectivity", "libQtConnectivity.so.1");

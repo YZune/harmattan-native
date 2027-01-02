@@ -114,16 +114,6 @@ def parallel_ramdisk(cpio):
                           check=True, timeout=240).stdout
 
 
-def mydocs_tag(init):
-    """An installed image can identify its own header during the unmodified RAM trial."""
-    marker = b'MYDOCS-A/'
-    if marker not in init:
-        return b''
-    tags = re.findall(rb'MYDOCS-A/(HT6[A-F0-9]{10})\x00', init)
-    require(len(tags) == init.count(marker) == 1, 'invalid MyDocs image tag')
-    return tags[0]
-
-
 def build(tree, vmlinuz, dtb, codec='gzip', *, parallel_xz=False, cache=None,
           kernel_image=None):
     check_dtb(dtb)
@@ -152,7 +142,7 @@ def build(tree, vmlinuz, dtb, codec='gzip', *, parallel_xz=False, cache=None,
     require(PAGE + len(padded(k, PAGE)) + len(padded(rd, PAGE)) <= LIMIT,
             f'image exceeds experiment size limit ({len(k)} kernel, {len(rd)} ramdisk)')
     header = struct.pack('<8s10I16s512s32s1024s', MAGIC, len(k), 0x8000, len(rd), 0x1000000,
-                         0, 0, 0x100, PAGE, 0, 0, mydocs_tag(tree.resolve('init')), CMDLINE, boot_id(k, rd), b'')
+                         0, 0, 0x100, PAGE, 0, 0, b'', CMDLINE, boot_id(k, rd), b'')
     return b''.join(padded(b, PAGE) for b in (header, k, rd))
 
 
@@ -172,7 +162,7 @@ def verified_tree(data, kernel, codec=None):
     cpio = decompress_ramdisk(rd, codec)
     tree = Tree()
     tree.rows = unpack(cpio)
-    require(data[48:64] == mydocs_tag(tree.resolve('init')).ljust(16, b'\0'), 'unexpected board field')
+    require(data[48:64] == bytes(16), 'unexpected board field')
     require(tree.pack() == cpio, 'non-canonical initramfs')
     # Give subprocess just one pipe. Multiplexing stdin with two output pipes
     # polls once per PIPE_BUF chunk (512 bytes on Darwin) for the whole archive.

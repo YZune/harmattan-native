@@ -160,7 +160,9 @@ class RamKernel(unittest.TestCase):
             shutil.copytree(self.bundle, default)
             for flags in (['--offline'], ['--offline', '--startup-sound'], ['--session-seconds', '180']):
                 self.assertTrue(linux739.ram_desktop(parse(*flags)))
-            for flags in (['--offline', '--resident', '--rehearse-rom'], ['--offline', '--feedback-test'],
+            with self.assertRaises(SystemExit):
+                parse('--offline', '--resident', '--rehearse-rom')
+            for flags in (['--offline', '--feedback-test'],
                           ['--offline', '--ui-check'], ['--offline', '--probe', 'feedback']):
                 self.assertFalse(linux739.ram_desktop(parse(*flags)))
             daily = parse()
@@ -185,16 +187,18 @@ class RamKernel(unittest.TestCase):
                 self.assertFalse(selected.wcn_interactive)
                 self.assertEqual((selected.wcn_739, selected.linux_739), ('daily', self.bundle))
                 linux739._check_build_args(selected)
-            for extra in ([], ['--companion']):
+            self.assertRaises(ValueError, linux739._check_build_args,
+                              parse('--resident', '--rehearse-rom', '--companion'))
+            for extra in ([], ['--power-check']):
                 selected = parse('--resident', '--rehearse-rom', *extra)
                 self.assertFalse(selected.wcn_interactive)
                 self.assertEqual((selected.wcn_739, selected.linux_739), ('daily', self.bundle))
                 linux739._check_build_args(selected)
-            for other in (['--resident', '--rehearse-rom', '--power-check', '--session-seconds', '150'],
+            for other in (['--offline', '--resident', '--rehearse-rom', '--power-check', '--session-seconds', '150'],
                           ['--offline'], ['--offline', '--session-seconds', '600'], ['--session-seconds', '299'],
                           ['--replay-739', 'angrybirds'], ['--desktop-check'],
                           ['--replay-739', 'settings'], ['--performance'], ['--companion'],
-                          ['--startup-sound'], ['--offline', '--resident', '--rehearse-rom'], ['--storage-survey', '--boot-audit'],
+                          ['--startup-sound'], ['--storage-survey', '--boot-audit'],
                           ['--retina'], ['--feedback-test'], ['--probe', 'wlancond']):
                 with self.subTest(other=other):
                     offline = parse(*other)
@@ -696,17 +700,15 @@ class RamKernel(unittest.TestCase):
             self.assertEqual(list(root.iterdir()), [])
 
     def test_build_modes_and_forbidden_mixes(self):
+        os.environ[linux739.WCN_BUNDLE_ENV] = str(self.bundle)
         allowed = {
             'desktop': {},
             'replay': dict(probe='appgl'),
-            'power': dict(resident=True, rehearse_rom=True, ui_check=True, power_check=True),
-            'rom-usb': dict(resident=True, rehearse_rom=True, session_seconds=180),
+            'power': dict(resident=True, rehearse_rom=True, offline=True, power_check=True),
+            'rom-usb': dict(resident=True, rehearse_rom=True, session_seconds=180, wcn_739='daily'),
             'companion': dict(companion=True, chinese=True),
-            'standalone': dict(standalone_a=1500000000, resident=True, system_bank=1,
-                               panel_usb=None),
-            'standalone-mydocs': dict(standalone_a=1500000000, resident=True, system_bank=1,
-                                      panel_usb=None, companion=True, companion_pair=Path('pair'),
-                                      mydocs_from=(Path('survey'), Path('capture'))),
+            'standalone': dict(standalone_a=1500000000, resident=True, panel_usb=None, wcn_739='daily'),
+            'upgrade': dict(standalone_a=1500000000, resident=True, panel_usb=None, wcn_739='daily', system_bank=3),
             'survey-desktop': dict(storage_survey=True, boot_audit=True, session_seconds=120),
             'survey-userdata': dict(storage_survey=True, boot_audit=True, userdata_check=True,
                                     session_seconds=120),
@@ -759,17 +761,20 @@ class RamKernel(unittest.TestCase):
             'survey-nonretail-userdata': (dict(mcompositor=None, storage_survey=True, boot_audit=True,
                                                userdata_check=True, session_seconds=120), 'rescue-copy'),
             'standalone-panel': (dict(standalone_a=1500000000, resident=True,
-                                      panel_usb='HT6ABCDEF0123'), 'standalone candidate'),
+                                      panel_usb='HT6ABCDEF0123', wcn_739='daily'), 'standalone candidate'),
             'standalone-no-resident': (dict(standalone_a=1500000000, panel_usb=None), 'standalone candidate'),
             'standalone-mydocs-no-companion': (dict(standalone_a=1500000000, resident=True,
-                                                    mydocs_from=(Path('s'), Path('c'))), 'isolated'),
+                                                    mydocs_from=(Path('s'), Path('c'))), 'retired'),
+            'old-bank': (dict(standalone_a=1500000000, resident=True, system_bank=1,
+                              panel_usb=None, wcn_739='daily'), 'bank'),
+            'offline-rom': (dict(resident=True, offline=True, rehearse_rom=True), 'OverlayFS'),
             'maintenance-retail': (dict(install_plan=Path('plan'), session_seconds=120), 'maintenance'),
             'maintenance-survey': (dict(mcompositor=None, install_plan=Path('plan'), storage_survey=True,
                                         session_seconds=120), 'maintenance'),
             'maintenance-rescue': (dict(mcompositor=None, install_plan=Path('plan'), rescue_copy=True,
                                         session_seconds=120), 'maintenance'),
             'maintenance-resident': (dict(mcompositor=None, install_plan=Path('plan'), resident=True,
-                                          session_seconds=120), 'maintenance'),
+                                          session_seconds=120), 'OverlayFS'),
             'maintenance-seconds': (dict(mcompositor=None, install_plan=Path('plan'),
                                          session_seconds=180), 'maintenance'),
             'rescue-no-audit': (dict(mcompositor=None, storage_survey=True, rescue_copy=True,
@@ -807,21 +812,21 @@ class RamKernel(unittest.TestCase):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, 'direct scanout'):
                 linux739.check_mode(direct | change, self.pins)
 
-    def test_game_is_shared_by_debug_and_resident_desktops(self):
+    def test_additive_game_only_on_debug_desktops(self):
         panel = self.meta | dict(angry_birds=True)
         trial = self.info | dict(resident=True, rom=dict(source='usb'))
         native = self.info | dict(resident=True, rom=dict(source='partition'))
         for fields in ({}, dict(retina=True), dict(performance=True, threads=True),
                        dict(companion='a'*64, companion_touch=True),
                        dict(mode='ui-check', probe='angrybirds'), dict(mode='ui-check', probe='appgl'),
-                       dict(mode='ui-check', motion_check=True),
-                       dict(hardware=trial), dict(hardware=trial, mode='ui-check', power_check=True),
-                       dict(hardware=native, mode='standalone', usb_id=None)):
+                       dict(mode='ui-check', motion_check=True)):
             with self.subTest(fields=fields):
                 linux739.check_mode(panel | fields, self.pins)
         # Retained captures can predate the shared launcher. A game replay cannot.
         linux739.check_mode(self.meta, self.pins)
-        for bad in (panel | dict(angry_birds=1), panel | dict(angry_birds=False),
+        for bad in (panel | dict(hardware=trial), panel | dict(hardware=trial, mode='ui-check', power_check=True),
+                    panel | dict(hardware=native, mode='standalone', usb_id=None),
+                    panel | dict(angry_birds=1), panel | dict(angry_birds=False),
                     self.meta | dict(mode='ui-check', probe='angrybirds'),
                     panel | dict(mode='ui-check', probe='angrybirds', motion_check=True),
                     panel | dict(hardware=trial, mode='ui-check', probe='angrybirds')):
@@ -836,46 +841,46 @@ class RamKernel(unittest.TestCase):
         candidate.mkdir()
         wire = dict(bytes=len(payload), sha256=sha(payload))
         (ram/hardware.NAME).write_bytes(payload)
-        blob = rom.wrap(payload, wire)
+        self.enterContext(patch.object(rom, 'BANK_SIZE', 32768))
+        layer = bytes(40960)
+        blob = rom.wrap(payload, wire) + layer
         (candidate/rom.NAME).write_bytes(blob)
         descriptor = dict(target=rom.TARGET, source='partition', capacity=rom.CAPACITY, seed=rom.MIN_SEED,
-                          bytes=len(blob), sha256=sha(blob))
+                          bytes=len(blob), sha256=sha(blob), bank=0, layer_sha256=sha(layer), layer_bytes=len(layer))
         other = self.meta | dict(hardware=self.info | wire, upstart='networks', pr13_setup='configured',
                                  chinese=True, retail_sha256='a'*64, sources={'a': 1}, system_files={'b': 2},
                                  entries={'etc/board-init.conf': 1, 'etc/board-jobs/mce.conf': 2})
         installed = other | dict(mode='standalone', hardware=self.info | wire | dict(resident=True, rom=descriptor))
-        self.assertEqual(verify.compare_ram(candidate, installed, ram, other), len(payload))
-        for change in (dict(mode='ui-check'), dict(pr13_setup='fresh'), dict(kernel_sha256='0'*64),
-                       dict(system_files={}), dict(sources={}), dict(chinese=False),
-                       dict(entries=other['entries'] | {'etc/board-jobs/mce.conf': 3}),
-                       dict(hardware=other['hardware'] | dict(wcn739='daily'))):
-            with self.subTest(change=change), self.assertRaises(ValueError):
-                verify.compare_ram(candidate, installed, ram, other | change)
+        self.assertRaises(ValueError, verify.compare_ram, candidate, installed, ram, other)
         seed = 'etc/mce/mce-radio-states.ini'
-        def daily(meta, defaults):
-            return meta | dict(hardware=meta['hardware'] | dict(wcn739='daily'),
-                               entries=meta['entries'] | {seed: defaults})
-        self.assertEqual(verify.compare_ram(candidate, daily(installed, 1), ram, daily(other, 1)), len(payload))
-        with self.assertRaisesRegex(ValueError, 'MCE radio defaults'):
-            verify.compare_ram(candidate, daily(installed, 1), ram, daily(other, 2))
+        def daily(meta):
+            return meta | dict(hardware=meta['hardware'] | dict(wcn739='daily'))
         jobs = {'pr13-board/etc/init.conf': 3, 'pr13-board/etc/init/mce.conf': 4}
         import pr13_layer
-        def layers(resident):
-            ov = pr13_layer.overlay_counts(daily=True, resident=resident) | dict(boot_files=1)
-            return dict(pr13_overlay=ov, pr13_layer={'sha256': 'a'*64})
-        overlay = daily(installed, 1) | layers(True) | dict(entries=jobs)
-        paired = daily(other, 1) | layers(False) | dict(entries=jobs | {'pr13-board/'+seed: 1})
+        games = sorted(pr13_layer.GAME_DIRS)
+        counts = pr13_layer.overlay_counts(daily=True, excluded_games=games)
+        layers = dict(pr13_overlay=counts | dict(boot_files=1, lifecycle=1, excluded_games=games),
+                      pr13_layer=dict(sha256=sha(layer), excluded_games=games))
+        overlay = daily(installed) | layers | dict(entries=jobs)
+        paired = daily(other) | layers | dict(entries=jobs | {'pr13-board/'+seed: 1})
         for build in (paired, overlay):
             del build['system_files']
         self.assertEqual(verify.compare_ram(candidate, overlay, ram, paired), len(payload))
-        for change in (dict(pr13_layer={}), dict(pr13_overlay={}), dict(entries=jobs),
+        # Two matching manifests can still carry the full layer's masks on a trimmed ROM.
+        for key, value in pr13_layer.mask_counts().items():
+            wrong = dict(pr13_overlay=layers['pr13_overlay'] | {key: value})
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'wrong desktop masks'):
+                verify.compare_ram(candidate, overlay | wrong, ram, paired | wrong)
+        for change in (dict(mode='ui-check'), dict(pr13_setup='fresh'), dict(kernel_sha256='0'*64),
+                       dict(sources={}), dict(chinese=False), dict(pr13_layer={}), dict(pr13_overlay={}), dict(entries=jobs),
+                       dict(pr13_overlay=paired['pr13_overlay'] | dict(whiteouts=60)),
                        dict(entries=paired['entries'] | {'pr13-board/etc/init/mce.conf': 5})):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 verify.compare_ram(candidate, overlay, ram, paired | change)
         (ram/hardware.NAME).write_bytes(payload[::-1])
-        other['hardware']['sha256'] = sha(payload[::-1])
+        paired['hardware']['sha256'] = sha(payload[::-1])
         with self.assertRaisesRegex(ValueError, 'payload bytes'):
-            verify.compare_ram(candidate, installed, ram, other)
+            verify.compare_ram(candidate, overlay, ram, paired)
 
     def test_storage_can_match_the_resident_board_without_wlan_payloads(self):
         platform = self.meta | dict(kernel_source='argument', kernel_sha256=wcn739.KERNEL['vmlinuz'],
@@ -957,15 +962,11 @@ class RamKernel(unittest.TestCase):
         for key in ('desktop_check', 'apps_check', 'motion_check'):
             check(self.meta | dict(mode='ui-check', **{key: True}))
         power_info = self.info | dict(resident=True, rom=dict(source='usb'))
-        check(self.meta | dict(mode='ui-check', power_check=True, hardware=power_info))
-        check(self.meta | dict(hardware=power_info))
-        check(self.meta | dict(mode='ui-check', power_check=True, hardware=power_info, bilinear=True))
-        standalone_info = self.info | dict(resident=True, rom=dict(source='partition', bank=1))
-        standalone = (self.meta | dict(mode='standalone', usb_id=None, hardware=standalone_info,
-                                       companion='a'*64, companion_touch=True,
-                                       companion_id='HT6ABCDEF0123'))
-        check(standalone)
-        check(standalone | dict(mydocs=dict(pin='b'*64, create=True)))
+        for old in (self.meta | dict(mode='ui-check', power_check=True, hardware=power_info),
+                    self.meta | dict(hardware=power_info),
+                    self.meta | dict(mode='standalone', usb_id=None, hardware=self.info | dict(
+                        resident=True, rom=dict(source='partition', bank=1)))):
+            self.assertRaises(ValueError, check, old)
         survey_info = dict(wifi=False, desktop=True, mcompositor=True, retail_ui=True,
                            storage_survey=True, boot_audit=True, seconds=120)
         check(self.meta | dict(hardware=survey_info))
@@ -1042,7 +1043,7 @@ class RamKernel(unittest.TestCase):
              'storage survey'),
             (self.meta | dict(hardware=survey_info, probe='appgl'), 'storage survey'),
             (self.meta | dict(hardware=survey_info | dict(resident=True, rom=dict(source='usb'))),
-             'storage survey'),
+             'OverlayFS'),
             (self.meta | dict(hardware=survey_info | dict(unknown=True)), 'storage survey'),
             (self.meta | dict(hardware=plain_info | dict(userdata_check=True)), 'storage survey'),
             (self.meta | dict(hardware=plain_info), 'rescue_copy'),
@@ -1052,21 +1053,13 @@ class RamKernel(unittest.TestCase):
             (self.meta | dict(hardware=plain_info | dict(mcompositor=True)), 'non-desktop'),
             (self.meta | dict(hardware=plain_info, rescue_copy='a'*64, maintenance={}),
              'maintenance'),
-            (self.meta | dict(hardware=plain_info, rescue_copy='a'*64, mydocs={}), 'non-desktop'),
+            (self.meta | dict(hardware=plain_info, rescue_copy='a'*64, mydocs={}), 'manifest fields'),
             (self.meta | dict(hardware=dict(wifi=False, seconds=120), maintenance={},
                               rescue_copy='a'*64), 'maintenance'),
             (self.meta | dict(hardware=dict(wifi=False, seconds=120), maintenance=1),
              'maintenance'),
             (self.meta | dict(hardware=self.info | dict(wifi=False, rom=dict(source='partition')),
                               mode='standalone', usb_id=None), 'standalone'),
-            (dict(standalone, companion=None), 'companion'),
-            (dict(standalone, companion_id=None), 'companion'),
-            (dict(standalone, companion_touch=None), 'companion'),
-            (dict({k: v for k, v in standalone.items()
-                   if k not in ('companion', 'companion_touch', 'companion_id')},
-                  mydocs={}), 'MyDocs'),
-            (dict(standalone, power_check=True), 'standalone'),
-            (dict(standalone, probe='appgl'), 'standalone'),
             (self.meta | dict(hardware=survey_info, power_check=True), 'storage survey'),
         ]
         for meta, message in negatives:
@@ -1307,10 +1300,11 @@ class RamKernel(unittest.TestCase):
         # ROM feasibility rejects a cross-version rehearsal.
         wire = b'known test payload'
         with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
-            info = dict(wifi=False, seconds=120, bytes=len(wire), sha256=sha(wire))
-            trial = rom.save(Path(a), wire, info, source='usb', seed=None)
-            native = rom.save(Path(b), wire, info, source='partition', seed=rom.MIN_SEED)
-        base = dict(bytes=59000000, sha256='0'*64)
+            self.enterContext(patch.object(rom, 'BANK_SIZE', 32768))
+            info = dict(wifi=False, seconds=120, bytes=len(wire), sha256=sha(wire), resident=True, wcn739='daily')
+            trial = rom.save(Path(a), wire, info, source='usb', seed=None, layer=bytes(40960))
+            native = rom.save(Path(b), wire, info, source='partition', seed=rom.MIN_SEED, layer=bytes(40960)) | dict(bank=0)
+        base = dict(bytes=59000000, sha256='0'*64, pr13_overlay={}, pr13_layer={})
         candidate = base | dict(mode='standalone', hardware=info | dict(rom=native, resident=True),
                                 kernel_release=linux739.RELEASE, kernel_sha256='a'*64, dtb_sha256='b'*64)
         rehearsal = base | dict(mode='panel', hardware=info | dict(rom=trial, resident=True),
@@ -1333,28 +1327,6 @@ class RamKernel(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'kernel differs'):
                     commission.check_step(folder, 'boot', {}, {}, expected=self.meta | dict(
                         kernel_sha256='c'*64))
-        # MyDocs survey and companion rehearsal bind the selected kernel.
-        with patch.object(check_rom, 'evidence', return_value=(
-                self.meta | dict(usb_id='HT6ABCDEF0123', hardware=self.info | dict(userdata_check=True),
-                                 kernel_sha256='c'*64),
-                {'partitions': {'userdata': dict(type='f2fs', bytes=118112366592)},
-                 'userdata_check': dict(encrypted=False, superblock=0, checkpoint=0,
-                                        free_mib=100, pin='a'*64)},
-                rescue.RESIDENT)):
-            with self.assertRaisesRegex(ValueError, 'kernel'):
-                resident.mydocs_evidence(folder, folder, 'HT6ABCDEF0123',
-                                         release=linux739.RELEASE, lock=self.lock)
-        rehearsal_meta = dict(
-            mode='panel', chinese=True, ams641rw=True, companion='1'*64, companion_touch=True,
-            hardware=dict(mcompositor=True, wifi=False, resident=True, desktop=True,
-                          retail_ui=True, rom=dict(source='usb'), seconds=150),
-            kernel_release=linux739.RELEASE, kernel_sha256='a'*64, dtb_sha256='b'*64)
-        with tempfile.TemporaryDirectory() as tmp, \
-                patch.object(verify, 'check_build', return_value=rehearsal_meta):
-            with self.assertRaisesRegex(ValueError, 'kernel'):
-                companion_link.rehearsal_pair(Path(tmp), 150, release=linux739.RELEASE,
-                                              lock=self.lock)
-
     def test_board_accepts_dedicated_non_desktop_739_modes(self):
         mode = board.mode_for(linux739.RELEASE, dict(wifi=False, seconds=120),
                               ams=True, panel_state=True)
@@ -1373,19 +1345,13 @@ class RamKernel(unittest.TestCase):
             board.mode_for(linux739.RELEASE, dict(wifi=False, seconds=120), ams=False)
 
     def test_mode_flags_keep_kernel_and_mydocs_combinations_separate(self):
-        pin = 'a'*64
-        storage = dict(pin=pin, create=True)
         self.assertEqual(build.mode_init_flags(linux739.RELEASE, True, False), ['-DFAJITA_FB_ACTIVATE=1'])
         self.assertEqual(build.mode_init_flags(linux739.RELEASE, False, False), [])
         self.assertEqual(build.mode_init_flags(linux739.RELEASE, True, True), [
             '-DMYDOCS_CHECK=1', '-DFAJITA_FB_ACTIVATE=1'])
-        self.assertEqual(build.mode_init_flags(linux739.RELEASE, True, False, storage), [
-            '-DFAJITA_FB_ACTIVATE=1', '-DMYDOCS_PIN="'+pin+'"', '-DMYDOCS_CREATE=1'])
         for release in (linux739.LEGACY_RELEASE, None, 'other'):
             with self.subTest(retired=release), self.assertRaisesRegex(ValueError, '7.3.9'):
                 build.mode_init_flags(release, True, False)
-        with self.assertRaisesRegex(ValueError, 'one MyDocs'):
-            build.mode_init_flags(linux739.RELEASE, True, True, storage)
 
     def test_complete_offline_driver_set_and_audio_order(self):
         old = hardware.groups(False)['audio'].copy()
@@ -1889,6 +1855,13 @@ class RamKernel(unittest.TestCase):
                 'WM boost idle=5000 act=0 launch=0 tr=0 pro=0 dem=0 qos=0 gpu=0 err=0 off=0\n')
         linux739.check_boost(good, replay=True)
         linux739.check_boost(idle, replay=False)
+        standby = good.replace('pro=1 dem=1', 'pro=0 dem=0')
+        linux739.check_boost(standby, standby_only=True)
+        with self.assertRaisesRegex(ValueError, 'promotion'):
+            linux739.check_boost(standby)
+        for bad in ('qos=1', 'gpu=1', 'tr=3'):
+            with self.assertRaisesRegex(ValueError, 'did not activate'):
+                linux739.check_boost(standby.replace(bad, bad[:-1]+'0'), standby_only=True)
         for bad in (
             '',
             idle,  # replay=True must reject all-zero counters

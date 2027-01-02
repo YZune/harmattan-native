@@ -9,8 +9,6 @@ struct HarmattanCompanion: App {
         Window("Harmattan 助手", id: "main") {
             Workspace(device: device)
                 .frame(minWidth: 740, minHeight: 530)
-                .task { await device.monitor() }
-                .onDisappear { device.detach() }
         }
         .defaultSize(width: 910, height: 640)
         .commands {
@@ -37,7 +35,7 @@ private struct Workspace: View {
                             Image(systemName: "iphone").font(.title)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("OnePlus 6T").font(.headline)
-                                Label(device.resident ? "常驻桌面已连接" : "临时桌面已连接", systemImage: "circle.fill")
+                                Label("临时桌面已连接", systemImage: "circle.fill")
                                     .font(.caption).foregroundStyle(.green)
                             }
                         }.padding(18)
@@ -56,14 +54,8 @@ private struct Workspace: View {
                                     Text(String(format: "约剩 %02d:%02d", n/60, n%60)).monospacedDigit()
                                 }
                             }
-                            Text(device.persistent ? "MyDocs 文件重启后保留" :
-                                 device.resident ? "重启手机后文件将清空" : "结束后手机文件将清空")
+                            Text("结束后手机文件将清空")
                                 .fixedSize(horizontal: false, vertical: true)
-                            if device.resident {
-                                Button("断开连接", systemImage: "eject") { device.detach() }
-                                    .disabled(!device.activity.isEmpty)
-                                    .help("断开助手，保留当前手机桌面和文件")
-                            }
                         }
                         .font(.caption).foregroundStyle(.secondary).padding(18)
                     }
@@ -102,10 +94,9 @@ private struct Welcome: View {
     let device: Connection
 
     private var message: String {
-        guard let config = device.config else { return "缺少配对配置，请重新构建助手。" }
+        guard device.config != nil else { return "缺少配对配置，请重新构建助手。" }
         if !device.status.isEmpty { return device.status }
-        return config.resident == nil ? "请用 USB 连接已配对的一加 6T，进入 fastboot 模式。" :
-            "支持助手的常驻版开机后，接入 USB 即可自动连接。\n旧版系统请进入 fastboot，启动临时桌面。"
+        return "请用 USB 连接已配对的一加 6T，进入 fastboot 模式。"
     }
 
     var body: some View {
@@ -143,10 +134,6 @@ private struct Welcome: View {
                 ProgressView().controlSize(.regular).frame(height: 42)
             } else {
                 HStack(spacing: 12) {
-                    if device.config?.resident != nil {
-                        Button("连接常驻桌面", systemImage: "cable.connector") { device.start(attach: true) }
-                            .buttonStyle(.borderedProminent)
-                    }
                     Button("启动临时桌面", systemImage: "play.fill") { device.start() }
                 }.controlSize(.large).frame(height: 42)
                     .disabled(device.config == nil || device.busy)

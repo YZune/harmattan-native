@@ -18,7 +18,7 @@
 #include "companion_touch.h"
 
 static struct {
-    int request, online, reader;
+    int request, reader;
     long until;
     struct preview preview;
     unsigned char pixels[W*H*4];
@@ -32,10 +32,6 @@ static struct pointer_state pointer_state;
 static int pointer_service(void) {
     if (pointer_fd < 0)
         return 0;
-#ifdef WITH_RESIDENT
-    if (ready && !guard.first && !__atomic_load_n(&mirror->online, __ATOMIC_RELAXED))
-        __atomic_store_n(&mirror->online, 1, __ATOMIC_RELEASE);
-#endif
     long now = msec();
     int available = ready && !guard.first && !panel.ignore && panel.primary < 0 &&
                     now < __atomic_load_n(&mirror->until, __ATOMIC_ACQUIRE);
@@ -52,10 +48,6 @@ static int pointer_service(void) {
         int status = pointer_apply(&pointer_state, &finger, &msg, now, available);
         if (status)
             pointer_stop(&pointer_state, &finger);
-#ifdef WITH_RESIDENT
-        if (msg.phase == UINT32_MAX)
-            status = -1; /* Relay barrier between two independent workers. */
-#endif
         if (send(pointer_fd, &status, sizeof status, MSG_DONTWAIT | MSG_NOSIGNAL) == sizeof status)
             return !status && msg.phase >= POINTER_DOWN && msg.phase <= POINTER_UP;
     }
@@ -244,19 +236,13 @@ static void *pointer_worker(void *unused) {
     return NULL;
 }
 
-enum { SHARE_RECONNECT = 42, SHARE_PING = SHARE_TRACKS + 1, SHARE_STORAGE };
-
-static void share_serve(int tty, GHmac *keyed, int root, int reconnect) {
+static void share_serve(int tty, GHmac *keyed, int root) {
     unsigned char *body = malloc(SHARE_LIMIT + SHARE_PATH), tag[32], expected[32], nonce[16];
     char hello[4];
     struct pollfd poller = {tty, POLLIN, 0};
-#ifdef WITH_RESIDENT
-    const char *magic = "HD01";
-#else
     const char *magic = "HC01";
-#endif
-    if (!body || (!reconnect && (poll(&poller, 1, -1) <= 0 || !share_io(tty, hello, 4, 0) ||
-        memcmp(hello, magic, 4))) || syscall(SYS_getrandom, nonce, 16, 0) != 16 ||
+    if (!body || (poll(&poller, 1, -1) <= 0 || !share_io(tty, hello, 4, 0) ||
+        memcmp(hello, magic, 4)) || syscall(SYS_getrandom, nonce, 16, 0) != 16 ||
         !share_io(tty, nonce, 16, 1))
         return;
     struct pointer_session *session = malloc(sizeof *session);
@@ -272,17 +258,10 @@ static void share_serve(int tty, GHmac *keyed, int root, int reconnect) {
         free(session);
         return;
     }
-    int kib = 0;
     for (unsigned seq = 1; seq; ++seq) {
         struct share_packet h;
         if (poll(&poller, 1, -1) <= 0 || !share_io(tty, h.magic, 4, 0))
             return;
-#ifdef WITH_RESIDENT
-        /* Closing an ACM client need not disconnect the USB gadget. Only
-         * accept a fresh handshake at a packet boundary, never in a file. */
-        if (!memcmp(h.magic, magic, 4))
-            _exit(SHARE_RECONNECT);
-#endif
         if (!share_io(tty, (unsigned char *)&h + 4, sizeof h - 4, 0) ||
             memcmp(h.magic, "HC01", 4) || memcmp(nonce, h.nonce, 16) || h.seq != seq ||
             h.size > SHARE_LIMIT + SHARE_PATH || !share_io(tty, body, h.size, 0) ||
@@ -293,18 +272,11 @@ static void share_serve(int tty, GHmac *keyed, int root, int reconnect) {
         unsigned n = 0, arg = 0;
         int error = EINVAL;
         int preview = h.op == SHARE_PREVIEW && !h.size && h.arg <= 3;
-        if (h.op == SHARE_PING && !h.arg && h.size == 16) {
-            n = h.size;
-            error = 0;
-        } else if (h.op == SHARE_STORAGE && !h.arg && !h.size) {
-            kib = !access("/run/mydocs-persistent", F_OK);
-            arg = kib;
-            error = 0;
-        } else if (preview) {
+        if (preview) {
             error = share_capture(3, h.arg, body, &n, &arg);
         } else if (h.op >= SHARE_LS && h.op <= SHARE_DELETE) {
             error = share_files(root, h.op, body, h.arg, h.size, body, &n);
-            arg = share_capacity(share_space(root), kib);
+            arg = share_capacity(share_space(root));
         } else if (!h.size && !h.arg) {
             if (h.op == SHARE_SCREEN)
                 error = share_capture(1, 0, body, &n, &arg);
@@ -364,56 +336,8 @@ static int share_start(void) {
         _exit(1);
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) || getppid() != parent)
         _exit(1);
-    int reconnect = 0, tty = -1;
-#ifdef WITH_RESIDENT
-    const int installed = !access("/run/resident", F_OK);
-    parent = getpid();
-    /* Keep a small port opener outside the unprivileged protocol worker.
-     * A real unplug hangs up both gadget ttys and requires new descriptors.
-     * Neither this opener nor PID 1 reads data from the companion ports. */
-    for (;;) {
-        if (!reconnect) {
-            tty = share_open(installed ? "/dev/ttyGS0" : "/dev/ttyGS1");
-            pointer_usb.tty = share_open(installed ? "/dev/ttyGS1" : "/dev/ttyGS2");
-            if (installed) {
-                while (!__atomic_load_n(&mirror->online, __ATOMIC_ACQUIRE))
-                    usleep(50000);
-                int marker = open("/run/companion-ready", O_WRONLY | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0400);
-                if (marker < 0)
-                    _exit(1);
-                close(marker);
-            }
-        }
-        pid = fork();
-        if (!pid)
-            break;
-        int status;
-        if (pid < 0 || waitpid(pid, &status, 0) != pid)
-            _exit(1);
-        __atomic_store_n(&mirror->until, 0, __ATOMIC_RELEASE);
-        /* Drain a possible outstanding input reply before another client.
-         * Release old contacts even if no further USB traffic arrives. */
-        struct pointer_message reset = {.phase = UINT32_MAX};
-        int ack;
-        if (send(POINTER_RELAY, &reset, sizeof reset, MSG_NOSIGNAL) != sizeof reset)
-            _exit(1);
-        do {
-            if (recv(POINTER_RELAY, &ack, sizeof ack, 0) != sizeof ack)
-                _exit(1);
-        } while (ack != -1);
-        if (!WIFEXITED(status) || (WEXITSTATUS(status) && WEXITSTATUS(status) != SHARE_RECONNECT))
-            _exit(1);
-        reconnect = WEXITSTATUS(status) == SHARE_RECONNECT;
-        if (!reconnect) {
-            close(tty);
-            close(pointer_usb.tty);
-            usleep(200000);
-        }
-    }
-#else
-    tty = share_open("/dev/ttyGS1");
+    int tty = share_open("/dev/ttyGS1");
     pointer_usb.tty = share_open("/dev/ttyGS2");
-#endif
     int key = open("/etc/companion-auth", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     unsigned char secret[33];
     if (key < 0 || read(key, secret, sizeof secret) != 32)
@@ -436,7 +360,7 @@ static int share_start(void) {
     void *lib = dlopen("/xl/lib/libzstd.so.1", RTLD_NOW | RTLD_LOCAL);
     if (lib)
         share_zstd = dlsym(lib, "ZSTD_compress");
-    share_serve(tty, keyed, root, reconnect);
+    share_serve(tty, keyed, root);
     g_hmac_unref(keyed);
     _exit(0);
 }

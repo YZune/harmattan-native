@@ -15,7 +15,7 @@ TILES = (
     'MESSAGING_APP', 'MAIL_APP', 'CALENDAR_APP', 'CLOCK_APP', 'CAMERA_APP',
     'GALLERY_APP', 'MUSIC_APP', 'VIDEO_APP', 'MAPS_APP', 'DRIVE_APP', 'ACCOUNTS_APP', 'DCP_APP', 'CALC',
     'OFFICE_APP', 'FEEDS_APP', 'NOTES', 'GUIDE_APP',
-    'ANGRY_BIRDS_APP', 'TERMINAL_APP', 'POWER_APP',
+    'ANGRY_BIRDS_APP', 'TERMINAL_APP',
 )
 # Home consumes unique desktop files in launcherbuttons.data order. The
 # /opt game data is optional, but their desktop entries are in /usr/share.
@@ -28,6 +28,7 @@ RETAIL_TILES = (
     'YOUTUBE', 'SKYPE', 'TRACK_PROTECT', 'ANGRY_BIRDS_APP',
     'GOF2', 'NFS_SHIFT', 'REAL_GOLF',
 )
+RETAIL_POWER_TILES = (*RETAIL_TILES[:-3], 'POWER_APP')
 # Six rows extend 64 px past the viewport. Each further row adds one
 # pitch. Use a native scroll to expose Guide and the full Motion button.
 BOTTOM_SCROLL = 64 + ((len(RETAIL_TILES)-1)//COLUMNS - 5)*STEP_Y
@@ -52,7 +53,7 @@ PAN_Y = 780
 
 
 def index(role, *, overlay=False):
-    return (RETAIL_TILES if overlay else TILES).index(role)
+    return (RETAIL_POWER_TILES if overlay else TILES).index(role)
 
 
 def tile(role, *, overlay=False):
@@ -100,7 +101,7 @@ def header():
         '#define FAJITA_REPLAY_GRID_H',
         'enum {',
         '#ifdef PR13_OVERLAY',
-        *_enum((*RETAIL_TILES, 'POWER_APP')),
+        *_enum(RETAIL_POWER_TILES),
         f'    HOME_SCROLL = {BOTTOM_SCROLL}',
         '#else',
         *_enum(TILES),

@@ -91,7 +91,7 @@ N9 的 `csd` 插件依赖 Nokia ISI，6T 离线镜像没有这条传输链路。
 
 离线 OverlayFS 桌面保留原版 `/etc/prestart/nokia.conf` 里优先级为 1 的 CallUi。两个原版 D-Bus 激活文件都请求 `/usr/bin/invoker --type=m /usr/bin/call-ui -prestart`，由原版 M booster 以会话用户身份运行。回放核对预启动顺序、程序和 booster 映射及进程身份。这只验证应用启动，离线蜂窝策略仍拒绝通话。
 
-日常 RAM 仍由[语音适配器](baseband/mobile.rs)在电话账户就绪后独自启动 CallUi，进程使用电话组。会话 booster 不能再启动第二个实例。
+日常与常驻 OverlayFS 桌面沿用同一份 `nokia.conf` 与 M booster CallUi 生命周期。[语音适配器](baseband/mobile.rs)不再直接拉起或重启 `/usr/bin/call-ui`；改为由[电话适配器](cellular/phone.rs)在电话账户就绪后接入或通过 D-Bus 按需激活 `Com.Nokia.Telephony.CallUi`，并核对持有者是同时映射了 `libmbooster.so` 和 `/usr/bin/call-ui` 的 `applauncherd.bin`。`libfajita-session.so` 的 `creds_confine2()` 会把被 boost 的 CallUi 绑定到单核、设置 `M_USE_SOFTWARE_RENDERING=1`、加载 `libfajita-call-pixmap.so`，并仅对 `CALL_UI` 转发预链接的 `QMeeGoLivePixmap` 接口（其他应用保持原样转发）。会话总线对端适配器（`libfajita-call-peer.so`）为被 boost 的 CallUi 赋予与 `messaging-ui` 相同的会话内 Cellular 标签。非 Overlay 的 `phone`/`incoming` 隔离诊断阶段仍保留原有直接启动路径。
 
 日常 OverlayFS 上，桌面客户端可能在 IMS 注册前激活 Mission Control。硬件确认语音信道空闲后，系统总线才有实际的 Call 和 SMS 持有者。过早请求 Ring 可能使账户保持断开，管理器也可能在 CallUi 启动前退出。
 
@@ -99,7 +99,7 @@ Mission Control 仍可独立激活。仅日常版 Ring 服务通过[电话适配
 
 电话服务持有 Call 和 SMS 后，请求同一会话总线启动或复用 `org.freedesktop.Telepathy.ConnectionManager.ring`。它核对 UID 1000 和可执行文件，随后持续检查管理器的进程号。只有该进程持有 `ring/tel/ring` 连接且已确认的 Mission Control 进程持有 AccountManager 后，才启动 CallUi。
 
-电话错误码 61、62 和 35 分别表示首次激活或查询持有者失败、首次服务身份核验失败，以及管理器退出或更换。持有者丢失后，适配器不会重试激活。加法构建的日常版、常驻版和独立电话诊断没有 Ring 激活文件，仍由适配器启动和监控子进程。
+电话错误码 61、62 和 35 分别表示首次激活或查询持有者失败、首次服务身份核验失败，以及管理器退出或更换。持有者丢失后，适配器不会重试激活。独立电话诊断没有 Ring 激活文件，仍由适配器启动和监控子进程。
 
 PR1.3 通过 org.freedesktop.Telepathy.Client.CallUi 启动 /usr/bin/call-ui。原版 ring 连接管理器调用 com.nokia.csd.Call，路径为 /com/nokia/csd/call。CreateWith 接受字符串和无符号标志，返回对象路径。Coming 和 Created 携带路径及字符串。com.nokia.csd.Call.Instance 上的 CallStatus 携带三个无符号整数。Answer 和 Release 不带参数，作用于指定通话实例。[单次试拨](hardware.zh-CN.md#中国移动试拨) 在这些接口下层执行，不能证明原版电话操作和双向音频已可用。
 
@@ -119,7 +119,7 @@ CallUi 使用 `QMeeGoLivePixmap` 绘制来电状态栏。6T 的离线来电复�
 
 ### 日常 RAM 桌面短信
 
-原版 `messaging-ui` 注册 `com.nokia.Messaging` 和 Telepathy 的 Messaging 处理程序。Mission Control 使用原版 `Messaging.client` 的文本通道过滤规则和 `ring/tel/ring` 账户。会话总线按内核报告的对端 PID、PR1.3 启动器可执行文件以及 M booster 和信息应用的可执行映射识别「信息」。只有这个客户端与 CallUi 共用本地 Cellular 标签。启动器和其他应用的 Linux 用户组保持不变。
+原版 `messaging-ui` 注册 `com.nokia.Messaging` 和 Telepathy 的 Messaging 处理程序。Mission Control 使用原版 `Messaging.client` 的文本通道过滤规则和 `ring/tel/ring` 账户。会话总线按内核报告的对端 PID、PR1.3 启动器可执行文件以及 M booster 和目标应用（`messaging-ui` 或 `call-ui`）的可执行映射识别它们。只有这两个客户端共用本地 Cellular 标签。启动器和其他应用的 Linux 用户组保持不变。
 
 Ring 生成 SMS-SUBMIT 分段。[ARM32 CSD 适配器](cellular/sms.rs)在系统总线上核实 Ring 进程身份后接受 `com.nokia.csd.SMS.Send`。原版 Ring 传入客户端、TPDU 数组和短信中心（`saays`），等待消息 ID 和状态（`si`）。私有顺序包套接字每次传给 [WMS 客户端](baseband/sms.rs)一个 TPDU，使用默认短信中心并请求通过 IMS 发送。超时或被拒绝均不自动重发。基带接受分段后，若需确认对方收到，仍要另查送达依据。
 
@@ -441,7 +441,7 @@ Home 从 [office-tools-frontpage.desktop](launcher.py) 启动「文档」，图�
 
 Home 通过原版 [video-suite.desktop](launcher.py) 启动「视频」，位于音乐和设置之间。会话策略提供原版 `com.nokia.VideoSuite`、`com.nokia.maemo.meegotouch.VideoSuiteService` 和 `com.nokia.video.Thumbnailer1` 名称。原版列表、播放器、控件、译文、图标、启动图和 `video.css` 均来自[输入锁](inputs.json)。
 
-原版 `QmCallState` 通过 MCE 查询通话状态。[设备模式](device_mode.py)恢复 MCE 模块列表中的原厂 `libcallstate.so` 后，未修改的播放器不再误判手机处于通话中。RAM 会话将 `MyDocs` 挂载为独立的 `ramfs` 卷，对应原机独立的 MyDocs 文件系统，使 MAFW 卷监视器把 `file:///home/user/MyDocs` 识别为挂载点。启用 [MyDocs 持久化](resident.zh-CN.md#mydocs-持久化)的版本会在同一路径上叠加经校验的绑定挂载。
+原版 `QmCallState` 通过 MCE 查询通话状态。[设备模式](device_mode.py)恢复 MCE 模块列表中的原厂 `libcallstate.so` 后，未修改的播放器不再误判手机处于通话中。RAM 会话将 `MyDocs` 挂载为独立的 `ramfs` 卷，对应原机独立的 MyDocs 文件系统，使 MAFW 卷监视器把 `file:///home/user/MyDocs` 识别为挂载点。
 
 输入锁包含 Video & TV 程序、缩略图服务、Tracker 的 GStreamer 提取模块和 TagReader 插件、MAFW GStreamer 渲染器，以及 AVI、MJPEG、PNG 帧和 X11 输出所需的原版 GStreamer 插件。本地 [`libfajita-media.so`](media-compat.c) 把不存在的 `omapxvsink` 映射为同一 XOverlay 窗口中的原版 `ximagesink`，把本地 ARM32 `xviddec` 的优先级排在缺失的 DSP 解码器之上，补齐该插件用到的一个 pad 模板函数，并清除 playbin2 的 `NATIVE_VIDEO` 标志，使只声明 RGB 的原版 `ximagesink` 能完成 MJPEG 输出协商。私有插件目录和注册表只传给渲染器进程。本地 [`libfajita-query.so`](video-query.cpp) 只规范化 6T 产品名生成的 `urn:equipment:` SPARQL IRI，保留设置里的产品名。
 
@@ -548,13 +548,17 @@ Home 按原版桌面入口直接启动程序。会话总线允许它注册 `com.
 
 ## Angry Birds Free with Magic
 
-调试版和常驻版均从用户自备的锁定版 PR1.3 固件加载游戏。[选取脚本](angrybirds.py)核对 288 个原始文件，包含 ARM32 程序、全部 284 个数据文件、图标、桌面入口和 D-Bus 服务文件，另行锁定原版依赖 `libQtConnectivity.so.1`。游戏文件不进 Git。可执行程序、Qt Connectivity 和只读游戏数据在 Home 启动前从已校验的扩展包加载。桌面用户独占 RAM 中初始为空的 `/var/opt/rovio/angrybirdsfreemagic`。
+原版图标始终在第八行。滚动到底后，完整层的图标中心位于 y=628，裁掉三款可选游戏后位于 y=776。回放只在恰好一个位置匹配原版 80×80 图标时点击。验收脚本根据镜像层清单核对采集帧中的图标、滚动距离和实际点击位置。
+
+RAM 和常驻版 OverlayFS 桌面均从用户自备的锁定版 PR1.3 文件系统加载游戏和 Qt Connectivity。完整层和裁掉三款可选游戏的层都保留 Free with Magic。写入 `/var/opt/rovio/angrybirdsfreemagic` 的数据只存留在易失上层。旧版增量镜像的[选取脚本](angrybirds.py)核对 288 个原始文件并锁定原版依赖 `libQtConnectivity.so.1`。游戏文件不进 Git。
 
 Home 读取原版 `X-Maemo-Service`，会话总线按 `-graphicssystem meego` 参数启动原程序。原版服务文件名为 `com.rovio.angrybirdsfreemagic.service`，声明的总线名为 `com.nokia.angrybirdsfreemagic`。桌面会话总线允许注册该名称。总线激活的进程不继承 Home 的预加载环境，程序的 `DT_RPATH=/usr/lib` 使它先找到了 PowerVR 库，无法连接应用图形驱动。两个版本均将该目录下不带版本号的 EGL 和 GLESv2 两个链接指向[已有的应用适配器](#应用级-gles)，复用 Rust EGL、GLES 代码和 Adreno 渲染进程。图形系统、合成和滑动手势仍由原版 MeeGo 图形插件、mcompositor 和 Nokia Swipe 负责。
 
+中文 OverlayFS 桌面的[启动代码](session.h)在系统总线和 GConf 就绪后、请求用户会话前，将 `/meegotouch/i18n/language` 写为 `zh` 并回读。原版 `xsession/dbus` 任务通过登录 shell 启动，`/etc/profile.d/language.sh` 会清除 `LC_ALL` 并根据该键设置 `LANG=zh_CN`。过去在会话总线启动后才设置该键，游戏及其他由总线直接激活的客户端沿用了初始英文环境，影响了开始按钮、教学画面和计分文字。中文回放保留这三处的原有像素检查。
+
 离线第一关沿用 PR1.3 OHM 资源管理器和 PulseAudio 扬声器通路。游戏加载 Qt Resource 和 libpulse。6T 扬声器配置没有运行 N9 的 syspart 和 PulseAudio xpolicy 游戏分类规则。离线运行也需要链接 Qt Connectivity。定向回放离线运行，NFC 配对、商店访问和原版关卡锁定状态保持不变。
 
-使用 `--replay-739 angrybirds` 单独回放 14 帧。[验收脚本](game_probe.py)将前台窗口、总线名、Qt 模块、FD630 渲染进程和未静音的 16 kHz 单声道播放流关联到同一个游戏 PID。依次核对主屏滚动、动态菜单、选关页、教学、完整目标、弹弓装载、飞行、碰撞、得分增加和滑回主屏。固定控件精确核对像素。不同回放间镜头位置、眨眼和碎片会变化，因此分别在对应区域核对小鸟、轨迹和两根支柱。[播放观察程序](tests/game_audio.c)仅读取流元数据。回放通过不能证明屏幕肉眼可见、手动触控正常或人耳听到了声音。
+使用 `--replay-739 angrybirds` 在已配置的离线 OverlayFS 桌面上回放 14 帧。[验收脚本](game_probe.py)将前台窗口、总线名、Qt 模块、FD630 渲染进程和未静音的 16 kHz 单声道播放流关联到同一个游戏 PID。依次核对主屏滚动、动态菜单、选关页、教学、完整目标、弹弓装载、飞行、碰撞、得分增加和滑回主屏。固定控件精确核对像素。不同回放间镜头位置、眨眼和碎片会变化，因此分别在对应区域核对小鸟、轨迹和两根支柱。[播放观察程序](tests/game_audio.c)仅读取流元数据。回放通过不能证明屏幕肉眼可见、手动触控正常或人耳听到了声音。
 
 2026 年 12 月 23 日，已配对 6T 的 Linux 7.3.9 RAM 定向回放通过，取得 14 帧图像和 18 次回读。第一发得分从 0 变为 7870。发射前最后一次应用图形采样记录到 4,300 次交换、29,983 次绘制、37 次上传，GL 错误为零。110 秒后手机返回 fastboot，A/B 状态不变。早期启动失败和坐标校准记录单独保留。共用桌面上的第二次回放同样通过，取得 14 帧图像、18 次回读、4,100 次交换、28,210 次绘制和 37 次上传。两次均为游戏定向验收。
 
@@ -817,7 +821,7 @@ readback 和八个固定键盘采样。这四轮没有失败；`v568`、`v570` �
 
 ## 原版文件索引
 
-视频专项中，本地 AVI 样本的元数据由原版 TagReader 提取插件提供。原版 `/etc/init/xsession/group-load-launcher.conf` 启动 `tracker-miner` 任务。其 `tracker-miner.conf` 指定了这里使用的 `tracker-miner-fs`。原版 `tracker-store`、按需启动的 `tracker-extract`、MIME 缓存和 JPEG、MP3 提取插件由[构建清单](desktop.py)锁定。Tracker 在内存中重建索引。启用 [MyDocs 持久化](resident.zh-CN.md#mydocs-持久化)后，原版索引器在重启后仍能看到相同的媒体路径。桌面挂载的目录不包含 Android 其他目录。
+视频专项中，本地 AVI 样本的元数据由原版 TagReader 提取插件提供。原版 `/etc/init/xsession/group-load-launcher.conf` 启动 `tracker-miner` 任务。其 `tracker-miner.conf` 指定了这里使用的 `tracker-miner-fs`。原版 `tracker-store`、按需启动的 `tracker-extract`、MIME 缓存和 JPEG、MP3 提取插件由[构建清单](desktop.py)锁定。Tracker 在内存中重建索引。桌面挂载的目录不包含 Android 其他目录。
 
 `--desktop-check` 要求原版索引器最终返回 `Idle`，数据库中恰好有 30 张可用照片。另一次查询只选取有创建日期且尺寸为 480 × 854 的照片，核对全部文件名及按创建日期、文件名降序排列的结果。见[图库像素变化和音乐测试范围](desktop.zh-CN.md)。这不能证明所有媒体格式、长期数据库升级或用户媒体导入可用。
 

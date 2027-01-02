@@ -246,15 +246,10 @@ def verify(tree, meta, enabled):
     flag = info.get('wcn_settings', False)
     require(flag is False or flag is True, 'invalid WLAN settings mode')
     require(bool(enabled) == flag, 'WLAN settings flag mismatch')
-    mobile = info.get('wcn739') in ('mobile', 'daily')
+    require(info.get('wcn739') != 'daily', 'daily settings require PR1.3 OverlayFS')
+    mobile = info.get('wcn739') == 'mobile'
     enabled = enabled or mobile
-    import wcn_station
-    bluetooth = wcn_station.independent_radios(tree, meta)
-    for name, (size, digest) in BLUETOOTH.items():
-        if bluetooth:
-            _check_file(tree, meta, name, '/'+name, size, digest, name.endswith('.so'))
-        else:
-            require(name not in tree.rows, 'unexpected Bluetooth settings input')
+    require(not BLUETOOTH.keys() & tree.rows.keys(), 'unexpected Bluetooth settings input')
     sources = meta.get('sources') or {}
     rows = tree.rows
     dialogs = set()

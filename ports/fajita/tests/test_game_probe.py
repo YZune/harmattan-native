@@ -1,6 +1,8 @@
 """Reject incomplete, cross-process or static Free with Magic evidence."""
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import unittest
 
 SRC = Path(__file__).resolve().parents[1]
@@ -51,6 +53,64 @@ class GameProbe(unittest.TestCase):
         self.assertNotIn(angrybirds.BUS_NAME.encode(), base)
         self.assertEqual(game.count(b'<allow own="'+angrybirds.BUS_NAME.encode()+b'"/>'), 1)
 
+    @unittest.skipIf(sys.platform == 'win32', 'requires a Unix C compiler')
+    def test_overlay_language_is_ready_before_session_bus_login(self):
+        # Exercise the actual startup calls with simulated Upstart and GConf.
+        source = (SRC/'session.h').read_text()
+        def function(name):
+            start = source.index('static int '+name+'(void)')
+            return source[start:source.index('\n}', start)+2]
+
+        code = r'''
+#include <assert.h>
+#include <stdlib.h>
+#include <string.h>
+#include "locale_mode.h"
+#define PR13_UPSTART 1
+#define PR13_OVERLAY 1
+#define copy_calendar(...) 1
+#define up_spawn() 1
+#define up_boot() 1
+#define bus_ready(pid, ...) (*(pid) > 1)
+#define up_published(pid) 1
+static int system_bus_pid, config_pid, session_bus_pid, up_owners[] = {2, 3, 4};
+static int set, readback, login, failure;
+static int run(const char *tag, char *const args[], const char *expected) {
+    if (strcmp(args[0], "/usr/bin/gconftool-2"))
+        return 1;
+    assert(system_bus_pid == 2 && config_pid == 3 && !login);
+    const char *key = "/meegotouch/i18n/language";
+    if (!strcmp(tag, "Set Chinese")) {
+        assert(!strcmp(args[1], "-t") && !strcmp(args[2], "string") && !strcmp(args[3], "-s"));
+        assert(!strcmp(args[4], key) && !strcmp(args[5], "zh") && !args[6]);
+        ++set;
+        return failure != 1;
+    }
+    assert(set == 1 && !strcmp(args[1], "-g") && !strcmp(args[2], key) && !args[3]);
+    assert(!strcmp(expected, "zh\n"));
+    ++readback;
+    return failure != 2;
+}
+static int up_desktop(void) {
+    ++login;
+    return 1;
+}
+''' + function('set_chinese_language') + '\n' + function('start_buses') + r'''
+int main(void) {
+    for (failure = 0; failure <= 2; ++failure) {
+        set = readback = login = 0;
+        assert(start_buses() == !failure);
+        assert(set == 1 && readback == (failure != 1) && login == !failure);
+    }
+    return 0;
+}
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder)/'session'
+            subprocess.run(['cc', '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-DWITH_CHINESE=1',
+                            '-I', SRC, '-x', 'c', '-', '-o', binary], input=code, text=True, check=True)
+            subprocess.run([binary], check=True)
+
     def test_one_client_must_own_the_window_bus_sound_and_graphics(self):
         self.assertEqual(self.check(self.text)['swaps'], 200)
         for old, new in (
@@ -78,3 +138,21 @@ class GameProbe(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertRaises(ValueError, game_probe.check_frame, label, blank, '')
                 self.assertRaises(ValueError, game_probe.check_frame, label, blank[:-1], '')
+
+    def test_allows_unrelated_prestarted_worker_in_hub_log(self):
+        other = '\n'.join((
+            'GAMEGL APPGLES worker=50 app=20',
+            'GAMEGL APPGLES start worker=50 app=20',
+            'GAMEGL GLES worker=50 texture_image=1',
+            'GAMEGL GLES worker=50 linear=1 bgra=1',
+            'GAMEGL GLES worker=50 renderer=FD630 size=854x480 pixel=ok',
+        )) + '\n'
+        combined = self.text.replace('GAMEGL APPGLES hub=1\n', 'GAMEGL APPGLES hub=1\n' + other, 1)
+        self.assertEqual(self.check(combined)['swaps'], 200)
+        for bad in (
+            combined + 'GAMEGL APPGLES hub=1\n',
+            combined + 'GAMEGL GLES worker=50 swaps=1 draws=1 uploads=1 programs=1 errors=1\n',
+            combined + 'GAMEGL UNEXPECTED\n',
+        ):
+            with self.subTest(bad=bad.splitlines()[-1]), self.assertRaises(ValueError):
+                self.check(bad)

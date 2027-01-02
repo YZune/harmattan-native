@@ -216,9 +216,18 @@ def check_render(label, rgb, *, game=True, terminal=False, configured=False, ove
             require(sha(crop(rgb, 22, 454, 210, 476)) == preview,
                     'wrong lower-row Contacts preview')
     elif label == 'events':
-        # The factory-empty feed contains only Home's day and date.
+        # The factory-empty feed contains Home's day, date, and the weather
+        # extension empty-state widget without MExtensionHandle's red error icon.
         require(ui.bright_pixels(rgb, 0, 47, 250, 65) >= 400 and
                 not any(rgb[175*1440:]), 'missing date or unexpected Events content')
+        if overlay:
+            wx = crop(rgb, 330, 45, 475, 150)
+            red = sum(r > 140 and g < 60 and b < 60
+                      for r, g, b in zip(wx[::3], wx[1::3], wx[2::3]))
+            grey = sum(min(r, g, b) >= 40
+                       for r, g, b in zip(wx[::3], wx[1::3], wx[2::3]))
+            require(red == 0 and grey >= 1500,
+                    'broken or missing Events weather widget')
     elif label == 'scrolled':
         require(ui.bright_pixels(rgb, 15, 80, 431, 660) > 160000 and
                 rgb.count(bytes.fromhex('0047ba')) > 250, 'missing user guide illustration')
@@ -430,7 +439,7 @@ def _keyboard_bands(text, keys, books, displays, settle_ms):
     stamp, rgb = displays[index]
     require(keys[0][0] <= stamp and books[0][0] <= stamp, 'keyboard band precedes its sources')
     key_ms, source = max(row for row in keys if row[0] <= stamp)
-    _, background = max(row for row in books if row[0] <= stamp)
+    book_ms, background = max(row for row in books if row[0] <= stamp)
     bands = []
     digits = (2*KEY_BAND_RADIUS+1)*20  # ARGB, RGB, RGB
     for column, line in enumerate(lines):
@@ -442,13 +451,13 @@ def _keyboard_bands(text, keys, books, displays, settle_ms):
         require(values[KEY_BAND_RADIUS] == (source[column], background[column], rgb[column]),
                 'keyboard band disagrees with fixed pixel')
         bands.append(values)
-    return index, stamp-key_ms, key_ms == keys[-2][0], bands
+    return index, stamp-max(key_ms, book_ms), key_ms == keys[-2][0], bands
 
 
-def _early_band(observation):
+def _early_band(observation, *, composited):
     """Locate the original early edge from the moving shadow, without looking at RGB."""
     index, lag, last_paint, bands = observation
-    require(last_paint and lag <= KEY_COMPOSITE_MAX_LAG, 'late keyboard band')
+    require(last_paint and composited and lag <= KEY_COMPOSITE_MAX_LAG, 'late keyboard band')
     fixed, book, page = zip(*(band[KEY_BAND_RADIUS] for band in bands))
     require(book == BOOK_OLD and _composite_key(fixed, book) == page,
             'keyboard band lacks a simultaneous fixed composite')
@@ -896,7 +905,8 @@ def check_keyboard_sources(text, *, slide=False):
                     if early_state(ms, _display_rgb(display_frames[i][1]))]
     bands = _keyboard_bands(text, key_states, book_states, display_states, settle_ms)
     if not early_states and bands:
-        early_states.append(_early_band(bands))
+        early_states.append(_early_band(
+            bands, composited=has_composite(key_frames[-2][1], key_frames[-2][0])))
     require(early_states and mid_states and final_states,
             'missing original composited keyboard state')
     early_index, mid_index, final_index = early_states[0], mid_states[0], final_states[0]

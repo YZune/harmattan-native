@@ -4,7 +4,7 @@
 
 **新构建、常规启动和维护只支持 Linux 7.3.9。** 配对 6T 已使用 7.3.9 常驻版。其构建和常规使用不依赖历史 6.16.7 归档、内核或备份。
 
-7.3.9 适用于配对的原版 PR1.3 桌面、命名 RAM 回放、Power 和 USB ROM 演练、可选加 `--userdata-check` 的只读存储勘测与启动审计、一次性救援副本及 `--install-plan` 维护工具。用 `--resident --standalone-a` 构建的候选版可以选择 `system_b` 的任一区域，也可以启用配对的 Mac 助手和 MyDocs。
+7.3.9 适用于配对的原版 PR1.3 桌面、命名 RAM 回放、Power 和 USB ROM 演练、可选加 `--userdata-check` 的只读存储勘测与启动审计、一次性救援副本及 `--install-plan` 维护工具。用 `--resident --standalone-a` 构建 OverlayFS 候选版。[首次安装](resident.zh-CN.md#减法版常驻升级)使用 `system_b` 第 0 区，首次升级使用第 3 区，之后交替使用第 2、3 区。MyDocs 仅在当次会话中有效。Mac 助手使用独立 RAM 会话。
 
 [已通过的 RAM L4 验收](gles.zh-CN.md#2026-年-12-月-22-日完整-ram-验收)覆盖离线回放及单独的 Power 演练。存储勘测、救援副本、维护操作和常驻升级各自需要对应的真机验收。
 
@@ -66,7 +66,7 @@ RAM 配置启用 `TASK_DELAY_ACCT`，以便在关闭 KVM 后保留 `SCHED_INFO`�
 
 离线桌面和五项核心回放需要 `--bluetooth --overlay`。两种 RAM 内核包导出同一份锁定的 `overlay.ko`。桌面构建器依次查找 `--overlay-module PATH`、`HARMATTAN_OVERLAY_739` 和 `bundle/` 旁的同名文件。
 
-日常 RAM 版在上文内核构建命令中加入 `--wcn-739 --wcn-settings --rmnet --bluetooth --overlay`，指定新的输出目录。新常驻桌面省略 `--overlay`。早期仅支持 WLAN 的常驻镜像使用 `--wcn-739 --wcn-settings`。WCN3990 在断开连接时报告清除单播密钥失败，因此该芯片在断开时复用 ath10k 已有的组密钥失效流程。正常安装、固件完成检查和错误停机保护保持不变。仅 `ath10k_core.ko` 和包含它的归档使用新摘要。[日常 RAM 联网](hardware.zh-CN.md#日常-ram-联网)将 `HARMATTAN_WCN_739` 指向生成的 `bundle`，或将它放在 `PACKAGES/linux-739-wcn`。两种模式均优先使用显式指定的 `--linux-739 DIR`。将 `rmnet.ko`、`bluetooth/` 和 `overlay.ko` 保留在 `bundle/` 旁。硬件缓存中的锁定 RMNET 模块优先。蓝牙模块单独存放时可设置 `HARMATTAN_BT_739`。其他[配对的 RAM 分阶段诊断](hardware.zh-CN.md#配对的-739-无线诊断)只加 `--wcn-739` 单独构建，用 `build.py --linux-739` 显式传入该目录下的 `bundle`。请勿替换常规内核包。两套构建互相拒绝对方的内核、配置和面板 DTB。独立构建已复现锁定的内核和含五个外置板级模块在内的 64 个模块。此前桌面 L4 结果仅适用于常规内核包。
+日常 RAM 版在上文内核构建命令中加入 `--wcn-739 --wcn-settings --rmnet --bluetooth --overlay`，指定新的输出目录。常驻桌面也需要这五个选项。将配套的 `overlay.ko` 放在 `bundle/` 同级。WCN3990 在断开连接时报告清除单播密钥失败，因此该芯片在断开时复用 ath10k 已有的组密钥失效流程。正常安装、固件完成检查和错误停机保护保持不变。仅 `ath10k_core.ko` 和包含它的归档使用新摘要。[日常 RAM 联网](hardware.zh-CN.md#日常-ram-联网)将 `HARMATTAN_WCN_739` 指向生成的 `bundle`，或将它放在 `PACKAGES/linux-739-wcn`。两种模式均优先使用显式指定的 `--linux-739 DIR`。将 `rmnet.ko`、`bluetooth/` 和 `overlay.ko` 保留在 `bundle/` 旁。硬件缓存中的锁定 RMNET 模块优先。蓝牙模块单独存放时可设置 `HARMATTAN_BT_739`。其他[配对的 RAM 分阶段诊断](hardware.zh-CN.md#配对的-739-无线诊断)只加 `--wcn-739` 单独构建，用 `build.py --linux-739` 显式传入该目录下的 `bundle`。请勿替换常规内核包。两套构建互相拒绝对方的内核、配置和面板 DTB。独立构建已复现锁定的内核和含五个外置板级模块在内的 64 个模块。此前桌面 L4 结果仅适用于常规内核包。
 
 给内核构建命令添加 `--bluetooth`，在输出目录的 `bluetooth/` 下单独导出驱动。离线版本导出 rfkill、ECC、ECDH 与蓝牙协议栈。配合 `--wcn-739` 再导出电源时序、Broadcom 辅助模块、Qualcomm 辅助模块和 HCI UART。Broadcom 模块是锁定内核中 HCI UART 的直接依赖。内核、基础 DTB 和 `kernel.tar` 均使用原来的校验值。日常版在面板 DTB 中开启 UART6。共用的 WCN 模块组提供 rfkill 和 WCN 电源时序模块，蓝牙只加载另外六个模块。相机诊断单独构建。
 
@@ -233,5 +233,7 @@ Darwin 上的 RELR 检测改用 arm64 Linux 编译目标。初版 arm64 镜像�
 每次[配对回放](mcompositor.zh-CN.md#配对回放)使用新的镜像和配对配置。按 [L4 标准](README.zh-CN.md#分级验证与证据复用)完整执行 Motion、Desktop、Apps、Power 和相关硬件验收。每轮核实完整 USB 记录和配对返回结果。屏幕实际显示、真人触控和触觉反馈须现场确认。
 
 ### 通用交互调度器校验
+
+已配置的 Power 和 OverlayFS Angry Birds 回放允许出现 `BOOST app=` 且 `pro=0`。这两种场景只有后台客户端使用 `applauncherd`，游戏由会话总线直接激活。验收脚本和性能报告都要确认派发记录与配置的预启动列表完全相符、没有任何 `BOOSTED` 前台映射，才允许前台提升次数为零。其他调度器检查保持不变。
 
 2026 年 12 月 25 日起，[`linux739.py`](linux739.py) 的 `check_boost()` 要求出现 `GOV cgroups ui>=6 apps>=1`、不得包含 `GOV unavailable=` 或 `GOV assign_failed=`、包含 `WM cpuidle` 汇总、满足 `WM boost err=0 off=0 idle>0`，且回放期间必须有活跃调度计数（`tr>=2`、`act>0` 或 `launch>0`、`qos>0`、`gpu>0`）；若存在 `BOOST app=`，还要求 `pro>0`。调度器诊断行使用 `GOV ` 前缀，避免与原版 `applauncherd` 的 `BOOST ` 派发记录冲突。光照条件下，早期版本 `9a95a8e` 曾一次通过 23/23 轮严格 L4 验收（522 张图像、628 次回读/检查、29,364 次翻页，电池温度 17.0–17.7 °C）。完成第二轮审查修复后（`3f422ef`：`boost_report.py` 严格目录归一化与最近秩 P50、XID 复用 PID 缓存失效、CPU 采样失败重置基线、仅静止点击触发启动归因、`trace.bin` 淡入重叠绑定），全部 23 轮 L4 均一次返回且双槽状态不变（522 张图像、630 次回读/检查、29,381 次翻页，连续 4 轮 Desktop 键盘稳定 `388–396 ms`，`GOV cgroups ui=8/9 apps=3`，全部 `err=0 off=0`，电池温度 `16.0–16.6 °C`，`01-appgl` 与 `07-services` 均为 `WM launch n=0`）：`06-navigation_comms` 严格全通过，其余 22 轮仅受 0 lux 环境光导致 `EXIT sensor-check=7`，只读离线复核除传感器外全部检查通过。在 >0 lux 光照下重跑严格 L4 以及真人触控、面板可见性、听感、长期功耗与温升仍待实测。

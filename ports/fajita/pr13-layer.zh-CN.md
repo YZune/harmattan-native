@@ -4,7 +4,7 @@
 
 ## 减法式 OverlayFS RAM 根目录（`--pr13-overlay`）
 
-[离线桌面](README.zh-CN.md#离线构建)、[日常 RAM 桌面](hardware.zh-CN.md#日常-ram-联网)和离线[核心回放](gles.zh-CN.md#739-合并专项)都会自动选择此根目录。五项核心脚本为 Motion、Interaction、Settings、Apps 和 Desktop。仍可显式传入 `--pr13-overlay` 要求使用此路径。需要关闭无线时请加 `--offline`。普通日常版使用无线内核包和自己的配对配置。常驻布局、Power 演练、伴侣和隔离专项仍单独构建。
+[离线桌面](README.zh-CN.md#离线构建)、[日常 RAM 桌面](hardware.zh-CN.md#日常-ram-联网)和离线[核心回放](gles.zh-CN.md#739-合并专项)都会自动选择此根目录。五项核心脚本为 Motion、Interaction、Settings、Apps 和 Desktop。仍可显式传入 `--pr13-overlay` 要求使用此路径。需要关闭无线时请加 `--offline`。普通日常版使用无线内核包和自己的配对配置。常驻桌面和 USB Power 演练使用相同的 OverlayFS 根目录。Mac 助手和隔离专项使用独立 RAM 构建。
 
 **复用下层。** 构建器依次查找 `--pr13-layer FILE`、`HARMATTAN_PR13_LAYER` 和 `PACKAGES/retail.z`。否则复用输出目录旁的 `.harmattan-pr13/retail.z`，首次从锁定的 `--rootfs` 生成。可通过 `HARMATTAN_PR13_CACHE` 指定输出卷上的私有共享目录。冷重建从参考构建旁查找。指定的输入缺失、缓存不完整或核验失败都会停止构建。缓存与镜像库共用一份封存文件，务必保密，请勿原地修改硬链接。
 
@@ -159,7 +159,7 @@ python3.12 -B ports/fajita/pr13_layer.py --rootfs "$ROOTFS" --out "$PRIVATE/reta
 
 ## 普通桌面中的三个动作
 
-切换 OverlayFS 前，普通离线和日常 RAM、常驻候选及已配置回放共用这套[打包规则](media_pack.py)。常驻版和独立的 Media、Local Actions 专项仍沿用此方式。与下文的只读实验共用同一份原版声明和选取结果。直接把 3 个隐藏入口、2 份 XML、2 个 MServiceFw 插件、Tracker 的播放列表提取器、`/etc/magic` 和 `magic.mgc` 放在原路径，另保留原版相对链接。10 个文件合计 1,896,069 字节。清单标记为 `pr13_media=true`。检查路径、文件权限、原件摘要和链接目标。无需传输完整文件系统或在会话启动时挂载文件。启动归档沿用原有属主和时间戳规则，完整的零售元数据仍以只读层为参照。
+切换 OverlayFS 前，普通离线和日常 RAM、常驻候选及已配置回放共用这套[打包规则](media_pack.py)。仅独立的 Media 和 Local Actions 专项仍沿用此方式。与下文的只读实验共用同一份原版声明和选取结果。直接把 3 个隐藏入口、2 份 XML、2 个 MServiceFw 插件、Tracker 的播放列表提取器、`/etc/magic` 和 `magic.mgc` 放在原路径，另保留原版相对链接。10 个文件合计 1,896,069 字节。清单标记为 `pr13_media=true`。检查路径、文件权限、原件摘要和链接目标。无需传输完整文件系统或在会话启动时挂载文件。启动归档沿用原有属主和时间戳规则，完整的零售元数据仍以只读层为参照。
 
 `--offline --replay-739 media` 单独使用时走已配置的 PR1.3 启动链，要求到达 `INIT_DONE`。只有此专项及下文的隔离媒体回放加入 52,904 字节的原版 `lca-tool` 和临时测试列表。用普通用户触发内容动作。除以下图库判据外，还要确认首次单曲对应的唯一 Music 启动记录和服务属主一致。分开记录总线请求、前台窗口和播放器打开的文件。尚不能据此定位插件内部的每次调用。见[专项验收](gles.zh-CN.md#专项验收)和[路径审计](pr13-audit.zh-CN.md)。
 

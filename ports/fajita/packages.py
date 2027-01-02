@@ -84,7 +84,7 @@ def mic_clock(dtb, lock, *, undo=False):
 
 
 def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams=False,
-                   hardware=False, acoustic=False, *, embedded=False, resident=False, desktop=False,
+                   hardware=False, acoustic=False, *, resident=False, desktop=False,
                    trials=None, live_display=False, panel_driver=False, haptics=False, nl80211=False,
                    bt_stack=False, bluetooth=False, daily_board=False, overlay=False):
     """Use the source lock independently of the output manifest."""
@@ -97,7 +97,8 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
         from pr13_layer import OVERLAY_MODULE
         kernel_pin = llvm739.STATION if bluetooth else llvm739.OFFLINE
         require(lock['vmlinuz'] == kernel_pin['vmlinuz'] and bt_stack and haptics and
-                (not resident or bluetooth) and not (daily_board or trials is not None),
+                (not resident or bluetooth or (b'ROM rehearsal' in tree.resolve('init') and
+                 b'PowerMenu' in tree.resolve('init'))) and not (daily_board or trials is not None),
                 'unexpected OverlayFS kernel or desktop mode')
         modules[OVERLAY_MODULE] = OVERLAY_SHA256
     if daily_board:
@@ -107,13 +108,13 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
     if bt_stack or bluetooth:
         import bluetooth739
         require(bt_stack and desktop and hardware and ams and panel_state and
-                not (embedded or acoustic or live_display or panel_driver or kernel_power or
+                not (acoustic or live_display or panel_driver or kernel_power or
                      trials or nl80211), 'unexpected Bluetooth payload')
         if bluetooth:
             dtb = bluetooth739.uart(dtb, undo=True)
     if nl80211:
         import connectivity
-        require(desktop and hardware and ams and panel_state and not (resident or embedded or acoustic or
+        require(desktop and hardware and ams and panel_state and not (resident or acoustic or
                 haptics or kernel_power or trials or live_display or panel_driver)
                 and sha(kernel) == lock['linux739']['vmlinuz'], 'nl80211 requires the isolated 7.3.9 check')
         modules.update({name+'.ko': digest for name, (_, digest) in connectivity.CONTROL.items()})
@@ -121,29 +122,22 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
         require(not live_display and (panel_driver is True or panel_driver == 'split'), 'mixed display owner')
     if live_display or panel_driver:
         require(trials is None and desktop and hardware and ams and panel_state and
-                not (resident or embedded or acoustic or kernel_power), 'unexpected live display mode')
+                not (resident or acoustic or kernel_power), 'unexpected live display mode')
     if trials is not None:
         import hot_modules
         require(desktop and hardware and ams and panel_state and
-                not (resident or embedded or acoustic or kernel_power), 'unexpected module trial mode')
+                not (resident or acoustic or kernel_power), 'unexpected module trial mode')
         modules.update(hot_modules.pins(lock, trials))
     if desktop:
         modules['uinput.ko'] = lock['uinput.ko']
     if haptics:
         require(desktop and hardware and ams and panel_state and trials is None and
-                not (embedded or acoustic or live_display or panel_driver or kernel_power),
+                not (acoustic or live_display or panel_driver or kernel_power),
                 'unexpected haptics driver mode')
         modules['fajita_vibra.ko'] = lock['hardware']['vibra']['sha256']
-    require(not embedded or (hardware and not acoustic), 'unexpected embedded hardware mode')
     if hardware:
         require(ams, 'hardware extension requires AMS641RW')
-        if embedded:
-            from hardware import groups
-            for group in groups(False).values():
-                for name in group:
-                    modules['modules/'+name+'.ko'] = lock['hardware']['modules'][name+'.ko']
-        else:
-            modules['algif_hash.ko'] = lock['hardware']['modules']['algif_hash.ko']
+        modules['algif_hash.ko'] = lock['hardware']['modules']['algif_hash.ko']
     if ams:
         import ams641rw
         require(not kernel_power and panel_state and sha(dtb) == lock['ams641rw']['dtb_sha256'],
@@ -162,8 +156,8 @@ def verify_payload(tree, lock, kernel, dtb, kernel_power, panel_state=False, ams
         modules['fajita_ams641rw.ko'] = panel
     else:
         require(sha(dtb) == lock['dtb'], 'wrong kernel or DTB')
-    require(not resident or (hardware and ams and panel_state and not acoustic and not kernel_power and
-            not embedded), 'unexpected resident charger configuration')
+    require(not resident or (hardware and ams and panel_state and not acoustic and not kernel_power),
+            'unexpected resident charger configuration')
     if kernel_power or resident:
         packages = lock.get('packages', {})
         pins = lock.get('linux739')

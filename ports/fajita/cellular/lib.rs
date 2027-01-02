@@ -4,16 +4,19 @@
 #![cfg_attr(not(test), no_std)]
 #![cfg_attr(any(mobile, phone), allow(dead_code))]
 
+#[cfg(all(daily, not(pr13_overlay)))]
+compile_error!("daily telephony requires PR1.3 OverlayFS");
+
 use core::ffi::CStr;
 
 #[cfg(not(test))]
 mod bus;
 #[cfg(any(test, all(phone,daily)))]
 mod text;
-#[cfg(any(mobile, all(phone, daily, pr13_overlay)))]
+#[cfg(any(mobile, all(phone, daily)))]
 #[path = "../baseband/timing.rs"]
 mod timing;
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[cfg(any(test, all(phone, daily)))]
 #[path = "../upstart/session_address.rs"]
 mod session_address;
 #[cfg(not(any(test, mobile, phone)))]
@@ -38,7 +41,7 @@ fn activation_owner(
 
 // The complete retail root can activate ring through AccountManager before
 // the phone bridge arrives. Pin its executable once, then retain its bus PID.
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[cfg(any(test, all(phone, daily)))]
 fn ring_owner(
     current: i32,
     owner: Option<i32>,
@@ -51,23 +54,47 @@ fn ring_owner(
     Ok(pid)
 }
 
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[cfg(any(test, all(phone, daily)))]
 const RING_PROGRAM: Text = c"/usr/lib/telepathy/telepathy-ring";
 
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+// Accept ordinary phone numbers with an optional leading '+' and 1..=20
+// ASCII digits. Keep MMI/USSD strings (*, #) and control bytes closed.
+#[cfg(any(test, all(phone, daily)))]
+pub(crate) fn dial_number(raw: &[u8]) -> bool {
+    let digits = raw.strip_prefix(b"+").unwrap_or(raw);
+    (1..=20).contains(&digits.len()) && digits.iter().all(u8::is_ascii_digit)
+}
+
+// OHM libohm_media.so emits PrivacyOverride(boolean): true = public
+// (speakerphone), false = default/private (earpiece). Ignore unknown values.
+#[cfg(any(test, all(phone, daily)))]
+pub(crate) fn privacy_speaker(mode: u32) -> Option<bool> {
+    match mode {
+        1 => Some(true),
+        0 => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(any(test, all(phone, daily)))]
+pub(crate) fn call_status_cause(state: u32) -> (u32, u32) {
+    if state == 9 { (1, 3) } else { (0, 0) }
+}
+
+#[cfg(any(test, all(phone, daily)))]
 fn ring_activation(args: [&CStr; 3], bus: &CStr, address: &CStr) -> bool {
     args == [c"/bin/telephony", c"--activate-ring", RING_PROGRAM]
         && bus == c"session"
         && session_address::session_address(address.to_bytes())
 }
 
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[cfg(any(test, all(phone, daily)))]
 fn ring_timeout(deadline: i64, now: i64) -> Option<i32> {
     let us = i32::try_from(deadline.checked_sub(now)?).ok()?;
     (us > 0).then(|| 1 + (us - 1) / 1000)
 }
 
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[cfg(any(test, all(phone, daily)))]
 fn acquired(expected: &CStr, name: &CStr, old: &CStr, new: &CStr) -> Option<bool> {
     if expected != name {
         return Some(false);
@@ -78,7 +105,7 @@ fn acquired(expected: &CStr, name: &CStr, old: &CStr, new: &CStr) -> Option<bool
 
 // The bridge claims Call first and SMS last on one connection. Subscribe
 // before taking the initial sample. A wakeup only permits an owner check.
-#[cfg(any(test, all(phone, daily, pr13_overlay)))]
+#[cfg(any(test, all(phone, daily)))]
 fn ring_ready(
     deadline: i64,
     mut now: impl FnMut() -> i64,
@@ -371,6 +398,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dial_number_accepts_plain_and_international_digits_only() {
+        for good in [
+            b"10086".as_slice(),
+            b"+8610086",
+            b"13800138000",
+            b"114",
+            b"01010086",
+            b"12345678901234567890",
+            b"+12345678901234567890",
+        ] {
+            assert!(dial_number(good), "{good:?}");
+        }
+        for bad in [
+            b"".as_slice(),
+            b"+",
+            b"++10086",
+            b"10086+",
+            b"10086#",
+            b"*10086",
+            b"10086a",
+            b"100 86",
+            b"10086\0",
+            b"123456789012345678901",
+            b"+123456789012345678901",
+        ] {
+            assert!(!dial_number(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn session_activation_joins_either_start_order_and_pins_the_owner() {
         // DBUS_START_REPLY_SUCCESS and DBUS_START_REPLY_ALREADY_RUNNING.
         for reply in [1, 2] {
@@ -491,6 +548,19 @@ mod tests {
         assert_eq!(ring_timeout(10_000, 10_000), None);
         assert_eq!(ring_timeout(10_000, 10_001), None);
         assert_eq!(ring_timeout(10_000, 8_999), Some(2));
+    }
+
+    #[test]
+    fn privacy_override_and_call_status_cause_mapping() {
+        assert_eq!(privacy_speaker(1), Some(true));
+        assert_eq!(privacy_speaker(0), Some(false));
+        for unknown in [2, 100, u32::MAX] {
+            assert_eq!(privacy_speaker(unknown), None);
+        }
+        assert_eq!(call_status_cause(9), (1, 3));
+        for state in [0, 1, 2, 4, 5, 8, 10, 15] {
+            assert_eq!(call_status_cause(state), (0, 0));
+        }
     }
 
     #[test]
