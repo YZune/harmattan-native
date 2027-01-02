@@ -446,12 +446,22 @@ static int show(struct rows rows, int check, long source, const unsigned char *p
 #ifdef SETTINGS_CHECK
         job.tag = motion_grid(previous, WIDTH*4, TAG_UPRIGHT, &job.sum);
 #else
+        int track_entry = stream_app && job.trace == stream_app;
         job.tag = motion_grid(previous, WIDTH*4, TAG_UPRIGHT,
-                              !strcmp(job.trace, "fade") ? &job.sum : NULL);
+                              (track_entry || !strcmp(job.trace, "fade")) ? &job.sum : NULL);
         /* Keep the terminal page under its entry label. Only subsequent
-         * pages belong to the fade, even if another swap is already queued. */
-        if (stream_app && job.trace == stream_app && scanout_entry_page(&entry_end, job.tag, job.acquired))
-            stream_app = NULL;
+         * pages belong to the fade, unless a fade swap already overwrote
+         * the terminal entry before scanout read it. */
+        if (track_entry) {
+            unsigned action = scanout_entry_page(&entry_end, job.tag, job.acquired);
+            if (action == 1)
+                stream_app = NULL;
+            else if (action == 2) {
+                stream_app = NULL;
+                if (fade && (unsigned)source - fade_start <= 420000)
+                    job.trace = "fade";
+            }
+        }
 #endif
     }
 #endif

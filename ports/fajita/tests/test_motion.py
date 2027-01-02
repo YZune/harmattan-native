@@ -706,6 +706,53 @@ class Motion(unittest.TestCase):
             with self.subTest(bad=bad[:50]), self.assertRaises(ValueError):
                 motion.continuous_entries(bad)
 
+    def test_clock_coalesced_terminal_fade_handoff(self):
+        def make_log(*, fade_delay=2935, fade_flip_offset=1, fade_page_tag=901,
+                     fade_gap=32000, drop_contacts_terminal=False, dup_intermediate=True,
+                     drop_extra_unique=False):
+            lines = []
+            for i, app in enumerate(('clock', 'contacts')):
+                base = 1000000 + i * 8000000
+                n = 100 + i * 50
+                lines.append(f'WM shown={app} flip={n} read={base-45000} us={base-41000} tag=42 ok=1')
+                flip = n
+                for j, t in enumerate(range(0, 289, 16)):
+                    stamp = base + t * 1000
+                    x = int(480000 * (1 - t / 300) ** 5) if j < 18 else 0
+                    tag = 500 + (j - 1 if (app == 'clock' and dup_intermediate and j == 15) else j)
+                    lines.append(f'WM flow={app} swap={n+j} us={stamp} milli={x} tag={tag}')
+                    skip = ((app == 'clock' and j in (15, 18)) or
+                            (app == 'clock' and drop_extra_unique and j == 10) or
+                            (app == 'contacts' and drop_contacts_terminal and j == 18))
+                    if not skip:
+                        flip += 1
+                        lines.append(f'WM shown={app} flip={flip} read={stamp+3000} us={stamp+20000} tag={tag} ok=1')
+                if app == 'clock':
+                    end_stamp = base + 18 * 16000
+                    last_end = base + 17 * 16000 + 20000
+                    fade_us = end_stamp + fade_delay
+                    fade_end = last_end + fade_gap
+                    lines.append(f'WM fade=clock swap={n+18} us={end_stamp} milli=0 tag=518 sum=957618')
+                    lines.append(f'WM fade=clock swap={n+19} us={fade_us} milli=0 tag=901 sum=955275')
+                    lines.append(f'WM fade_page={flip+fade_flip_offset} us={fade_end} tag={fade_page_tag} sum=955275 ok=1')
+            return '\n'.join(lines)
+
+        good = motion.continuous_entries(make_log())
+        self.assertEqual(good['clock']['pages'], 17)
+        self.assertEqual(good['contacts']['pages'], 19)
+
+        for label, kwargs in (
+            ('contacts_missing_terminal', dict(drop_contacts_terminal=True)),
+            ('late_fade_swap', dict(fade_delay=16667)),
+            ('wrong_fade_flip_number', dict(fade_flip_offset=2)),
+            ('wrong_fade_tag', dict(fade_page_tag=999)),
+            ('wide_fade_gap', dict(fade_gap=42001)),
+            ('non_dup_skipped', dict(dup_intermediate=False)),
+            ('extra_unique_skipped', dict(drop_extra_unique=True)),
+        ):
+            with self.subTest(case=label), self.assertRaises(ValueError):
+                motion.continuous_entries(make_log(**kwargs))
+
     def test_status_pixmap_follows_clock_rollover_and_app_coverage(self):
         old, new = bytearray(SIZE), bytearray(SIZE)
         for frame in (old, new):
