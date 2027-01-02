@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from shared import host_resources
-from replay_plan import STAGES, add_selection, estimate, replay_cases
+from replay_plan import STAGES, add_selection, estimate, overlay_replays, replay_cases
 import toolchain
 
 SRC = Path(__file__).resolve().parent
@@ -125,15 +125,17 @@ def replay_plan(through, *, cases=None, impact=None):
     import probe_groups
     from itertools import groupby
 
-    from retail_ui import CONFIGURED_REPLAYS, CORE_REPLAYS
+    from retail_ui import CONFIGURED_REPLAYS
     cases = replay_cases(through, cases=cases, impact=impact)
     print(f'Linux 7.3.9 RAM checklist ({len(cases)} boots). No device access.')
-    core = list(dict.fromkeys(c for c in cases if c in CONFIGURED_REPLAYS))
-    if core:
-        print('Offline configured Upstart through INIT_DONE: '+', '.join(core)+'.')
-        if set(cases) & CORE_REPLAYS:
-            print('OverlayFS core replays include about 38 s per trimmed layer transfer.')
-        if set(cases) - CONFIGURED_REPLAYS:
+    overlay = overlay_replays()
+    configured = CONFIGURED_REPLAYS | overlay
+    selected = list(dict.fromkeys(c for c in cases if c in configured))
+    if selected:
+        print('Offline configured Upstart through INIT_DONE: '+', '.join(selected)+'.')
+        if set(cases) & overlay:
+            print('OverlayFS replays include about 38 s per trimmed layer transfer.')
+        if set(cases) - configured:
             print('Other cases are isolated diagnostics.')
     else:
         print('Isolated diagnostics only.')

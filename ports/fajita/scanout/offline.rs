@@ -136,6 +136,13 @@ pub extern "C" fn scanout_launcher_y(
     launcher_row(frame, x, y, pitch, icon)
 }
 
+// Free with Magic stays in row eight. The optional games determine
+// whether that row or the next one is at the bottom of the viewport.
+#[unsafe(no_mangle)]
+pub extern "C" fn scanout_game_y(frame: &Frame, x: i32, y: i32, pitch: i32) -> i32 {
+    launcher_row(frame, x, y, pitch, 0xdca9_b24b)
+}
+
 // The existing resident Power cell at the end of the nine-row retail
 // grid. The checksum is the same icon as the paired six-row replay.
 #[unsafe(no_mangle)]
@@ -445,6 +452,7 @@ mod tests {
         let frame: &mut Frame = pixels.as_mut_slice().try_into().unwrap();
         assert_eq!(scanout_launcher_y(frame, 183, 480, 148, true), 0);
         assert_eq!(scanout_launcher_y(frame, 69, 332, 148, false), 0);
+        assert_eq!(scanout_game_y(frame, 411, 628, 148), 0);
         frame[440][143] = [1; 4];
         frame[519][222] = [2; 4];
         let icon = region(frame, 143, 440, 80, 80, core::convert::identity);

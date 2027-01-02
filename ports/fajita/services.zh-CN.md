@@ -548,13 +548,17 @@ Home 按原版桌面入口直接启动程序。会话总线允许它注册 `com.
 
 ## Angry Birds Free with Magic
 
-调试版和常驻版均从用户自备的锁定版 PR1.3 固件加载游戏。[选取脚本](angrybirds.py)核对 288 个原始文件，包含 ARM32 程序、全部 284 个数据文件、图标、桌面入口和 D-Bus 服务文件，另行锁定原版依赖 `libQtConnectivity.so.1`。游戏文件不进 Git。可执行程序、Qt Connectivity 和只读游戏数据在 Home 启动前从已校验的扩展包加载。桌面用户独占 RAM 中初始为空的 `/var/opt/rovio/angrybirdsfreemagic`。
+原版图标始终在第八行。滚动到底后，完整层的图标中心位于 y=628，裁掉三款可选游戏后位于 y=776。回放只在恰好一个位置匹配原版 80×80 图标时点击。验收脚本根据镜像层清单核对采集帧中的图标、滚动距离和实际点击位置。
+
+RAM 和常驻版 OverlayFS 桌面均从用户自备的锁定版 PR1.3 文件系统加载游戏和 Qt Connectivity。完整层和裁掉三款可选游戏的层都保留 Free with Magic。写入 `/var/opt/rovio/angrybirdsfreemagic` 的数据只存留在易失上层。旧版增量镜像的[选取脚本](angrybirds.py)核对 288 个原始文件并锁定原版依赖 `libQtConnectivity.so.1`。游戏文件不进 Git。
 
 Home 读取原版 `X-Maemo-Service`，会话总线按 `-graphicssystem meego` 参数启动原程序。原版服务文件名为 `com.rovio.angrybirdsfreemagic.service`，声明的总线名为 `com.nokia.angrybirdsfreemagic`。桌面会话总线允许注册该名称。总线激活的进程不继承 Home 的预加载环境，程序的 `DT_RPATH=/usr/lib` 使它先找到了 PowerVR 库，无法连接应用图形驱动。两个版本均将该目录下不带版本号的 EGL 和 GLESv2 两个链接指向[已有的应用适配器](#应用级-gles)，复用 Rust EGL、GLES 代码和 Adreno 渲染进程。图形系统、合成和滑动手势仍由原版 MeeGo 图形插件、mcompositor 和 Nokia Swipe 负责。
 
+中文 OverlayFS 桌面的[启动代码](session.h)在系统总线和 GConf 就绪后、请求用户会话前，将 `/meegotouch/i18n/language` 写为 `zh` 并回读。原版 `xsession/dbus` 任务通过登录 shell 启动，`/etc/profile.d/language.sh` 会清除 `LC_ALL` 并根据该键设置 `LANG=zh_CN`。过去在会话总线启动后才设置该键，游戏及其他由总线直接激活的客户端沿用了初始英文环境，影响了开始按钮、教学画面和计分文字。中文回放保留这三处的原有像素检查。
+
 离线第一关沿用 PR1.3 OHM 资源管理器和 PulseAudio 扬声器通路。游戏加载 Qt Resource 和 libpulse。6T 扬声器配置没有运行 N9 的 syspart 和 PulseAudio xpolicy 游戏分类规则。离线运行也需要链接 Qt Connectivity。定向回放离线运行，NFC 配对、商店访问和原版关卡锁定状态保持不变。
 
-使用 `--replay-739 angrybirds` 单独回放 14 帧。[验收脚本](game_probe.py)将前台窗口、总线名、Qt 模块、FD630 渲染进程和未静音的 16 kHz 单声道播放流关联到同一个游戏 PID。依次核对主屏滚动、动态菜单、选关页、教学、完整目标、弹弓装载、飞行、碰撞、得分增加和滑回主屏。固定控件精确核对像素。不同回放间镜头位置、眨眼和碎片会变化，因此分别在对应区域核对小鸟、轨迹和两根支柱。[播放观察程序](tests/game_audio.c)仅读取流元数据。回放通过不能证明屏幕肉眼可见、手动触控正常或人耳听到了声音。
+使用 `--replay-739 angrybirds` 在已配置的离线 OverlayFS 桌面上回放 14 帧。[验收脚本](game_probe.py)将前台窗口、总线名、Qt 模块、FD630 渲染进程和未静音的 16 kHz 单声道播放流关联到同一个游戏 PID。依次核对主屏滚动、动态菜单、选关页、教学、完整目标、弹弓装载、飞行、碰撞、得分增加和滑回主屏。固定控件精确核对像素。不同回放间镜头位置、眨眼和碎片会变化，因此分别在对应区域核对小鸟、轨迹和两根支柱。[播放观察程序](tests/game_audio.c)仅读取流元数据。回放通过不能证明屏幕肉眼可见、手动触控正常或人耳听到了声音。
 
 2026 年 12 月 23 日，已配对 6T 的 Linux 7.3.9 RAM 定向回放通过，取得 14 帧图像和 18 次回读。第一发得分从 0 变为 7870。发射前最后一次应用图形采样记录到 4,300 次交换、29,983 次绘制、37 次上传，GL 错误为零。110 秒后手机返回 fastboot，A/B 状态不变。早期启动失败和坐标校准记录单独保留。共用桌面上的第二次回放同样通过，取得 14 帧图像、18 次回读、4,100 次交换、28,210 次绘制和 37 次上传。两次均为游戏定向验收。
 

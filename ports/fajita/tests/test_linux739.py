@@ -857,13 +857,20 @@ class RamKernel(unittest.TestCase):
             return meta | dict(hardware=meta['hardware'] | dict(wcn739='daily'))
         jobs = {'pr13-board/etc/init.conf': 3, 'pr13-board/etc/init/mce.conf': 4}
         import pr13_layer
-        layers = dict(pr13_overlay=pr13_layer.overlay_counts(daily=True) | dict(boot_files=1, lifecycle=1),
-                      pr13_layer={'sha256': sha(layer)})
+        games = sorted(pr13_layer.GAME_DIRS)
+        counts = pr13_layer.overlay_counts(daily=True, excluded_games=games)
+        layers = dict(pr13_overlay=counts | dict(boot_files=1, lifecycle=1, excluded_games=games),
+                      pr13_layer=dict(sha256=sha(layer), excluded_games=games))
         overlay = daily(installed) | layers | dict(entries=jobs)
         paired = daily(other) | layers | dict(entries=jobs | {'pr13-board/'+seed: 1})
         for build in (paired, overlay):
             del build['system_files']
         self.assertEqual(verify.compare_ram(candidate, overlay, ram, paired), len(payload))
+        # Two matching manifests can still carry the full layer's masks on a trimmed ROM.
+        for key, value in pr13_layer.mask_counts().items():
+            wrong = dict(pr13_overlay=layers['pr13_overlay'] | {key: value})
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, 'wrong desktop masks'):
+                verify.compare_ram(candidate, overlay | wrong, ram, paired | wrong)
         for change in (dict(mode='ui-check'), dict(pr13_setup='fresh'), dict(kernel_sha256='0'*64),
                        dict(sources={}), dict(chinese=False), dict(pr13_layer={}), dict(pr13_overlay={}), dict(entries=jobs),
                        dict(pr13_overlay=paired['pr13_overlay'] | dict(whiteouts=60)),
@@ -1848,6 +1855,13 @@ class RamKernel(unittest.TestCase):
                 'WM boost idle=5000 act=0 launch=0 tr=0 pro=0 dem=0 qos=0 gpu=0 err=0 off=0\n')
         linux739.check_boost(good, replay=True)
         linux739.check_boost(idle, replay=False)
+        standby = good.replace('pro=1 dem=1', 'pro=0 dem=0')
+        linux739.check_boost(standby, standby_only=True)
+        with self.assertRaisesRegex(ValueError, 'promotion'):
+            linux739.check_boost(standby)
+        for bad in ('qos=1', 'gpu=1', 'tr=3'):
+            with self.assertRaisesRegex(ValueError, 'did not activate'):
+                linux739.check_boost(standby.replace(bad, bad[:-1]+'0'), standby_only=True)
         for bad in (
             '',
             idle,  # replay=True must reject all-zero counters

@@ -525,13 +525,22 @@ class Hardware(unittest.TestCase):
         sampled = ready.ljust(5060, b'x') + b'\nDEVICES_SAMPLED\n'
         final = sampled + b'PACK result=0\nEarly return: power key\n'
         middle = begin + sampled + end
-        for tail in (b'', begin+ready, b'---PNG '+rid+b' 0 100---\n'+bytes(20)):
-            parts = iter([begin+ready+end, middle[:4096], middle[4096:]+begin, final+end+tail, b''])
+        png = b'---PNG '+rid+b' 0 100---\n'+bytes(20)
+        for tail, remaining, reason in (
+                (b'', [b''], None),
+                (begin+ready, [b''], 'partial record at EOF'),
+                (png, [b''], 'partial record at EOF, pending PNG bytes=80'),
+                (png, [OSError(5, 'private port')], 'partial record at OS error 5, pending PNG bytes=80'),
+                (png, [bytes(5), BlockingIOError(), bytes(15), b''], 'partial record at EOF, pending PNG bytes=60')):
+            parts = iter([begin+ready+end, middle[:4096], middle[4096:]+begin, final+end+tail, *remaining])
             writes = iter([BlockingIOError(), 2, len(payload)-2])
             events = []
             def read(fd, length):
                 events.append('read')
-                return next(parts)
+                part = next(parts)
+                if isinstance(part, OSError):
+                    raise part
+                return part
             def write(fd, data):
                 events.append('write')
                 count = next(writes)
@@ -545,17 +554,21 @@ class Hardware(unittest.TestCase):
                     patch.object(receiver.tty, 'setraw'), patch.object(receiver.os, 'open', return_value=91), \
                     patch.object(receiver.os, 'close'), patch.object(receiver.os, 'read', side_effect=read), \
                     patch.object(receiver.os, 'write', side_effect=write), \
-                    patch.object(receiver.select, 'select', side_effect=lambda r, w, x, t: (r, w, x)):
+                    patch.object(receiver.select, 'select', side_effect=lambda r, w, x, t: (r, w, x)) as poll:
                 def listen():
                     receiver.listen(meta, Path(tmp), expected_utc=123, wire=payload, host_mode='ui-check',
                                     progress=lambda line: None)
-                if tail:
-                    with self.assertRaisesRegex(receiver.CaptureError, 'partial record'):
+                if reason:
+                    with self.assertRaisesRegex(receiver.CaptureError, reason) as failure:
                         listen()
+                    self.assertNotIn('private port', str(failure.exception))
                 else:
                     listen()
                 self.assertEqual((Path(tmp)/'report.txt').read_bytes(), final)
-                self.assertEqual(events, ['read'] + ['write', 'read']*3 + ['read'])
+                self.assertEqual(events, ['read'] + ['write', 'read']*3 + ['read']*len(remaining))
+                # Once the payload is in flight, only EAGAIN needs another poll.
+                self.assertEqual(poll.call_count, 4 + (tail != png) +
+                                 sum(isinstance(item, BlockingIOError) for item in remaining))
 
     def test_pairing_requires_pack_and_calibration_policy(self):
         ab = dict(**{'current-slot': 'a'})

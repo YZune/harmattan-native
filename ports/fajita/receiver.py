@@ -94,7 +94,7 @@ NO_UI_EXIT_SPACE = 'UI report has no room for the missing VIEWER_EXIT marker'
 class CaptureError(ValueError):
     """Safe diagnostics. Never include untrusted report text, paths or USB names."""
 
-    def __init__(self, fault, reader):
+    def __init__(self, fault, reader, *, termination=None):
         known = ('bad PNG length', 'short PNG chunk', 'wrong PNG chunk', 'bad CRC',
                  'unexpected panel', 'bad PNG end', 'unexpected PNG trailer',
                  'unexpected image header', 'repeated frame', 'invalid report',
@@ -108,6 +108,12 @@ class CaptureError(ValueError):
             code = 'PNG compression'
         else:
             code = str(fault) if str(fault) in known else 'incomplete stream'
+        if termination in ('deadline', 'EOF'):
+            code += ' at '+termination
+        elif isinstance(termination, OSError):
+            code += f' at OS error {termination.errno}'
+        if reader.png_end:
+            code += f', pending PNG bytes={reader.png_end-len(reader.buf)}'
         super().__init__(f'{code}, frames={len(reader.files)} report={len(reader.report)} '
                          f'buffered={len(reader.buf)}')
 
@@ -550,6 +556,8 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
     files = ExitStack()
     start = time.monotonic()
     stop = start+timeout
+    termination = 'deadline'
+    draining_png = False
     try:
         perf = files.enter_context((out/'performance.txt').open('xb')) if manifest.get('performance') else None
         hw = manifest.get('hardware') or {}
@@ -609,8 +617,14 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                     transfer = pickup
                 if live and sender.sent == len(wire):
                     transfer = live
-                read, write, _ = select.select([fd], [fd] if transfer.pending(reader.report) else [], [],
-                                               .025 if live and live.nonce and not live.closed else 1)
+                pending = transfer.pending(reader.report)
+                # Drain queued fragments of a length-checked PNG on the
+                # nonblocking port. Poll again on EAGAIN or any pending write.
+                if draining_png and not pending:
+                    read, write = True, False
+                else:
+                    read, write, _ = select.select([fd], [fd] if pending else [], [],
+                                                   .025 if live and live.nonce and not live.closed else 1)
                 if write:
                     # A full host-to-board queue must not starve a pending
                     # report on the other direction of the same ACM port.
@@ -622,13 +636,17 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
                     continue
                 data = os.read(fd, 16384)
             except BlockingIOError:
+                draining_png = False
                 continue
-            except OSError:
+            except OSError as exc:
+                termination = exc
                 break
             if not data:
+                termination = 'EOF'
                 break
             try:
                 reader.add(data)
+                draining_png = bool(reader.png_end) and host_mode == 'ui-check'
                 if waiting_for_touch and mobile_live and b'\nMOBILE libconic\n' in reader.report:
                     print('China Mobile connected. Touch is now available.', flush=True)
                     waiting_for_touch = False
@@ -671,7 +689,7 @@ def listen(manifest, out, timeout=160, *, expected_utc=None, progress=None, wire
             require(hot.sent == len(trials) and b'\nHOT loaded=' in reader.report, 'missing RAM clock receipt')
         if (reader.web or reader.mobile or reader.settings_check or manifest.get('mode') == 'ui-check') and (reader.begin in reader.buf or
                 reader.png.search(reader.buf) or reader.header.search(reader.buf)):
-            raise CaptureError(ValueError('partial record'), reader)
+            raise CaptureError(ValueError('partial record'), reader, termination=termination)
         try:
             if manifest.get('mode') == 'ui-check':
                 check_ui_report_space(reader.report, reader.report_limit)

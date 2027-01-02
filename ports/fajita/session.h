@@ -1,6 +1,13 @@
 #include "locale_mode.h"
 #include "../../adapters/graphics/canvas.h"
 static pid_t xpid, cpid, bridge;
+#ifdef WITH_CHINESE
+static int set_chinese_language(void) {
+    return run("Set Chinese",
+               (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s", "/meegotouch/i18n/language",
+                          SESSION_CATALOG, 0}, NULL);
+}
+#endif
 #ifndef PR13_SETUP
 static pid_t mapper;
 #ifdef WITH_RETAIL_UI
@@ -727,6 +734,15 @@ static int start_buses(void) {
     if (config_pid <= 1 || setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/tmp/bus", 1))
         return 0;
 #ifdef PR13_UPSTART
+#if defined(PR13_OVERLAY) && defined(WITH_CHINESE)
+    /* group-dbus has started gconfd on the system bus. The xsession/dbus
+     * login shell reads this key once in /etc/profile.d/language.sh, then
+     * the session daemon passes LANG to each directly activated client. */
+    if (!set_chinese_language() ||
+        !run("GConf locale", (char *[]){"/usr/bin/gconftool-2", "-g", "/meegotouch/i18n/language", 0},
+             SESSION_CATALOG "\n"))
+        return 0;
+#endif
     if (!up_desktop())
         return 0;
     session_bus_pid = up_owners[2];
@@ -859,10 +875,9 @@ static void start_view(void) {
         "/apps/camera-ui/settings/stillFaceTrackingEnabled", "false", 0}, NULL);
 #endif
 #ifdef WITH_CHINESE
-    run("Set Chinese",
-        (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s", "/meegotouch/i18n/language",
-                   SESSION_CATALOG, 0},
-        NULL);
+#ifndef PR13_OVERLAY
+    set_chinese_language();
+#endif
     run("Set dates",
         (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s", "/meegotouch/i18n/lc_time",
                    SESSION_LANG, 0},

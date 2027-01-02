@@ -1090,12 +1090,19 @@ static void ui_check(long now) {
         printf("WM tile=fajita-power y=%d\n", op->y);
     }
 #endif
-#if defined(PR13_OVERLAY) && (defined(DESKTOP_CHECK) || defined(MOTION_CHECK))
+#if defined(PR13_OVERLAY) && (defined(DESKTOP_CHECK) || defined(MOTION_CHECK) || defined(PROBE_ANGRYBIRDS))
     struct test_step located;
+#ifdef PROBE_ANGRYBIRDS
+    if (op->action == LAUNCH && op->dx == ANGRY_BIRDS_APP) {
+        extern int scanout_game_y(const unsigned char *, int, int, int);
+        located = *op;
+        located.y = scanout_game_y(previous, op->x, op->y, HOME_ROW_PITCH);
+#else
     if (op->action == LAUNCH && (op->dx == GUIDE_APP || op->dx == CALC)) {
         extern int scanout_launcher_y(const unsigned char *, int, int, int, _Bool);
         located = *op;
         located.y = scanout_launcher_y(previous, op->x, op->y, HOME_ROW_PITCH, op->dx == GUIDE_APP);
+#endif
         if (front != DESKTOP || !located.y) {
             printf("UI_TEST failed=launcher-%s\n", name_of[op->dx]);
             step = sizeof steps / sizeof steps[0];

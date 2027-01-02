@@ -244,6 +244,12 @@ def standby_call(meta):
     return overlay_boot.compact(meta)
 
 
+def standby_only(meta):
+    """Only prestarts use applauncherd when the foreground client starts directly."""
+    return meta.get('mode') == 'ui-check' and meta.get('pr13_setup') == 'configured' and (
+        meta.get('power_check') is True or (meta.get('probe') == 'angrybirds' and standby_call(meta)))
+
+
 def configured_start(meta):
     # applifed.x uses a priority heap. Restoring both priority-one entries
     # reproduces the original pop order for the four priority-two apps.
@@ -378,17 +384,12 @@ def check_runtime(text, meta):
     for event in re.findall(r'^BOOSTED (.*)$', text, re.M):
         row = re.fullmatch(r'(\w+) /(usr/bin/[-.\w]+|usr/lib/AccountSetup/bin/[-.\w]+) pid=(\d+)', event)
         require(row and apps.get(row[3]) == row[2], 'missing PR1.3 dispatch for mapped app')
-    if meta.get('probe') == 'angrybirds' and meta.get('pr13_setup') == 'configured':
+    if standby_only(meta):
         require(sorted(launches) == sorted(configured) and
-                not re.search(r'^BOOSTED ', text, re.M), 'unexpected angrybirds standby dispatch')
+                not re.search(r'^BOOSTED ', text, re.M), 'unexpected foreground or standby dispatch')
     elif meta.get('probe') in ('transfer', 'appgl', 'drive', 'terminal', 'angrybirds'):
         require(not invokers and not apps and not re.search(r'^BOOSTED ', text, re.M),
                 'unexpected direct-launch invoker dispatch')
-    elif meta.get('power_check') and meta.get('pr13_setup') == 'configured':
-        # The configured desktop starts both network jobs and the selected
-        # stock standby apps. The power menu itself must launch nothing.
-        require(sorted(launches) == sorted(configured) and
-                not re.search(r'^BOOSTED ', text, re.M), 'unexpected Power standby dispatch')
     else:
         require(bool(apps) != bool(meta.get('power_check')), 'unexpected replay launch count')
     return dict(service=DAEMON, requests=len(invokers), launches=list(apps.values()))

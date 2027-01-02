@@ -234,4 +234,6 @@ Darwin 上的 RELR 检测改用 arm64 Linux 编译目标。初版 arm64 镜像�
 
 ### 通用交互调度器校验
 
+已配置的 Power 和 OverlayFS Angry Birds 回放允许出现 `BOOST app=` 且 `pro=0`。这两种场景只有后台客户端使用 `applauncherd`，游戏由会话总线直接激活。验收脚本和性能报告都要确认派发记录与配置的预启动列表完全相符、没有任何 `BOOSTED` 前台映射，才允许前台提升次数为零。其他调度器检查保持不变。
+
 2026 年 12 月 25 日起，[`linux739.py`](linux739.py) 的 `check_boost()` 要求出现 `GOV cgroups ui>=6 apps>=1`、不得包含 `GOV unavailable=` 或 `GOV assign_failed=`、包含 `WM cpuidle` 汇总、满足 `WM boost err=0 off=0 idle>0`，且回放期间必须有活跃调度计数（`tr>=2`、`act>0` 或 `launch>0`、`qos>0`、`gpu>0`）；若存在 `BOOST app=`，还要求 `pro>0`。调度器诊断行使用 `GOV ` 前缀，避免与原版 `applauncherd` 的 `BOOST ` 派发记录冲突。光照条件下，早期版本 `9a95a8e` 曾一次通过 23/23 轮严格 L4 验收（522 张图像、628 次回读/检查、29,364 次翻页，电池温度 17.0–17.7 °C）。完成第二轮审查修复后（`3f422ef`：`boost_report.py` 严格目录归一化与最近秩 P50、XID 复用 PID 缓存失效、CPU 采样失败重置基线、仅静止点击触发启动归因、`trace.bin` 淡入重叠绑定），全部 23 轮 L4 均一次返回且双槽状态不变（522 张图像、630 次回读/检查、29,381 次翻页，连续 4 轮 Desktop 键盘稳定 `388–396 ms`，`GOV cgroups ui=8/9 apps=3`，全部 `err=0 off=0`，电池温度 `16.0–16.6 °C`，`01-appgl` 与 `07-services` 均为 `WM launch n=0`）：`06-navigation_comms` 严格全通过，其余 22 轮仅受 0 lux 环境光导致 `EXIT sensor-check=7`，只读离线复核除传感器外全部检查通过。在 >0 lux 光照下重跑严格 L4 以及真人触控、面板可见性、听感、长期功耗与温升仍待实测。

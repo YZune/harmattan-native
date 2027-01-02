@@ -1477,7 +1477,7 @@ def _panel(meta, session, *, expired_scan, samples=None, threads=None, motion=No
             linux739.check_ime_damage(text, desktop=bool(meta.get('desktop_check')))
             linux739.check_launch_metrics(text)
             linux739.check_boost(text, replay=(meta['mode'] == 'ui-check'),
-                                 standby_only=meta.get('power_check') and meta.get('pr13_setup') == 'configured')
+                                 standby_only=launcher.standby_only(meta))
         if 'pr13_overlay' in meta:
             animation = startup_audio.check_overlay_animation(
                 text, replay=meta['mode'] == 'ui-check', panel_lifecycle=upstart.offline_panel_lifecycle(meta),
@@ -1922,7 +1922,7 @@ def compare_ram(candidate, meta, ram, other):
     for key in ('chinese', 'retail_sha256', 'sources', 'pr13_layer'):
         require(key in meta and meta[key] == other.get(key), 'different desktop '+key)
     require(meta['pr13_overlay'] == other['pr13_overlay'], 'different desktop overlay')
-    for key, value in pr13_layer.mask_counts().items():
+    for key, value in pr13_layer.mask_counts(meta['pr13_layer'].get('excluded_games', ())).items():
         require(meta['pr13_overlay'].get(key) == value, 'wrong desktop masks')
     seed = 'pr13-board/'+RADIOS
     require(upstart.daily_desktop(meta) and seed not in meta['entries'] and seed in other['entries'],

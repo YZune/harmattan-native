@@ -145,6 +145,26 @@ class Acceptance(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'coverage'):
                     jobs.checked_plan(plan | dict(topics=[]))
 
+    def test_targeted_game_uses_overlay_without_changing_the_full_checklist(self):
+        current = jobs.plan('targeted', cases=['angrybirds'])
+        self.assertEqual(current['sessions'], {'01-angrybirds': 'configured-overlay'})
+        self.assertEqual((current['retained_mib'], current['work_mib']), (384 + 1280, 512 + 1280))
+        self.assertEqual(jobs.plan('full') | dict(checklist_version=3), jobs.plan('full', version=3))
+        old = jobs.plan('targeted', cases=['angrybirds'], version=3)
+        self.assertEqual(jobs.checked_plan(old)['sessions'], {'01-angrybirds': 'isolated-ram'})
+        self.assertEqual((old['retained_mib'], old['work_mib']), (384, 512))
+        with self.assertRaisesRegex(ValueError, 'changed replay checklist'):
+            jobs.checked_plan(current | dict(sessions=old['sessions']))
+        base = dict(mode='ui-check', chinese=True, probe='angrybirds', trace_version=2,
+                    hardware=dict(wifi=False, seconds=150, desktop=True, retail_ui=True, mcompositor=True))
+        overlay = base | configured_overlay(b'game')
+        jobs.check_session(overlay, 'angrybirds')
+        jobs.check_session(base, 'angrybirds', version=3)
+        with self.assertRaisesRegex(ValueError, 'expected OverlayFS'):
+            jobs.check_session(base, 'angrybirds')
+        with self.assertRaisesRegex(ValueError, 'unexpected layer'):
+            jobs.check_session(overlay, 'angrybirds', version=3)
+
     def test_media_uses_the_configured_desktop_without_repeating_apps(self):
         plan = jobs.plan('targeted', impact=['media', 'player'], cases=['media'])
         self.assertEqual(plan['runs'], ['01-media', '02-apps'])

@@ -799,7 +799,7 @@ def replay_summary(case, result, *, layer=False):
     require(returned['slots_unchanged'] and ui.get('diagnostic') == probe,
             'missing paired return or mismatched diagnostic')
     require(not layer or case == 'media' or case in retail_ui.OVERLAY_REPLAYS, 'unexpected layer replay')
-    configured = case in retail_ui.CONFIGURED_REPLAYS and not (layer and case == 'media')
+    configured = case in (retail_ui.OVERLAY_REPLAYS if layer else retail_ui.CONFIGURED_REPLAYS)
     kind = 'diagnostic only' if probe and not configured else 'replay'
     if probe == 'appgl' and 'trial_ms' in ui.get('appgl', {}):
         kind = 'development comparison only (current/reference/current ms ' + str(ui['appgl']['trial_ms']) + ')'

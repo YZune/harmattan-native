@@ -14,6 +14,7 @@ import share
 import transfer
 import appgles
 import game_probe
+import launcher_grid
 import terminal_app
 import maps
 import drive
@@ -634,6 +635,22 @@ def check_music_dispatch(text, pid):
             'wrong Music dispatch or owner for first song')
 
 
+# Original 80x80 AngryBirds_Orig_Free_80x80.png composited over black.
+GAME_ICON = 'cebab6357d64f98db951fe4be193d7105306d61522eb04b1400c6bb930046915'
+
+
+def check_game_scroll(rgb, home, text, *, trimmed):
+    full, short = launcher_grid.SCROLLS
+    scroll = short if trimmed else full
+    ui.check_scroll_overlap(ui.home_clean(rgb, scroll=scroll), ui.home_clean(home), scroll)
+    x, y, w, h = launcher_grid.icon_box('ANGRY_BIRDS_APP', overlay=True)
+    matches = [offset for offset in launcher_grid.SCROLLS
+               if sha(desk.crop(rgb, x, y-offset, x+w, y-offset+h)) == GAME_ICON]
+    require(matches == [scroll], 'wrong or ambiguous Angry Birds icon')
+    require(ui.launcher_scroll(text, 'ANGRY_BIRDS_APP', game_probe.ROLE, ('game_scrolled',)) == scroll,
+            'wrong Angry Birds launch target')
+
+
 def check_session(session, text, meta, *, phone_trace=None):
     import overlay_boot
     overlay = overlay_boot.compact(meta)
@@ -806,11 +823,7 @@ def check_session(session, text, meta, *, phone_trace=None):
         if name == 'angrybirds' and overlay and key == 'home':
             home_rgb = rgb
         if key == 'game_scrolled' and overlay:
-            import launcher_grid
-            scroll = launcher_grid.SCROLLS[1]
-            ui.check_scroll_overlap(ui.home_clean(rgb, scroll=scroll), ui.home_clean(home_rgb), scroll)
-            x, y, w, h = launcher_grid.icon_box('ANGRY_BIRDS_APP', overlay=True)
-            require(ui.bright_pixels(rgb, x, y - scroll, w, h) >= 400, 'missing Angry Birds icon')
+            check_game_scroll(rgb, home_rgb, text, trimmed=bool(meta['pr13_layer'].get('excluded_games')))
         elif key == 'game_scrolled' or (name == 'terminal' and key in ('terminal_scrolled', 'minimized')):
             desk.check_scrolled(rgb, text, terminal=terminal)
         elif name == 'angrybirds' and key in game_labels:

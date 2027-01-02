@@ -171,6 +171,20 @@ class RetailUI(unittest.TestCase):
                     with self.subTest(reason=error), self.assertRaisesRegex(ValueError, error):
                         launcher.check_runtime(bad, meta)
 
+        # The game is activated by D-Bus. Only the nine standby clients use
+        # the launcher and none of those clients comes to the foreground.
+        game = dict(overlay, mode='ui-check', probe='angrybirds')
+        standby = queue+dispatch(13, 55)
+        self.assertTrue(launcher.standby_only(game))
+        self.assertEqual(launcher.check_runtime(standby, game)['requests'], 9)
+        for bad in (queue, standby+dispatch(1, 60), standby+'BOOSTED calc /usr/bin/contacts pid=53\n'):
+            with self.assertRaises(ValueError):
+                launcher.check_runtime(bad, game)
+        self.assertTrue(launcher.standby_only(dict(game, probe=None, power_check=True)))
+        for other in (dict(game, probe='interaction'), dict(game, pr13_setup=None),
+                      dict(game, pr13_overlay={}), dict(game, mode='panel')):
+            self.assertFalse(launcher.standby_only(other))
+
     def test_stock_booster(self):
         startup = 'THEME pid=39 ready=1\nLAUNCHER pid=42 ready=1\n'
         service = ('PROCESS Theme /usr/bin/mthemedaemon pid=39 QtGui=1 libQtSvg.so.4=1 emulation=0\n'

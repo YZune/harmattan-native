@@ -86,8 +86,8 @@ class Driver:
         for key in ('pr13_layer', 'overlay_module'):
             if getattr(args, key):
                 self.overlay.extend(['--'+key.replace('_', '-'), getattr(args, key)])
-        require(not self.overlay or {'configured-overlay', 'configured-usb-power'}.intersection(expected['sessions'].values()),
-                'layer options require a core replay')
+        self.layer_runs = {name for name, session in expected['sessions'].items() if session in acceptance.LAYER_SESSIONS}
+        require(not self.overlay or self.layer_runs, 'layer options require an OverlayFS replay')
 
     def guard(self, run=None):
         require(file_sha(self.out/'plan.json') == self.digest and acceptance.candidate() == self.identity,
@@ -113,7 +113,7 @@ class Driver:
         run = self.out/name
         case = name.split('-', 1)[1]
         flags = self.common + build_options(case, self.cache)
-        overlay = case == 'power' or case in retail_ui.CORE_REPLAYS
+        overlay = name in self.layer_runs
         if overlay:
             flags.extend(self.overlay)
         if compare:
@@ -182,8 +182,8 @@ def main(argv=None):
                         help='request one temporary offline paired boot per run in this supervised batch')
     for key in ('phone', 'fastboot', *INPUTS):
         parser.add_argument('--'+key, required=True, type=Path)
-    parser.add_argument('--pr13-layer', type=Path, help='verified read-only root for the core scripts')
-    parser.add_argument('--overlay-module', type=Path, help='matching pinned overlay.ko for the core scripts')
+    parser.add_argument('--pr13-layer', type=Path, help='verified read-only root for OverlayFS replays')
+    parser.add_argument('--overlay-module', type=Path, help='matching pinned overlay.ko for OverlayFS replays')
     args = parser.parse_args(argv)
     require(all(os.environ.get(k) for k in ('HARMATTAN_BATCH', 'HARMATTAN_CACHE', 'HARMATTAN_PLAN_SHA256')),
             'run only under acceptance.py run')

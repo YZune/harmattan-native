@@ -149,9 +149,12 @@ def _check_validity(run_path, session, text, trace_faults):
         except ValueError as exc:
             reasons.append(str(exc))
     if 'WM boost ' in text:
+        import launcher
         try:
-            linux739.check_boost(text, replay=True,
-                                 standby_only=meta.get('power_check') and meta.get('pr13_setup') == 'configured')
+            standby = launcher.standby_only(meta)
+            if standby:
+                launcher.check_runtime(text, meta)
+            linux739.check_boost(text, replay=True, standby_only=standby)
         except ValueError as exc:
             reasons.append(str(exc))
     return reasons

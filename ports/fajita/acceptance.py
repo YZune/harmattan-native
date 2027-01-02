@@ -18,12 +18,14 @@ import image_store
 import replay_plan
 from image import file_sha, require, sha
 
+LAYER_SESSIONS = frozenset(('configured-overlay', 'configured-usb-power'))
+
 
 def expected_session(case, *, version=replay_plan.VERSION):
-    from retail_ui import CONFIGURED_REPLAYS, CORE_REPLAYS
+    from retail_ui import CONFIGURED_REPLAYS
     if case == 'power':
         return 'configured-usb-power'
-    if version >= 3 and case in CORE_REPLAYS:
+    if case in replay_plan.overlay_replays(version):
         return 'configured-overlay'
     return 'configured-ram' if case in CONFIGURED_REPLAYS else 'isolated-ram'
 
@@ -39,13 +41,13 @@ def plan(stage, extra=0, *, cases=None, impact=None, version=replay_plan.VERSION
     if stage in ('power', 'full'):
         cases += ('power',)
     # Allow a 64 MiB boot image, a 128 MiB payload and 192 MiB of capture
-    # data per run. One sealed layer is shared by all core runs. A serial
+    # data per run. One sealed layer is shared by all OverlayFS runs. A serial
     # cold comparison or staging operation also needs its own private copy.
     # Power embeds another copy inside the bounded USB envelope.
     runs = [f'{i:02}-{name}' for i, name in enumerate(cases, 1)]
     sessions = {run: expected_session(case, version=version) for run, case in zip(runs, cases, strict=True)}
     layer_mib = 0
-    if {'configured-overlay', 'configured-usb-power'}.intersection(sessions.values()):
+    if LAYER_SESSIONS.intersection(sessions.values()):
         from tools.host.retail_layer import WIRE_LIMIT
         layer_mib = WIRE_LIMIT >> 20
     if 'power' in cases:
@@ -227,7 +229,7 @@ REVIEW_ERRORS = (ValueError, OSError, KeyError, TypeError, SystemExit)
 
 
 def startup_observation(folder, rootfs, manifest):
-    """Independent diagnostics for a failed core run. Never grant coverage here."""
+    """Independent diagnostics for a failed configured RAM run. Never grant coverage here."""
     import replay_trace
     import upstart
     import verify
@@ -259,9 +261,9 @@ def check_session(meta, case, *, version=replay_plan.VERSION):
     """Apply the same session boundaries before a paired request and during review."""
     import retail_ui
     session = expected_session(case, version=version)
-    if session in ('configured-overlay', 'configured-usb-power'):
+    if session in LAYER_SESSIONS:
         import pr13_layer
-        require('pr13_overlay' in meta and 'pr13_layer' in meta, 'expected OverlayFS core replay')
+        require('pr13_overlay' in meta and 'pr13_layer' in meta, 'expected OverlayFS replay')
         pr13_layer.check_mode(meta)
     else:
         require(not {'pr13_overlay', 'pr13_layer'}.intersection(meta), 'unexpected layer in replay batch')
@@ -281,18 +283,18 @@ def check_session(meta, case, *, version=replay_plan.VERSION):
     else:
         require(meta.get('upstart') == 'networks' and meta.get('pr13_setup') == 'configured',
                 'expected configured Upstart')
+    return session
 
 
 def review_run(folder, case, identity, rootfs, *, observations=None, version=replay_plan.VERSION):
     """Revalidate original inputs, request, capture, A/B return and scenario before taking credit."""
     import paired_boot
-    import retail_ui
     import verify
     status = folder/'status'
     meta, digest = recorded_manifest(folder, case, identity)
     hw = meta['hardware']
     require((folder/'ui-check-requested').read_text() == meta['sha256']+'\n', 'wrong one-use ticket')
-    check_session(meta, case, version=version)
+    session = check_session(meta, case, version=version)
     args = [str(folder), '--capture', str(status), '--rootfs', str(rootfs), '--check-shader', '--require-hardware']
     if case != 'power' and meta.get('probe'):
         args.extend(['--probe', meta['probe']])
@@ -300,7 +302,7 @@ def review_run(folder, case, identity, rootfs, *, observations=None, version=rep
         try:
             result = verify.main(args)
         except REVIEW_ERRORS:
-            if observations is not None and case in retail_ui.CONFIGURED_REPLAYS:
+            if observations is not None and session in ('configured-ram', 'configured-overlay'):
                 try:
                     observations['startup_only'] = startup_observation(folder, rootfs, digest)
                 except REVIEW_ERRORS as exc:
@@ -314,7 +316,7 @@ def review_run(folder, case, identity, rootfs, *, observations=None, version=rep
         require(chain.get('boot', {}).get('init_done') is True and result['paired_return']['slots_unchanged'],
                 'incomplete Power startup or return')
     request = json.loads((status/'request.json').read_bytes())
-    return dict(session=expected_session(case, version=version), evidence='paired-recheck', image=meta['sha256'],
+    return dict(session=session, evidence='paired-recheck', image=meta['sha256'],
                 layer=meta.get('pr13_layer', {}).get('sha256'),
                 mode=meta['mode'], chinese=meta['chinese'], radio='offline', seconds=hw['seconds'],
                 frames=ui['frames'], replay_after=chain.get('replay_after'),

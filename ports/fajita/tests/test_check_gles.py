@@ -139,6 +139,11 @@ class CheckGles(unittest.TestCase):
         self.assertIn('694 s', out.getvalue())
         self.assertIn('OverlayFS', out.getvalue())
         self.assertIn('L4 pending', out.getvalue())
+        with redirect_stdout(io.StringIO()) as out:
+            checks.main(['--plan-739', 'targeted', '--cases', 'angrybirds'])
+        self.assertIn('configured Upstart through INIT_DONE: angrybirds', out.getvalue())
+        self.assertIn('OverlayFS', out.getvalue())
+        self.assertNotIn('isolated', out.getvalue().lower())
         with redirect_stderr(io.StringIO()):
             for args in (['--cases', 'motion'], ['--plan-739', 'targeted'],
                          ['--plan-739', 'full', '--impact', 'player']):
