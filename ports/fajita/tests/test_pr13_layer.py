@@ -862,6 +862,10 @@ class Overlay(unittest.TestCase):
         offline = board._policy_files(retail)
         self.assertEqual(files[board.dbus_subtractive.OHM_POLICY], offline[board.dbus_subtractive.OHM_POLICY])
         self.assertNotIn(board.RING_ACTIVATION, offline)
+        self.assertNotIn(board.OHM_RESOURCE, offline)
+        self.assertIn(b'\ndefault = accept\n', files[board.OHM_RESOURCE])
+        self.assertNotIn(b'classes =', files[board.OHM_RESOURCE])
+        self.assertNotIn(b'creds:Cellular', files[board.OHM_RESOURCE])
         self.assertEqual(files['etc/ohm/plugins.d/dres.ini'], b'ruleset = /usr/share/policy/rules/current/policy\n')
         policy = Tree()
         for path, data in files.items():
@@ -872,6 +876,7 @@ class Overlay(unittest.TestCase):
         self.assertEqual([key for key in files if files[key] != prior[key]], [local])
         self.assertEqual(sha(prior[local]), board.PRE_SPLIT_LOCAL_SHA256)
         previous = policy.manifest()
+        previous.pop(board.OHM_RESOURCE)
         previous[local] = dict(previous[local], size=len(prior[local]), sha256=sha(prior[local]))
         self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PRE_SPLIT_DAILY_POLICY_SHA256)
         previous.pop(board.overlay_jobs.LAUNCHER_SIGNAL)

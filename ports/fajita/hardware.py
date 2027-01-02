@@ -776,7 +776,7 @@ def verify(tree, folder, info, pins, *, standalone=False, resources=None, source
             (b'WCN739 stage=voice\n' in init) == (stage == 'voice') and
             (b'WCN739 stage=phone\n' in init) == (stage == 'phone') and
             (b'WCN739 stage=incoming\n' in init) == (stage == 'incoming') and
-            (b'VOICE dial=sent\n' in service) == (stage in ('voice', 'phone')) and
+            (b'VOICE dial=sent\n' in service) == (stage in ('voice', 'phone', 'daily')) and
             (b'WCN739 stage=online\n' in init) == (stage == 'online') and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1\n' in service) == (stage in ('online', 'voice', 'ims', 'phone', 'incoming')) and
             (b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1\n' in service) ==

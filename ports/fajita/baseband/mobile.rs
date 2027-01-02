@@ -170,6 +170,22 @@ impl Client {
         self.notify(&pid.to_le_bytes())
     }
 
+    #[cfg(daily)]
+    pub fn restart_ui(&mut self) -> Result<()> {
+        if !self.launched || self.ui_pid != 0 {
+            return Err("duplicate-ui");
+        }
+        let pid = Self::spawn_app(-1, true, true);
+        if pid <= 1 {
+            return Err("ui-launch");
+        }
+        self.ui_pid = pid;
+        let mut frame = [0u8; 5];
+        frame[0] = b'u';
+        frame[1..5].copy_from_slice(&pid.to_le_bytes());
+        self.notify(&frame)
+    }
+
     #[cfg(inbound)]
     pub fn ui_exit(&mut self) -> Option<&'static str> {
         let mut status = 0;

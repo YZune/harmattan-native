@@ -54,6 +54,30 @@ fn ring_owner(
 #[cfg(any(test, all(phone, daily, pr13_overlay)))]
 const RING_PROGRAM: Text = c"/usr/lib/telepathy/telepathy-ring";
 
+// Accept ordinary phone numbers with an optional leading '+' and 1..=20
+// ASCII digits. Keep MMI/USSD strings (*, #) and control bytes closed.
+#[cfg(any(test, all(phone, daily)))]
+pub(crate) fn dial_number(raw: &[u8]) -> bool {
+    let digits = raw.strip_prefix(b"+").unwrap_or(raw);
+    (1..=20).contains(&digits.len()) && digits.iter().all(u8::is_ascii_digit)
+}
+
+// OHM libohm_media.so emits PrivacyOverride(boolean): true = public
+// (speakerphone), false = default/private (earpiece). Ignore unknown values.
+#[cfg(any(test, all(phone, daily)))]
+pub(crate) fn privacy_speaker(mode: u32) -> Option<bool> {
+    match mode {
+        1 => Some(true),
+        0 => Some(false),
+        _ => None,
+    }
+}
+
+#[cfg(any(test, all(phone, daily)))]
+pub(crate) fn call_status_cause(state: u32) -> (u32, u32) {
+    if state == 9 { (1, 3) } else { (0, 0) }
+}
+
 #[cfg(any(test, all(phone, daily, pr13_overlay)))]
 fn ring_activation(args: [&CStr; 3], bus: &CStr, address: &CStr) -> bool {
     args == [c"/bin/telephony", c"--activate-ring", RING_PROGRAM]
@@ -371,6 +395,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dial_number_accepts_plain_and_international_digits_only() {
+        for good in [
+            b"10086".as_slice(),
+            b"+8610086",
+            b"13800138000",
+            b"114",
+            b"01010086",
+            b"12345678901234567890",
+            b"+12345678901234567890",
+        ] {
+            assert!(dial_number(good), "{good:?}");
+        }
+        for bad in [
+            b"".as_slice(),
+            b"+",
+            b"++10086",
+            b"10086+",
+            b"10086#",
+            b"*10086",
+            b"10086a",
+            b"100 86",
+            b"10086\0",
+            b"123456789012345678901",
+            b"+123456789012345678901",
+        ] {
+            assert!(!dial_number(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
     fn session_activation_joins_either_start_order_and_pins_the_owner() {
         // DBUS_START_REPLY_SUCCESS and DBUS_START_REPLY_ALREADY_RUNNING.
         for reply in [1, 2] {
@@ -491,6 +545,19 @@ mod tests {
         assert_eq!(ring_timeout(10_000, 10_000), None);
         assert_eq!(ring_timeout(10_000, 10_001), None);
         assert_eq!(ring_timeout(10_000, 8_999), Some(2));
+    }
+
+    #[test]
+    fn privacy_override_and_call_status_cause_mapping() {
+        assert_eq!(privacy_speaker(1), Some(true));
+        assert_eq!(privacy_speaker(0), Some(false));
+        for unknown in [2, 100, u32::MAX] {
+            assert_eq!(privacy_speaker(unknown), None);
+        }
+        assert_eq!(call_status_cause(9), (1, 3));
+        for state in [0, 1, 2, 4, 5, 8, 10, 15] {
+            assert_eq!(call_status_cause(state), (0, 0));
+        }
     }
 
     #[test]

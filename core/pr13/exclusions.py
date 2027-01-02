@@ -273,6 +273,11 @@ DAILY_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('usr/share/dbus-1/services/org.freedesktop.Telepathy.MissionControl5.service', 'aegis-security',
      'Pass the existing cellular credential adapter to every activation of the original Mission Control.',
      'Restore the declaration when the original cellular credential check works on this kernel.'),
+    ('etc/ohm/plugins.d/resource.ini', 'aegis-security',
+     'Retail call = creds:Cellular fails libohm_auth.so creds_gettask() without the N9 Aegis LSM on mainline 7.3.9, '
+     'blocking OHM volume_mode=call and call-route policy. Omit classes = call and call = creds:Cellular in daily '
+     'mode so libohm_resource.so uses its existing default = accept.',
+     'Restore classes = call and call = creds:Cellular when the kernel enforces Aegis credentials.'),
 ))
 
 SCRIPT_ADAPTATIONS: dict[str, Exclusion] = _entries((

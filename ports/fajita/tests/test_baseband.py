@@ -734,6 +734,7 @@ class Baseband(unittest.TestCase):
         for count, log in enumerate((idle, text)):
             receipt = baseband.check_daily(log)
             self.assertFalse(receipt['mobile']['libconic'])
+            self.assertEqual(receipt['voice'], dict(listening=True))
             self.assertEqual(receipt['baseband']['data'], dict(ipv4=bool(count), dns=bool(count),
                              https=0, released=True, contexts=count))
             for bad in ('MOBILE request', 'MOBILE restore-request', 'MOBILE scan', 'MOBILE libconic',
@@ -741,6 +742,59 @@ class Baseband(unittest.TestCase):
                 self.assertRaises(ValueError, baseband.check_daily, log+'\n'+bad+'\n')
         self.assertRaises(ValueError, baseband.check_daily, text.replace('MOBILE create\n', ''))
         self.assertRaises(ValueError, baseband.check_daily, idle.replace('MOBILE profile\n', ''))
+
+    def test_daily_outgoing_call_lifecycle(self):
+        base = self.managed_daily_report()
+        call = ('PHONE stage=create\n'
+                'VOICE dial=sent\n'
+                'VOICE dial=accepted\n'
+                'VOICE state=originating mode=lte type=ip\n'
+                'PHONE audio=duplex\n'
+                'VOICE state=alerting mode=lte type=ip\n'
+                'VOICE state=active mode=lte type=ip\n'
+                'PHONE stage=release\n'
+                'VOICE hangup=sent\n'
+                'VOICE hangup=accepted\n'
+                'PHONE audio=closed\n'
+                'VOICE end=local\n'
+                'VOICE idle=after\n')
+        with_call = base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + call, 1)
+        self.assertEqual(baseband.check_daily(with_call)['voice'], dict(listening=True, outgoing=1))
+        routed = call.replace('VOICE state=active mode=lte type=ip\n',
+                              'VOICE state=active mode=lte type=ip\n'
+                              'PHONE volume=2\n'
+                              'PHONE audio=speaker\n'
+                              'PHONE volume=5\n'
+                              'PHONE audio=earpiece\n', 1)
+        with_route = base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + routed, 1)
+        self.assertEqual(baseband.check_daily(with_route)['voice'], dict(listening=True, outgoing=1))
+        with_respawn = base.replace(
+            'PHONE stage=listen\n',
+            'PHONE stage=listen\n' + call +
+            'PHONE ui-exit=killed\nPHONE diagnostic=18\nPHONE stage=ui-restart\nPHONE stage=ui-ready\n' + call,
+            1)
+        self.assertEqual(baseband.check_daily(with_respawn)['voice'], dict(listening=True, outgoing=2))
+        two_calls = base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + call + call, 1)
+        self.assertEqual(baseband.check_daily(two_calls)['voice'], dict(listening=True, outgoing=2))
+        rejected = base.replace('PHONE stage=listen\n',
+                                'PHONE stage=listen\nPHONE stage=create\nVOICE dial=sent\n'
+                                'VOICE rejected=call-failed\n', 1)
+        self.assertEqual(baseband.check_daily(rejected)['voice'], dict(listening=True, outgoing=1))
+        # Notifications/idle=before emitted before listen remain allowed.
+        prefixed = 'VOICE notifications=enabled\nVOICE idle=before\n' + with_call
+        self.assertEqual(baseband.check_daily(prefixed)['voice'], dict(listening=True, outgoing=1))
+        for bad in (
+            with_call.replace('VOICE idle=after\n', ''),
+            with_call.replace('PHONE audio=closed\n', ''),
+            with_call.replace('PHONE stage=create\n', ''),
+            with_call.replace('VOICE dial=accepted\n', 'VOICE dial=accepted number=10086\n'),
+            base.replace('IMSD registration=', call + 'IMSD registration=', 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\nPHONE audio=speaker\n', 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\nPHONE volume=3\n', 1),
+            base.replace('IMSD registration=', 'PHONE stage=ui-restart\nIMSD registration=', 1),
+            rejected.replace('call-failed', '10086'),
+        ):
+            self.assertRaises(ValueError, baseband.check_daily, bad)
 
     def test_daily_serving_reads_must_follow_the_same_two_providers(self):
         import upstart

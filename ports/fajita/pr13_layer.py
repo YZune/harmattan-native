@@ -58,7 +58,7 @@ PREVIOUS_POLICY_SHA256 = '88ea71dfb70aa86eb391095356b4f1e761d849eb6120ee7172fc17
 PREVIOUS_DAILY_POLICY_SHA256 = 'c94dd60b11b318594514dae521c846194eeace0392dcde0c0d155358a908e071'
 POLICY_SHA256 = 'e4c711bb6c07c71d43ad219e47e52c6f93f280e03d09fa6b20e30e61d63e2651'
 PRE_SPLIT_DAILY_POLICY_SHA256 = '4ab2c8d59f78e0dace0de997cea0d86ec0aea8045a1345283e39ad46ce4ee1b9'
-DAILY_POLICY_SHA256 = '4b2ff36eb022f030a2275fc3463a5be2320ed1b4036eab84b28c86e67d5b170b'
+DAILY_POLICY_SHA256 = 'a1d4d2474a959e6664db58ac03aa6b81534372eecc5ec70ab6cacfa40c5dfedd'
 DBUS_TRANSLATED = 43
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
@@ -261,6 +261,21 @@ def _ohm_policy(retail):
     return {path: sysuid.rules(retail.read(f'cat "/{path}"').encode())}
 
 
+OHM_RESOURCE = 'etc/ohm/plugins.d/resource.ini'
+OHM_RESOURCE_SHA256 = 'd6cd25bf765d41f92f88cff41373527aac18460e1c4c09eed9100388a8cc2691'
+
+
+def _ohm_resource(retail):
+    """Omit the retail call credential rule so daily RAM uses default = accept."""
+    entry = retail.lookup('/'+OHM_RESOURCE)
+    require(OHM_RESOURCE in exclusions.DAILY_ADAPTATIONS and entry and entry[1] == 0o100644,
+            'unexpected OHM resource policy')
+    data = retail.read(f'cat "/{OHM_RESOURCE}"').encode()
+    require(sha(data) == OHM_RESOURCE_SHA256 and data.count(b'\nclasses = call\ncall = creds:Cellular\n') == 1,
+            'changed retail OHM resource policy')
+    return {OHM_RESOURCE: data.replace(b'\nclasses = call\ncall = creds:Cellular\n', b'\n', 1)}
+
+
 def _standby_policy(retail, *, daily):
     """Keep the retail priority order, invoker and D-Bus activation files."""
     from core.pr13 import first_use
@@ -321,6 +336,7 @@ def _policy_files(retail, *, standby=True, daily=False, factory=False, split_gpr
         scripts.update(_ohm_policy(retail))
     if daily:
         scripts.update({path: _csd_switch(retail, path) for path in DAILY_CSD})
+        scripts.update(_ohm_resource(retail))
         grants = dbus_subtractive.DAILY_CELLULAR | {dbus_subtractive.SYSTEM_D+'aegis.mce.conf'}
         require(grants <= bus.keys() and grants <= exclusions.DAILY_ADAPTATIONS.keys(),
                 'missing radio policy handoff')
@@ -386,7 +402,7 @@ def _credential_links(tree):
 
 
 PRE_SPLIT_RESIDENT_POLICY_SHA256 = 'dd13649e713985db2297efcd4470ad593616c11aa08a8ec22455794315f3cecb'
-RESIDENT_POLICY_SHA256 = '9248ba69c740994f58f1152b888f4e2811255e41ffa9c4c1b7276a44642e3407'
+RESIDENT_POLICY_SHA256 = '7e4dcb87ff9f6d28174ebc44b67b3f851a4cd5e8433b0792a432a21f826fe8ed'
 
 
 def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, current=True, power=None):

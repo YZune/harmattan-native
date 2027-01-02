@@ -1031,6 +1031,81 @@ WIFI supplicant=1 scan=started
             with self.assertRaises(ValueError):
                 hw.check_radio_start(bad)
 
+    def test_daily_tfa98xx_module_param(self):
+        harness = r"""
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
+#ifndef SYS_finit_module
+#define SYS_finit_module 273
+#endif
+static int calls;
+static char seen[2][64];
+static FILE *fake_fopen(const char *path, const char *mode) {
+    assert(!strcmp(path, "/etc/modules.audio") && !strcmp(mode, "re"));
+    FILE *f = tmpfile();
+    assert(f);
+    fputs("/modules/snd-soc-sdm845.ko\n/modules/snd-soc-tfa98xx.ko\n", f);
+    rewind(f);
+    return f;
+}
+static int fake_open(const char *path, int flags) {
+    assert(flags == (O_RDONLY | O_CLOEXEC | O_NOFOLLOW));
+    assert(!strcmp(path, "/modules/snd-soc-sdm845.ko") ||
+           !strcmp(path, "/modules/snd-soc-tfa98xx.ko"));
+    return 42;
+}
+static int fake_close(int fd) {
+    assert(fd == 42);
+    return 0;
+}
+static int fake_dprintf(int fd, const char *fmt, ...) {
+    assert(fd == 1);
+    (void)fmt;
+    return 0;
+}
+static long fake_syscall(long num, int fd, const char *params, int flags) {
+    assert(num == SYS_finit_module && fd == 42 && flags == 0 && calls < 2);
+    assert(strlen(params) < sizeof seen[calls]);
+    strcpy(seen[calls++], params);
+    return 0;
+}
+#define fopen fake_fopen
+#define open fake_open
+#define close fake_close
+#define dprintf fake_dprintf
+#define syscall fake_syscall
+#include "module_loader.h"
+#undef syscall
+#undef dprintf
+#undef close
+#undef open
+#undef fopen
+int main(void) {
+    assert(modules("audio") == 1 && calls == 2);
+    assert(!strcmp(seen[0], ""));
+#ifdef WCN739_DAILY
+    assert(!strcmp(seen[1], "pcm_no_constraint=1"));
+#else
+    assert(!strcmp(seen[1], ""));
+#endif
+    return 0;
+}
+"""
+        for flags in ([], ['-DWCN739_DAILY=1']):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as tmp:
+                cfile = Path(tmp) / 'loader_test.c'
+                exe = Path(tmp) / 'loader_test'
+                cfile.write_text(harness)
+                subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',
+                                '-I', str(SRC), *flags, str(cfile), '-o', str(exe)],
+                               check=True)
+                subprocess.run([str(exe)], check=True)
+
     def test_radio_free_pack_and_sound_server(self):
         self.assertNotIn(b'tcp', hw.PULSE)
         self.assertNotIn(b'auth-anonymous=yes', hw.PULSE)

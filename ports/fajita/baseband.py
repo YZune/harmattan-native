@@ -390,6 +390,76 @@ def check_sms(text):
                 outgoing_callbacks=outgoing, incoming_callbacks=incoming)
 
 
+DAILY_CALL_STATE = (r'state=(?:unknown|originating|incoming|active|starting|alerting|held|waiting|'
+                    r'disconnecting|ended|setup|pre-alerting) '
+                    r'mode=(?:unknown|cdma|gsm|umts|lte) type=(?:ip|voice)')
+
+
+def check_daily_calls(text):
+    """Validate any user-initiated outgoing calls on the daily desktop."""
+    pattern = r'^(?:VOICE (?!notifications=|idle=before$).*|PHONE (?:stage=(?:create|release)|audio=.*|volume=[0-5]))$'
+    call_lines = re.findall(pattern, text, re.M)
+    if not call_lines:
+        return 0
+    listen = text.find('\nPHONE stage=listen\n')
+    stable = text.find('\nBASEBAND stable=1\n')
+    require(listen >= 0 and stable > listen, 'outgoing call outside daily voice window')
+    window = text[listen + len('\nPHONE stage=listen\n'):stable]
+    require(re.findall(pattern, window, re.M) == call_lines, 'outgoing call outside daily voice window')
+    outgoing = 0
+    i = 0
+    n = len(call_lines)
+    while i < n:
+        require(call_lines[i] == 'PHONE stage=create', 'unexpected daily call event')
+        i += 1
+        require(i < n and call_lines[i] == 'VOICE dial=sent', 'missing dial request after create')
+        i += 1
+        outgoing += 1
+        if i < n and re.fullmatch(rf'VOICE rejected=(?:{GW_REJECTION})', call_lines[i]):
+            i += 1
+            continue
+        require(i < n and call_lines[i] == 'VOICE dial=accepted', 'missing dial outcome')
+        i += 1
+        audio_open = audio_closed = released = hung_up = False
+        while i < n:
+            line = call_lines[i]
+            if re.fullmatch(rf'VOICE {DAILY_CALL_STATE}', line):
+                i += 1
+            elif line == 'PHONE audio=duplex' and not audio_open:
+                audio_open = True
+                i += 1
+            elif (audio_open and not audio_closed and
+                  (line in ('PHONE audio=speaker', 'PHONE audio=earpiece', 'PHONE audio=speaker-busy') or
+                   re.fullmatch(r'PHONE audio=speaker-failed step=\d+ cause=[a-z-]+', line) or
+                   re.fullmatch(r'PHONE volume=[0-5]', line))):
+                i += 1
+            elif line == 'PHONE stage=release' and not released:
+                released = True
+                i += 1
+            elif line == 'VOICE hangup=sent' and not hung_up:
+                hung_up = True
+                i += 1
+                require(i < n and call_lines[i] == 'VOICE hangup=accepted',
+                        'daily hangup was not accepted')
+                i += 1
+            elif line == 'PHONE audio=closed' and audio_open and not audio_closed:
+                audio_closed = True
+                i += 1
+            elif re.fullmatch(r'VOICE end=(?:no-service|normal|local|busy|no-answer|rejected|capacity|timer|'
+                              r'radio|ip-unavailable|ip-timeout|ip-forbidden|ip-other|other)', line):
+                i += 1
+                require(i < n and call_lines[i] == 'VOICE idle=after', 'missing idle after voice end')
+                break
+            elif line == 'VOICE idle=after':
+                break
+            else:
+                raise ValueError('unexpected daily call transition')
+        require(i < n and call_lines[i] == 'VOICE idle=after', 'unclosed daily outgoing call')
+        require(audio_open == audio_closed, 'unclosed daily call audio')
+        i += 1
+    return outgoing
+
+
 def check_daily(text):
     result = observation(text, causes=True, gw=True, activation=True, rf=True,
                          online=True, data=True, mobile=True, daily=True)
@@ -410,7 +480,7 @@ def check_daily(text):
             all(result['endpoints'][k].count('1/0') == 1 for k in ('dpm', 'wda', 'wds')),
             'wrong daily data or voice services')
     require(not re.search(r'^(?:BASEBAND failed|MOBILE (?:fault|pid-file-error)|PHONE (?:error|meter|probe)|'
-                          r'IMSD pdn=rejected|VOICE dial=)', text, re.M), 'daily service fault')
+                          r'IMSD pdn=rejected)', text, re.M), 'daily service fault')
     if managed:
         require(not re.search(r'^MOBILE (?:request|restore-request|libconic|scan|iap|mce|browser|wlan-started|wlan-owner)',
                               text, re.M), 'unexpected daily connection client')
@@ -419,6 +489,17 @@ def check_daily(text):
                   'IMSD registration=ok state=registered access=wwan',
                   'PHONE stage=listen', 'IMSD pdn=stopped', 'IMSD stopped=1'):
         require(text.count('\n'+event+'\n') == 1, 'missing or duplicated '+event)
+    # Optional bounded CallUi exit/respawn events are allowed only after listen.
+    ui_pattern = (r'^(?:PHONE ui-exit=(?:normal|error|theme|loader|other|illegal|abort|bus|killed|segv|term|signal)|'
+                  r'PHONE diagnostic=18|PHONE stage=ui-(?:restart|ready))$')
+    ui_lines = re.findall(ui_pattern, text, re.M)
+    if ui_lines:
+        listen = text.find('\nPHONE stage=listen\n')
+        stable = text.find('\nBASEBAND stable=1\n')
+        require(listen >= 0 and stable > listen and
+                re.findall(ui_pattern, text[listen + len('\nPHONE stage=listen\n'):stable], re.M) == ui_lines and
+                sum(line == 'PHONE stage=ui-restart' for line in ui_lines) <= 5,
+                'unexpected CallUi restart outside daily voice window')
     cycle = ['MOBILE dial', 'BASEBAND data=up dns=1 route=1', 'MOBILE connected',
              'BASEBAND data=stopped link_down=1', 'MOBILE disconnected', 'MOBILE deleted']
     if managed:
@@ -439,9 +520,13 @@ def check_daily(text):
     wlan_dns = '\nMOBILE resolver=wlan\n' in text
     require(not wlan_dns or '\nMOBILE wlan-carrier=1\n' in text.partition('\nMOBILE resolver=wlan\n')[0],
             'WLAN resolver without carrier')
+    voice = dict(listening=True)
+    outgoing = check_daily_calls(text)
+    if outgoing:
+        voice['outgoing'] = outgoing
     return dict(baseband=result, mobile=dict(wlan_loaded=True, wlancond_owner=True, libconic=not managed,
                                              wlan_dns=wlan_dns),
-                ims=dict(registered=True, wwan=True), voice=dict(listening=True))
+                ims=dict(registered=True, wwan=True), voice=voice)
 
 
 def desktop_origin(data):
