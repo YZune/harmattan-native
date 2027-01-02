@@ -1,4 +1,6 @@
-/* Read-only directory checks for the optional userdata survey. */
+/* Read-only directory checks shared by the survey and paired data mount. */
+#ifndef FAJITA_MYDOCS_H
+#define FAJITA_MYDOCS_H
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -57,3 +59,4 @@ static inline int mydocs_open(int volume, const char *pin, uid_t user) {
     }
     return docs;
 }
+#endif

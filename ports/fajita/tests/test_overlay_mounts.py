@@ -163,7 +163,10 @@ int main(int argc, char **argv) {
 
     def test_gconf_ownership_is_once_inside_the_guest_and_aborts_on_failure(self):
         header = (Path(upstart.__file__).parent/'upstart.h').read_text()
-        self.assertIn('chroot(".") || chdir("/") || !up_gconf_database()', header)
+        self.assertIn('''chroot(".") || chdir("/"))
+        return 0;
+    if (!data_active && (!up_gconf_database() || !up_mce_store()))
+        return 0;''', header)
         self.assertEqual(header.count('up_gconf_database()'), 1)
         # Run the production syscall binding, with host doubles that cannot
         # change any ownership. A failed lookup or link stops before lchown.
@@ -311,6 +314,18 @@ int main(int argc, char **argv) {
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'session activation'):
                 upstart.session_activation(meta)
             tree.rows[name] = entry
+
+    def test_only_the_data_build_has_the_five_extra_storage_mounts(self):
+        tree = fixture()
+        init = tree.rows.pop('init').data
+        with self.assertRaisesRegex(ValueError, 'mount table'):
+            upstart.verify_overlay_bindings(fixture(), data=True)
+        paths = ('etc/osso-af-init/gconf-dir', 'var/lib/mce', 'var/lib/bluetooth',
+                 'var/opt/rovio/angrybirdsfreemagic', 'var/cache/timed')
+        tree.file('init', init+b''.join(f'/run/pr13/merged/{p}\0'.encode() for p in paths), 0o755)
+        upstart.verify_overlay_bindings(tree, data=True)
+        with self.assertRaisesRegex(ValueError, 'mount table'):
+            upstart.verify_overlay_bindings(tree)
 
     def test_reuse_each_egl_inode_and_late_decoder(self):
         tree = fixture()

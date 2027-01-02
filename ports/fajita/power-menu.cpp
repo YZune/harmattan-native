@@ -38,7 +38,10 @@ class PowerMenu : public QWidget {
         default: return words("Open the bootloader menu", "打开引导程序菜单");
         }
     }
-    static QString warning(bool confirm) {
+    QString warning(bool confirm) const {
+        if (mode == P_PERSISTENT)
+            return confirm ? words("Save your work before leaving.", "请先保存尚未完成的编辑。") :
+                             words("Saved data is kept after restart.", "重启后保留已保存的数据。");
         return confirm ? words("All session data, including notes and settings, will be cleared.",
                                "本次会话的备忘、设置等数据都将清除。") :
                          words("Session data is lost when you leave.", "关机或重启后，本次会话数据将清除。");
@@ -156,7 +159,7 @@ class PowerMenu : public QWidget {
                 return;
             }
             int code = data[0];
-            if (code == P_TRIAL || code == P_LIVE)
+            if (code == P_TRIAL || code == P_LIVE || code == P_PERSISTENT)
                 mode = code;
             else if (code == P_RAISE) {
                 reset();
@@ -219,7 +222,7 @@ class PowerMenu : public QWidget {
                 writeText(p, QRect(115,y+65,355,40), detail(i), 21, muted);
             }
             p.fillRect(28,First+Row*3,424,1,QColor(46,51,58));
-            writeText(p, QRect(28,615,424,94), mode == P_LIVE ?
+            writeText(p, QRect(28,615,424,94), mode != P_TRIAL ?
                       warning(false) :
                       words("RAM preview. No power action will run.", "RAM 演练模式，所有操作仅作预览。"), 22, muted);
         } else {

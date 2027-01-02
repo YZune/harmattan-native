@@ -23,7 +23,7 @@ def rustc():
     return compiler
 
 
-def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, wireless=False, networks=False, bluetooth=False, setup=False, fresh=False, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False, resident=False, overlay=False):
+def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, wireless=False, networks=False, bluetooth=False, setup=False, fresh=False, activation=False, online=False, data=False, voice=False, ims=False, phone=False, inbound=False, mobile=False, live_ms=0, daily=False, resident=False, overlay=False, storage=False):
     """Build from scratch. The link cache hashes this archive like any other input."""
     if daily and name in ('baseband', 'cellular'):
         require(overlay, 'daily telephony requires PR1.3 OverlayFS')
@@ -40,6 +40,7 @@ def rust_library(scratch, name, *, target=RUST_TARGET, upstart=False, wireless=F
                     *(['--target', target] if target else []),
                     *(['--cfg', 'pr13_upstart'] if upstart else []),
                     *(['--cfg', 'pr13_overlay'] if overlay else []),
+                    *(['--cfg', 'pr13_data', '--cfg', 'storage_'+storage] if storage else []),
                     *(['--cfg', 'pr13_wireless'] if wireless else []),
                     *(['--cfg', 'pr13_networks'] if networks else []),
                     *(['--cfg', 'pr13_bluetooth'] if bluetooth else []),
@@ -553,7 +554,9 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             native_libs.append(rust_library(scratch, 'upstart', networks=networks, wireless=wireless and not networks,
                                             setup='-DPR13_SETUP=1' in flags, fresh='-DPR13_FRESH=1' in flags,
                                             bluetooth='-DPR13_BLUETOOTH=1' in flags, daily=daily, resident=resident,
-                                            overlay='-DPR13_OVERLAY=1' in flags))
+                                            overlay='-DPR13_OVERLAY=1' in flags,
+                                            storage=next((mode for mode in ('resident', 'write', 'read', 'clean')
+                                                          if '-DPR13_DATA_'+mode.upper()+'=1' in opts), None)))
             import upstart
             if '-DPR13_MEDIA=1' in flags:
                 opts = (*opts, media_entries())
@@ -667,6 +670,8 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
             opts = []
             adapter = []
             if source == 'hardware':
+                if '-DMUTE_STARTUP=1' in flags and any(f.startswith('-DPR13_DATA=') for f in init_flags):
+                    opts.append('-DPR13_DATA_PREROLL=1')
                 activation = '-DWCN739_ACTIVATION=1' in flags
                 cellular = '-DWCN739_DATA=1' in flags or '-DWCN739_MOBILE=1' in flags
                 inbound = daily or '-DWCN739_INCOMING=1' in flags

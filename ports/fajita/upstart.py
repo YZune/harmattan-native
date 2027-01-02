@@ -1380,13 +1380,21 @@ def check_overlay_targets(retail, *, daily=False, slide=False):
             require(entry is None, 'OverlayFS adapter would replace retail '+name)
 
 
-def verify_overlay_bindings(tree, late=None, *, daily=False, slide=False):
+DATA_RUNTIME = frozenset((
+    'etc/osso-af-init/gconf-dir', 'var/lib/mce', 'var/lib/bluetooth',
+    'var/opt/rovio/angrybirdsfreemagic', 'var/cache/timed',
+))
+
+
+def verify_overlay_bindings(tree, late=None, *, daily=False, slide=False, data=False):
     """Verify boot sources and, when unpacked, the existing startup decoder."""
     import xserver
     from pr13_layer import BOARD_DIR
     import wcn_station
     pairs = overlay_bindings(daily=daily, slide=slide)
     runtime = OVERLAY_RUNTIME
+    if data:
+        runtime |= DATA_RUNTIME
     if daily:
         pairs += tuple((source, path) for path, (source, _) in radio_overrides().items())
         runtime |= DAILY_RUNTIME

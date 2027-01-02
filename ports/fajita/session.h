@@ -1,6 +1,9 @@
 #include "locale_mode.h"
 #include "../../adapters/graphics/canvas.h"
 static pid_t xpid, cpid, bridge;
+#ifndef PR13_DATA
+enum { data_active = 0, data_fresh = 1 };
+#endif
 #ifdef WITH_CHINESE
 static int set_chinese_language(void) {
     return run("Set Chinese",
@@ -26,7 +29,7 @@ static pid_t battery_hal, battery_addon, power_provider;
 #ifdef WITH_MCOMPOSITOR
 #include "compositor_session.h"
 #if (defined(UI_CHECK) && !defined(POWER_CHECK)) || defined(WITH_THREADS) || defined(WCN739_WEB) || \
-    defined(WCN739_SETTINGS_CHECK) || defined(WCN739_RESIDENT)
+    defined(WCN739_SETTINGS_CHECK) || defined(WCN739_RESIDENT) || defined(PR13_DATA)
 #include "launch_process.h"
 #else
 #define LAUNCHER "/usr/bin/applauncherd.bin"
@@ -326,6 +329,9 @@ static pid_t launch(const char *name, char *const args[]) {
         /* Join the retail filesystem as seen by PID 1, including its Pulse,
          * D-Bus and media adapter mounts. Keep the worker as direct parent. */
         if ((!strcmp(args[0], QMAFW_PROGRAM)
+#if defined(PR13_DATA) && !defined(INSTALLED_DESKTOP)
+             || !strcmp(args[0], "/usr/bin/invoker")
+#endif
 #ifdef WITH_RESIDENT
              || !strcmp(args[0], POWER_PROGRAM)
 #endif
@@ -700,8 +706,16 @@ static int start_buses(void) {
         return 0;
 #ifdef PR13_UPSTART
 #ifdef PR13_OVERLAY
-    /* Copy once from the authenticated layer into the private, writable home. */
-    if (!copy_calendar(open("/run/pr13/lower/etc/skel/.calendar/db", O_RDONLY | O_CLOEXEC | O_NOFOLLOW)))
+#ifdef PR13_DATA
+    int status_data = check_userdata();
+    if (status_data) {
+        say("PR13_DATA stage=failed rc=%d errno=%d\n", status_data, errno);
+        return 0;
+    }
+#endif
+    /* The data volume already has its own Calendar DB. */
+    if (!data_active && !copy_calendar(open("/run/pr13/lower/etc/skel/.calendar/db",
+                                            O_RDONLY | O_CLOEXEC | O_NOFOLLOW)))
         return 0;
 #endif
 #if defined(PR13_OVERLAY) && defined(DESKTOP_CHECK)
@@ -717,7 +731,16 @@ static int start_buses(void) {
     if (seed < 0 || waitpid(seed, &status, 0) != seed || !WIFEXITED(status) || WEXITSTATUS(status))
         return 0;
 #endif
-    if (!up_spawn() || !up_boot())
+    if (!up_spawn())
+        return 0;
+#ifdef PR13_DATA
+    if (data_active) {
+        if (!store_guest())
+            return 0;
+        say("PR13_DATA guest=1\n");
+    }
+#endif
+    if (!up_boot())
         return 0;
     system_bus_pid = up_owners[0];
     config_pid = up_owners[1];
@@ -738,10 +761,12 @@ static int start_buses(void) {
     /* group-dbus has started gconfd on the system bus. The xsession/dbus
      * login shell reads this key once in /etc/profile.d/language.sh, then
      * the session daemon passes LANG to each directly activated client. */
-    if (!set_chinese_language() ||
-        !run("GConf locale", (char *[]){"/usr/bin/gconftool-2", "-g", "/meegotouch/i18n/language", 0},
-             SESSION_CATALOG "\n"))
-        return 0;
+    if (!data_active || data_fresh) {
+        if (!set_chinese_language() ||
+            !run("GConf locale", (char *[]){"/usr/bin/gconftool-2", "-g", "/meegotouch/i18n/language", 0},
+                 SESSION_CATALOG "\n"))
+            return 0;
+    }
 #endif
     if (!up_desktop())
         return 0;
@@ -810,6 +835,50 @@ static void session_environment(void) {
 #ifdef LIVE_SESSION
 #include "live_session.h"
 #endif
+static void seed_preferences(void) {
+#ifdef WITH_CAMERA
+    /* The sensor has no OMAP scene processor. Start with the factory
+     * automatic settings in this fresh user profile. */
+    run("Camera defaults", (char *[]){"/usr/bin/gconftool-2", "-t", "int", "-s",
+        "/apps/camera-ui/settings/stillScene", "0", "/apps/camera-ui/settings/stillIso", "0",
+        "/apps/camera-ui/settings/stillWhiteBalance", "0", "/apps/camera-ui/settings/stillColourFilter", "0", 0}, NULL);
+    run("Camera EV", (char *[]){"/usr/bin/gconftool-2", "-t", "float", "-s",
+        "/apps/camera-ui/settings/stillExposureValue", "0", 0}, NULL);
+    run("Camera faces", (char *[]){"/usr/bin/gconftool-2", "-t", "bool", "-s",
+        "/apps/camera-ui/settings/stillFaceTrackingEnabled", "false", 0}, NULL);
+#endif
+#ifdef WITH_CHINESE
+#ifndef PR13_OVERLAY
+    set_chinese_language();
+#endif
+    run("Set dates",
+        (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s", "/meegotouch/i18n/lc_time",
+                   SESSION_LANG, 0},
+        NULL);
+    run("GConf dates", (char *[]){"/usr/bin/gconftool-2", "-g", "/meegotouch/i18n/lc_time", 0},
+        SESSION_LANG);
+#ifdef WITH_RETAIL_UI
+    run("Set region",
+        (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s", "/meegotouch/i18n/region",
+                   SESSION_LANG, 0}, NULL);
+    run("Set locale formats",
+        (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s",
+                   "/meegotouch/i18n/lc_numeric", SESSION_LANG,
+                   "/meegotouch/i18n/lc_monetary", SESSION_LANG,
+                   "/meegotouch/i18n/lc_timeformat24h", "24",
+                   "/meegotouch/i18n/lc_collate", SESSION_LANG, 0}, NULL);
+#endif
+    /* Retain the factory English layout first. Use the two native entries
+     * listed by /etc/meego-input-method-configuration/virtual-keyboard/zh. */
+    char layouts[] = "/meegotouch/inputmethods/onscreen/enabled";
+    run("Dual layout",
+        (char *[]){"/usr/bin/gconftool-2", "-t", "list", "--list-type=string", "-s", layouts,
+                   "[libmeego-keyboard.so,en_gb.xml,libmeego-keyboard.so,zh_cn_pinyin.xml]", 0},
+        NULL);
+    run("GConf Pinyin", (char *[]){"/usr/bin/gconftool-2", "-g", layouts, 0}, "zh_cn_pinyin.xml");
+#endif
+}
+
 #ifdef WCN739_DAILY
 static void prepare_view(void) {
 #else
@@ -863,47 +932,8 @@ static void start_view(void) {
 #endif
     run("GConf theme", (char *[]){"/usr/bin/gconftool-2", "-g", "/meegotouch/theme/name", 0},
         "blanco");
-#ifdef WITH_CAMERA
-    /* The sensor has no OMAP scene processor. Start with the factory
-     * automatic settings in this fresh, volatile user profile. */
-    run("Camera defaults", (char *[]){"/usr/bin/gconftool-2", "-t", "int", "-s",
-        "/apps/camera-ui/settings/stillScene", "0", "/apps/camera-ui/settings/stillIso", "0",
-        "/apps/camera-ui/settings/stillWhiteBalance", "0", "/apps/camera-ui/settings/stillColourFilter", "0", 0}, NULL);
-    run("Camera EV", (char *[]){"/usr/bin/gconftool-2", "-t", "float", "-s",
-        "/apps/camera-ui/settings/stillExposureValue", "0", 0}, NULL);
-    run("Camera faces", (char *[]){"/usr/bin/gconftool-2", "-t", "bool", "-s",
-        "/apps/camera-ui/settings/stillFaceTrackingEnabled", "false", 0}, NULL);
-#endif
-#ifdef WITH_CHINESE
-#ifndef PR13_OVERLAY
-    set_chinese_language();
-#endif
-    run("Set dates",
-        (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s", "/meegotouch/i18n/lc_time",
-                   SESSION_LANG, 0},
-        NULL);
-    run("GConf dates", (char *[]){"/usr/bin/gconftool-2", "-g", "/meegotouch/i18n/lc_time", 0},
-        SESSION_LANG);
-#ifdef WITH_RETAIL_UI
-    run("Set region",
-        (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s", "/meegotouch/i18n/region",
-                   SESSION_LANG, 0}, NULL);
-    run("Set locale formats",
-        (char *[]){"/usr/bin/gconftool-2", "-t", "string", "-s",
-                   "/meegotouch/i18n/lc_numeric", SESSION_LANG,
-                   "/meegotouch/i18n/lc_monetary", SESSION_LANG,
-                   "/meegotouch/i18n/lc_timeformat24h", "24",
-                   "/meegotouch/i18n/lc_collate", SESSION_LANG, 0}, NULL);
-#endif
-    /* Retain the factory English layout first. Use the two native entries
-     * listed by /etc/meego-input-method-configuration/virtual-keyboard/zh. */
-    char layouts[] = "/meegotouch/inputmethods/onscreen/enabled";
-    run("Dual layout",
-        (char *[]){"/usr/bin/gconftool-2", "-t", "list", "--list-type=string", "-s", layouts,
-                   "[libmeego-keyboard.so,en_gb.xml,libmeego-keyboard.so,zh_cn_pinyin.xml]", 0},
-        NULL);
-    run("GConf Pinyin", (char *[]){"/usr/bin/gconftool-2", "-g", layouts, 0}, "zh_cn_pinyin.xml");
-#endif
+    if (!data_active || data_fresh)
+        seed_preferences();
 #if defined(WITH_IME) && !defined(WITH_RETAIL_UI)
     /* XTest and the panel bridge expose one pointer. With multitouch on,
      * PR1.3 MImAbstractKeyArea ignores the core mouse press. */
@@ -1496,6 +1526,35 @@ static void check_view(void) {
 #ifdef WITH_MCOMPOSITOR
     poll_compositor(0);
     poll_indicator();
+#if defined(MYDOCS_CHECK) || (defined(PR13_DATA) && !defined(INSTALLED_DESKTOP))
+    /* Exercise the original compositor before idle blanking even when
+     * the paired storage diagnostic runs without manual input. */
+    static pid_t activation;
+    if (!activation && !access("/tmp/mpi-done", F_OK)
+#ifdef PR13_DATA
+        && !access(UP_GUEST("/var/local/bootcount"), F_OK) &&
+        access(UP_GUEST("/var/run/first-boot"), F_OK) && errno == ENOENT
+#endif
+    ) {
+#if defined(PR13_DATA_WRITE) || defined(PR13_DATA_READ)
+        data_probe();
+#endif
+#ifdef PR13_DATA
+        /* Use the exact calc.desktop Exec line. Let the supervisor service
+         * the launcher while the original invoker waits for the M booster. */
+        activation = launch("/tmp/storage-invoker.log", (char *[]){"/usr/bin/invoker", "--splash",
+            "/usr/share/themes/blanco/meegotouch/images/splash/meegotouch-calculator-splash.jpg",
+            "--type=m", "/usr/bin/calc", NULL});
+#else
+        activation = -1;
+        run("Storage foreground", (char *[]){"/usr/bin/qdbus", "org.freedesktop.DBus",
+            "/org/freedesktop/DBus", "org.freedesktop.DBus.StartServiceByName", "com.nokia.calc", "0", NULL}, NULL);
+#endif
+    }
+#ifdef PR13_DATA
+    child_status(&activation, "storage-invoker");
+#endif
+#endif
 #ifdef PR13_UPSTART
     if (!jobs_monitor()) {
         say("Early return: graphics reattachment failed\n");

@@ -238,6 +238,8 @@ The RAM desktop and its replays temporarily mute the startup melody by default. 
 
 MPI still decodes the complete film and soundtrack. The [PCM worker](sound.h) mutes the first speaker stream opened before MPI finishes, including buffered samples through drain. The mixer and media volume stay at their usual settings. For builds with `hardware.startup_muted`, [verification](hardware.py) requires a nonzero peak after limiting and a zero output peak on that first stream. The playback, timing and later audio checks still apply.
 
+Muted [data probes](resident.md#isolated-device-check) can receive an earlier sound when a saved session returns. The worker consumes those FIFO blocks silently and reports their frame count separately until the first movie image or MPI exit. This keeps the first speaker stream available for the movie. Its existing frame, gap, interruption and output checks still apply.
+
 The listener missed both earlier startup alerts. Those builds played `Chat alert.wav` before Home started. At the initial speaker level, its first and last nonzero samples were only 132 ms apart. PR1.3 starts `mpi-animation` between sysuid and Home.
 
 The first repair copied the 175 MP3 packets from the original startup movie into a separate audio client. This isolated the speaker path while the OMAP video output was unavailable. Standalone hardware diagnostics keep their chat alert.
@@ -550,7 +552,7 @@ On 24 December 2026, paired 6T RAM replays on 7.3.9 passed the UI checks for Ter
 
 The original icon stays in row eight. After scrolling, its centre is at y=628 on the full layer and y=776 with the three optional games removed. The replay taps only if exactly one position matches the original 80×80 icon. The verifier checks the captured icon, scroll distance and reported tap against the layer manifest.
 
-The RAM and resident OverlayFS desktops load the game and Qt Connectivity from the owner's locked PR1.3 filesystem. Both the full layer and the layer without the three optional games include Free with Magic. Writes to `/var/opt/rovio/angrybirdsfreemagic` stay in the volatile upper layer. The [selector](angrybirds.py) for older additive images checks 288 files and pins the original `libQtConnectivity.so.1` dependency. No game payload is stored in Git.
+The RAM and resident OverlayFS desktops load the game and Qt Connectivity from the owner's locked PR1.3 filesystem. Both the full layer and the layer without the three optional games include Free with Magic. Writes to `/var/opt/rovio/angrybirdsfreemagic` stay in the volatile upper layer unless the [paired data volume](resident.md#persistent-data) supplies the save directory. The [selector](angrybirds.py) for older additive images checks 288 files and pins the original `libQtConnectivity.so.1` dependency. No game payload is stored in Git.
 
 Home uses the original `X-Maemo-Service` and the session bus activates the executable with `-graphicssystem meego`. The service file is named `com.rovio.angrybirdsfreemagic.service` and declares `com.nokia.angrybirdsfreemagic`. The desktop session bus allows this exact name. Activation does not inherit Home's preload. The game's `DT_RPATH=/usr/lib` originally selected PowerVR libraries before the application driver could connect. On both desktops the two unversioned EGL and GLESv2 links there resolve to the [existing application adapter](#application-gles). It uses the Rust EGL and GLES code and the Adreno worker. The original MeeGo graphics system, mcompositor and Nokia Swipe keep their roles.
 

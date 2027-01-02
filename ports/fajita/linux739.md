@@ -4,7 +4,7 @@
 
 **Linux 7.3.9 is the only supported kernel for new builds, normal startup and maintenance.** The paired 6T now runs 7.3.9. Its build and normal use do not require historical 6.16.7 archives, kernels or backups.
 
-The 7.3.9 build covers the paired PR1.3 desktop, named RAM replays, Power and USB ROM rehearsals, read-only storage surveys and boot audits with optional `--userdata-check`, one-use rescue copies and `--install-plan` tools. Use `--resident --standalone-a` for an OverlayFS candidate. The [first installation](resident.md#subtractive-resident-upgrades) uses `system_b` bank 0. Upgrade to bank 3 first, then alternate between 2 and 3. MyDocs is volatile. The Mac companion runs in a separate RAM session.
+The 7.3.9 build covers the paired PR1.3 desktop, named RAM replays, Power and USB ROM rehearsals, read-only storage surveys and boot audits with optional `--userdata-check`, one-use rescue copies and `--install-plan` tools. Use `--resident --standalone-a` for an OverlayFS candidate. The [first installation](resident.md#subtractive-resident-upgrades) uses `system_b` bank 0. Upgrade to bank 3 first, then alternate between 2 and 3. MyDocs is volatile unless a paired upgrade enables [persistent data](resident.md#persistent-data). The Mac companion runs in a separate RAM session.
 
 The [completed RAM L4 checks](gles.md#full-ram-run-on-22-december-2026) cover the offline replays and the separate Power rehearsal. Storage surveys, rescue copies, maintenance operations and the resident upgrade each require their own device checks.
 

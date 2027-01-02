@@ -1,3 +1,5 @@
+#ifndef FAJITA_SYSREAD_H
+#define FAJITA_SYSREAD_H
 /* Small text attributes shared by init and the local display bridge. */
 static int get(const char *path, char *buf, size_t len) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -11,3 +13,4 @@ static int get(const char *path, char *buf, size_t len) {
     buf[strcspn(buf, "\r\n")] = 0;
     return 0;
 }
+#endif

@@ -166,6 +166,22 @@ class Commission(unittest.TestCase):
                     plan = commission.derive(root, backup, verified, **args)
                     expected = original[:base]+system+original[base+len(system):]
                     self.assertEqual(plan['new_system'], sha(expected))
+                    # The RAM trial sees the previous boot partition. It
+                    # must never satisfy the candidate's installed-data gate.
+                    run_id = 'HT6ABCDEF0123'
+                    tag = run_id.encode().ljust(16, b'\0')
+                    boot = (root/'boot.img').read_bytes()
+                    tagged = boot[:48] + tag + boot[64:]
+                    (root/'boot.img').write_bytes(tagged)
+                    with self.assertRaisesRegex(ValueError, 'boot tag'):
+                        commission.derive(root, backup, verified, **args)
+                    data_plan = commission.derive(root, backup, verified, data_id=run_id, **args)
+                    self.assertEqual(data_plan['new_boot'], sha(tagged.ljust(8192, b'\0')))
+                    (backup/'boot_a.img').write_bytes(header + tag)
+                    with self.assertRaisesRegex(ValueError, 'trial'):
+                        commission.derive(root, backup, verified, data_id=run_id, **args)
+                    (backup/'boot_a.img').write_bytes(header + bytes(16))
+                    (root/'boot.img').write_bytes(boot)
                     payload = list(commission.data_for(plan, root, backup))
                     self.assertEqual(payload[1][0], original[base:base+len(system)])
                     self.assertEqual([sha(data) for data, _ in payload[:2]], [pin for _, pin in payload[:2]])

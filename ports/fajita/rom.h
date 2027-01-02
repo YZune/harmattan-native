@@ -49,7 +49,7 @@ static inline unsigned rom_padding(unsigned length) {
 #include "sysread.h"
 #include "partitions.h"
 
-static int open_system(void) {
+static inline int open_system(void) {
     char line[4096], devices[1][8] = {{0}};
     const char *const labels[] = {ROM_SYSTEM};
     if (get("/proc/cmdline", line, sizeof line) || strlen(line) >= sizeof line - 1 ||

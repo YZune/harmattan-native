@@ -4,7 +4,7 @@
 
 **新构建、常规启动和维护只支持 Linux 7.3.9。** 配对 6T 已使用 7.3.9 常驻版。其构建和常规使用不依赖历史 6.16.7 归档、内核或备份。
 
-7.3.9 适用于配对的原版 PR1.3 桌面、命名 RAM 回放、Power 和 USB ROM 演练、可选加 `--userdata-check` 的只读存储勘测与启动审计、一次性救援副本及 `--install-plan` 维护工具。用 `--resident --standalone-a` 构建 OverlayFS 候选版。[首次安装](resident.zh-CN.md#减法版常驻升级)使用 `system_b` 第 0 区，首次升级使用第 3 区，之后交替使用第 2、3 区。MyDocs 仅在当次会话中有效。Mac 助手使用独立 RAM 会话。
+7.3.9 适用于配对的原版 PR1.3 桌面、命名 RAM 回放、Power 和 USB ROM 演练、可选加 `--userdata-check` 的只读存储勘测与启动审计、一次性救援副本及 `--install-plan` 维护工具。用 `--resident --standalone-a` 构建 OverlayFS 候选版。[首次安装](resident.zh-CN.md#减法版常驻升级)使用 `system_b` 第 0 区，首次升级使用第 3 区，之后交替使用第 2、3 区。MyDocs 默认仅在当次会话中有效，配对机升级时可启用[数据持久化](resident.zh-CN.md#数据持久化)。Mac 助手使用独立 RAM 会话。
 
 [已通过的 RAM L4 验收](gles.zh-CN.md#2026-年-12-月-22-日完整-ram-验收)覆盖离线回放及单独的 Power 演练。存储勘测、救援副本、维护操作和常驻升级各自需要对应的真机验收。
 

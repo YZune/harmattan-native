@@ -20,7 +20,7 @@ static inline int partition_name(const char *s) {
 
 #ifdef __linux__
 #if defined(WITH_WIFI) || defined(WITH_MODEM_POWER) || defined(WITH_WLAN_TRIAL) || \
-    defined(WITH_STORAGE_SURVEY) || defined(WITH_STANDALONE) || defined(INSTALL_STAGE)
+    defined(WITH_STORAGE_SURVEY) || defined(WITH_STANDALONE) || defined(INSTALL_STAGE) || defined(PR13_DATA)
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>

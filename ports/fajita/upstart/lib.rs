@@ -4,6 +4,8 @@
 #![cfg_attr(not(test), no_std)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(any(test, pr13_data))]
+mod storage;
 #[cfg(any(test, pr13_bluetooth))]
 mod bluetooth;
 #[cfg(all(daily, pr13_networks))]

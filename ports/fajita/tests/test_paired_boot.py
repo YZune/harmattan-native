@@ -50,6 +50,24 @@ class Pairing(unittest.TestCase):
         profile = self.profile | dict(panel_usb_id=meta['usb_id'])
         return meta, profile
 
+    def test_probes_need_both_a_matching_pin_and_the_explicit_launch_option(self):
+        import rescue
+        meta, profile = self.current_panel()
+        probe = dict(phase='write', token='a'*32, pin='b'*64)
+        profile.update(ab=rescue.RESIDENT, pr13_data=probe)
+        phone = pb.PairedPhone(profile, Path(sys.executable))
+        with self.assertRaisesRegex(ValueError, 'data-probe-once'):
+            phone.boot_once(Path('unused'), meta, data_probe=True)
+        meta.update(pr13_data=probe)
+        with self.assertRaisesRegex(ValueError, 'data-probe-once'):
+            phone.boot_once(Path('unused'), meta)
+        for changes in (dict(token='c'*32), dict(pin='c'*64), dict(phase='clean')):
+            with self.assertRaisesRegex(ValueError, 'different data probe'):
+                pb.check_target(profile, meta | dict(pr13_data=probe | changes), panel=True)
+        with self.assertRaisesRegex(ValueError, 'unpaired data probe'):
+            pb.check_target(profile, self.current_panel()[0], panel=True)
+        self.assertFalse(phone.sent)
+
     def test_wcn_requires_separate_launch_and_the_right_proof(self):
         import wcn739
         for stage, pin in (('host-driver', 'wcn_services_sha256'), ('station', 'wcn_driver_sha256')):

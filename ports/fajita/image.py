@@ -114,6 +114,17 @@ def parallel_ramdisk(cpio):
                           check=True, timeout=240).stdout
 
 
+def boot_board(tree):
+    """Only a data-enabled standalone init carries an installation identity."""
+    if 'init' not in tree.rows:
+        return bytes(16)
+    tags = re.findall(rb'PR13-DATA-A/(HT6[A-F0-9]{10})\0', tree.resolve('init'))
+    if not tags:
+        return bytes(16)
+    require(len(tags) == 1 and b'CLOCK source=seed' in tree.resolve('init'), 'unexpected persistence tag')
+    return tags[0].ljust(16, b'\0')
+
+
 def build(tree, vmlinuz, dtb, codec='gzip', *, parallel_xz=False, cache=None,
           kernel_image=None):
     check_dtb(dtb)
@@ -142,7 +153,7 @@ def build(tree, vmlinuz, dtb, codec='gzip', *, parallel_xz=False, cache=None,
     require(PAGE + len(padded(k, PAGE)) + len(padded(rd, PAGE)) <= LIMIT,
             f'image exceeds experiment size limit ({len(k)} kernel, {len(rd)} ramdisk)')
     header = struct.pack('<8s10I16s512s32s1024s', MAGIC, len(k), 0x8000, len(rd), 0x1000000,
-                         0, 0, 0x100, PAGE, 0, 0, b'', CMDLINE, boot_id(k, rd), b'')
+                         0, 0, 0x100, PAGE, 0, 0, boot_board(tree), CMDLINE, boot_id(k, rd), b'')
     return b''.join(padded(b, PAGE) for b in (header, k, rd))
 
 
@@ -162,7 +173,7 @@ def verified_tree(data, kernel, codec=None):
     cpio = decompress_ramdisk(rd, codec)
     tree = Tree()
     tree.rows = unpack(cpio)
-    require(data[48:64] == bytes(16), 'unexpected board field')
+    require(data[48:64] == boot_board(tree), 'unexpected board field')
     require(tree.pack() == cpio, 'non-canonical initramfs')
     # Give subprocess just one pipe. Multiplexing stdin with two output pipes
     # polls once per PIPE_BUF chunk (512 bytes on Darwin) for the whole archive.

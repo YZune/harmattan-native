@@ -30,7 +30,9 @@ static void open_power_menu(void) {
         return;
     }
     power_fd = pair[0];
-#ifdef WITH_STANDALONE
+#ifdef PR13_DATA_RESIDENT
+    power_reply(data_active ? P_PERSISTENT : P_LIVE);
+#elif defined(WITH_STANDALONE)
     power_reply(P_LIVE);
 #else
     power_reply(P_TRIAL);
@@ -71,6 +73,10 @@ static void poll_power_menu(void) {
     }
 #ifdef WITH_STANDALONE
     power_reply(P_BUSY);
+#ifdef PR13_DATA_RESIDENT
+    if (data_active)
+        up_shutdown(0);
+#endif
     if (action == P_FASTBOOT)
         reboot_loader();
     installed_power(action);

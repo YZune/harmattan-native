@@ -6,7 +6,7 @@
 #define POWER_SHOW_FILE "/tmp/fajita-show-power"
 enum power_action { P_CANCEL, P_OFF, P_RESTART, P_FASTBOOT };
 enum power_message {
-    P_ACCEPT = 16, P_RAISE = 32, P_TRIAL, P_LIVE, P_PREVIEW, P_BUSY, P_FAILED, P_RESET
+    P_ACCEPT = 16, P_RAISE = 32, P_TRIAL, P_LIVE, P_PREVIEW, P_BUSY, P_FAILED, P_RESET, P_PERSISTENT
 };
 enum { POWER_MIN_MS = 450, POWER_TIMEOUT_MS = 12000 };
 

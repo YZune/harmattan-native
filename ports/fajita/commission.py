@@ -163,7 +163,7 @@ def verify_installed(backup, previous, verified):
     require(table == plan, 'installed layer differs from its boot page table')
 
 
-def derive(candidate, backup, verified, *, action, flags, previous=None, bank=0):
+def derive(candidate, backup, verified, *, action, flags, previous=None, bank=0, data_id=None):
     """Use original and candidate bytes. Never copy addresses from a request."""
     system = (candidate/rom.NAME).read_bytes()
     boot = (candidate/'boot.img').read_bytes()
@@ -171,7 +171,13 @@ def derive(candidate, backup, verified, *, action, flags, previous=None, bank=0)
             and system.startswith(b'HARMATTAN-6T/1 system_b 2998927360 '), 'unexpected payloads')
     boot = boot.ljust(rom.BOOT_CAPACITY, b'\0')
     offset, capacity = rom.bank_layout(bank)
-    require(rom.BANK_SIZE < len(system) <= capacity and not any(boot[48:64]),
+    tag = bytes(16)
+    if data_id is not None:
+        require(previous is not None and re.fullmatch('HT6[A-F0-9]{10}', data_id), 'invalid data upgrade')
+        tag = data_id.encode().ljust(16, b'\0')
+        with (backup/'boot_a.img').open('rb') as f:
+            require(f.read(64)[48:64] != tag, 'trial could use installed data')
+    require(rom.BANK_SIZE < len(system) <= capacity and boot[48:64] == tag,
             'invalid resident system length or boot tag')
     if previous is not None:
         old_bank = previous.get('bank', 0)
@@ -275,7 +281,8 @@ def checked_context(path, action, flags):
                 'evidence belongs to different phones')
     plan = derive(paths.candidate, paths.backup, verified, action=action, flags=flags,
                   previous=read_json(paths.previous) if upgrade else None,
-                  bank=candidate['hardware']['rom'].get('bank', 0))
+                  bank=candidate['hardware']['rom'].get('bank', 0),
+                  data_id=candidate['run_id'] if 'pr13_data' in candidate else None)
     require(sha((paths.candidate/'boot.img').read_bytes()) == candidate['sha256'] and
             plan['new_prefix'] == proposal['system_sha256'], 'image changed during checks')
     return paths, profile, plan

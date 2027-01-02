@@ -103,7 +103,7 @@ static int put(const char *path, const char *s) {
 }
 #endif
 #include "sysread.h"
-#ifdef INSTALLED_DESKTOP
+#if defined(INSTALLED_DESKTOP) || defined(PR13_DATA)
 static void flush_storage(void) {
     sync();
 }
@@ -116,7 +116,7 @@ static void reboot_loader(void) {
     if (up_worker)
         _exit(0); /* Only the board PID 1 or its independent timer reboots. */
 #endif
-#ifdef INSTALLED_DESKTOP
+#if defined(INSTALLED_DESKTOP) || defined(PR13_DATA)
     flush_storage();
 #endif
     syscall(SYS_reboot, 0xfee1deadU, 672274793U, 0xa1b2c3d4U, "bootloader");
@@ -357,7 +357,7 @@ static void devices(void) {
 #ifdef PANEL_STATE
 #include "panel_read.h"
 #endif
-#ifdef MYDOCS_CHECK
+#if defined(MYDOCS_CHECK) || defined(PR13_DATA)
 #include "userdata.h"
 #endif
 static int cgroup_ready;
@@ -1184,6 +1184,10 @@ int main(void) {
          * command on a temporary boot. A fixed replay runs to its end. */
 #ifndef UI_CHECK
         if (!finish_at && shutdown_since && ms() - shutdown_since >= 5000) {
+#ifdef PR13_DATA_RESIDENT
+            if (data_active)
+                up_shutdown(0);
+#endif
 #ifdef INSTALLED_DESKTOP
             installed_power(P_OFF);
 #else
@@ -1260,6 +1264,14 @@ int main(void) {
             if (up_pid > 1)
                 jobs_launcher_report();
 #endif
+#if defined(PR13_DATA) && !defined(INSTALLED_DESKTOP)
+            /* The original invoker can still be waiting for Calculator.
+             * Check the actual retail M booster and its executable mapping. */
+            const char *calc = "/usr/bin/calc";
+            int calculator;
+            app_processes("", &calc, &calculator, 1);
+            process_report(calculator, "StorageCalc", calc);
+#endif
             if (up_pid > 1 && !up_shutdown(recovery))
                 say("UP shutdown=failed\n");
             else if (up_pid > 1)
@@ -1270,6 +1282,13 @@ int main(void) {
             if (up_pid > 1)
                 up_tracker_result();
 #endif
+#endif
+#if defined(PR13_DATA_WRITE) || defined(PR13_DATA_READ)
+            int home = open("/home", DIR_FLAGS);
+            int synced = home >= 0 && !syncfs(home);
+            if (home >= 0)
+                close(home);
+            say("PR13_DATA sync=%d\n", synced);
 #endif
             say("VIEWER_EXIT=finished\n");
 #ifdef WITH_USB
