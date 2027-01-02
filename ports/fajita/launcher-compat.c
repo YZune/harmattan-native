@@ -253,6 +253,67 @@ void fajita_query_ctor_stub(void *self, const void *query, int type) {
     real(self, query, type);
 }
 
+#if defined(PR13_OVERLAY) && defined(WCN739_DAILY)
+/* PR1.3 applauncherd prelinks libQtMeeGoGraphicsSystemHelper.so.4, so late
+ * dlopen cannot interpose QMeeGoLivePixmap. Forward every other application
+ * unchanged and delegate only boosted CallUi to libfajita-call-pixmap.so. */
+static void *resolve_live_pixmap(const char *symbol, const char *adapter) {
+    if (application == CALL_UI) {
+        void *fn = dlsym(RTLD_DEFAULT, adapter);
+        if (!fn) {
+            fprintf(stderr, "FAJITA call-pixmap: %s not loaded\n", adapter);
+            abort();
+        }
+        return fn;
+    }
+    void *fn = dlsym(RTLD_NEXT, symbol);
+    if (!fn) {
+        void *lib = dlopen("libQtMeeGoGraphicsSystemHelper.so.4", RTLD_LAZY | RTLD_NOLOAD);
+        if (!lib)
+            lib = dlopen("libQtMeeGoGraphicsSystemHelper.so.4", RTLD_LAZY);
+        if (lib)
+            fn = dlsym(lib, symbol);
+    }
+    if (!fn) {
+        fprintf(stderr, "FAJITA call-pixmap: original %s not found\n", symbol);
+        abort();
+    }
+    return fn;
+}
+
+extern void *fajita_live_pixmap_create(int w, int h, int format)
+    __asm__("_ZN16QMeeGoLivePixmap18livePixmapWithSizeEiiNS_6FormatE");
+void *fajita_live_pixmap_create(int w, int h, int format) {
+    void *(*fn)(int, int, int) = (void *(*)(int, int, int))resolve_live_pixmap(
+        "_ZN16QMeeGoLivePixmap18livePixmapWithSizeEiiNS_6FormatE", "fajita_call_pixmap_create");
+    return fn(w, h, format);
+}
+
+extern void *fajita_live_pixmap_lock(void *self, void *fence)
+    __asm__("_ZN16QMeeGoLivePixmap4lockEP15QMeeGoFenceSync");
+void *fajita_live_pixmap_lock(void *self, void *fence) {
+    void *(*fn)(void *, void *) = (void *(*)(void *, void *))resolve_live_pixmap(
+        "_ZN16QMeeGoLivePixmap4lockEP15QMeeGoFenceSync", "fajita_call_pixmap_lock");
+    return fn(self, fence);
+}
+
+extern void fajita_live_pixmap_release(void *self, void *image)
+    __asm__("_ZN16QMeeGoLivePixmap7releaseEP6QImage");
+void fajita_live_pixmap_release(void *self, void *image) {
+    void (*fn)(void *, void *) = (void (*)(void *, void *))resolve_live_pixmap(
+        "_ZN16QMeeGoLivePixmap7releaseEP6QImage", "fajita_call_pixmap_release");
+    fn(self, image);
+}
+
+extern unsigned int fajita_live_pixmap_handle(void *self)
+    __asm__("_ZN16QMeeGoLivePixmap6handleEv");
+unsigned int fajita_live_pixmap_handle(void *self) {
+    unsigned int (*fn)(void *) = (unsigned int (*)(void *))resolve_live_pixmap(
+        "_ZN16QMeeGoLivePixmap6handleEv", "fajita_call_pixmap_handle");
+    return fn(self);
+}
+#endif
+
 /* Qt and QmSystem can already be linked by the shared booster. Keep
  * DCP-specific lookups restricted to the verified Settings children. */
 int fajita_settings_client(void) { return application == SETTINGS; }
@@ -369,7 +430,11 @@ long creds_confine2(const char *path, int flags, const creds_t grant) {
         errno = EACCES;
         return -1;
     }
+#if defined(PR13_OVERLAY) && defined(WCN739_DAILY)
+    if ((id == PHONE || id == CALL_UI) && !pin_phone()) {
+#else
     if (id == PHONE && !pin_phone()) {
+#endif
         audit("affinity-error", id);
         errno = EAGAIN;
         return -1;
@@ -404,6 +469,13 @@ long creds_confine2(const char *path, int flags, const creds_t grant) {
             setenv("GST_REGISTRY", "/home/user/.cache/camera-registry", 1))
             return -1;
         plugin = "/usr/lib/libfajita-camera.so";
+    } else
+#endif
+#if defined(PR13_OVERLAY) && defined(WCN739_DAILY)
+    if (id == CALL_UI) {
+        if (setenv("M_USE_SOFTWARE_RENDERING", "1", 1))
+            return -1;
+        plugin = "/usr/lib/libfajita-call-pixmap.so";
     } else
 #endif
     if (id == MUSIC)

@@ -60,7 +60,9 @@ POLICY_SHA256 = 'e4c711bb6c07c71d43ad219e47e52c6f93f280e03d09fa6b20e30e61d63e265
 PRE_SPLIT_DAILY_POLICY_SHA256 = '4ab2c8d59f78e0dace0de997cea0d86ec0aea8045a1345283e39ad46ce4ee1b9'
 PRE_DIAL_DAILY_POLICY_SHA256 = '4b2ff36eb022f030a2275fc3463a5be2320ed1b4036eab84b28c86e67d5b170b'
 PRE_LAZY_DAILY_POLICY_SHA256 = 'a1d4d2474a959e6664db58ac03aa6b81534372eecc5ec70ab6cacfa40c5dfedd'
-DAILY_POLICY_SHA256 = '9af43707abf7d2b1f63959a4554192c11ca8b3a7a0ba595b9e8c4711fcd2721e'
+LAZY_CALL_UI_DAILY_POLICY_SHA256 = '9af43707abf7d2b1f63959a4554192c11ca8b3a7a0ba595b9e8c4711fcd2721e'
+DAILY_POLICY_SHA256 = '2fb4df22e9d47cc920f625e3517664f5d4373ec26b6b7bc8f9d816071fcae079'
+PRESTART_CALL_SHA256 = '51fa9070328071b4f0c1d7adf3f9682696c7374f83b3fb55fcb715e55ef55942'
 DBUS_TRANSLATED = 43
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
 
@@ -279,30 +281,29 @@ def _ohm_resource(retail):
 
 
 HOME_LAZY = b'    <allow_lazy_shutdown binary_path="/usr/bin/meegotouchhome"/>\n'
+CALL_UI_ENTRY = b'    <application name="call-ui" service="Com.Nokia.Telephony.CallUi" priority="1"/>\n'
 CALL_UI_LAZY = b'    <allow_lazy_shutdown binary_path="/usr/bin/call-ui"/>\n'
 
 
-def _standby_policy(retail, *, daily, lazy_call=True):
+def _standby_policy(retail, *, daily, call_mode='boosted'):
     """Keep the retail priority order, invoker and D-Bus activation files."""
     from core.pr13 import first_use
     import upstart
 
+    require(call_mode in ('boosted', 'lazy', 'omitted') and (daily or call_mode == 'boosted'),
+            'invalid CallUi standby mode')
     path = upstart.PRESTART
     source, size, digest = first_use.INPUTS[path]
     entry = retail.lookup(source)
     require(path in exclusions.STANDBY_ADAPTATIONS and entry and entry[1:] == (0o100644, size),
             'missing retail standby declaration')
     data = retail.read(f'cat "{source}"').encode()
-    call = b'    <application name="call-ui" service="Com.Nokia.Telephony.CallUi" priority="1"/>\n'
-    require(sha(data) == digest and data.count(call) == 1, 'unexpected retail standby applications')
+    require(sha(data) == digest and data.count(CALL_UI_ENTRY) == 1, 'unexpected retail standby applications')
     entries = upstart.standby_entries(data)
-    if daily:
-        # The daily voice client starts CallUi itself after its account
-        # handoff, using the separate telephone group and raster adapter.
-        entries = entries.replace(call, b'')
-        if lazy_call:
-            # Authorize the externally launched CallUi for lazy shutdown so
-            # applifed lets it return to -prestart standby instead of SIGKILL.
+    if call_mode != 'boosted':
+        # Retained only to validate archived pre-booster daily/resident images.
+        entries = entries.replace(CALL_UI_ENTRY, b'')
+        if call_mode == 'lazy':
             require(entries.count(HOME_LAZY) == 1, 'unexpected lazy shutdown list')
             entries = entries.replace(HOME_LAZY, HOME_LAZY + CALL_UI_LAZY, 1)
     else:
@@ -315,7 +316,7 @@ def _standby_policy(retail, *, daily, lazy_call=True):
     return {path: entries}
 
 
-def _policy_files(retail, *, standby=True, daily=False, factory=False, split_gprs=True, lazy_call=True):
+def _policy_files(retail, *, standby=True, daily=False, factory=False, split_gprs=True, call_mode='boosted'):
     """Project the registered 6T overrides onto the retail layer."""
     _check_job_guards(retail, daily=daily)
     _session_inputs(retail)
@@ -355,22 +356,32 @@ def _policy_files(retail, *, standby=True, daily=False, factory=False, split_gpr
         scripts[RING_ACTIVATION] = _check_ring_activation(retail)
         require(path in exclusions.DAILY_ADAPTATIONS, 'unregistered Mission Control handoff')
         scripts[path] = upstart.mission_activation(retail.read(f'cat "/{path}"').encode())
-    standby_files = _standby_policy(retail, daily=daily, lazy_call=lazy_call) if standby else {}
+    standby_files = _standby_policy(retail, daily=daily, call_mode=call_mode) if standby else {}
     return jobs | accounts | bus | scripts | _offline_mce(retail, factory=factory) | standby_files
 
 
-def _whiteouts(*, resident=False):
-    return ('\n'.join(exclusions.whiteout_paths(resident=resident))+'\n').encode('ascii')
+def _whiteouts(*, resident=False, legacy_resident=False):
+    return ('\n'.join(exclusions.whiteout_paths(resident=resident, legacy_resident=legacy_resident))+'\n').encode('ascii')
 
 
-def mask_counts(*, resident):
-    masks = _whiteouts(resident=resident)
+def mask_counts(*, resident=False, legacy_resident=False):
+    masks = _whiteouts(resident=resident, legacy_resident=legacy_resident)
     return dict(whiteouts=masks.count(b'\n'), whiteouts_sha256=sha(masks))
 
 
-def overlay_counts(*, daily=False, lifecycle=True, resident=False):
+def legacy_resident_masks(meta):
+    """True only for archived pre-booster resident builds that masked CallUi."""
+    if not (meta.get('hardware') or {}).get('resident'):
+        return False
+    overlay = meta.get('pr13_overlay') or {}
+    prestart = (meta.get('entries') or {}).get(f'{BOARD_DIR}/etc/prestart/nokia.conf', {})
+    return (overlay.get('whiteouts_sha256') == mask_counts(resident=True, legacy_resident=True)['whiteouts_sha256']
+            and prestart.get('sha256') != PRESTART_CALL_SHA256)
+
+
+def overlay_counts(*, daily=False, lifecycle=True, resident=False, legacy_resident=False):
     """The manifest cannot select its own policy inventory."""
-    return dict(**mask_counts(resident=resident),
+    return dict(**mask_counts(resident=resident, legacy_resident=legacy_resident),
                 dbus_translated=DBUS_TRANSLATED, dbus_overrides=DBUS_TRANSLATED + 4,
                 upstart_overrides=len(overlay_jobs.DAILY_INPUTS if daily else overlay_jobs.INPUTS)-int(not lifecycle))
 
@@ -395,13 +406,15 @@ def verify_original(rootfs, meta):
     if daily and f'{BOARD_DIR}/{OHM_RESOURCE}' not in entries:
         files = {path: data for path, data in files.items() if path != OHM_RESOURCE}
         if upstart.PRESTART in files:
-            files.update(_standby_policy(retail, daily=True, lazy_call=False))
+            files.update(_standby_policy(retail, daily=True, call_mode='omitted'))
     elif daily and upstart.PRESTART in files:
-        pre_lazy = _standby_policy(retail, daily=True, lazy_call=False)[upstart.PRESTART]
-        if entries.get(f'{BOARD_DIR}/{upstart.PRESTART}') == dict(
-                mode=oct(0o100000 | _policy_mode(upstart.PRESTART)),
-                size=len(pre_lazy), sha256=sha(pre_lazy)):
-            files[upstart.PRESTART] = pre_lazy
+        for mode in ('lazy', 'omitted'):
+            candidate = _standby_policy(retail, daily=True, call_mode=mode)[upstart.PRESTART]
+            if entries.get(f'{BOARD_DIR}/{upstart.PRESTART}') == dict(
+                    mode=oct(0o100000 | _policy_mode(upstart.PRESTART)),
+                    size=len(candidate), sha256=sha(candidate)):
+                files[upstart.PRESTART] = candidate
+                break
     for path, data in files.items():
         require(entries.get(f'{BOARD_DIR}/{path}') ==
                 dict(mode=oct(0o100000 | _policy_mode(path)), size=len(data), sha256=sha(data)),
@@ -425,7 +438,8 @@ def _credential_links(tree):
 PRE_SPLIT_RESIDENT_POLICY_SHA256 = 'dd13649e713985db2297efcd4470ad593616c11aa08a8ec22455794315f3cecb'
 PRE_DIAL_RESIDENT_POLICY_SHA256 = '9248ba69c740994f58f1152b888f4e2811255e41ffa9c4c1b7276a44642e3407'
 PRE_LAZY_RESIDENT_POLICY_SHA256 = '7e4dcb87ff9f6d28174ebc44b67b3f851a4cd5e8433b0792a432a21f826fe8ed'
-RESIDENT_POLICY_SHA256 = 'd1f0d8fc576263e8fa950162c05e66afe2e69ff7af6d16fd5c94a9421b12bf92'
+LAZY_CALL_UI_RESIDENT_POLICY_SHA256 = 'd1f0d8fc576263e8fa950162c05e66afe2e69ff7af6d16fd5c94a9421b12bf92'
+RESIDENT_POLICY_SHA256 = '48d975a8d42a537a012918168698ebd8a9d9e99b6ee0ded876b51b96d93d720d'
 
 
 def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, current=True, power=None):
@@ -451,16 +465,19 @@ def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, curr
     live = daily and current and b'/usr/share/dbus-1/system-services/com.nokia.eap.service' in tree.resolve(
         prefix+'usr/bin/aegis-exec')
     dial = live and (prefix + OHM_RESOURCE) in tree.rows
-    lazy = (dial and (prefix + upstart.PRESTART) in tree.rows
-            and CALL_UI_LAZY.strip() in tree.resolve(prefix + upstart.PRESTART))
+    prestart = tree.resolve(prefix + upstart.PRESTART) if (prefix + upstart.PRESTART) in tree.rows else b''
+    boosted = dial and CALL_UI_ENTRY in prestart
+    lazy = dial and not boosted and CALL_UI_LAZY.strip() in prestart
     if power is not None:
         import resident
         require(current and daily and compact, 'invalid resident policy')
         resident.install_overlay(expected, power, program=tree.resolve(resident.PROGRAM))
-        pin = (RESIDENT_POLICY_SHA256 if lazy else PRE_LAZY_RESIDENT_POLICY_SHA256 if dial
+        pin = (RESIDENT_POLICY_SHA256 if boosted else LAZY_CALL_UI_RESIDENT_POLICY_SHA256 if lazy
+               else PRE_LAZY_RESIDENT_POLICY_SHA256 if dial
                else PRE_DIAL_RESIDENT_POLICY_SHA256 if live else PRE_SPLIT_RESIDENT_POLICY_SHA256)
     elif current:
-        pin = (DAILY_POLICY_SHA256 if lazy else PRE_LAZY_DAILY_POLICY_SHA256 if dial
+        pin = (DAILY_POLICY_SHA256 if boosted else LAZY_CALL_UI_DAILY_POLICY_SHA256 if lazy
+               else PRE_LAZY_DAILY_POLICY_SHA256 if dial
                else PRE_DIAL_DAILY_POLICY_SHA256 if live
                else PRE_SPLIT_DAILY_POLICY_SHA256 if daily else POLICY_SHA256)
     else:
@@ -741,7 +758,8 @@ def _validated_layer(meta):
         require('layer_bytes' not in desc and 'layer_sha256' not in desc, 'unexpected ROM lower')
     if overlay is not None:
         import packages
-        counts = overlay_counts(daily=daily, lifecycle=lifecycle(meta), resident=hw.get('resident', False))
+        counts = overlay_counts(daily=daily, lifecycle=lifecycle(meta), resident=hw.get('resident', False),
+                                legacy_resident=legacy_resident_masks(meta))
         slim = 'boot_files' in overlay
         # Earlier overlay images paired only a radio-free panel. The five UI
         # scripts and the daily panel require the current outer file layout.
@@ -799,9 +817,14 @@ def verify(folder, tree, meta):
                 'PR1.3 layer plan or transport changed')
     if overlay:
         ov = meta['pr13_overlay']
+        legacy_resident = legacy_resident_masks(meta)
+        import upstart
+        prestart = tree.resolve(f'{BOARD_DIR}/{upstart.PRESTART}') if f'{BOARD_DIR}/{upstart.PRESTART}' in tree.rows else b''
+        require(not (legacy_resident and CALL_UI_ENTRY in prestart), 'mixed resident CallUi whiteout and prestart')
         require(sha(tree.resolve(OVERLAY_MODULE)) == ov['overlay_module_sha256'] and
                 tree.rows[WHITEOUTS].mode == 0o100400 and
-                tree.resolve(WHITEOUTS) == _whiteouts(resident=meta['hardware'].get('resident', False)) and
+                tree.resolve(WHITEOUTS) == _whiteouts(resident=meta['hardware'].get('resident', False),
+                                                      legacy_resident=legacy_resident) and
                 b'/usr/lib/csd/csd.sh\0' in tree.resolve('init') and
                 b'PR13 overlay=1 ' in tree.resolve('bin/load-pack'),
                 'PR1.3 OverlayFS files or loader mismatch')

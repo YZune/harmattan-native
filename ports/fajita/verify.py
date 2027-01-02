@@ -1934,7 +1934,8 @@ def compare_ram(candidate, meta, ram, other):
 
         def projection(build, resident):
             ov = build['pr13_overlay'].copy()
-            for key, value in pr13_layer.mask_counts(resident=resident).items():
+            legacy = pr13_layer.legacy_resident_masks(build)
+            for key, value in pr13_layer.mask_counts(resident=resident, legacy_resident=legacy).items():
                 require(ov.pop(key, None) == value, 'wrong desktop masks')
             return ov
 

@@ -670,6 +670,15 @@ class Baseband(unittest.TestCase):
         self.assertTrue(result['modem']['registered'] and result['networks']['powered'])
         with self.assertRaisesRegex(ValueError, 'unexpected standby CallUi'):
             u.receipt(text.replace('SETUP marker=', fixture.standby_call()+'SETUP marker='), meta)
+        # Boosted daily CallUi requires StandbyCall == StandbyBooster in the session report.
+        import pr13_layer
+        boosted_meta = meta | {'entries': meta.get('entries', {}) | {
+            f'{pr13_layer.BOARD_DIR}/{u.PRESTART}': {'sha256': pr13_layer.PRESTART_CALL_SHA256}}}
+        with self.assertRaisesRegex(ValueError, 'wrong overlay process count StandbyCall'):
+            u.receipt(text, boosted_meta)
+        self.assertEqual(
+            u.receipt(text.replace('SETUP marker=', fixture.standby_call()+'SETUP marker='), boosted_meta),
+            result)
         self.assertEqual(result['networks']['delay_ms'], 1010)
         for invalid in (text.replace(peer, ''), text.replace(peer, peer+peer),
                         text.replace(peer, peer.replace('pid=102', 'pid=100')),
@@ -1370,7 +1379,7 @@ BASEBAND complete=1 queries=9\n"""
         # No system call here can change the host process root or credentials.
         src = (SRC/'baseband/mobile.rs').read_text()
         start = src.index('    fn spawn_app(')
-        spawn = src[start:src.index('    #[cfg(phone)]', start)]
+        spawn = src[start:src.index('    #[cfg(all(phone, not(all(daily, pr13_overlay))))]', start)]
         calls = r'''
 use std::{ffi::{c_char, CStr}, ptr::null};
 fn mode() -> String { std::env::args().nth(1).unwrap() }
@@ -1396,7 +1405,9 @@ fn dup2(src: i32, dst: i32) -> i32 { print!("{src}>{dst} "); 0 }
 fn setgroups(n: usize, groups: *const u32) -> i32 { assert!(n == 0 && groups.is_null()); print!("clear "); 0 }
 fn setgid(gid: u32) -> i32 { print!("gid={gid} "); 0 }
 fn setuid(uid: u32) -> i32 { print!("uid={uid} "); 0 }
+#[cfg(not(all(daily, pr13_overlay)))]
 fn sched_getaffinity(_: i32, _: usize, mask: &mut u64) -> i32 { *mask = 6; 0 }
+#[cfg(not(all(daily, pr13_overlay)))]
 fn sched_setaffinity(_: i32, _: usize, mask: &u64) -> i32 { assert_eq!(*mask, 2); 0 }
 unsafe fn execve(path: *const c_char, _: *const *const c_char, _: *const *const c_char) {
     println!("{}", unsafe { CStr::from_ptr(path) }.to_str().unwrap());
@@ -1420,7 +1431,10 @@ fn main() { println!("pid={}", spawn_app(7, mode() == "ui", mode() == "voice"));
                     self.assertEqual(observed('root'), 'root exit=93')
                     self.assertEqual(observed('cwd'), 'root cwd exit=93')
                     prefix = 'root cwd '
-                self.assertEqual(observed('ui'), prefix+'9>0 9>1 9>2 clear gid=6086 uid=1000 /usr/bin/call-ui')
+                    # Daily OverlayFS ignores ui=true; applauncherd owns CallUi.
+                    self.assertEqual(observed('ui'), prefix+'7>0 9>1 9>2 clear gid=1000 uid=1000 /bin/mobile')
+                else:
+                    self.assertEqual(observed('ui'), prefix+'9>0 9>1 9>2 clear gid=6086 uid=1000 /usr/bin/call-ui')
                 for mode, path in (('voice', 'telephony'), ('data', 'mobile')):
                     self.assertEqual(observed(mode), prefix+'7>0 9>1 9>2 clear gid=1000 uid=1000 /bin/'+path)
 

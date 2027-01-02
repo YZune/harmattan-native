@@ -301,10 +301,9 @@ OHM_ADAPTATIONS: dict[str, Exclusion] = _entries((
 
 STANDBY_ADAPTATIONS: dict[str, Exclusion] = _entries((
     ('etc/prestart/nokia.conf', 'hardware-incompatible',
-     'Camera prestart covers Home. Daily desktops also omit CallUi because their voice client starts the same '
-     'program after telephone account setup, and allow lazy shutdown for /usr/bin/call-ui so applifed lets it '
-     'return to -prestart standby instead of killing it after each call.',
-     'Restore Camera when it stays in the background and daily CallUi when its booster owns the voice handoff.'),
+     'Camera prestart covers Home. Offline, daily and resident desktops keep the original CallUi prestart '
+     'priority 1 entry so applifed, applauncherd (invoker --type=m) and D-Bus own its lifecycle.',
+     'Restore Camera when it stays in the background.'),
 ))
 
 CLOCK_ADAPTATIONS: dict[str, Exclusion] = _entries((
@@ -544,28 +543,32 @@ def partition_jobs(retail_jobs: set[str]) -> tuple[list[str], dict[str, Exclusio
     return included, dict(EXCLUDED_JOBS)
 
 
-RESIDENT_ACTIVATIONS = _entries((
+# Retained only to validate archived pre-booster resident images and their recovery path.
+LEGACY_RESIDENT_ACTIVATIONS = _entries((
     ('usr/share/dbus-1/services/Com.Nokia.Telephony.CallUi.service', 'hardware-incompatible',
-     'On the resident desktop the original Call History client can request CallUi before the 6T phone '
-     'adapter starts it in the telephone group. Suppress only this duplicate activation, not the name or UI.',
-     'Restore when both the original booster and the voice client share one telephone group handoff.'),
+     'Historical pre-booster resident desktop masked CallUi activation before applauncherd owned daily CallUi.',
+     'New resident builds no longer apply this whiteout.'),
 ))
+RESIDENT_ACTIVATIONS: dict[str, Exclusion] = {}
 
 
-def whiteout_paths(retail_paths: set[str] | None = None, *, resident=False) -> list[str]:
+def whiteout_paths(retail_paths: set[str] | None = None, *, resident=False, legacy_resident=False) -> list[str]:
     """Return sorted OverlayFS whiteout destinations relative to the guest root."""
     combined = set(EXCLUDED_JOBS) | set(EXCLUDED_DBUS_SYSTEM_CONFS) | set(MASKED_PATHS)
-    if resident:
-        combined.update(RESIDENT_ACTIVATIONS)
+    if legacy_resident:
+        require(resident, 'legacy resident whiteout requires resident mode')
+        combined.update(LEGACY_RESIDENT_ACTIVATIONS)
     if retail_paths is not None:
         missing = sorted(combined - retail_paths)
         require(not missing, f'whiteout targets absent from retail filesystem: {missing}')
     return sorted(combined)
 
 
-def summary(*, resident=False) -> dict[str, object]:
+def summary(*, resident=False, legacy_resident=False) -> dict[str, object]:
     by_category: dict[str, int] = {}
-    masks = MASKED_PATHS | RESIDENT_ACTIVATIONS if resident else MASKED_PATHS
+    if legacy_resident:
+        require(resident, 'legacy resident whiteout requires resident mode')
+    masks = MASKED_PATHS | LEGACY_RESIDENT_ACTIVATIONS if legacy_resident else MASKED_PATHS
     for entry in (*OPTIONAL_GAMES, *EXCLUDED_JOBS.values(),
                   *EXCLUDED_DBUS_SYSTEM_CONFS.values(), *masks.values()):
         by_category[entry.category] = by_category.get(entry.category, 0) + 1
@@ -574,6 +577,6 @@ def summary(*, resident=False) -> dict[str, object]:
         'excluded_jobs': len(EXCLUDED_JOBS),
         'excluded_dbus_system_confs': len(EXCLUDED_DBUS_SYSTEM_CONFS),
         'masked_paths': len(masks),
-        'whiteouts': len(whiteout_paths(resident=resident)),
+        'whiteouts': len(whiteout_paths(resident=resident, legacy_resident=legacy_resident)),
         'by_category': dict(sorted(by_category.items())),
     }

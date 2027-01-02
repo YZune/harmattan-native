@@ -91,7 +91,7 @@ N9 的 `csd` 插件依赖 Nokia ISI，6T 离线镜像没有这条传输链路。
 
 离线 OverlayFS 桌面保留原版 `/etc/prestart/nokia.conf` 里优先级为 1 的 CallUi。两个原版 D-Bus 激活文件都请求 `/usr/bin/invoker --type=m /usr/bin/call-ui -prestart`，由原版 M booster 以会话用户身份运行。回放核对预启动顺序、程序和 booster 映射及进程身份。这只验证应用启动，离线蜂窝策略仍拒绝通话。
 
-日常 RAM 仍由[语音适配器](baseband/mobile.rs)在电话账户就绪后独自启动 CallUi，进程使用电话组。会话 booster 不能再启动第二个实例。
+日常与常驻 OverlayFS 桌面沿用同一份 `nokia.conf` 与 M booster CallUi 生命周期。[语音适配器](baseband/mobile.rs)不再直接拉起或重启 `/usr/bin/call-ui`；改为由[电话适配器](cellular/phone.rs)在电话账户就绪后接入或通过 D-Bus 按需激活 `Com.Nokia.Telephony.CallUi`，并核对持有者是同时映射了 `libmbooster.so` 和 `/usr/bin/call-ui` 的 `applauncherd.bin`。`libfajita-session.so` 的 `creds_confine2()` 会把被 boost 的 CallUi 绑定到单核、设置 `M_USE_SOFTWARE_RENDERING=1`、加载 `libfajita-call-pixmap.so`，并仅对 `CALL_UI` 转发预链接的 `QMeeGoLivePixmap` 接口（其他应用保持原样转发）。会话总线对端适配器（`libfajita-call-peer.so`）为被 boost 的 CallUi 赋予与 `messaging-ui` 相同的会话内 Cellular 标签。非 Overlay 的 `phone`/`incoming` 隔离诊断阶段仍保留原有直接启动路径。
 
 日常 OverlayFS 上，桌面客户端可能在 IMS 注册前激活 Mission Control。硬件确认语音信道空闲后，系统总线才有实际的 Call 和 SMS 持有者。过早请求 Ring 可能使账户保持断开，管理器也可能在 CallUi 启动前退出。
 
@@ -119,7 +119,7 @@ CallUi 使用 `QMeeGoLivePixmap` 绘制来电状态栏。6T 的离线来电复�
 
 ### 日常 RAM 桌面短信
 
-原版 `messaging-ui` 注册 `com.nokia.Messaging` 和 Telepathy 的 Messaging 处理程序。Mission Control 使用原版 `Messaging.client` 的文本通道过滤规则和 `ring/tel/ring` 账户。会话总线按内核报告的对端 PID、PR1.3 启动器可执行文件以及 M booster 和信息应用的可执行映射识别「信息」。只有这个客户端与 CallUi 共用本地 Cellular 标签。启动器和其他应用的 Linux 用户组保持不变。
+原版 `messaging-ui` 注册 `com.nokia.Messaging` 和 Telepathy 的 Messaging 处理程序。Mission Control 使用原版 `Messaging.client` 的文本通道过滤规则和 `ring/tel/ring` 账户。会话总线按内核报告的对端 PID、PR1.3 启动器可执行文件以及 M booster 和目标应用（`messaging-ui` 或 `call-ui`）的可执行映射识别它们。只有这两个客户端共用本地 Cellular 标签。启动器和其他应用的 Linux 用户组保持不变。
 
 Ring 生成 SMS-SUBMIT 分段。[ARM32 CSD 适配器](cellular/sms.rs)在系统总线上核实 Ring 进程身份后接受 `com.nokia.csd.SMS.Send`。原版 Ring 传入客户端、TPDU 数组和短信中心（`saays`），等待消息 ID 和状态（`si`）。私有顺序包套接字每次传给 [WMS 客户端](baseband/sms.rs)一个 TPDU，使用默认短信中心并请求通过 IMS 发送。超时或被拒绝均不自动重发。基带接受分段后，若需确认对方收到，仍要另查送达依据。
 

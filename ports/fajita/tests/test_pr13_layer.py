@@ -580,12 +580,18 @@ class Overlay(unittest.TestCase):
         early = 'usr/share/dbus-1/services/Com.Nokia.Telephony.CallUi.service'
         ram = set(exclusions.whiteout_paths())
         resident = set(exclusions.whiteout_paths(resident=True))
+        legacy = set(exclusions.whiteout_paths(resident=True, legacy_resident=True))
         self.assertNotIn(early, ram)
-        self.assertEqual(resident, ram | {early})
-        self.assertEqual(board.mask_counts(resident=True)['whiteouts'], len(resident))
-        self.assertEqual(exclusions.summary(resident=True)['whiteouts'], len(resident))
-        self.assertIn(early.encode(), board._whiteouts(resident=True).splitlines())
-        self.assertRaises(ValueError, exclusions.whiteout_paths, ram, resident=True)
+        self.assertEqual(resident, ram)
+        self.assertEqual(legacy, ram | {early})
+        self.assertEqual(board.mask_counts(resident=True)['whiteouts'], len(ram))
+        self.assertEqual(board.mask_counts(resident=True, legacy_resident=True)['whiteouts'], len(legacy))
+        self.assertEqual(exclusions.summary(resident=True)['whiteouts'], len(ram))
+        self.assertEqual(exclusions.summary(resident=True, legacy_resident=True)['whiteouts'], len(legacy))
+        self.assertNotIn(early.encode(), board._whiteouts(resident=True).splitlines())
+        self.assertIn(early.encode(), board._whiteouts(resident=True, legacy_resident=True).splitlines())
+        self.assertRaises(ValueError, exclusions.whiteout_paths, ram, resident=True, legacy_resident=True)
+        self.assertRaises(ValueError, exclusions.whiteout_paths, legacy_resident=True)
 
     def test_mce_uses_identical_offline_defaults_and_has_no_initial_state(self):
         raw, expected = self.mce_fixture()
@@ -858,11 +864,12 @@ class Overlay(unittest.TestCase):
         retail = Retail(Path(os.environ['HARMATTAN_TEST_ROOTFS']), board.PIN)
         upstart.check_overlay_targets(retail, daily=True)
         daily_prestart = board._standby_policy(retail, daily=True)[upstart.PRESTART]
-        self.assertNotIn(b'name="call-ui"', daily_prestart)
-        self.assertIn(b'<allow_lazy_shutdown binary_path="/usr/bin/call-ui"/>', daily_prestart)
+        self.assertIn(b'name="call-ui"', daily_prestart)
+        self.assertNotIn(b'<allow_lazy_shutdown binary_path="/usr/bin/call-ui"/>', daily_prestart)
+        self.assertEqual(sha(daily_prestart), board.PRESTART_CALL_SHA256)
         files = board._policy_files(retail, daily=True)
         offline = board._policy_files(retail)
-        self.assertNotIn(b'<allow_lazy_shutdown binary_path="/usr/bin/call-ui"/>', offline[upstart.PRESTART])
+        self.assertEqual(daily_prestart, offline[upstart.PRESTART])
         self.assertEqual(files[board.dbus_subtractive.OHM_POLICY], offline[board.dbus_subtractive.OHM_POLICY])
         self.assertNotIn(board.RING_ACTIVATION, offline)
         self.assertNotIn(board.OHM_RESOURCE, offline)
@@ -878,8 +885,11 @@ class Overlay(unittest.TestCase):
         local = board.dbus_subtractive.SYSTEM_LOCAL
         self.assertEqual([key for key in files if files[key] != prior[key]], [local])
         self.assertEqual(sha(prior[local]), board.PRE_SPLIT_LOCAL_SHA256)
-        pre_lazy = board._standby_policy(retail, daily=True, lazy_call=False)[upstart.PRESTART]
+        lazy = board._standby_policy(retail, daily=True, call_mode='lazy')[upstart.PRESTART]
         previous = policy.manifest()
+        previous[upstart.PRESTART] = dict(previous[upstart.PRESTART], size=len(lazy), sha256=sha(lazy))
+        self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.LAZY_CALL_UI_DAILY_POLICY_SHA256)
+        pre_lazy = board._standby_policy(retail, daily=True, call_mode='omitted')[upstart.PRESTART]
         previous[upstart.PRESTART] = dict(previous[upstart.PRESTART], size=len(pre_lazy), sha256=sha(pre_lazy))
         self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PRE_LAZY_DAILY_POLICY_SHA256)
         previous.pop(board.OHM_RESOURCE)
@@ -1038,6 +1048,7 @@ class Overlay(unittest.TestCase):
         ohm_data = b'[resource]\ndefault = accept\n'
         prestart_old = b'<applifed/>\n'
         prestart_lazy = b'<applifed>\n' + board.CALL_UI_LAZY + b'</applifed>\n'
+        prestart_boosted = b'<applifed>\n' + board.CALL_UI_ENTRY + b'</applifed>\n'
         policy.file(upstart.PRESTART, prestart_old, 0o644)
         t.file(prefix+upstart.PRESTART, prestart_old, 0o644)
         pre_dial_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
@@ -1045,7 +1056,10 @@ class Overlay(unittest.TestCase):
         pre_lazy_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
         policy.rows.pop(upstart.PRESTART)
         policy.file(upstart.PRESTART, prestart_lazy, 0o644)
-        dial_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
+        lazy_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
+        policy.rows.pop(upstart.PRESTART)
+        policy.file(upstart.PRESTART, prestart_boosted, 0o644)
+        boosted_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
         for path in board.MOUNTPOINTS:
             t.directory(prefix+path)
         for name, data in upstart.setup_files('configured').items():
@@ -1063,7 +1077,8 @@ class Overlay(unittest.TestCase):
         t.file(prefix+'usr/bin/aegis-exec', ('\0'.join(tokens)+'\0').encode(), 0o755)
         with patch.multiple(board, PRE_DIAL_DAILY_POLICY_SHA256=pre_dial_digest,
                             PRE_LAZY_DAILY_POLICY_SHA256=pre_lazy_digest,
-                            DAILY_POLICY_SHA256=dial_digest):
+                            LAZY_CALL_UI_DAILY_POLICY_SHA256=lazy_digest,
+                            DAILY_POLICY_SHA256=boosted_digest):
             board._check_board(t, 'test', daily=True)
             t.file(prefix+board.OHM_RESOURCE, ohm_data, 0o644)
             board._check_board(t, 'test', daily=True)
@@ -1071,7 +1086,10 @@ class Overlay(unittest.TestCase):
             t.file(prefix+upstart.PRESTART, prestart_lazy, 0o644)
             board._check_board(t, 'test', daily=True)
             t.rows.pop(prefix+upstart.PRESTART)
-            t.file(prefix+upstart.PRESTART, prestart_lazy + b'<!--tampered-->\n', 0o644)
+            t.file(prefix+upstart.PRESTART, prestart_boosted, 0o644)
+            board._check_board(t, 'test', daily=True)
+            t.rows.pop(prefix+upstart.PRESTART)
+            t.file(prefix+upstart.PRESTART, prestart_boosted + b'<!--tampered-->\n', 0o644)
             with self.assertRaisesRegex(ValueError, 'wrong PR1.3 board policy files'):
                 board._check_board(t, 'test', daily=True)
             t.rows.pop(prefix+upstart.PRESTART)

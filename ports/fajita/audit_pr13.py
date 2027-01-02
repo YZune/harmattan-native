@@ -499,7 +499,7 @@ def _overlay_consumers(report, services, pids, player, owners, *, preview=False)
     return {}
 
 
-def _overlay_first_use(report, final, pids, *, standby=False, daily=False, lifecycle=False):
+def _overlay_first_use(report, final, pids, *, standby=False, daily=False, lifecycle=False, call_standby=None):
     import upstart
     from core.pr13 import first_use
 
@@ -525,7 +525,9 @@ def _overlay_first_use(report, final, pids, *, standby=False, daily=False, lifec
         require(final['xsession/applifed'] in {f'start/running, process {pid}' for pid in invokers},
                 'wrong overlay applifed invoker')
         upstart.check_memory_subscription(report.once)
-    if standby and not daily:
+    if call_standby is None:
+        call_standby = standby and not daily
+    if call_standby:
         call = report.process('StandbyCall', '/usr/bin/applauncherd.bin', '/usr/bin/call-ui')
         require(call == report.process('StandbyBooster', '/usr/bin/applauncherd.bin',
                                        '/usr/lib/applauncherd/libmbooster.so'), 'wrong CallUi booster')
@@ -548,12 +550,15 @@ def _overlay_first_use(report, final, pids, *, standby=False, daily=False, lifec
             'wrong overlay first-use owners')
 
 
-def overlay_job_receipt(text, *, replay=None, standby=False, daily=False, lifecycle=False, preview=False):
+def overlay_job_receipt(text, *, replay=None, standby=False, daily=False, lifecycle=False, preview=False,
+                        call_standby=None):
     """Return supervised job -> (outer PID, inner PID) for one configured session."""
-    return overlay_session(text, replay=replay, standby=standby, daily=daily, lifecycle=lifecycle, preview=preview)[0]
+    return overlay_session(text, replay=replay, standby=standby, daily=daily, lifecycle=lifecycle, preview=preview,
+                           call_standby=call_standby)[0]
 
 
-def overlay_session(text, *, replay=None, standby=False, daily=False, lifecycle=False, preview=False):
+def overlay_session(text, *, replay=None, standby=False, daily=False, lifecycle=False, preview=False,
+                    call_standby=None):
     """Join the retail job snapshots, final states and relevant hardware checks.
     This targeted check is independent of capture acceptance. It cannot
     attest to legacy job output files, application activation lifetimes,
@@ -609,7 +614,8 @@ def overlay_session(text, *, replay=None, standby=False, daily=False, lifecycle=
     pids = {job: inner for job, (_, inner) in owners.items()}
     _overlay_buses(report, services, pids)
     details = _overlay_consumers(report, services, pids, player, owners, preview=preview)
-    _overlay_first_use(report, final, pids, standby=standby, daily=daily, lifecycle=lifecycle)
+    _overlay_first_use(report, final, pids, standby=standby, daily=daily, lifecycle=lifecycle,
+                       call_standby=call_standby)
     for prefix, value in (('SESSION_BUS=', 'PASS'), ('MODE desktop=', 'ready'), ('EXIT bridge=', '0'),
                           ('SESSION cleared=', '1'), ('VIEWER_EXIT=', 'finished'),
                           ('END ', r'status=0 updates=[1-9][0-9]* touch=[0-9]+ swipes=[0-9]+ cancelled=[0-9]+ errors=0')):
@@ -1446,11 +1452,13 @@ def _overlay_observations(meta, text):
         results[name] = dict(state='observed')
         return value
 
+    import launcher
     replay = retail_ui.replay_case(meta) if retail_ui.configured_replay(meta) else None
     preview = upstart.resident_desktop(meta)
     owners = inspect('jobs', overlay_job_receipt, replay='power' if meta.get('power_check') else replay,
                      lifecycle=pr13_layer.lifecycle(meta), preview=preview,
-                     standby=meta['pr13_overlay'].get('boot_files') == 1, daily=upstart.daily_desktop(meta))
+                     standby=meta['pr13_overlay'].get('boot_files') == 1, daily=upstart.daily_desktop(meta),
+                     call_standby=launcher.standby_call(meta))
     if owners:
         results['jobs']['owners'] = len(owners)
     sound = upstart.supervised_audio(meta)
@@ -1886,7 +1894,11 @@ def project_overlay(retail, texts, image):
             (not games or games == sorted(pr13_layer.GAME_DIRS)),
             'unexpected OverlayFS game selection or media bindings')
     removed = removed_games(retail, games)
-    whiteouts = exclusions.whiteout_paths(set(retail), resident=facts.get('resident', False))
+    legacy_resident = (bool(facts.get('resident')) and
+                       overlay.get('whiteouts_sha256') == pr13_layer.mask_counts(
+                           resident=True, legacy_resident=True)['whiteouts_sha256'])
+    whiteouts = exclusions.whiteout_paths(set(retail), resident=facts.get('resident', False),
+                                          legacy_resident=legacy_resident)
     require(data.get(pr13_layer.WHITEOUTS) == '\n'.join(whiteouts)+'\n' and
             len(whiteouts) == overlay['whiteouts'], 'packaged whiteouts differ from reviewed exclusions')
     placement = dict.fromkeys(retail, 'retail-lower')

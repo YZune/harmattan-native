@@ -167,6 +167,61 @@ fn program(owner: i32, expected: Text) -> bool {
 }
 
 #[cfg(all(daily, pr13_overlay))]
+fn boosted_call_ui(owner: i32) -> bool {
+    unsafe extern "C" {
+        fn snprintf(out: *mut c_char, size: usize, fmt: Str, ...) -> i32;
+        fn fopen(path: Str, mode: Str) -> Ptr;
+        fn fgets(buf: *mut c_char, len: i32, file: Ptr) -> *mut c_char;
+        fn fclose(file: Ptr) -> i32;
+        fn strstr(s: Str, needle: Str) -> Str;
+        fn strchr(s: Str, c: i32) -> Str;
+        fn strcmp(a: Str, b: Str) -> i32;
+    }
+    if owner <= 1 || !program(owner, c"/usr/bin/applauncherd.bin") {
+        return false;
+    }
+    let mut path = [0; 48];
+    let mut line = [0; 512];
+    // SAFETY: fixed /proc path fits a ten-digit PID and fgets NUL-terminates.
+    unsafe {
+        snprintf(path.as_mut_ptr(), path.len(), c"/proc/%d/maps".as_ptr(), owner);
+        let f = fopen(path.as_ptr(), c"r".as_ptr());
+        if f.is_null() {
+            return false;
+        }
+        let mut app = false;
+        let mut booster = false;
+        while !fgets(line.as_mut_ptr(), line.len() as i32, f).is_null() {
+            let name = strchr(line.as_ptr(), b'/' as i32);
+            if name.is_null() || strstr(line.as_ptr(), c" r-xp ".as_ptr()).is_null() {
+                continue;
+            }
+            app |= strcmp(name, c"/usr/bin/call-ui\n".as_ptr()) == 0;
+            booster |= strcmp(name, c"/usr/lib/applauncherd/libmbooster.so\n".as_ptr()) == 0;
+            if app && booster {
+                break;
+            }
+        }
+        fclose(f);
+        app && booster
+    }
+}
+
+#[cfg(all(daily, pr13_overlay))]
+fn call_ui_service(session: &Bus) -> Result<i32> {
+    unsafe extern "C" {
+        fn dbus_bus_get_unix_user(bus: Ptr, name: Str, error: Ptr) -> core::ffi::c_ulong;
+    }
+    let owner = activated(session, UI, 0).ok_or(38)?;
+    let uid = unsafe { dbus_bus_get_unix_user(session.0, UI.as_ptr(), null_mut()) };
+    if uid == 1000 && boosted_call_ui(owner) && pid(session, UI.as_ptr()) == Ok(owner) {
+        Ok(owner)
+    } else {
+        Err(38)
+    }
+}
+
+#[cfg(all(daily, pr13_overlay))]
 fn ring_service(session: &Bus, current: i32) -> Result<i32> {
     unsafe extern "C" {
         fn dbus_bus_get_unix_user(bus: Ptr, name: Str, error: Ptr) -> core::ffi::c_ulong;
@@ -804,14 +859,7 @@ fn run() -> Result<()> {
             n if n >= 2 && v[0] == b's' && n != 4 => {
                 messages.update(&bus, &check, ring, &v[1..n as usize])?
             }
-            #[cfg(daily)]
-            5 if v[0] == b'u' => {
-                ui = i32::from_le_bytes([v[1], v[2], v[3], v[4]]);
-                if ui <= 1 {
-                    return Err(37);
-                }
-                path = None;
-            }
+            #[cfg(not(all(daily, pr13_overlay)))]
             4 if ui == -1 => {
                 ui = i32::from_le_bytes([v[0], v[1], v[2], v[3]]);
                 if ui <= 1 {
@@ -879,6 +927,7 @@ fn run() -> Result<()> {
                 chirp = -1;
             }
         }
+        #[cfg(not(all(daily, pr13_overlay)))]
         if ui > 0 && path.is_some() && !bridge.ended && !owner(&session, UI) {
             report(18)?;
             ui = -2;
@@ -929,12 +978,16 @@ fn run() -> Result<()> {
                 return Err(36);
             }
             report(b'T')?;
-            ui = -1;
+            #[cfg(all(daily, pr13_overlay))]
+            {
+                ui = call_ui_service(&session)?;
+            }
+            #[cfg(not(all(daily, pr13_overlay)))]
+            {
+                ui = -1;
+            }
         } else if ui > 0 && path.is_none() && owner(&session, UI) && owner(&session, CLIENT) {
             if pid(&session, UI.as_ptr()) != Ok(ui) || pid(&session, CLIENT.as_ptr()) != Ok(ui) {
-                if started_ui && cfg!(daily) {
-                    continue;
-                }
                 return Err(38);
             }
             if !started_ui {
@@ -943,11 +996,6 @@ fn run() -> Result<()> {
                 report(b'P')?;
                 ready = if cfg!(daily) { now } else { now + 2_200_000 };
                 started_ui = true;
-            } else if cfg!(daily)
-                && let Some(new_path) = ui_path(&session)
-            {
-                path = Some(new_path);
-                report(b'u')?;
             }
         } else if let Some(path) = path {
             if !bridge.permitted && now >= ready {

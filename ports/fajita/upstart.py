@@ -1458,7 +1458,7 @@ def verify_overlay_bindings(tree, late=None, *, daily=False, slide=False):
 
 def verify_overlay_phone(tree, *, daily):
     """Only the daily hardware service forks ARM clients in the guest root."""
-    from pr13_layer import BOARD_DIR
+    from pr13_layer import BOARD_DIR, CALL_UI_ENTRY
     shim = tree.resolve(BOARD_DIR+'/usr/bin/aegis-exec')
     login = (b'export LD_PRELOAD=/usr/lib/libfajita-call-peer.so\n'
              b'exec dbus-daemon --session --nofork --print-address=5 --print-pid=6\0')
@@ -1470,10 +1470,9 @@ def verify_overlay_phone(tree, *, daily):
         from core.pr13.dbus_subtractive import RING_MANAGER
         client = tree.resolve('bin/telephony')
         require(all(name+b'\0' in service for name in (
-            b'/bin/mobile', b'/bin/telephony', b'/usr/bin/call-ui',
+            b'/bin/mobile', b'/bin/telephony',
             b'DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/bus',
-            b'DBUS_SYSTEM_BUS_ADDRESS=unix:path=/var/run/dbus/system_bus_socket',
-            b'PULSE_SERVER=unix:/run/pulse/native', b'LD_PRELOAD=/usr/lib/libfajita-call-pixmap.so')) and
+            b'DBUS_SYSTEM_BUS_ADDRESS=unix:path=/var/run/dbus/system_bus_socket')) and
             all(name+b'\0' in client for name in (
                 b'/usr/lib/telepathy/telepathy-ring', RING_MANAGER.encode(), b'/proc/%d/exe',
                 b'dbus_bus_start_service_by_name', b'dbus_bus_get_unix_user', b'dbus_message_has_sender',
@@ -1481,6 +1480,31 @@ def verify_overlay_phone(tree, *, daily):
                 b'DBUS_STARTER_BUS_TYPE', b'DBUS_STARTER_ADDRESS', b'GetConnectionUnixUser', b'execv'))
             and b"arg0='com.nokia.csd.SMS'\0" in client and b'setenv\0' not in client,
             'missing OverlayFS cellular client or service binding')
+        manual = [name+b'\0' in service for name in (
+            b'/usr/bin/call-ui', b'PULSE_SERVER=unix:/run/pulse/native',
+            b'LD_PRELOAD=/usr/lib/libfajita-call-pixmap.so')]
+        session = tree.resolve('usr/lib/libfajita-session.so') if 'usr/lib/libfajita-session.so' in tree.rows else b''
+        peer = tree.resolve('usr/lib/libfajita-call-peer.so') if 'usr/lib/libfajita-call-peer.so' in tree.rows else b''
+        pixmap = tree.resolve('usr/lib/libfajita-call-pixmap.so') if 'usr/lib/libfajita-call-pixmap.so' in tree.rows else b''
+        boosted = [
+            b'/usr/bin/call-ui\0' in session,
+            b'/usr/lib/libfajita-call-pixmap.so\0' in session,
+            b'fajita_call_pixmap_create\0' in session,
+            b'/usr/bin/call-ui\n\0' in peer,
+            b'fajita_call_pixmap_create\0' in pixmap,
+            b'/usr/bin/applauncherd.bin\0' in client and b'/usr/bin/call-ui\n\0' in client
+            and b'/usr/lib/applauncherd/libmbooster.so\n\0' in client,
+        ]
+        prestart = BOARD_DIR + '/' + PRESTART
+        if prestart in tree.rows:
+            boosted.append(CALL_UI_ENTRY in tree.resolve(prestart))
+        if all(manual):
+            require(not any(boosted), 'mixed OverlayFS CallUi generation')
+        elif any(manual):
+            raise ValueError('mixed OverlayFS CallUi generation')
+        else:
+            require(all(boosted) and b'PHONE stage=ui-restart\n' not in service,
+                    'mixed OverlayFS CallUi generation')
 
 
 def verify_replay_keys(init, bridge, *, compact, keys, historical=False):
@@ -2821,8 +2845,10 @@ def _overlay_receipt(text, meta):
     require(not re.search(r'^(?:SETUP (?!memory=|marker=|boot-complete=|boot |bus=)|'
                           r'DESK (?:ready |normal |stopped )|\[OK\] Desktop Home launch )', text, re.M),
             'unexpected synthetic overlay startup evidence')
+    import launcher
     owners, final, details = audit_pr13.overlay_session(text, replay=replay, standby=standby, daily=daily,
-                                                       lifecycle=pr13_layer.lifecycle(meta), preview=resident_desktop(meta))
+                                                       lifecycle=pr13_layer.lifecycle(meta), preview=resident_desktop(meta),
+                                                       call_standby=launcher.standby_call(meta))
     # Tie both launch jobs and the video consumer to the same completed
     # session as bootcount. The two bus replies were matched to the
     # supervised celluid and devicelockd processes by overlay_job_receipt.

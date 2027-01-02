@@ -36,7 +36,7 @@ int main(void) {
     assert(!launch_target("/usr/bin/../bin/conndlgs"));
     assert(launch_target("/usr/bin/calc") == CALC);
     assert(launch_target("/usr/bin/call-history") == PHONE);
-#if defined(PR13_SETUP) && defined(PR13_OVERLAY) && defined(PR13_OFFLINE_DESKTOP) && !defined(WCN739_DAILY)
+#if defined(PR13_SETUP) && defined(PR13_OVERLAY) && (defined(PR13_OFFLINE_DESKTOP) || defined(WCN739_DAILY))
     assert(launch_target("/usr/bin/call-ui") == CALL_UI && CALL_UI == 37);
 #else
     assert(!launch_target("/usr/bin/call-ui"));

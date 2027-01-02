@@ -52,7 +52,7 @@ N9 桌面从已解锁测试机的 `boot_a` 启动。加载器要求启动参数�
 
 从旧版第 0 或 1 区首次升级到第 2 区，起点为 256 MiB。此后交替使用第 2、3 区，第 3 区起点为 896 MiB。两区在 `system_b` 内各占至多 640 MiB，只有独立版选择区域。硬件包沿用原有封装，最多占 128 MiB。原盘压缩流紧接硬件包末尾的 4 KiB 对齐边界，独立校验，最多占 512 MiB，末页补零。加载器按照启动镜像中的页表核验数据，在内存中还原只读原盘，OverlayFS 的可写层也在内存中。三款可选大型游戏仍单独存放。板级文件提供原有电源管理程序，入口在桌面末行。
 
-常驻启动沿用[零售原版无线设置](hardware.zh-CN.md#常驻版联网)。原版通话记录会在电话账户就绪前请求 CallUi，因此此布局仅屏蔽提前激活的 `Com.Nokia.Telephony.CallUi.service`。6T 语音服务在账户就绪后以电话用户组启动原版 CallUi，保留 Telepathy 客户端声明。两种 USB 演练均不授权无线硬件上电。此布局保留 `userdata` 原样，使用临时 MyDocs，不接入 Mac 助手。重启后设置和新增媒体会丢失。升级保留槽位属性，启动菜单不提供原厂或旧桌面回退入口。
+常驻启动沿用[零售原版无线设置](hardware.zh-CN.md#常驻版联网)。新版常驻 OverlayFS 构建保留原版 CallUi 预启动条目及 `Com.Nokia.Telephony.CallUi.service` 激活声明，与原版 PR1.3 一样由 `applifed`、`applauncherd` 和 D-Bus 共同管理 CallUi 生命周期；已归档的旧版常驻镜像仍兼容其原有的 `Com.Nokia.Telephony.CallUi.service` 屏蔽以便执行恢复流程。两种 USB 演练均不授权无线硬件上电。此布局保留 `userdata` 原样，使用临时 MyDocs，不接入 Mac 助手。重启后设置和新增媒体会丢失。升级保留槽位属性，启动菜单不提供原厂或旧桌面回退入口。
 
 ## 系统资源与升级
 
