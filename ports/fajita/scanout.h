@@ -213,13 +213,22 @@ static void completed_write(struct frame_job job, bool gpu) {
                motion.name, motion.count + 1, time - motion.last, t.scaling - t.started,
                t.submitted - t.scaling, t.writing - t.submitted - t.waited, t.waited,
                job.flip_request - t.writing, time - job.flip_request);
-    if (job.trace) {
-        if (!strcmp(job.trace, "home"))
+    const char *trace = job.trace;
+    if (trace) {
+        if (fade && !strcmp(trace, fade)) {
+#ifdef WITH_MCOMPOSITOR
+            pending_swaps();
+#endif
+            if (scanout_entry_is_fade(&entry_end, job.tag, job.acquired) &&
+                (unsigned)t.started - fade_start <= 420000)
+                trace = "fade";
+        }
+        if (!strcmp(trace, "home"))
             pan_pages += job.matched;
         else if (job.pair)
             printf("WM task_page=%s pair=%d flip=%d us=%u tag=%u ok=%d\n",
-                   job.trace, job.pair, updates, (unsigned)time, job.tag, job.matched);
-        else if (!strcmp(job.trace, "edge")) {
+                   trace, job.pair, updates, (unsigned)time, job.tag, job.matched);
+        else if (!strcmp(trace, "edge")) {
             edge_probe.pages += job.matched;
             if (t.started - edge_probe.start <= EDGE_SPAN_US) {
                 ++edge_probe.checked;
@@ -227,12 +236,12 @@ static void completed_write(struct frame_job job, bool gpu) {
                        updates, t.started - edge_probe.start, time - edge_probe.start,
                        job.tag, job.coverage, job.matched);
             }
-        } else if (!strcmp(job.trace, "fade"))
+        } else if (!strcmp(trace, "fade"))
             printf("WM fade_page=%d us=%u tag=%u sum=%u ok=%d\n",
                    updates, (unsigned)time, job.tag, job.sum, job.matched);
         else
             printf("WM shown=%s flip=%d read=%u us=%u tag=%u ok=%d\n",
-                   job.trace, updates, job.acquired, (unsigned)time, job.tag, job.matched);
+                   trace, updates, job.acquired, (unsigned)time, job.tag, job.matched);
     }
 #endif
 #ifdef UI_CHECK

@@ -396,34 +396,48 @@ DAILY_CALL_STATE = (r'state=(?:unknown|originating|incoming|active|starting|aler
 
 
 def check_daily_calls(text):
-    """Validate any user-initiated outgoing calls on the daily desktop."""
-    pattern = r'^(?:VOICE (?!notifications=|idle=before$).*|PHONE (?:stage=(?:create|release)|audio=.*|volume=[0-5]))$'
+    """Validate any user-initiated outgoing or incoming calls on the daily desktop."""
+    pattern = r'^(?:VOICE (?!notifications=|idle=before$).*|PHONE (?:stage=(?:create|answer|release)|audio=.*|volume=[0-5]))$'
     call_lines = re.findall(pattern, text, re.M)
     if not call_lines:
-        return 0
+        return 0, 0
     listen = text.find('\nPHONE stage=listen\n')
     stable = text.find('\nBASEBAND stable=1\n')
-    require(listen >= 0 and stable > listen, 'outgoing call outside daily voice window')
+    require(listen >= 0 and stable > listen, 'call event outside daily voice window')
     window = text[listen + len('\nPHONE stage=listen\n'):stable]
-    require(re.findall(pattern, window, re.M) == call_lines, 'outgoing call outside daily voice window')
-    outgoing = 0
+    require(re.findall(pattern, window, re.M) == call_lines, 'call event outside daily voice window')
+    outgoing = incoming = 0
     i = 0
     n = len(call_lines)
     while i < n:
-        require(call_lines[i] == 'PHONE stage=create', 'unexpected daily call event')
-        i += 1
-        require(i < n and call_lines[i] == 'VOICE dial=sent', 'missing dial request after create')
-        i += 1
-        outgoing += 1
-        if i < n and re.fullmatch(rf'VOICE rejected=(?:{GW_REJECTION})', call_lines[i]):
+        if call_lines[i] == 'PHONE stage=create':
+            kind = 'outgoing'
             i += 1
-            continue
-        require(i < n and call_lines[i] == 'VOICE dial=accepted', 'missing dial outcome')
-        i += 1
-        audio_open = audio_closed = released = hung_up = False
+            require(i < n and call_lines[i] == 'VOICE dial=sent', 'missing dial request after create')
+            i += 1
+            outgoing += 1
+            if i < n and re.fullmatch(rf'VOICE rejected=(?:{GW_REJECTION})', call_lines[i]):
+                i += 1
+                continue
+            require(i < n and call_lines[i] == 'VOICE dial=accepted', 'missing dial outcome')
+            i += 1
+        elif re.fullmatch(r'VOICE state=incoming mode=(?:unknown|cdma|gsm|umts|lte) type=(?:ip|voice)', call_lines[i]):
+            kind = 'incoming'
+            incoming += 1
+            i += 1
+        else:
+            raise ValueError('unexpected daily call event')
+        audio_open = audio_closed = released = hung_up = answered = False
         while i < n:
             line = call_lines[i]
             if re.fullmatch(rf'VOICE {DAILY_CALL_STATE}', line):
+                i += 1
+            elif kind == 'incoming' and line == 'PHONE stage=answer' and not answered:
+                answered = True
+                i += 1
+                require(i < n and call_lines[i] == 'VOICE answer=sent', 'missing answer request')
+                i += 1
+                require(i < n and call_lines[i] == 'VOICE answer=accepted', 'daily answer was not accepted')
                 i += 1
             elif line == 'PHONE audio=duplex' and not audio_open:
                 audio_open = True
@@ -454,10 +468,10 @@ def check_daily_calls(text):
                 break
             else:
                 raise ValueError('unexpected daily call transition')
-        require(i < n and call_lines[i] == 'VOICE idle=after', 'unclosed daily outgoing call')
+        require(i < n and call_lines[i] == 'VOICE idle=after', 'unclosed daily call')
         require(audio_open == audio_closed, 'unclosed daily call audio')
         i += 1
-    return outgoing
+    return outgoing, incoming
 
 
 def check_daily(text):
@@ -521,9 +535,11 @@ def check_daily(text):
     require(not wlan_dns or '\nMOBILE wlan-carrier=1\n' in text.partition('\nMOBILE resolver=wlan\n')[0],
             'WLAN resolver without carrier')
     voice = dict(listening=True)
-    outgoing = check_daily_calls(text)
+    outgoing, incoming = check_daily_calls(text)
     if outgoing:
         voice['outgoing'] = outgoing
+    if incoming:
+        voice['incoming'] = incoming
     return dict(baseband=result, mobile=dict(wlan_loaded=True, wlancond_owner=True, libconic=not managed,
                                              wlan_dns=wlan_dns),
                 ims=dict(registered=True, wwan=True), voice=voice)

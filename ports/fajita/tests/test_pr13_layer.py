@@ -877,6 +877,7 @@ class Overlay(unittest.TestCase):
         self.assertEqual(sha(prior[local]), board.PRE_SPLIT_LOCAL_SHA256)
         previous = policy.manifest()
         previous.pop(board.OHM_RESOURCE)
+        self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PRE_DIAL_DAILY_POLICY_SHA256)
         previous[local] = dict(previous[local], size=len(prior[local]), sha256=sha(prior[local]))
         self.assertEqual(sha(json.dumps(previous, sort_keys=True).encode()), board.PRE_SPLIT_DAILY_POLICY_SHA256)
         previous.pop(board.overlay_jobs.LAUNCHER_SIGNAL)
@@ -1012,6 +1013,50 @@ class Overlay(unittest.TestCase):
                 t.file(prefix+path, b'changed')
                 with self.assertRaises(ValueError):
                     board._check_board(t, 'test')
+
+    def test_daily_check_board_separates_pre_dial_and_volte_generations(self):
+        import desktop
+        import pulse_service
+        import upstart
+        t = Tree()
+        policy = Tree()
+        prefix = board.BOARD_DIR+'/'
+        raw, expected = self.mce_fixture()
+        t.file(wcn_station.ORIGINAL, raw)
+        t.file(wcn_station.RADIOS, expected)
+        for name, data, mode in [('etc/passwd', b'locked', 0o644), (board.CSD_SCRIPT, b'start', 0o755),
+                                 (board.RCS, b'early', 0o740), (wcn_station.RADIOS, expected, 0o644),
+                                 (board.CSD_GPRS, b'ENABLE=0\n', 0o644)]:
+            policy.file(name, data, mode)
+            t.file(prefix+name, data, mode)
+        pre_dial_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
+        ohm_data = b'[resource]\ndefault = accept\n'
+        policy.file(board.OHM_RESOURCE, ohm_data, 0o644)
+        dial_digest = sha(json.dumps(policy.manifest(), sort_keys=True).encode())
+        for path in board.MOUNTPOINTS:
+            t.directory(prefix+path)
+        for name, data in upstart.setup_files('configured').items():
+            t.file(prefix+name, data)
+        t.file(prefix+board.MACHINE_ID, (sha(b'test')[:32]+'\n').encode())
+        t.file(prefix+desktop.MODEL, desktop.MODEL_VALUE)
+        t.file(pulse_service.REFERENCE, b'volume')
+        self.enterContext(patch.object(pulse_service, 'steps', return_value=b'steps'))
+        board._pulse_files(t, b'volume')
+        board._credential_links(t)
+        tokens = [desktop.INFO_SOURCE, '/'+desktop.SYSINFO, '/usr/lib/dbus-1.0/dbus-daemon-launch-helper',
+                  'aegis-dbus-launch', 'DBUS_STARTER_BUS_TYPE=system',
+                  '/var/run/aegis-session', 'MALLOC_TRIM_THRESHOLD_', 'ulimit.stack_size',
+                  '/usr/share/dbus-1/system-services/com.nokia.eap.service']
+        t.file(prefix+'usr/bin/aegis-exec', ('\0'.join(tokens)+'\0').encode(), 0o755)
+        with patch.multiple(board, PRE_DIAL_DAILY_POLICY_SHA256=pre_dial_digest,
+                            DAILY_POLICY_SHA256=dial_digest):
+            board._check_board(t, 'test', daily=True)
+            t.file(prefix+board.OHM_RESOURCE, ohm_data, 0o644)
+            board._check_board(t, 'test', daily=True)
+            del t.rows[prefix+board.OHM_RESOURCE]
+            t.file(prefix+board.OHM_RESOURCE, b'[resource]\ndefault = deny\n', 0o644)
+            with self.assertRaisesRegex(ValueError, 'wrong PR1.3 board policy files'):
+                board._check_board(t, 'test', daily=True)
 
     def test_overlay_lifecycle_is_bound_to_the_worker(self):
         from upstart import verify_overlay_lifecycle

@@ -147,6 +147,10 @@ pub mod audio_policy {
             _ => None,
         }
     }
+
+    pub fn should_claim_speaker(audio_on: bool, active: Route, desired: Route) -> bool {
+        audio_on && (active == Route::Speaker || desired == Route::Speaker)
+    }
 }
 
 #[cfg(any(test, daily))]
@@ -611,8 +615,15 @@ impl Session {
                         [b'a', mode] => {
                             if let Some(route) = audio_policy::route_from_flag(*mode) {
                                 self.desired_route = route;
-                                if self.audio_on && route == audio_policy::Route::Speaker {
+                                if audio_policy::should_claim_speaker(
+                                    self.audio_on,
+                                    self.active_route,
+                                    self.desired_route,
+                                ) {
                                     unsafe { crate::handset::hardware_voice_speaker(1) };
+                                } else {
+                                    self.speaker_wait = None;
+                                    unsafe { crate::handset::hardware_voice_speaker(0) };
                                 }
                             }
                             continue;
@@ -1176,6 +1187,16 @@ impl Session {
                 }
             }
         }
+        if self.desired_route == self.active_route
+            && !audio_policy::should_claim_speaker(
+                self.audio_on,
+                self.active_route,
+                self.desired_route,
+            )
+        {
+            self.speaker_wait = None;
+            unsafe { crate::handset::hardware_voice_speaker(0) };
+        }
         if vol != self.volume {
             if self.audio.set_volume(vol)? {
                 self.volume = vol;
@@ -1544,6 +1565,12 @@ mod incoming_tests {
         assert_eq!(route_from_flag(0), Some(Route::Earpiece));
         assert_eq!(route_from_flag(1), Some(Route::Speaker));
         assert_eq!(route_from_flag(2), None);
+        // Rapid enable -> cancel before switch completes must release speaker claim.
+        assert!(!should_claim_speaker(false, Route::Earpiece, Route::Speaker));
+        assert!(should_claim_speaker(true, Route::Earpiece, Route::Speaker));
+        assert!(!should_claim_speaker(true, Route::Earpiece, Route::Earpiece));
+        assert!(should_claim_speaker(true, Route::Speaker, Route::Earpiece));
+        assert!(should_claim_speaker(true, Route::Speaker, Route::Speaker));
         assert!(SPEAKER_WAIT_MS > 0);
 
         let mut respawn = Respawn::new();

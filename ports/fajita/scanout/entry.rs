@@ -64,6 +64,15 @@ pub extern "C" fn scanout_entry_fade(end: &mut EntryEnd, tag: u32, us: u32) -> b
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn scanout_entry_is_fade(end: &EntryEnd, tag: u32, us: u32) -> bool {
+    if end.state != TERMINAL {
+        return false;
+    }
+    let count = (end.fade_count as usize).min(FADE_SLOTS);
+    (0..count).any(|i| end.fade_tags[i] == tag && after(us, end.fade_us[i]))
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn scanout_entry_page(end: &mut EntryEnd, tag: u32, us: u32) -> u32 {
     if end.state == TERMINAL {
         if end.tag == tag && after(us, end.us) {
@@ -156,7 +165,11 @@ mod tests {
         assert!(!scanout_entry_terminal(&mut end, 100, 1000));
         // Read sees fade tag 200 before X11 ClientMessage delivers it.
         assert_eq!(scanout_entry_page(&mut end, 200, 1050), ENTRY_KEEP);
+        assert!(!scanout_entry_is_fade(&end, 200, 1050));
         assert!(scanout_entry_fade(&mut end, 200, 1020));
+        assert!(scanout_entry_is_fade(&end, 200, 1050));
+        assert!(!scanout_entry_is_fade(&end, 100, 1050));
+        assert!(!scanout_entry_is_fade(&end, 99, 1050));
     }
 
     #[test]

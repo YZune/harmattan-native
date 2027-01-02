@@ -427,36 +427,32 @@ def continuous_entries(text, capture=None, *, clock=None):
             if candidates:
                 i, lag = candidates[0]
                 matches.append((i, flip, end, lag, tag))
+        require(matches, 'missing, stalled or reordered active pages '+name)
         gaps = [(b[2]-a[2]) & 0xffffffff for a, b in zip(matches, matches[1:])]
         # Over a 300 ms entry, allow a single 16 ms tick to coalesce
-        # with its neighbour. The final sampled RGB must still arrive,
-        # except when Clock's first fade swap overwrote it before the
-        # next 60 Hz read and that fade page immediately followed.
-        terminal_ok = matches[-1][4] == swaps[-1][3]
-        gaps_ok = steady_entry(gaps)
-        min_matches = len(swaps)-1
-        if not terminal_ok and name == 'clock' and len(swaps) >= 2 and matches[-1][0] == len(swaps)-2:
-            matched_idx = {m[0] for m in matches}
-            skipped = [i for i in range(matches[0][0], len(swaps)-1) if i not in matched_idx]
-            dups_only = len(skipped) <= 1 and all(i > 0 and swaps[i][3] == swaps[i-1][3] for i in skipped)
-            next_fade = next((f for f in clock_fades
-                              if f[0] == swaps[-1][0]+1 and f[2] != swaps[-1][3]
-                              and 0 < ((f[1]-swaps[-1][1]) & 0xffffffff) < 16667), None)
-            fade_flip = next((p for p in fade_pages
-                              if next_fade is not None and p[0] == matches[-1][1]+1 and p[2] == next_fade[2]
-                              and 0 < ((p[1]-next_fade[1]) & 0xffffffff) <= 85000
-                              and 0 < ((p[1]-matches[-1][2]) & 0xffffffff) <= 42000), None)
-            if dups_only and next_fade is not None and fade_flip is not None:
-                handoff_gap = (fade_flip[1]-matches[-1][2]) & 0xffffffff
-                if steady_entry(gaps + [handoff_gap]):
-                    terminal_ok = True
-                    gaps_ok = True
-                    min_matches = len(swaps)-2
-        require(len({m[4] for m in matches}) >= 14 and len(matches) >= min_matches and
-                matches[0][0] <= 1 and terminal_ok and
-                swaps[matches[-1][0]][2] <= 1000 and gaps_ok and
-                all(1 <= b[0]-a[0] <= 2 and b[1] == a[1]+1 for a, b in zip(matches, matches[1:])),
-                'missing, stalled or reordered active pages '+name)
+        # with its neighbour. The final sampled RGB must still arrive.
+        passed = (len({m[4] for m in matches}) >= 14 and len(matches) >= len(swaps)-1 and
+                  matches[0][0] <= 1 and matches[-1][4] == swaps[-1][3] and
+                  swaps[matches[-1][0]][2] <= 1000 and steady_entry(gaps) and
+                  all(1 <= b[0]-a[0] <= 2 and b[1] == a[1]+1 for a, b in zip(matches, matches[1:])))
+        if not passed:
+            if name == 'clock' and len(swaps) >= 2 and matches[0][0] == 0 and matches[-1][0] == len(swaps)-2:
+                matched_idx = {m[0] for m in matches}
+                skipped = [i for i in range(len(swaps)-1) if i not in matched_idx]
+                dups_only = len(skipped) <= 1 and all(i > 0 and swaps[i][3] == swaps[i-1][3] for i in skipped)
+                next_fade = next((f for f in clock_fades
+                                  if f[0] == swaps[-1][0]+1 and f[2] != swaps[-1][3]
+                                  and 0 < ((f[1]-swaps[-1][1]) & 0xffffffff) < 16667), None)
+                fade_flip = next((p for p in fade_pages
+                                  if next_fade is not None and p[0] == matches[-1][1]+1 and p[2] == next_fade[2]
+                                  and 0 < ((p[1]-next_fade[1]) & 0xffffffff) <= 85000
+                                  and 0 < ((p[1]-matches[-1][2]) & 0xffffffff) <= 42000), None)
+                if (dups_only and next_fade is not None and fade_flip is not None and
+                        len({m[4] for m in matches}) >= 14 and swaps[matches[-1][0]][2] <= 1000 and
+                        all(1 <= b[0]-a[0] <= 2 and b[1] == a[1]+1 for a, b in zip(matches, matches[1:])) and
+                        steady_entry(gaps + [(fade_flip[1]-matches[-1][2]) & 0xffffffff])):
+                    raise ValueError('terminal clock swap coalesced into crossfade')
+            raise ValueError('missing, stalled or reordered active pages '+name)
         if capture is not None:
             lag_by_swap = {i: lag for i, _, _, lag, _ in matches}
             capture.flips[name] = [((t-swaps[0][1]) & 0xffffffff, x, lag_by_swap.get(i))

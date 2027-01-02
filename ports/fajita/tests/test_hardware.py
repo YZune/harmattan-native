@@ -1106,6 +1106,43 @@ int main(void) {
                                check=True)
                 subprocess.run([str(exe)], check=True)
 
+    def test_daily_volte_generation_rejects_mixed_capabilities(self):
+        import pr13_layer
+        base_service = (
+            b'BASEBAND listing=1 causes=1 gw=1 activation=1 rf=1 online=1 data=1\n'
+            b'IMSD published=1\nBASEBAND baseband_tick\n'
+        )
+        dial_tokens = (b'VOICE dial=sent\n', b'PHONE audio=speaker\n', b'pcm_no_constraint=1')
+        ohm_path = pr13_layer.BOARD_DIR + '/' + pr13_layer.OHM_RESOURCE
+        info = dict(
+            wifi=True, seconds=1800, wcn739='daily',
+            desktop=True, mcompositor=True,
+        )
+        def make_tree(present, with_ohm):
+            t = image.Tree()
+            t.file('init', (
+                b'/bin/load-pack HARDWARE session=1800 wifi=1\n'
+                b'WCN739 stage=daily\nMOBILE_DESK ready=1\n'
+            ))
+            t.file('bin/mobile', b'mobile')
+            t.file('etc/nsswitch.conf', b'passwd: files\ngroup: files\nhosts: files dns\n')
+            t.file('bin/hardware', base_service + b''.join(present))
+            if with_ohm:
+                t.file(ohm_path, b'[resource]\ndefault = accept\n')
+            return t
+        cases = (
+            ((dial_tokens[0],), False),
+            ((dial_tokens[0], dial_tokens[1]), True),
+            ((), True),
+            (dial_tokens, False),
+        )
+        with patch.object(hw.rom, 'verify'), patch.object(hw.wcn739, 'stage', return_value='daily'):
+            for present, with_ohm in cases:
+                with self.subTest(present=present, with_ohm=with_ohm):
+                    t = make_tree(present, with_ohm)
+                    with self.assertRaisesRegex(ValueError, 'mixed daily VoLTE generation'):
+                        hw.verify(t, Path('.'), info, {}, board_check=dict(overlay=True), overlay=True)
+
     def test_radio_free_pack_and_sound_server(self):
         self.assertNotIn(b'tcp', hw.PULSE)
         self.assertNotIn(b'auth-anonymous=yes', hw.PULSE)

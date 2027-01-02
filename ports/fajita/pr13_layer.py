@@ -58,6 +58,7 @@ PREVIOUS_POLICY_SHA256 = '88ea71dfb70aa86eb391095356b4f1e761d849eb6120ee7172fc17
 PREVIOUS_DAILY_POLICY_SHA256 = 'c94dd60b11b318594514dae521c846194eeace0392dcde0c0d155358a908e071'
 POLICY_SHA256 = 'e4c711bb6c07c71d43ad219e47e52c6f93f280e03d09fa6b20e30e61d63e2651'
 PRE_SPLIT_DAILY_POLICY_SHA256 = '4ab2c8d59f78e0dace0de997cea0d86ec0aea8045a1345283e39ad46ce4ee1b9'
+PRE_DIAL_DAILY_POLICY_SHA256 = '4b2ff36eb022f030a2275fc3463a5be2320ed1b4036eab84b28c86e67d5b170b'
 DAILY_POLICY_SHA256 = 'a1d4d2474a959e6664db58ac03aa6b81534372eecc5ec70ab6cacfa40c5dfedd'
 DBUS_TRANSLATED = 43
 HELPER_SHA256 = 'db7d15363eab7e2da95b19701aea57ab47c3424b202cfc9d5f2e2a334be2548e'
@@ -381,6 +382,8 @@ def verify_original(rootfs, meta):
     if not lifecycle(meta):
         files = {path: data for path, data in files.items() if path != overlay_jobs.LAUNCHER_SIGNAL}
     entries = meta['entries']
+    if daily and f'{BOARD_DIR}/{OHM_RESOURCE}' not in entries:
+        files = {path: data for path, data in files.items() if path != OHM_RESOURCE}
     for path, data in files.items():
         require(entries.get(f'{BOARD_DIR}/{path}') ==
                 dict(mode=oct(0o100000 | _policy_mode(path)), size=len(data), sha256=sha(data)),
@@ -402,6 +405,7 @@ def _credential_links(tree):
 
 
 PRE_SPLIT_RESIDENT_POLICY_SHA256 = 'dd13649e713985db2297efcd4470ad593616c11aa08a8ec22455794315f3cecb'
+PRE_DIAL_RESIDENT_POLICY_SHA256 = '9248ba69c740994f58f1152b888f4e2811255e41ffa9c4c1b7276a44642e3407'
 RESIDENT_POLICY_SHA256 = '7e4dcb87ff9f6d28174ebc44b67b3f851a4cd5e8433b0792a432a21f826fe8ed'
 
 
@@ -427,13 +431,15 @@ def _check_board(tree, run_id, *, standby=True, daily=False, compact=False, curr
             expected.file(name, entry.data, mode)
     live = daily and current and b'/usr/share/dbus-1/system-services/com.nokia.eap.service' in tree.resolve(
         prefix+'usr/bin/aegis-exec')
+    dial = live and (prefix + OHM_RESOURCE) in tree.rows
     if power is not None:
         import resident
         require(current and daily and compact, 'invalid resident policy')
         resident.install_overlay(expected, power, program=tree.resolve(resident.PROGRAM))
-        pin = RESIDENT_POLICY_SHA256 if live else PRE_SPLIT_RESIDENT_POLICY_SHA256
+        pin = RESIDENT_POLICY_SHA256 if dial else PRE_DIAL_RESIDENT_POLICY_SHA256 if live else PRE_SPLIT_RESIDENT_POLICY_SHA256
     elif current:
-        pin = DAILY_POLICY_SHA256 if live else PRE_SPLIT_DAILY_POLICY_SHA256 if daily else POLICY_SHA256
+        pin = (DAILY_POLICY_SHA256 if dial else PRE_DIAL_DAILY_POLICY_SHA256 if live
+               else PRE_SPLIT_DAILY_POLICY_SHA256 if daily else POLICY_SHA256)
     else:
         pin = PREVIOUS_DAILY_POLICY_SHA256 if daily else PREVIOUS_POLICY_SHA256 if standby else LEGACY_POLICY_SHA256
     require(sha(json.dumps(policy.manifest(), sort_keys=True).encode()) == pin,

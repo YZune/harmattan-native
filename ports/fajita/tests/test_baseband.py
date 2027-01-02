@@ -780,6 +780,32 @@ class Baseband(unittest.TestCase):
                                 'PHONE stage=listen\nPHONE stage=create\nVOICE dial=sent\n'
                                 'VOICE rejected=call-failed\n', 1)
         self.assertEqual(baseband.check_daily(rejected)['voice'], dict(listening=True, outgoing=1))
+        # Incoming calls (answered, missed, and following an outgoing call).
+        answered_in = ('VOICE state=incoming mode=lte type=ip\n'
+                       'PHONE stage=answer\n'
+                       'VOICE answer=sent\n'
+                       'VOICE answer=accepted\n'
+                       'VOICE state=active mode=lte type=ip\n'
+                       'PHONE audio=duplex\n'
+                       'PHONE volume=3\n'
+                       'PHONE stage=release\n'
+                       'VOICE hangup=sent\n'
+                       'VOICE hangup=accepted\n'
+                       'PHONE audio=closed\n'
+                       'VOICE end=local\n'
+                       'VOICE idle=after\n')
+        missed_in = ('VOICE state=incoming mode=lte type=ip\n'
+                     'VOICE end=no-answer\n'
+                     'VOICE idle=after\n')
+        self.assertEqual(
+            baseband.check_daily(base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + answered_in, 1))['voice'],
+            dict(listening=True, incoming=1))
+        self.assertEqual(
+            baseband.check_daily(base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + missed_in, 1))['voice'],
+            dict(listening=True, incoming=1))
+        self.assertEqual(
+            baseband.check_daily(base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + call + answered_in, 1))['voice'],
+            dict(listening=True, outgoing=1, incoming=1))
         # Notifications/idle=before emitted before listen remain allowed.
         prefixed = 'VOICE notifications=enabled\nVOICE idle=before\n' + with_call
         self.assertEqual(baseband.check_daily(prefixed)['voice'], dict(listening=True, outgoing=1))
@@ -788,6 +814,10 @@ class Baseband(unittest.TestCase):
             with_call.replace('PHONE audio=closed\n', ''),
             with_call.replace('PHONE stage=create\n', ''),
             with_call.replace('VOICE dial=accepted\n', 'VOICE dial=accepted number=10086\n'),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + call.replace(
+                'VOICE state=active mode=lte type=ip\n',
+                'VOICE state=active mode=lte type=ip\nPHONE stage=answer\nVOICE answer=sent\nVOICE answer=accepted\n'), 1),
+            base.replace('PHONE stage=listen\n', 'PHONE stage=listen\n' + answered_in.replace('VOICE answer=accepted\n', ''), 1),
             base.replace('IMSD registration=', call + 'IMSD registration=', 1),
             base.replace('PHONE stage=listen\n', 'PHONE stage=listen\nPHONE audio=speaker\n', 1),
             base.replace('PHONE stage=listen\n', 'PHONE stage=listen\nPHONE volume=3\n', 1),

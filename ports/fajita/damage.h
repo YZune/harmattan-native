@@ -88,6 +88,7 @@ static struct entry_end {
 _Static_assert(sizeof entry_end == 56, "Rust motion entry");
 _Bool scanout_entry_terminal(struct entry_end *, unsigned tag, unsigned us);
 _Bool scanout_entry_fade(struct entry_end *, unsigned tag, unsigned us);
+_Bool scanout_entry_is_fade(const struct entry_end *, unsigned tag, unsigned us);
 unsigned scanout_entry_page(struct entry_end *, unsigned tag, unsigned us);
 
 static void observe_swap(const XClientMessageEvent *event) {

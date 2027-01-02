@@ -200,12 +200,13 @@ impl Handset {
             if old < 0 {
                 return Err("read");
             }
-            if old != wanted && slot < self.saved.len() {
+            let track_ear = ear_override.is_some() && name == EAR_VOLUME;
+            if (old != wanted || track_ear) && slot < self.saved.len() {
                 self.saved[slot] = (ctl, old);
                 slot += 1;
-                if !set(ctl, wanted) {
-                    return Err("write");
-                }
+            }
+            if old != wanted && !set(ctl, wanted) {
+                return Err("write");
             }
         }
         #[cfg(daily)]
@@ -217,7 +218,17 @@ impl Handset {
                 let old = unsafe { mixer_ctl_get_value(ctl, 0) };
                 if old >= 0 && old != wanted {
                     self.saved[slot] = (ctl, old);
+                    slot += 1;
                     let _ = set(ctl, wanted);
+                }
+            }
+            if slot < self.saved.len() {
+                let vol_ctl = unsafe { mixer_get_ctl_by_name(self.mixer, AMP_VOICE_VOLUME.as_ptr()) };
+                if !vol_ctl.is_null() {
+                    let old = unsafe { mixer_ctl_get_value(vol_ctl, 0) };
+                    if old >= 0 {
+                        self.saved[slot] = (vol_ctl, old);
+                    }
                 }
             }
         }
