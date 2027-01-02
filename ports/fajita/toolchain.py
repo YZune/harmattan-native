@@ -555,7 +555,7 @@ def build_tools(tree, scratch, flags, context_sysroot=None, touch_sysroot=None, 
                                             setup='-DPR13_SETUP=1' in flags, fresh='-DPR13_FRESH=1' in flags,
                                             bluetooth='-DPR13_BLUETOOTH=1' in flags, daily=daily, resident=resident,
                                             overlay='-DPR13_OVERLAY=1' in flags,
-                                            storage=next((mode for mode in ('resident', 'write', 'read', 'clean')
+                                            storage=next((mode for mode in ('resident', 'write', 'read', 'clean', 'recover')
                                                           if '-DPR13_DATA_'+mode.upper()+'=1' in opts), None)))
             import upstart
             if '-DPR13_MEDIA=1' in flags:

@@ -343,7 +343,8 @@ def _inspect_image(folder, meta, *, check_shader, clock_libs=False, worker_refer
             tree.file(name, late[name], 0o755)
     upstart.verify(tree, meta)
     if 'pr13_overlay' in meta:
-        upstart.verify_overlay_bindings(tree, late, daily=upstart.daily_desktop(meta), data='pr13_data' in meta,
+        upstart.verify_overlay_bindings(tree, late, daily=upstart.daily_desktop(meta),
+                                        data='pr13_data' in meta and meta['pr13_data']['phase'] != 'recover',
                                         slide=meta.get('keyboard_slide', False))
     for name in (*angrybirds.LATE, *retail_ui.FEEDBACK_LATE, CHINESE_IME):
         if name in late:

@@ -90,6 +90,30 @@ class DataPolicy(unittest.TestCase):
         tree.file('init', b'CLOCK source=seed\0PR13-DATA-A/'+tag+b'\0')
         self.assertEqual(image.boot_board(tree), tag.ljust(16, b'\0'))
 
+    def test_recovery_requires_separate_image_and_request(self):
+        import paired_boot
+        data = dict(pin='a'*64, phase='recover', token='b'*32)
+        meta = dict(mode='panel', pr13_data=data, pr13_overlay={'offline': True}, upstart='networks',
+                    pr13_setup='configured', chinese=True, hardware={'seconds': 120, 'wifi': False})
+        init = b'\0'.join([pr13_data.RECOVERY_OPTIONS, b'PR13_DATA stage=', b'PR13_DATA mode=recover\n',
+                          b'a'*64, b'PR13_DATA recovered=1', b'probe-'+b'b'*32, b''])
+        pr13_data.verify(meta, init)
+        for bad in (init + pr13_data.RW_OPTIONS, init + b'PR13_DATA discarded=1',
+                    init.replace(b'recovered=1', b'recovered=0')):
+            self.assertRaises(ValueError, pr13_data.verify, meta, bad)
+        with self.assertRaisesRegex(ValueError, 'recover-pr13-data'):
+            pr13_data.plan(SimpleNamespace(data_probe='recover-'+'b'*32))
+        for overrides in ({}, dict(data_probe=True), dict(data_probe=True, data_recovery=True)):
+            with self.assertRaisesRegex(ValueError, 'require'):
+                paired_boot.PairedPhone.boot_once(None, None, meta, **overrides)
+        log = ('PR13_DATA mode=recover\nPR13_DATA stage=ready\nPR13_DATA recovered=1\n'
+               'PROCESS StorageCalc /usr/bin/applauncherd.bin pid=32 QtGui=1 /usr/bin/calc=1 emulation=0\n'
+               'OWNER StorageCalc pid=32 uid=1000 gid=1000\n')
+        self.assertEqual(pr13_data.observation(meta, log), dict(phase='recover', isolated=False))
+        for bad in (log+'PR13_DATA guest=1\n', log.replace('recovered=1', 'recovered=0'),
+                    log+'[OK] Data insert rc=0\n'):
+            self.assertRaises(ValueError, pr13_data.observation, meta, bad)
+
     def test_read_does_not_seed_again(self):
         meta = {'pr13_data': dict(phase='read')}
         log = ('PR13_DATA mode=read\nPR13_DATA stage=ready\nPR13_DATA guest=1\n'

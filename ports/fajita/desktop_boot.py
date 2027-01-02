@@ -153,7 +153,7 @@ def watch_launch(phone, folder, start, seconds):
 def previous(history, phase, profile, plan, meta):
     """A reboot requires the matching boot write. Final launch requires successful A."""
     ab = rescue.RESIDENT if 'bank' in plan else rescue.INITIAL
-    for step in ('rehearse', 'system'):
+    for step in commission.before_trial(history, plan):
         commission.check_step(history/step, step, plan, profile, expected=meta)
     if phase == 'trial':
         require(not (history/'boot').exists(), 'trial requires untouched boot')

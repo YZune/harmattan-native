@@ -813,7 +813,8 @@ def assemble(args, stack):
                     observe=samples.page)
                 overlay_info['references'] = samples.finish()
                 overlay_info['board_inputs'] = overlay_inputs.mounts
-                upstart.verify_overlay_bindings(tree, daily=daily, slide=desktop_check, data=bool(storage))
+                upstart.verify_overlay_bindings(tree, daily=daily, slide=desktop_check,
+                                                data=bool(storage and storage['phase'] != 'recover'))
             else:
                 layer_info = pr13_layer.stage(layer, out, tree)
                 if media:
@@ -1099,6 +1100,8 @@ def main(argv=None):
                         help='use an existing paired F2FS MyDocs survey for persistent resident data')
     parser.add_argument('--data-probe', metavar='PHASE-ID',
                         help='dedicated offline write, read or clean probe in a private test directory')
+    parser.add_argument('--recover-pr13-data', metavar='ID',
+                        help='dedicated offline F2FS recovery after a blocked fsync replay, requires authorization')
     parser.add_argument('--userdata-check', action='store_true',
                         help='separate paired boot audit with block-protected read-only F2FS check')
     parser.add_argument('--install-plan', type=Path, metavar='PRIVATE_PLAN',

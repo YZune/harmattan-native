@@ -1169,6 +1169,11 @@ static int up_spawn(void) {
             do {
                 result = waitpid(worker, &status, 0);
             } while (result < 0 && errno == EINTR);
+#ifdef PR13_DATA
+            extern int store_finish(int);
+            if (result == worker && data_active && !store_finish(up_pid))
+                flush_storage();
+#endif
 #ifdef INSTALLED_DESKTOP
             extern int up_power_action(int);
             if (result == worker && WIFEXITED(status)) {

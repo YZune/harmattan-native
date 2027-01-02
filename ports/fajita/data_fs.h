@@ -3,6 +3,32 @@
 #include <dirent.h>
 #include "mydocs.h"
 
+/* Called by the outer PID 1 after the session worker has exited. Reaping
+ * namespace init also waits for its remaining descendants to go away. */
+int store_retire_child(int pid) {
+    int status;
+    pid_t result;
+    do {
+        result = waitpid(pid, &status, WNOHANG);
+    } while (result < 0 && errno == EINTR);
+    if (result)
+        return result == pid;
+    if (kill(pid, SIGKILL) && errno != ESRCH)
+        return 0;
+    do {
+        result = waitpid(pid, &status, 0);
+    } while (result < 0 && errno == EINTR);
+    return result == pid;
+}
+
+int store_sync_home(void) {
+    int fd = open("/home", DIR_FLAGS);
+    if (fd < 0)
+        return 0;
+    int ok = !syncfs(fd);
+    return !close(fd) && ok;
+}
+
 int store_open(int parent, const char *name, unsigned uid, unsigned mode) {
     int fd = openat(parent, name, DIR_FLAGS);
     if (fd < 0)

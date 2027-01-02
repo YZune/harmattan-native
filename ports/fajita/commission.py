@@ -30,8 +30,15 @@ def encode(plan):
         fields.add('bank')
         require(type(plan['bank']) is int and plan['bank'] in rom.OVERLAY_BANKS and
                 plan['flags'] == 127 and plan['action'] != 'accept-a', 'unexpected upgrade state')
+    if 'reuse_system' in plan:
+        fields.add('reuse_system')
     require(set(plan) == fields and plan['action'] in ACTIONS,
             'unexpected maintenance operation')
+    if 'reuse_system' in plan:
+        require(upgrade and plan['reuse_system'] is True and
+                plan['action'] in ('rehearse', 'boot', 'restore-boot') and
+                plan['old_system'] == plan['new_system'] and plan['old_prefix'] == plan['new_prefix'],
+                'invalid read-only system upgrade')
     bank = plan.get('bank', 0)
     _, capacity = rom.bank_layout(bank)
     minimum = rom.BANK_SIZE + 4096
@@ -42,8 +49,9 @@ def encode(plan):
             (upgrade or plan['action'].startswith('restore-') or
              (not flags & 64 if plan['action'] == 'accept-a' else flags == 63)), 'unexpected A flags')
     hashes = [plan[k] for k in HASHES]
+    distinct = len(hashes) - (2 if plan.get('reuse_system') else 0)
     require(all(isinstance(h, str) and re.fullmatch('[0-9a-f]{64}', h) for h in hashes)
-            and len(set(hashes)) == len(hashes), 'missing or duplicate operation fingerprints')
+            and len(set(hashes)) == distinct, 'missing or duplicate operation fingerprints')
     data = struct.pack('<I', plan['length']) + b''.join(h.encode()+b'\0' for h in hashes) + bytes([flags])
     return data + struct.pack('<I', plan['bank']) if upgrade else data
 
@@ -53,6 +61,8 @@ def compile_flags(plan):
              '-DPLAN_HASH="'+sha(encode(plan))+'"', '-DSTAGE_NAME="'+plan['action']+'"']
     if 'bank' in plan:
         flags.append('-DUPGRADE_BANK='+str(plan['bank']))
+    if plan.get('reuse_system'):
+        flags.append('-DREUSE_SYSTEM')
     return flags
 
 
@@ -199,6 +209,11 @@ def derive(candidate, backup, verified, *, action, flags, previous=None, bank=0,
                 new_prefix=sha(system))
     if previous is not None:
         plan['bank'] = bank
+        # Compare the entire candidate with the disjoint bank in the verified
+        # backup. The phone still checks both partitions and rehearses both
+        # extents, but there is no system write or system rollback to request.
+        if old == system:
+            plan['reuse_system'] = True
     encode(plan)
     return plan
 
@@ -319,10 +334,20 @@ def check_step(folder, action, plan, source_profile, *, expected):
     paired_boot.validate_phone({'ab': expected_ab(old, after=True)}, back['after'])
 
 
+def before_trial(folder, plan):
+    """Require the on-phone rehearsal and every applicable partition receipt."""
+    if plan.get('reuse_system'):
+        encode(plan)
+        require(not any((folder/name).exists() for name in ('system', 'restore-system')),
+                'unexpected system operation during read-only upgrade')
+        return ('rehearse',)
+    return ('rehearse', 'system')
+
+
 def check_history(folder, plan, profile, candidate):
     action = plan['action']
     required = {
-        'rehearse': (), 'system': ('rehearse',), 'boot': ('rehearse', 'system'),
+        'rehearse': (), 'system': ('rehearse',), 'boot': before_trial(folder, plan),
         'accept-a': ('rehearse', 'system', 'boot'), 'restore-boot': ('boot',), 'restore-system': ('system',),
     }
     if action == 'restore-system' and (folder/'boot').exists():

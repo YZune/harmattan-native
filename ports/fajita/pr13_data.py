@@ -4,8 +4,9 @@ import re
 
 from image import require
 
-PHASES = ('write', 'read', 'clean')
+PHASES = ('write', 'read', 'clean', 'recover')
 RW_OPTIONS = b'nodiscard,disable_roll_forward,fsync_mode=strict,errors=remount-ro'
+RECOVERY_OPTIONS = b'nodiscard,background_gc=off,fsync_mode=strict,errors=remount-ro'
 
 
 def usable(hw):
@@ -23,6 +24,12 @@ def usable(hw):
 def plan(args):
     folder = getattr(args, 'pr13_data', None)
     probe = getattr(args, 'data_probe', None)
+    recovery = getattr(args, 'recover_pr13_data', None)
+    if recovery is not None:
+        require(probe is None and re.fullmatch('[0-9a-f]{32}', recovery), 'need a separate recovery ID')
+        probe = 'recover-'+recovery
+    else:
+        require(not probe or not probe.startswith('recover'), 'use --recover-pr13-data')
     if folder is None:
         require(probe is None, '--data-probe needs --pr13-data SURVEY')
         return None
@@ -36,7 +43,7 @@ def plan(args):
             (args.resident and args.standalone_a is not None and not args.run_id and probe is None
              and args.system_bank in rom.OVERLAY_BANKS or
              probe and args.offline and linux739.ram_desktop(args) and args.session_seconds == 120
-             and args.chinese and re.fullmatch('(write|read|clean)-[0-9a-f]{32}', probe)),
+             and args.chinese and re.fullmatch('(write|read|clean|recover)-[0-9a-f]{32}', probe)),
             'data needs a paired resident upgrade with an automatic ID or a dedicated 120 s Chinese offline probe')
     survey, hw, ab = check_rom.evidence(folder, folder/'status')
     profile = json.loads((folder/'profile.json').read_bytes())
@@ -65,7 +72,10 @@ def flags(data):
 
 def verify(meta, init):
     active = 'pr13_data' in meta
-    require(all((s in init) == active for s in (RW_OPTIONS, b'PR13_DATA stage=', b'PR13_DATA mode=')),
+    recovering = active and meta['pr13_data'].get('phase') == 'recover'
+    require((RECOVERY_OPTIONS in init) == recovering and (RW_OPTIONS in init) == (active and not recovering)
+            and (b'PR13_DATA recovered=1' in init) == recovering and
+            all((s in init) == active for s in (b'PR13_DATA stage=', b'PR13_DATA mode=')),
             'unexpected writable data path')
     if not active:
         return
@@ -107,9 +117,9 @@ def observation(meta, text):
             'failed storage probe foreground activation')
     expected = ['PR13_DATA mode='+phase, 'PR13_DATA stage=ready']
     commands = re.findall(r'^\[OK\] Data (.*) rc=0$', text, re.M)
-    if phase == 'clean':
-        require(not commands, 'cleanup must not run sample commands')
-        expected += ['PR13_DATA discarded=1']
+    if phase in ('clean', 'recover'):
+        require(not commands, 'maintenance must not run sample commands')
+        expected += ['PR13_DATA discarded=1' if phase == 'clean' else 'PR13_DATA recovered=1']
     else:
         seeds = ('Set Chinese', 'Set dates', 'Set region', 'Set locale formats', 'Dual layout')
         changes = ['set', 'insert'] if phase == 'write' else []
@@ -120,4 +130,4 @@ def observation(meta, text):
                 'incomplete PR1.3 settings or Tracker proof')
         expected += ['PR13_DATA guest=1', 'PR13_DATA files=1 gconf=1 tracker=1', 'PR13_DATA sync=1']
     require(phase in PHASES and lines == expected, 'incomplete persistent data probe')
-    return dict(phase=phase, isolated=True)
+    return dict(phase=phase, isolated=phase != 'recover')

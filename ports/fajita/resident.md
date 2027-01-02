@@ -64,7 +64,13 @@ An authorized upgrade can reuse this handset’s unencrypted F2FS volume. Keep a
 2. Add `--pr13-data SURVEY` only to the standalone upgrade candidate. Use an automatic run ID. Keep both USB rehearsals volatile. The installer checks that the candidate’s boot header tag differs from the backed-up A image. During the pre-install RAM trial the old tag keeps data detached. Follow all [installation requirements](#evidence-before-installation) separately.
 3. On an installed boot the supervisor checks the A tag, slot layout, both superblocks, filesystem identity and checkpoint under block write protection. Failed validation stops startup. There is no format, repair or import. A new `pr13-v1` profile is staged inside the Harmattan tree and published without replacement. If initialization is interrupted, preserve the staging directory for inspection.
 
-Before the original Upstart starts, the board binds `/home`, the existing `/home/user/MyDocs`, the writable GConf store from `/etc/gconf/2/path`, MCE, Bluetooth, timed and Free with Magic saves. The original services still own the data. First creation seeds the retail Calendar database, GConf defaults and language settings once. The retail lower layer stays read-only. The OverlayFS upper, logs, sockets, runtime state and DHCP leases stay in RAM. Normal shutdown stops the session and syncs the filesystem.
+Before the original Upstart starts, the board binds `/home`, the existing `/home/user/MyDocs`, the writable GConf store from `/etc/gconf/2/path`, MCE, Bluetooth, timed and Free with Magic saves. The original services still own the data. First creation seeds the retail Calendar database, GConf defaults and language settings once. The retail lower layer stays read-only. The OverlayFS upper, logs, sockets, runtime state and DHCP leases stay in RAM. After retail shutdown and worker exit, board PID 1 reaps the remaining guest namespace, syncs the filesystem and unmounts the seven bindings, including MyDocs before its parent home. This lets F2FS finish its unmount checkpoint before a restart.
+
+### Pending F2FS recovery
+
+If the paired read-only survey reports `MYDOCS failed=3 errno=30`, the 7.3.9 driver may need to replay synced data. Stop and retain the failure. Never skip replay with `norecovery`. Obtain separate authorization for filesystem-wide metadata updates. Use the last verified healthy survey of that same volume, a fresh private 32-digit lowercase hexadecimal ID and the isolated offline panel settings below. Replace `--data-probe PHASE-ID` with `--recover-pr13-data ID` and launch once with `--recover-pr13-data-once` in place of `--data-probe-once`.
+
+The dedicated image requires the matching GPT and filesystem pin and reproduces the protected mount failure before allowing one normal F2FS mount. It runs no repair utility. It syncs, unmounts and checks the unmount flag and MyDocs again under block write protection. No persistent home is bound into the diagnostic desktop. Require a verified recovery report and a fresh read-only survey before continuing. On any failure, stop and preserve the evidence.
 
 ### Isolated device check
 
@@ -90,7 +96,9 @@ python3.12 -B ports/fajita/verify.py "$CANDIDATE" --compare-ram "$RAM" --rootfs 
 
 This verifies both images, compares PR1.3 sources, projected Upstart jobs and daily MCE defaults, then compares the actual compressed bytes after removing the ROM envelope. Boot programs, machine identity, radio permissions and the Power app can differ. Keep the separate matching USB ROM rehearsal, Power replay, board survey and installation checks.
 
-For a separately authorized **upgrade**, require A active and successful, B unconfirmed and both retry counts at seven. Repeat the survey, full backup, second copy and both desktop rehearsals below. Include `previous` in the private context pointing to the verified **boot operation plan** from the preceding installation. The installer checks both full partition hashes, the past GPT, the installed loader and its matching envelope against the new backup. Select `--system-bank 3` from bank 0 or 2 and `--system-bank 2` from bank 3. Omit the option on USB rehearsals. Use a fresh history and tools, including both recovery operations. An upgrade rejects `accept-a`. Both the trial and first real boot must return with all slot flags unchanged. The prior boot image remains paired with its original pack until the boot write.
+For a separately authorized **upgrade**, require A active and successful, B unconfirmed and both retry counts at seven. Repeat the survey, full backup, second copy and both desktop rehearsals below. Include `previous` in the private context pointing to the verified **boot operation plan** from the preceding installation. The installer checks both full partition hashes, the past GPT, the installed loader and its matching envelope against the new backup. Select `--system-bank 3` from bank 0 or 2 and `--system-bank 2` from bank 3. Omit the option on USB rehearsals. Use a fresh history and tools, including the recovery tools for the partitions to be written. An upgrade rejects `accept-a`. Both the trial and first real boot must return with all slot flags unchanged. The prior boot image remains paired with its original pack until the boot write.
+
+If the entire candidate package already matches the bytes at the selected offset, the installer sets `reuse_system` in the upgrade plan. Both the package and full partition hashes must match the backup. Prepare only `rehearse`, `boot` and `restore-boot`. The phone still verifies both partitions and rehearses both extents in memory. Go directly from the verified rehearsal to the hands-on trial. The installer rejects `system` and `restore-system` in this mode. Only `boot_a` needs a write or recovery.
 
 ## Evidence before installation
 
@@ -105,7 +113,7 @@ For 7.3.9, use the original desktop survey with `--mcompositor PREFIX --storage-
 
 ## Order and recovery
 
-Obtain explicit authorization for the two writes. A first installation may additionally require separate authorization to mark A successful. Each maintenance image accepts one fixed operation via `--execute-once`. It checks the paired device, battery, both GPT copies and full partition hashes. The phone buffers and verifies all data before the final host confirmation. Installation is not atomic. Keep reliable power and USB throughout.
+Obtain explicit authorization for each partition write. A first installation may additionally require separate authorization to mark A successful. Each maintenance image accepts one fixed operation via `--execute-once`. It checks the paired device, battery, both GPT copies and full partition hashes. The phone buffers and verifies all data before the final host confirmation. Installation is not atomic. Keep reliable power and USB throughout.
 
 | Operation | Required observation |
 | --- | --- |

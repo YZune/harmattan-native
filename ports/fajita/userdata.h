@@ -94,10 +94,41 @@ static int data_installed(void) {
 #define DATA_MODE "read"
 #elif defined(PR13_DATA_CLEAN)
 #define DATA_MODE "clean"
+#elif defined(PR13_DATA_RECOVER)
+#define DATA_MODE "recover"
 #else
 #error Missing data mode
 #endif
 
+#ifdef PR13_DATA_RECOVER
+/* Only the dedicated, paired recovery image has a roll-forward mount.
+ * Recheck both the device and its pin at each change of block protection. */
+extern int store_recover(const char *, int);
+int store_recovery_mount(const char *expected, int readonly) {
+    char device[32], pin[65];
+    int fd = data_device(device, pin), state = -1;
+    if (fd < 0)
+        return 0;
+    int ok = !strcmp(pin, expected) && !ioctl(fd, BLKROGET, &state) && state == !readonly &&
+             !ioctl(fd, BLKROSET, &readonly) && !ioctl(fd, BLKROGET, &state) && state == readonly;
+    close(fd);
+    return ok && !mount(device, DATA_ROOT, "f2fs", DATA_FLAGS | (readonly ? MS_RDONLY : 0),
+                        readonly ? "nodiscard,background_gc=off" :
+                        "nodiscard,background_gc=off,fsync_mode=strict,errors=remount-ro");
+}
+
+int store_recovery_sync(void) {
+    int fd = open(DATA_ROOT, DIR_FLAGS);
+    if (fd < 0)
+        return 0;
+    int ok = !syncfs(fd);
+    return !close(fd) && ok;
+}
+
+int store_recovery_unmount(void) {
+    return !umount(DATA_ROOT);
+}
+#else
 /* Pass only the checked, root-owned Harmattan subtree and the independent
  * MyDocs descriptor. Neither volume root is ever exposed to the guest. */
 static int data_tree(int root, const char *pin, int writable) {
@@ -111,6 +142,7 @@ static int data_tree(int root, const char *pin, int writable) {
         close(base);
     return result;
 }
+#endif
 #endif
 
 #ifdef MYDOCS_CHECK
@@ -150,8 +182,19 @@ static int check_userdata(void) {
     close(fd);
     if (!ok || !data_private_root())
         return 2;
-    if (mount(device, DATA_ROOT, "f2fs", DATA_FLAGS | MS_RDONLY, "nodiscard,background_gc=off"))
+    int mounted = !mount(device, DATA_ROOT, "f2fs", DATA_FLAGS | MS_RDONLY, "nodiscard,background_gc=off");
+#ifdef PR13_DATA_RECOVER
+    if (mounted) {
+        umount(DATA_ROOT);
+        return 11;
+    }
+    if (!store_recover(pin, errno == EROFS))
+        return 12;
+    say("STORE_RECOVERY id=%s\n", PR13_DATA_NAME);
+#else
+    if (!mounted)
         return 3;
+#endif
     int root = open(DATA_ROOT, DIR_FLAGS), flags = 0;
     struct stat st;
     struct statvfs fs;
@@ -161,7 +204,14 @@ static int check_userdata(void) {
          data_status(device, "sb", &sb);
     int exists = ok && !fstatat(root, DATA_NAME, &st, AT_SYMLINK_NOFOLLOW);
     ok = ok && (exists || errno == ENOENT);
-#ifdef PR13_DATA
+#ifdef PR13_DATA_RECOVER
+    ok = ok && exists && (cp & 1) && store_allowed(cp, sb, flags & FS_ENCRYPT_FL,
+                                                  (uint64_t)fs.f_bavail * fs.f_frsize);
+    int docs = ok ? mydocs_open(root, pin, 1000) : -1;
+    ok = docs >= 0;
+    if (docs >= 0)
+        close(docs);
+#elif defined(PR13_DATA)
     ok = ok && exists && store_allowed(cp, sb, flags & FS_ENCRYPT_FL,
                                        (uint64_t)fs.f_bavail * fs.f_frsize) &&
          data_tree(root, pin, 0) >= 0;
@@ -179,7 +229,9 @@ static int check_userdata(void) {
         return 4;
     if (!ok)
         return 5;
-#ifdef PR13_DATA
+#ifdef PR13_DATA_RECOVER
+    say("PR13_DATA stage=ready\nPR13_DATA recovered=1\n");
+#elif defined(PR13_DATA)
     char second[32], current[65];
     fd = data_device(second, current);
     if (fd < 0)

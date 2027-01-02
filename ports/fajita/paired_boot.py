@@ -131,11 +131,14 @@ class PairedPhone:
 
     def boot_once(self, build, meta, accepted=None, *, panel_out=None, progress=None,
                   preflight=None, host_mode=None, wlfw=None, driver=None, expired_scan=None, scan=None,
-                  station_stop=None, connection=None, live=False, companion=None, data_probe=False):
+                  station_stop=None, connection=None, live=False, companion=None, data_probe=False,
+                  data_recovery=False):
         require((companion is not None) == ('companion' in meta), 'use the paired Mac companion launcher')
         require(live == ('live_session' in meta),
                 '--live-once is retired with the 6.16.7 live diagnostic; use a verified 7.3.9 build')
-        require(data_probe == ('pr13_data' in meta), 'persistent tests require --data-probe-once')
+        recovering = meta.get('pr13_data', {}).get('phase') == 'recover'
+        require(data_recovery == recovering, 'F2FS recovery requires --recover-pr13-data-once')
+        require(data_probe == ('pr13_data' in meta and not recovering), 'persistent tests require --data-probe-once')
         require(not self.sent, 'a boot was already attempted')
         require('maintenance' not in meta, 'maintenance images require commission.py and independent evidence')
         check_target(self.profile, meta, panel=panel_out is not None)
@@ -849,6 +852,8 @@ def main(argv=None):
     parser.add_argument('--profile', required=True, type=Path, help='local, independently pinned JSON')
     parser.add_argument('--data-probe-once', action='store_true',
                         help='permit this one paired, isolated F2FS test boot')
+    parser.add_argument('--recover-pr13-data-once', action='store_true',
+                        help='authorize one native F2FS mount recovery on the pinned data volume')
     parser.add_argument('--fastboot', type=Path, help='trusted local platform-tools executable')
     parser.add_argument('--panel-status', type=Path,
                         help='new status directory for --boot, completed survey for --check-layout')
@@ -928,6 +933,8 @@ def main(argv=None):
         parser.error('--compare-gles requires --replay-739 appgl')
     if args.data_probe_once and not args.boot:
         parser.error('--data-probe-once requires --boot')
+    if args.recover_pr13_data_once and (not args.boot or args.data_probe_once):
+        parser.error('--recover-pr13-data-once requires a separate --boot')
     if args.boot:
         host_work.durable(args.build, args.profile, args.panel_status, args.rootfs, args.preflight,
                           args.wlfw_evidence, args.driver_evidence, args.scan_evidence,
@@ -999,7 +1006,8 @@ def main(argv=None):
             before, after, elapsed = phone.boot_once(args.build, meta,
                 lambda: print('Boot acknowledged, waiting for fastboot to return.', flush=True),
                 panel_out=args.panel_status, preflight=args.preflight, host_mode=args.host_mode, live=args.live_once,
-                data_probe=args.data_probe_once, wlfw=args.wlfw_evidence, driver=args.driver_evidence,
+                data_probe=args.data_probe_once, data_recovery=args.recover_pr13_data_once,
+                wlfw=args.wlfw_evidence, driver=args.driver_evidence,
                 expired_scan=args.expired_scan,
                 scan=args.scan_evidence, station_stop=args.station_stop_evidence, connection=args.connection_evidence)
             print('Verified A/B return', elapsed, 'seconds, mV',

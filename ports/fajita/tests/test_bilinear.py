@@ -20,9 +20,10 @@ class Bilinear(unittest.TestCase):
     def test_full_size_serial_transfer(self):
         with tempfile.TemporaryDirectory() as temp:
             exe = Path(temp)/'transfer'
-            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2',
-                            '-DWITH_BILINEAR=1', SRC/'tests/capture_stream.c', '-o', exe], check=True)
-            subprocess.run([exe], check=True)
+            for extra in ([], ['-DPOWER_CHECK=1']):
+                subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O2',
+                                '-DWITH_BILINEAR=1', *extra, SRC/'tests/capture_stream.c', '-o', exe], check=True)
+                subprocess.run([exe], check=True)
 
     def test_filtered_readback(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -16,6 +16,11 @@ _Static_assert(sizeof(struct install_plan) == 464, "unexpected upgrade plan ABI"
 #else
 _Static_assert(sizeof(struct install_plan) == 460, "unexpected install plan ABI");
 #endif
+#ifdef REUSE_SYSTEM
+#if !defined(UPGRADE_BANK) || (INSTALL_STAGE != REHEARSE && INSTALL_STAGE != BOOT_PAYLOAD && INSTALL_STAGE != RESTORE_BOOT)
+#error Read-only system upgrade cannot write system_b or change slot state
+#endif
+#endif
 _Static_assert(SYSTEM_BASE + MAX_PAYLOAD <= SYSTEM_BYTES, "retail extent outside system_b");
 
 static int matches_digest(const unsigned char *b, unsigned len, const char *expected) {
@@ -47,8 +52,13 @@ static int load_plan(struct install_plan *p) {
     if (p->flags != 63)
         return 0;
 #endif
-    return strcmp(p->old_boot, p->new_boot) && strcmp(p->old_system, p->new_system) &&
-           strcmp(p->old_prefix, p->new_prefix);
+    if (!strcmp(p->old_boot, p->new_boot))
+        return 0;
+#ifdef REUSE_SYSTEM
+    return !strcmp(p->old_system, p->new_system) && !strcmp(p->old_prefix, p->new_prefix);
+#else
+    return strcmp(p->old_system, p->new_system) && strcmp(p->old_prefix, p->new_prefix);
+#endif
 }
 
 static int bound_table(struct boot_gpt *g, const struct install_plan *p) {

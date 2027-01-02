@@ -146,7 +146,7 @@ def verify_profile(tree, meta):
     if overlay:
         # Only the two checked mount paths may refer to the save directory.
         path = ('/'+DATA_DIR).encode()
-        if 'pr13_data' in meta:
+        if 'pr13_data' in meta and meta['pr13_data']['phase'] != 'recover':
             for prefix in (b'/run/pr13/merged', b'/proc/1/root'):
                 target = prefix + path + b'\0'
                 require(target in init, 'missing persistent Free with Magic mount')

@@ -7,6 +7,39 @@ extern "C" fn store_allowed(cp: u32, sb: u32, encryption: u32, space: u64) -> i3
     i32::from(cp != 0 && cp & !0x5c5 == 0 && sb == 0 && encryption == 0 && space >= 512 << 20)
 }
 
+// Only a failed, block-protected mount reporting the need for write access
+// may enter recovery. Leave the final protected mount to the normal checks.
+#[cfg(any(test, storage_recover))]
+fn recover(
+    blocked: bool,
+    mut mount: impl FnMut(bool) -> bool,
+    sync: impl FnOnce() -> bool,
+    unmount: impl FnOnce() -> bool,
+) -> bool {
+    if !blocked || !mount(false) {
+        return false;
+    }
+    let synced = sync();
+    unmount() && synced && mount(true)
+}
+
+#[cfg(storage_recover)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn store_recover(pin: *const core::ffi::c_char, blocked: i32) -> i32 {
+    unsafe extern "C" {
+        fn store_recovery_mount(pin: *const core::ffi::c_char, readonly: i32) -> i32;
+        fn store_recovery_sync() -> i32;
+        fn store_recovery_unmount() -> i32;
+    }
+    // The caller owns this checked volume pin for all synchronous calls.
+    i32::from(recover(
+        blocked == 1,
+        |readonly| unsafe { store_recovery_mount(pin, readonly.into()) == 1 },
+        || unsafe { store_recovery_sync() == 1 },
+        || unsafe { store_recovery_unmount() == 1 },
+    ))
+}
+
 // The standalone image is also used for a RAM trial. During the trial
 // boot_a contains the verified previous tag. Never expose the data volume
 // before this exact candidate is installed. Reject unknown boot formats.
@@ -69,9 +102,119 @@ fn action(resident: bool, write: bool, clean: bool, exists: bool) -> Option<Acti
     }
 }
 
+const MOUNTS: &[(&core::ffi::CStr, &core::ffi::CStr)] = &[
+    (c"/home", c"/proc/1/root/home"),
+    (c"/home/user/MyDocs", c"/proc/1/root/home/user/MyDocs"),
+    (
+        c"/run/pr13/merged/etc/osso-af-init/gconf-dir",
+        c"/proc/1/root/etc/osso-af-init/gconf-dir",
+    ),
+    (c"/run/pr13/merged/var/lib/mce", c"/proc/1/root/var/lib/mce"),
+    (
+        c"/run/pr13/merged/var/lib/bluetooth",
+        c"/proc/1/root/var/lib/bluetooth",
+    ),
+    (
+        c"/run/pr13/merged/var/cache/timed",
+        c"/proc/1/root/var/cache/timed",
+    ),
+    (
+        c"/run/pr13/merged/var/opt/rovio/angrybirdsfreemagic",
+        c"/proc/1/root/var/opt/rovio/angrybirdsfreemagic",
+    ),
+];
+
+// The outer PID 1 has reaped the worker that requested the retail shutdown.
+// Release the guest namespace before the board's last F2FS references.
+// A failed unmount must not strand unrelated bindings.
+fn finish(
+    retire: impl FnOnce() -> bool,
+    sync: impl FnOnce() -> bool,
+    mut unmount: impl FnMut(&core::ffi::CStr) -> bool,
+) -> bool {
+    let mut ok = retire();
+    ok &= sync();
+    for (path, _) in MOUNTS.iter().rev() {
+        ok &= unmount(path);
+    }
+    ok
+}
+
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+extern "C" fn store_finish(guest: i32) -> i32 {
+    unsafe extern "C" {
+        fn store_retire_child(pid: i32) -> i32;
+        fn store_sync_home() -> i32;
+        fn umount(path: *const core::ffi::c_char) -> i32;
+    }
+    // Only the direct child created with CLONE_NEWPID and constant board
+    // paths are accepted. No guest-supplied pid, descriptor or pathname.
+    i32::from(finish(
+        || guest > 1 && unsafe { store_retire_child(guest) == 1 },
+        || unsafe { store_sync_home() == 1 },
+        |path| unsafe { umount(path.as_ptr()) == 0 },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shutdown_drains_writers_then_unmounts_nested_media_before_home() {
+        use std::cell::Cell;
+        for failed in [None, Some(c"/home/user/MyDocs"), Some(c"/home")] {
+            let phase = Cell::new(0);
+            let mut paths = Vec::new();
+            let result = finish(
+                || {
+                    phase.set(1);
+                    true
+                },
+                || {
+                    assert_eq!(phase.replace(2), 1);
+                    true
+                },
+                |path| {
+                    assert_eq!(phase.get(), 2);
+                    paths.push(path.to_owned());
+                    Some(path) != failed
+                },
+            );
+            assert_eq!(result, failed.is_none());
+            assert_eq!(paths.len(), 7);
+            assert_eq!(paths[5].as_c_str(), c"/home/user/MyDocs");
+            assert_eq!(paths[6].as_c_str(), c"/home");
+        }
+    }
+
+    #[test]
+    fn recovery_never_retries_or_exposes_a_writable_mount_to_the_guest() {
+        use std::cell::RefCell;
+        for (fail, expected) in [
+            (0, ""),
+            (1, "w"),
+            (2, "wsu"),
+            (3, "wsu"),
+            (4, "wsur"),
+            (5, "wsur"),
+        ] {
+            let steps = RefCell::new(String::new());
+            let record = |step, code| {
+                steps.borrow_mut().push(step);
+                fail != code
+            };
+            let ok = recover(
+                fail != 0,
+                |ro| if ro { record('r', 4) } else { record('w', 1) },
+                || record('s', 2),
+                || record('u', 3),
+            );
+            assert_eq!(ok, fail == 5);
+            assert_eq!(steps.into_inner(), expected);
+        }
+    }
 
     #[test]
     fn a_restored_startup_cue_cannot_consume_the_movie_mute() {
@@ -461,29 +604,8 @@ mod volume {
 
     #[unsafe(no_mangle)]
     extern "C" fn store_guest() -> i32 {
-        let targets = [
-            (c"/home", c"/proc/1/root/home"),
-            (c"/home/user/MyDocs", c"/proc/1/root/home/user/MyDocs"),
-            (
-                c"/run/pr13/merged/etc/osso-af-init/gconf-dir",
-                c"/proc/1/root/etc/osso-af-init/gconf-dir",
-            ),
-            (c"/run/pr13/merged/var/lib/mce", c"/proc/1/root/var/lib/mce"),
-            (
-                c"/run/pr13/merged/var/lib/bluetooth",
-                c"/proc/1/root/var/lib/bluetooth",
-            ),
-            (
-                c"/run/pr13/merged/var/cache/timed",
-                c"/proc/1/root/var/cache/timed",
-            ),
-            (
-                c"/run/pr13/merged/var/opt/rovio/angrybirdsfreemagic",
-                c"/proc/1/root/var/opt/rovio/angrybirdsfreemagic",
-            ),
-        ];
         i32::from(
-            targets
+            MOUNTS
                 .iter()
                 .all(|(a, b)| unsafe { store_same(a.as_ptr(), b.as_ptr()) } == 1),
         )
